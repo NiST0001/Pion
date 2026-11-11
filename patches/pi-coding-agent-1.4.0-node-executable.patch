@@ -1,0 +1,66 @@
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-client.d.ts
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-client.d.ts
+@@ -3,6 +3,7 @@
+  *
+  * Spawns the agent in RPC mode and provides a typed API for all operations.
+  */
++import type { Duplex } from "node:stream";
+ import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
+ import type { ImageContent } from "@earendil-works/pi-ai";
+ import type { PromptDisposition, QueuedInputDisposition, SessionStats } from "../../core/agent-session.ts";
+@@ -14,6 +15,10 @@
+ export interface RpcClientOptions {
+     /** Path to the CLI entry point (default: searches for dist/cli.js) */
+     cliPath?: string;
++    /** Node executable (default: resolves "node" via the inherited PATH) */
++    nodeExecutable?: string;
++    /** Receives the private fourth stdio pipe when explicitly requested. */
++    onHostPipe?: (stream: Duplex) => void;
+     /** Working directory for the agent */
+     cwd?: string;
+     /** Environment variables */
+@@ -33,6 +38,7 @@
+ }
+ export type RpcEventListener = (event: JsonAgentSessionEvent) => void;
+ export declare class RpcClient {
++    static readonly pionHostVersion = 1;
+     private process;
+     private stopReadingStdout;
+     private eventListeners;
+--- a/node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-client.js
++++ b/node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-client.js
+@@ -9,6 +9,7 @@
+ // RPC Client
+ // ============================================================================
+ export class RpcClient {
++    static pionHostVersion = 1;
+     process = null;
+     stopReadingStdout = null;
+     eventListeners = [];
+@@ -39,10 +40,11 @@
+         if (this.options.args) {
+             args.push(...this.options.args);
+         }
+-        const childProcess = spawn("node", [cliPath, ...args], {
++        const childProcess = spawn(this.options.nodeExecutable === undefined ? "node" : this.options.nodeExecutable, [cliPath, ...args], {
+             cwd: this.options.cwd,
+             env: { ...process.env, ...this.options.env },
+-            stdio: ["pipe", "pipe", "pipe"],
++            stdio: this.options.onHostPipe === undefined ? ["pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe", "pipe"],
++            shell: false,
+         });
+         this.process = childProcess;
+         // Collect stderr for debugging
+@@ -71,6 +73,12 @@
+             this.exitError = stdinError;
+             this.rejectPendingRequests(stdinError);
+         });
++        if (this.options.onHostPipe !== undefined) {
++            const hostPipe = childProcess.stdio[3];
++            if (!hostPipe)
++                throw new Error("Agent host pipe missing");
++            this.options.onHostPipe(hostPipe);
++        }
+         // Set up strict JSONL reader for stdout.
+         this.stopReadingStdout = attachJsonlLineReader(childProcess.stdout, (line) => {
+             this.handleLine(line);

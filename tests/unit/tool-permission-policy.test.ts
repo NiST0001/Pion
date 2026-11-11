@@ -33,7 +33,7 @@ async function storeWith(rules: Record<string, unknown>): Promise<InstanceType<t
   const root = await mkdtemp(join(tmpdir(), 'pion-perm-'))
   roots.push(root)
   testUserData.dir = root
-  const store = new ToolPermissionStore()
+  const store = new ToolPermissionStore(() => testUserData.dir)
   await writeFile(join(root, 'pion-tool-permissions.json'), JSON.stringify({ version: 1, projects: rules }), 'utf8')
   return store
 }
@@ -80,7 +80,7 @@ describe('tool permission policy resolution', () => {
     const saved = await readFile(store.filePath, 'utf8')
     expect((await store.allowProjectCategories(worktree, ['read', 'write', 'network'])).rules).toEqual(denied)
     expect(await readFile(store.filePath, 'utf8')).toBe(saved)
-    expect((await new ToolPermissionStore().getPolicy(worktree)).rules).toEqual(denied)
+    expect((await new ToolPermissionStore(() => testUserData.dir).getPolicy(worktree)).rules).toEqual(denied)
   })
 
   it.each(['read', 'write', 'network'] as const)('keeps an in-project worktree on its base %s deny despite child and stale branch allows', async (category) => {
@@ -101,7 +101,7 @@ describe('tool permission policy resolution', () => {
     const saved = await readFile(store.filePath, 'utf8')
     expect((await store.allowProjectCategories(worktree, ['read', 'write', 'network'])).rules).toEqual(denied)
     expect(await readFile(store.filePath, 'utf8')).toBe(saved)
-    expect((await new ToolPermissionStore().getPolicy(worktree)).rules).toEqual(denied)
+    expect((await new ToolPermissionStore(() => testUserData.dir).getPolicy(worktree)).rules).toEqual(denied)
   })
 
   it('falls back to the longest configured prefix when no exact match exists', async () => {
@@ -118,7 +118,7 @@ describe('tool permission policy resolution', () => {
     const child = join(sep, 'repo', 'app')
     const policy = await store.allowProjectCategories(child, ['network', 'write', 'read'])
     expect(policy.rules).toEqual(inherited)
-    expect((await new ToolPermissionStore().getPolicy(child)).rules).toEqual(inherited)
+    expect((await new ToolPermissionStore(() => testUserData.dir).getPolicy(child)).rules).toEqual(inherited)
   })
 
   it('preserves unrelated inherited rules when granting project categories', async () => {
@@ -137,7 +137,7 @@ describe('tool permission policy resolution', () => {
     const saving = store.setPolicy(child, { network: 'allow' })
     await loading
     expect((await saving).rules).toEqual({ ...inherited, network: 'allow' })
-    expect((await new ToolPermissionStore().getPolicy(child)).rules).toEqual({ ...inherited, network: 'allow' })
+    expect((await new ToolPermissionStore(() => testUserData.dir).getPolicy(child)).rules).toEqual({ ...inherited, network: 'allow' })
     expect((await store.setPolicy(child, null)).rules).toEqual(inherited)
   })
 
@@ -159,9 +159,9 @@ describe('tool permission policy resolution', () => {
     const projects = JSON.parse(await readFile(store.filePath, 'utf8')).projects
     expect(projects[worktree]).toBeUndefined()
     expect(projects[project]).toMatchObject({ shell: 'deny', network: 'allow', write: 'allow' })
-    expect((await new ToolPermissionStore().getPolicy(workflow)).rules).toEqual(role)
+    expect((await new ToolPermissionStore(() => testUserData.dir).getPolicy(workflow)).rules).toEqual(role)
     expect((await store.setPolicy(worktree, null)).source).toBe('default')
-    expect((await new ToolPermissionStore().getPolicy(project)).source).toBe('default')
+    expect((await new ToolPermissionStore(() => testUserData.dir).getPolicy(project)).source).toBe('default')
     expect((await store.getPolicy(workflow)).rules).toEqual(role)
   })
 
@@ -191,7 +191,7 @@ describe('tool permission policy resolution', () => {
     await expect(store.setPolicy(PROJECT, null)).rejects.toThrow('工具权限配置')
     expect(await readFile(sentinel, 'utf8')).toBe('original')
     await rm(store.filePath, { recursive: true })
-    const fresh = new ToolPermissionStore()
+    const fresh = new ToolPermissionStore(() => testUserData.dir)
     await fresh.getPolicy(PROJECT)
     await writeFile(fresh.filePath, '{ broken later')
     await expect(fresh.setPolicy(PROJECT, { read: 'allow' })).rejects.toThrow('工具权限配置')

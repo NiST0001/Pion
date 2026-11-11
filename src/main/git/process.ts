@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { GIT_TIMEOUT_MS, MAX_GIT_OUTPUT } from './constants'
 
 export interface GitProcessOptions {
@@ -7,6 +8,18 @@ export interface GitProcessOptions {
   allowExitCodes?: number[]
   env?: NodeJS.ProcessEnv
   timeoutMs?: number
+}
+
+/** Scoped composition hook; ordinary/Electron calls retain their original runner. */
+export type ReadonlyGitRunner = (cwd: string, args: string[], options: GitProcessOptions) => Promise<Buffer>
+const readonlyRunner = new AsyncLocalStorage<ReadonlyGitRunner>()
+export function withReadonlyGitRunner<T>(runner: ReadonlyGitRunner, read: () => T): T {
+  return readonlyRunner.run(runner, read)
+}
+
+/** Also used by the legacy text helper, preserving its trim/error contract. */
+export function getReadonlyGitRunner(): ReadonlyGitRunner | undefined {
+  return readonlyRunner.getStore()
 }
 
 function collectChild(
@@ -77,6 +90,8 @@ export async function runGitBuffer(
   args: string[],
   options: GitProcessOptions = {}
 ): Promise<Buffer> {
+  const scoped = readonlyRunner.getStore()
+  if (scoped) return scoped(cwd, args, options)
   const child = spawn('git', args, {
     cwd,
     shell: false,

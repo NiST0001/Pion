@@ -1,9 +1,23 @@
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { link, mkdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises'
-import { BrowserWindow, clipboard } from 'electron'
+import { link, mkdir, open, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises'
+import { constants as fsConstants } from 'node:fs'
+import type { AgentHostServices, AgentHostWindow } from '../../host/agent-host'
+import type { AgentRuntimeFactory } from '../../host/agent-runtime'
+import type { NativeP4ModeLease } from '../../host/native-p4-capabilities'
+import type { NativeGeneratedImageClaimer } from '../../host/native-generated-images'
+import type { NativeGeneratedImageTransfer } from '../../shared/desktop-protocol/policy-runtime'
+import { claimBuiltinGeneratedImage } from './image-generation'
+import type { NativeP4TaskScope } from '../../shared/desktop-protocol/native-p4-tasks'
+import type { NativeP4ModelsLease } from '../../host/native-p4-models'
+import type { NativeConversationTarget } from '../../shared/desktop-protocol/native-conversation'
+import { nativeModelText, type NativeP4ModelIdentity } from '../../shared/desktop-protocol/native-p4-models'
+import { attachPolicyOwnerPipe } from '../../host/policy-pipe'
+import type { PolicyExecutionRequest } from '../../shared/desktop-protocol/policy-runtime'
+import type { Duplex } from 'node:stream'
+import { describeAgentSdkPaths, type AgentSdkPaths } from '../../host/agent-sdk-paths'
 import { subagentSettingsFilePath } from '../subagent-settings'
-import { questionSettingsFilePath } from '../question-settings'
+import { questionSettingsFilePath, type QuestionSettingsStore } from '../question-settings'
 import type { UsageLedgerCollector } from '../../shared/usage-overview'
 import { capabilityEnabled, CAPABILITY_RUNTIME_COMMAND, DEFAULT_CAPABILITY_PREFERENCES, type CapabilitySettingsSnapshot, type CapabilitySettingsUpdate } from '../../shared/capability-settings'
 import type { CapabilitySettingsStore } from '../capability-settings'
@@ -30,7 +44,6 @@ import {
   SessionManager,
   SettingsManager,
   VERSION,
-  getAgentDir,
   hasTrustRequiringProjectResources
 } from '@earendil-works/pi-coding-agent'
 import type { SessionEntry } from '@earendil-works/pi-coding-agent'
@@ -67,14 +80,15 @@ import type {
   WireEntry,
   WireMessage
 } from '../../shared/types'
-import { messageText, messageThinking, messageToolCalls, messageTimestamp } from '../../shared/types'
+import { messageText, messageThinking, messageToolCalls, messageTimestamp, QueuedMessageTargetError } from '../../shared/types'
 import {
   deriveSessionTaskRuns,
   taskHistorySnapshotFromEntry,
   taskHistorySnapshotFromResult
 } from '../../shared/task-history'
 import type { SessionTaskHistoryEvent } from '../../shared/task-history'
-import { createWorktreeBranch, listBranchInfos, renameGitBranch } from '../git'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { createWorktreeBranch, listBranchInfos, renameGitBranch, type NativeWorktreeHooks } from '../git'
 import {
   createGitRunCheckpoint,
   inspectGitRunCheckpoint,
@@ -107,6 +121,7 @@ import { SessionListCache } from './session-list-cache'
 import { SessionTokenCache } from './session-token-cache'
 import { SessionDiscovery } from './session-discovery'
 import { revertSessionMessage } from './message-revert'
+import { publishSessionChild, type SessionPublicationFact } from './session-publication'
 import { stopForHistory } from './stop-for-history'
 import { stopWithProcessExit } from '../process-exit'
 import { prepareWorktreeBranchDeletion } from '../git/branch-delete'
@@ -114,7 +129,7 @@ import type { BranchDeleteRequest, BranchDeleteResult } from '../../shared/branc
 import { applyBackendEvent } from './backend-events'
 import { SessionNotificationTurn } from './session-notification'
 import type { NotificationSessionContext, SessionCompletionNotice } from '../system-notifications'
-import { LiveSessionProjection } from './live-session-state'
+import { LiveSessionProjection, type LiveMessageIdentityScope } from './live-session-state'
 import { SubagentSessionStore } from './subagent-session-store'
 import { SUBAGENT_SESSION_WIDGET_KEY, SUBAGENT_SESSION_ADMISSION_TITLE } from '../../shared/subagent-sessions'
 import type { SubagentSessionAdmission, SubagentSessionList, SubagentSessionSnapshot } from '../../shared/subagent-sessions'
@@ -303,6 +318,10 @@ export class AgentBridge {
   }
   private stopping = false
   private stopInFlight?: Promise<void>
+  private hostStopPromise?: Promise<void>
+  private unconfirmedStopReceipts?: Map<object, string>
+  private hostServicesClosing = false
+  private hostServicesShutdown?: Promise<void>
   private sessionRemovalPaths?: Set<string>
   private usageLedger?: UsageLedgerCollector
   private capabilitySettings?: CapabilitySettingsStore
@@ -327,13 +346,25 @@ export class AgentBridge {
   private readonly sessionCompletedListeners = new Set<SessionCompletedListener>()
   private readonly toolPermissionRequestedListeners = new Set<ToolPermissionRequestedListener>()
   private readonly runCompletedListeners = new Set<RunCompletedListener>()
-  private readonly projectTrustStore = new ProjectTrustStore(getAgentDir())
-  private readonly toolPermissionStore = new ToolPermissionStore()
+  private projectTrustStore?: ProjectTrustStore
+  private sdkRoot?: AgentSdkPaths
+  private readonly toolPermissionStore = new ToolPermissionStore(() => this.hostUserData())
+  private questionSettings?: QuestionSettingsStore
+  private policyEpoch = {}
+  private readonly policyPipes = new WeakMap<RpcClient, ReturnType<typeof attachPolicyOwnerPipe>>()
+  private readonly policySessionGrants = new WeakMap<RpcClient, { epoch: object; combinations: Set<string> }>()
+  private readonly policyPendingScopes = new Map<string, () => void>()
   private readonly pendingRequests: PendingRequestStore
   private readonly providerAuthUi: ProviderAuthUi
   private providerMutationInFlight = false
   private providerReloading = false
   private providerAuthOperation: ProviderAuthOperation | null = null
+  private nativeAuthObserver?: () => void
+  private nativeGeneratedImageObserver?: (receipt: object, target: Pick<NativeConversationTarget, 'cwd' | 'sessionPath' | 'sessionId'>) => Promise<void>
+  private readonly nativeGeneratedImageSources = new WeakMap<object, {
+    toolCallId: string; cwd: string; bytes: Uint8Array; details: NativeGeneratedImageTransfer['details']; assertCurrent(): void
+  }>()
+  private nativeProviderCatalogue: ModelProviderInfo[] | null = null
   private newSessionInFlight: Promise<void> | null = null
   private sessionSelectionGeneration = 0
   /** Event generations are backend-local: RPC responses have no run/event correlation ID. */
@@ -344,7 +375,10 @@ export class AgentBridge {
   private questionWaitStages?: WeakMap<BackendRecord, QuestionWaitMetadata & { scope: PendingBackendScope }>
   /** UI deadlines stop waiting, not the underlying RPC; retain its slot until settlement. */
   private sessionInfoQueries?: WeakMap<BackendRecord, BackendSessionInfoQuery>
-  private sessionInfoSnapshots?: WeakMap<BackendRecord, BackendSessionInfoSnapshot>
+  private sessionInfoSnapshots?: WeakMap<BackendRecord, BackendSessionInfoSnapshot & {
+    identityRuntimeId?: string
+    identitySelectionGeneration: number
+  }>
   private notificationTurns?: WeakMap<BackendRecord, SessionNotificationTurn>
   private notificationNameEpochs?: WeakMap<BackendRecord, { pending: boolean }>
 
@@ -539,6 +573,29 @@ export class AgentBridge {
     }
   }
   private branchDeletionInFlight = false
+  private nativeGitMutationScope = new AsyncLocalStorage<object>()
+  private nativeGitMutationLease?: object
+  private nativeGitReservedBackends = new WeakMap<object, ReadonlySet<BackendRecord>>()
+
+  /** Holds the actual helper Promise, including unknown-close quarantine. */
+  async withNativeGitMutation<T>(cwd: string, operation: () => Promise<T>): Promise<T> {
+    this.assertNativeGitMutationReady(cwd)
+    if (this.nativeGitMutationLease && this.nativeGitMutationScope.getStore() === this.nativeGitMutationLease) return operation()
+    const lease = {}
+    this.nativeGitMutationLease = lease
+    let policyLease: Awaited<ReturnType<ToolPermissionStore['beginExecution']>> | undefined
+    try {
+      policyLease = await this.toolPermissionStore.beginExecution(cwd, ['write', 'shell', 'external'], () => {
+        if (this.nativeGitMutationLease !== lease || this.stopping || this.hostServicesClosing
+          || this.getProjectTrust(cwd).decision !== 'trusted') throw new Error('Native Git mutation owner retired')
+      })
+      return await this.nativeGitMutationScope.run(lease, operation)
+    } finally {
+      policyLease?.release()
+      this.nativeGitReservedBackends.delete(lease)
+      if (this.nativeGitMutationLease === lease) this.nativeGitMutationLease = undefined
+    }
+  }
   private unconfirmedStoppedWorktreeCwds = new Set<string>()
   private messageRevertInFlight = false
   private sessionMigrationInFlight = false
@@ -552,7 +609,7 @@ export class AgentBridge {
   private activeKey: string | null = null
   private activeCwd: string | undefined
   private activeSessionPath: string | undefined
-  private win: BrowserWindow | null = null
+  private win: AgentHostWindow | null = null
   private status: AgentStatus = { phase: 'stopped' }
   private readonly pendingTelemetryPushes = new Map<string, RunOperation>()
   private telemetryPushTimer: ReturnType<typeof setTimeout> | null = null
@@ -560,10 +617,13 @@ export class AgentBridge {
   constructor(
     private readonly runStore: RunStore,
     private readonly sessionModelPreferences?: SessionModelPreferenceStore,
-    private readonly providerConfigStore = new ProviderConfigStore(getAgentDir()),
-    private readonly providerAuthService = new ProviderAuthService(),
-    private readonly providerVisibility?: ProviderVisibilityStore
+    private providerConfigStore?: ProviderConfigStore,
+    private providerAuthService?: ProviderAuthService,
+    private readonly providerVisibility?: ProviderVisibilityStore,
+    private readonly host?: AgentHostServices,
+    private readonly runtimeFactory?: AgentRuntimeFactory
   ) {
+    this.toolPermissionStore.onChanged(() => { this.policyEpoch = {} })
     this.pendingRequests = new PendingRequestStore({
       pushToolPermissionRequests: () => this.pushToolPermissionRequests(),
       pushExtensionUiRequests: () => this.pushExtensionUiRequests()
@@ -572,9 +632,74 @@ export class AgentBridge {
       pendingRequests: this.pendingRequests,
       getCwd: () => this.activeCwd ?? this.status.cwd,
       getOperationId: () => this.providerAuthOperation?.id,
-      pushState: () => this.pushModelProviderAuthState()
+      pushState: () => this.pushModelProviderAuthState(),
+      openExternal: (url) => this.requireHost().openExternal(url),
+      autoOpenExternal: !this.host?.nativeProviderAuth,
+      sourceObserver: () => this.nativeAuthObserver?.()
     })
     this.runStore.onChanged((run) => { this.computerUseAgent?.recheck(); this.scheduleRunTelemetry(run) })
+  }
+
+  configureQuestionSettings(store: QuestionSettingsStore): void {
+    if (this.hostServicesClosing) throw new Error('Agent 宿主正在关闭')
+    this.questionSettings = store
+  }
+
+  /** Private Node composition DI; install before starting any native backend.
+   * Observer must await Store.retain and project metadata only. No renderer port. */
+  configureNativeGeneratedImageObserver(observer: (receipt: object, target: Pick<NativeConversationTarget, 'cwd' | 'sessionPath' | 'sessionId'>) => Promise<void>): void {
+    if (this.host?.nativeScopedEvents !== true || this.hostServicesClosing || this.nativeGeneratedImageObserver) throw new Error('Native generated image observer unavailable')
+    this.nativeGeneratedImageObserver = observer
+  }
+
+  /** Trusted composition only: authority comes from the captured pipe and owner. */
+  attachOwnedPolicyPipe(stream: Duplex, options: {
+    cwd: string; assertCurrent(): void; authorize?: (request: PolicyExecutionRequest, assertPipe: () => void) => Promise<() => void>; onRetire?: () => void
+    generatedImageConsumer?: (header: NativeGeneratedImageTransfer) => ((bytes: Uint8Array) => Promise<void>) & { assertCurrent?(): void }
+  }): ReturnType<typeof attachPolicyOwnerPipe> {
+    return attachPolicyOwnerPipe(stream, {
+      cwd: options.cwd, store: this.toolPermissionStore,
+      assertCurrent: () => {
+        if (this.hostServicesClosing || this.stopping) throw new Error('Agent 宿主已退休')
+        options.assertCurrent()
+      },
+      questions: () => {
+        if (!this.questionSettings) throw new Error('AI 提问设置服务尚未接线')
+        return this.questionSettings.get()
+      },
+      authorize: options.authorize,
+      ...(this.host?.nativeScopedEvents === true && this.nativeGeneratedImageObserver ? { generatedImageConsumer: options.generatedImageConsumer } : {}),
+      onRetire: options.onRetire
+    })
+  }
+
+  private requireHost(): AgentHostServices {
+    if (!this.host) throw new Error('Agent 宿主服务尚未接线')
+    return this.host
+  }
+
+  private sdkPaths(): AgentSdkPaths {
+    return this.sdkRoot ??= describeAgentSdkPaths(this.requireHost().sdkAgentDirPath())
+  }
+
+  private trustStore(): ProjectTrustStore {
+    return this.projectTrustStore ??= new ProjectTrustStore(this.sdkPaths().agentDir)
+  }
+
+  private authService(): ProviderAuthService {
+    if (this.hostServicesClosing) throw new Error('Agent 宿主正在关闭')
+    return this.providerAuthService ??= ProviderAuthService.forAgentDir(this.sdkPaths().agentDir)
+  }
+
+  private configStore(): ProviderConfigStore {
+    if (this.hostServicesClosing) throw new Error('Agent 宿主正在关闭')
+    return this.providerConfigStore ??= new ProviderConfigStore(this.sdkPaths().agentDir)
+  }
+
+  private hostUserData(): string {
+    const path = this.requireHost().userDataPath()
+    if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) throw new Error('Agent 宿主配置目录无效')
+    return path
   }
 
   private getActiveBackend(): BackendRecord | null {
@@ -779,16 +904,17 @@ export class AgentBridge {
 
   /** Native mutation RPCs have no run receipt. A timeout cannot make a later
    * factory safe; retain their actual Promise and isolate unknown failures. */
-  private async capabilityControl<T>(backend: BackendRecord, operation: () => Promise<T>, negative?: CapabilityRpcRejection, signal?: AbortSignal): Promise<T> {
+  private async capabilityControl<T>(backend: BackendRecord, operation: () => Promise<T>, negative?: CapabilityRpcRejection, signal?: AbortSignal, beforeInvoke?: (ownControl?: Promise<T>) => void): Promise<T> {
     signal?.throwIfAborted()
-    if (!backend.capability) return operation()
+    if (!backend.capability) { beforeInvoke?.(); return operation() }
     if (backend.capability.quarantined || backend.capability.applyPromise) throw new Error('能力运行时正在应用或收尾未知')
     const client = backend.client
     observeCapabilityRpcRejections(client)
     let invoked = false
-    const pending = Promise.resolve().then(() => {
+    const pending: Promise<T> = Promise.resolve().then(() => {
       if (!this.backendStillOwned(backend) || backend.client !== client) throw new Error('原生命令所属后端已改变')
       signal?.throwIfAborted()
+      beforeInvoke?.(pending)
       invoked = true
       return operation()
     })
@@ -1225,11 +1351,45 @@ export class AgentBridge {
     this.assertHistoryAvailable()
   }
 
+  /** Native Git admission reads only the already-loaded policy and owned runtime
+   * state. Composition supplies Verification/Workflow/PTY gates separately. */
+  assertNativeGitMutationReady(cwd: string): void {
+    if (!isAbsolute(cwd) || resolve(cwd) !== cwd || cwd.includes('\0')) throw new Error('Exact native Git cwd required')
+    const { rules } = this.toolPermissionStore.getPolicySnapshot(cwd)
+    if (rules.write === 'deny' || rules.shell === 'deny' || rules.external === 'deny') throw new Error('Native Git mutation denied by current policy')
+    if (this.getProjectTrust(cwd).decision !== 'trusted') throw new Error('Native Git project is untrusted')
+    this.assertWorktreeMutationAvailable()
+    if (this.stopping || this.providerMutationInFlight || this.providerReloading || this.newSessionInFlight
+      || this.sessionOperationsInFlight > 0 || this.backendPool.pendingStartCount > 0
+      || this.unconfirmedStoppedWorktreeCwds?.size || this.quarantinedSessionPaths?.size
+      || this.getPendingToolPermissionRequests().length || this.getPendingExtensionUiRequests().length) {
+      throw new Error('Native Git requires actual Agent lifecycle idle')
+    }
+    const nativeLease = this.nativeGitMutationScope.getStore()
+    for (const backend of this.backendPool.values()) {
+      const ownDeletion = nativeLease && nativeLease === this.nativeGitMutationLease && this.branchDeletionInFlight
+        && this.nativeGitReservedBackends.get(nativeLease)?.has(backend)
+      const idleFacts = ownDeletion ? { ...backend, busy: false, historyMutation: false } : backend
+      if (!capabilityBackendIdle(idleFacts) || backend.capability?.quarantined || backend.capability?.applyPromise
+        || (backend.capability && capabilityNeedsApplication(backend))
+        || backend.pendingRunIds.length || backend.localFollowUps?.length || backend.companionRunIds?.length
+        || backend.directSteering?.length || this.runStore.hasUnsettledCwdRuns(backend.cwd)
+        || (backend.sessionPath && this.runStore.hasUnsettledSessionRuns(backend.sessionPath))) {
+        throw new Error('Native Git requires all backends, queues and checkpoints idle')
+      }
+    }
+    if (this.runStore.hasUnsettledCwdRuns(cwd)) throw new Error('Native Git run ledger is unsettled')
+  }
+
   private assertHistoryAvailable(allowCapabilityInteraction = false): void {
+    if (this.hostServicesClosing) throw new Error('Agent 宿主正在关闭')
     if (!allowCapabilityInteraction && this.capabilitySettings && [...this.backendPool.values()].some(backend => backend.capability?.applyPromise)) throw new Error('能力开关正在应用，请稍后重试')
     if (this.sessionCommandExportInFlight) throw new Error('正在导出会话，请稍后重试')
     if (this.sessionMigrationInFlight) throw new Error('正在迁移会话，请稍后重试')
-    if (this.branchDeletionInFlight) throw new Error('正在删除分支，请稍后重试')
+    const ownNativeMutation = this.nativeGitMutationLease !== undefined
+      && this.nativeGitMutationScope.getStore() === this.nativeGitMutationLease
+    if (this.nativeGitMutationLease && !ownNativeMutation) throw new Error('Native Git mutation pending')
+    if (this.branchDeletionInFlight && !ownNativeMutation) throw new Error('正在删除分支，请稍后重试')
     if (this.messageRevertInFlight) throw new Error('正在撤销消息，请稍后重试')
   }
 
@@ -1269,7 +1429,7 @@ export class AgentBridge {
     return backend?.client ?? null
   }
 
-  bind(win: BrowserWindow): void {
+  bind(win: AgentHostWindow): void {
     this.sessionListWindowEpoch = {}
     this.win = win
     // bring a late-bound window up to date
@@ -1285,7 +1445,7 @@ export class AgentBridge {
     this.scheduleCapabilityApplications()
   }
 
-  unbind(win: BrowserWindow): void {
+  unbind(win: AgentHostWindow): void {
     if (this.win === win) {
       this.revokeComputerUseAgent()
       this.sessionListWindowEpoch = {}
@@ -1474,8 +1634,33 @@ export class AgentBridge {
   }
 
   async loadToolPermissions(): Promise<void> {
-    await Promise.all([this.toolPermissionStore.load(), this.runStore.load()])
+    const results = await Promise.allSettled([this.toolPermissionStore.load(), this.runStore.load()])
+    const errors = results.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+    if (errors.length) throw new AggregateError(errors, 'Agent 存储初始化失败')
     await this.toolPermissionStore.ensureExtension()
+  }
+
+  getToolPermissionExtensionPath(): Promise<string> {
+    return this.toolPermissionStore.ensureExtension()
+  }
+
+  /** Permanently retire host admission; ordinary workspace stop remains reusable. */
+  retire(): void {
+    this.hostServicesClosing = true
+    this.cancelModelProviderAuth()
+  }
+
+  /** Composition root first stops SDK producers and drains ingress, then closes these stores. */
+  shutdownServices(): Promise<void> {
+    this.retire()
+    return this.hostServicesShutdown ??= Promise.resolve().then(async () => {
+      const outcomes = await Promise.allSettled([
+        this.toolPermissionStore.shutdown(), this.providerAuthService?.shutdown()
+      ])
+      const errors = outcomes.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+      if (this.unconfirmedStoppedWorktreeCwds?.size) errors.push(new Error('Agent 存在尚未收口的进程收据'))
+      if (errors.length) throw new AggregateError(errors, 'Agent 宿主服务关闭未核验')
+    })
   }
 
   getPendingToolPermissionRequests(): ToolPermissionRequest[] {
@@ -1497,13 +1682,15 @@ export class AgentBridge {
 
   setToolPermissionPolicy(
     cwd: string,
-    updates: Partial<ToolPermissionRules> | null
+    updates: Partial<ToolPermissionRules> | null,
+    assertCurrent: () => void = () => {}
   ): Promise<ProjectToolPermissionPolicy> {
-    return this.toolPermissionStore.setPolicy(cwd, updates)
+    return this.toolPermissionStore.setPolicy(cwd, updates, assertCurrent)
   }
 
   private clearToolPermissionRequest(id: string, approved = false): PendingToolPermission | null {
     const pending = this.pendingRequests.clearToolPermissionRequest(id)
+    this.policyPendingScopes.delete(id)
     pending?.resolveApproval?.(false)
     // A rejected/cancelled/timed-out ordinary ComputerUse gate withdraws the
     // existing screenshot permit too. Never let a background/old dialog revoke
@@ -1520,7 +1707,10 @@ export class AgentBridge {
   private clearBackendToolPermissionRequests(backendKey: string): void {
     for (const request of this.pendingRequests.getToolPermissionRequests()) {
       const pending = this.pendingRequests.getToolPermission(request.id)
-      if (pending?.backendKey === backendKey) pending.resolveApproval?.(false)
+      if (pending?.backendKey === backendKey) {
+        this.policyPendingScopes.delete(request.id)
+        pending.resolveApproval?.(false)
+      }
     }
     this.pendingRequests.clearBackendToolPermissionRequests(backendKey)
   }
@@ -1563,6 +1753,77 @@ export class AgentBridge {
     stdin.write(`${JSON.stringify({ type: 'extension_ui_response', id, ...response })}\n`)
   }
 
+  private async authorizeRuntimeExecution(backend: BackendRecord, client: RpcClient, input: PolicyExecutionRequest, assertPipe: () => void): Promise<() => void> {
+    const scope = this.capturePendingScope(backend)
+    const permission = input.permission
+    const assertScope = () => {
+      assertPipe()
+      if (this.hostServicesClosing || client !== backend.client || !this.pendingScopeOwned(scope, backend)) {
+        throw new Error('工具执行所属 Agent 已退休')
+      }
+    }
+    assertScope()
+    // These native coordination tools have no permission categories; their
+    // separate admission checks still apply and the inherited pipe stays live.
+    if (!permission && input.categories.length === 0
+      && ['pion_task', 'pion_ask_user', 'pion_subagents'].includes(input.toolName)
+      && resolve(input.cwd) === resolve(backend.cwd)) {
+      const epoch = this.policyEpoch
+      return () => { assertScope(); if (this.policyEpoch !== epoch) throw new Error('工具执行授权已过期') }
+    }
+    if (!permission || permission.toolName !== input.toolName || resolve(input.cwd) !== resolve(backend.cwd)
+      || permission.policyCategories.length !== input.categories.length
+      || permission.policyCategories.some(category => !input.categories.includes(category))) {
+      throw new Error('工具执行权限元数据缺失或归属不匹配')
+    }
+    await this.toolPermissionStore.load()
+    assertScope()
+    const rules = this.toolPermissionStore.getPolicySnapshot(backend.cwd).rules
+    if (input.categories.some(category => rules[category] === 'deny')) throw new Error('工具权限策略已拒绝执行')
+    const forced = !permission.canRemember || permission.risks.length > 0
+      || input.toolName === 'codemode' || input.toolName === COMPUTER_USE_ACT_TOOL || input.toolName === COMPUTER_USE_OBSERVE_TOOL
+    const computerUse = input.toolName === COMPUTER_USE_ACT_TOOL || input.toolName === COMPUTER_USE_OBSERVE_TOOL
+    const yolo = this.yoloSessions.has(backend.key)
+    if (yolo && computerUse) throw new Error('YOLO 模式拒绝 ComputerUse')
+    const memo = this.policySessionGrants.get(client)
+    const combination = JSON.stringify([...input.categories].sort())
+    const granted = memo?.epoch === this.policyEpoch && memo.combinations.has(combination)
+    const requiresApproval = !yolo && (forced || (input.categories.some(category => rules[category] !== 'allow') && !granted))
+    let epoch = this.policyEpoch
+    if (requiresApproval) {
+      const id = randomUUID(), createdAt = Date.now()
+      const request: ToolPermissionRequest = {
+        id, cwd: backend.cwd, sessionPath: backend.sessionPath, toolName: permission.toolName,
+        category: permission.category, policyCategories: [...permission.policyCategories],
+        summary: permission.subagent ? `子代理 · ${permission.summary}` : permission.summary,
+        detail: permission.detail, risks: [...permission.risks], canRemember: !forced,
+        ...(permission.subagent ? { subagent: true } : {}),
+        createdAt, timeoutAt: createdAt + TOOL_PERMISSION_TIMEOUT_MS
+      }
+      const result = await new Promise<{ allowed: boolean; epoch: object }>(resolveApproval => {
+        const timeout = setTimeout(() => {
+          if (this.pendingScopeOwned(scope, backend)) this.interruptOwnedTurn(backend, scope.runId)
+          this.clearToolPermissionRequest(id)
+        }, TOOL_PERMISSION_TIMEOUT_MS)
+        this.pendingRequests.addToolPermission(id, {
+          request, backendKey: backend.key, extensionRequestId: '', scope, timeout,
+          resolveApproval: allowed => resolveApproval({ allowed, epoch: this.policyEpoch })
+        })
+        this.policyPendingScopes.set(id, assertScope)
+        this.notifyToolPermissionRequested(request)
+        this.pushToolPermissionRequests()
+      })
+      if (!result.allowed) throw new Error('工具执行未获授权')
+      epoch = result.epoch
+    }
+    return () => {
+      assertScope()
+      if (this.policyEpoch !== epoch || input.categories.some(category => this.toolPermissionStore.getPolicySnapshot(backend.cwd).rules[category] === 'deny')) {
+        throw new Error('工具执行授权已过期')
+      }
+    }
+  }
+
   async resolveToolPermission(
     requestId: string,
     resolution: ToolPermissionResolution
@@ -1580,16 +1841,23 @@ export class AgentBridge {
     }
 
     const backend = this.backendPool.get(pending.backendKey)
-    if (!backend || !this.pendingScopeOwned(pending.scope, backend)) {
-      this.clearToolPermissionRequest(requestId)
-      throw new Error('发起请求的 Agent 会话已关闭')
+    const assertPending = () => {
+      if (this.hostServicesClosing || Date.now() >= pending.request.timeoutAt
+        || this.pendingRequests.getToolPermission(requestId) !== pending
+        || !backend || !this.pendingScopeOwned(pending.scope, backend)) {
+        throw new Error('工具权限请求已结束或所属会话已关闭')
+      }
+      this.policyPendingScopes.get(requestId)?.()
     }
+    try { assertPending() } catch (error) { this.clearToolPermissionRequest(requestId); throw error }
+    if (!backend) throw new Error('发起请求的 Agent 会话已关闭')
     let policy: ProjectToolPermissionPolicy | null = null
     let effectiveResolution = resolution
     if (resolution === 'allow-project') {
       policy = await this.toolPermissionStore.allowProjectCategories(
         pending.request.cwd,
-        pending.request.policyCategories
+        pending.request.policyCategories,
+        assertPending
       )
       if (pending.request.policyCategories.some((category) => policy?.rules[category] === 'deny')) {
         effectiveResolution = 'deny'
@@ -1604,11 +1872,21 @@ export class AgentBridge {
     }
     // A denial still blocks execution; only a resulting tool error (or timeout)
     // latches the queue. It is not, by itself, an interrupted assistant turn.
+    assertPending()
     if (pending.resolveApproval) {
       const denied = pending.request.policyCategories.some(category => this.toolPermissionStore.getPolicySnapshot(pending.request.cwd).rules[category] === 'deny')
-      pending.resolveApproval(effectiveResolution === 'allow-once' && !denied)
+      const approved = effectiveResolution !== 'deny' && !denied
+      if (approved && effectiveResolution === 'allow-session') {
+        let memo = this.policySessionGrants.get(pending.scope!.client)
+        if (!memo || memo.epoch !== this.policyEpoch) {
+          memo = { epoch: this.policyEpoch, combinations: new Set() }
+          this.policySessionGrants.set(pending.scope!.client, memo)
+        }
+        memo.combinations.add(JSON.stringify([...pending.request.policyCategories].sort()))
+      }
+      pending.resolveApproval(approved)
     } else this.respondToExtensionUi(pending.scope!.client, pending.extensionRequestId, { value: effectiveResolution })
-    this.clearToolPermissionRequest(requestId, effectiveResolution === 'allow-once')
+    this.clearToolPermissionRequest(requestId, effectiveResolution !== 'deny')
     return policy
   }
 
@@ -1998,7 +2276,7 @@ export class AgentBridge {
         }
       }
 
-      const entry = this.projectTrustStore.getEntry(normalizedCwd)
+      const entry = this.trustStore().getEntry(normalizedCwd)
       if (entry) {
         return {
           cwd: normalizedCwd,
@@ -2009,7 +2287,7 @@ export class AgentBridge {
         }
       }
 
-      const settings = SettingsManager.create(normalizedCwd, getAgentDir(), {
+      const settings = SettingsManager.create(normalizedCwd, this.sdkPaths().agentDir, {
         projectTrusted: false
       })
       const fallback = settings.getDefaultProjectTrust()
@@ -2053,7 +2331,7 @@ export class AgentBridge {
     const activeBackend = active ? this.getActiveBackend() : null
     const desiredMode = activeBackend ? this.desiredModes.get(activeBackend.key) : undefined
 
-    this.projectTrustStore.set(normalizedCwd, decision)
+    this.trustStore().set(normalizedCwd, decision)
     for (const backend of affected) await this.stopBackend(backend.key)
 
     const trust = this.getProjectTrust(normalizedCwd)
@@ -2641,7 +2919,7 @@ export class AgentBridge {
   /** pi derives the session bucket from the cwd the same way; keep in sync. */
   private sessionDirFor(cwd: string): string {
     const safePath = `--${resolve(cwd).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`
-    return join(getAgentDir(), 'sessions', safePath)
+    return join(this.sdkPaths().sessions, safePath)
   }
 
   /**
@@ -2649,7 +2927,10 @@ export class AgentBridge {
    * the target project's bucket, rewrite its header cwd, then activate it.
    * Unsaved sessions have no file to move and just switch the project.
    */
-  async migrateSessionToProject(targetCwd: string): Promise<string | null> {
+  async migrateSessionToProject(targetCwd: string,
+    nativeIntent?: import('../../shared/desktop-protocol/native-p4-sessions').NativeP4SessionCoreHooks
+  ): Promise<string | null> {
+    if (nativeIntent) return this.mutateNativeSessionFile('migrate', nativeIntent, targetCwd)
     this.assertHistoryAvailable()
     if (this.backendPool.pendingStartCount > 0 || this.sessionOperationsInFlight > 1
       || this.providerMutationInFlight || this.newSessionInFlight) {
@@ -2829,8 +3110,8 @@ export class AgentBridge {
 
   private async backendArgs(cwd: string, sessionPath?: string): Promise<string[]> {
     const [nativePlanModeExtensionPath, nativeTaskExtensionPath, permissionExtensionPath] = await Promise.all([
-      ensureNativePlanModeExtension(),
-      ensureNativeTaskExtension(),
+      ensureNativePlanModeExtension(this.hostUserData()),
+      ensureNativeTaskExtension(this.hostUserData()),
       this.toolPermissionStore.ensureExtension()
     ])
     const trust = this.getProjectTrust(cwd)
@@ -3089,7 +3370,8 @@ export class AgentBridge {
     backend.localQueueDispatchPromise = promise
   }
 
-  private async promoteLocalFollowUp(backend: BackendRecord, index: number): Promise<void> {
+  private async promoteLocalFollowUp(backend: BackendRecord, index: number, ownsTarget: () => boolean = () => true): Promise<void> {
+    if (!ownsTarget()) throw new QueuedMessageTargetError('排队消息所属后端已退休')
     if (capabilityNeedsApplication(backend)) { this.scheduleCapabilityApplications(); throw new Error('能力开关尚未应用，排队消息未发送') }
     const localFollowUps = backend.localFollowUps ?? []
     const item = localFollowUps[index]
@@ -3098,7 +3380,8 @@ export class AgentBridge {
     if (!queued || queued.state !== 'queued' || this.hasRunDispatchEvidence(queued)) {
       throw new Error('该消息已开始派发，不能作为未发送消息重发')
     }
-    const lease = this.reserveDispatch(backend)
+    const reservation = this.reserveDispatch(backend)
+    const lease = { ownsReservation: reservation.ownsReservation, owns: () => reservation.owns() && ownsTarget() }
     localFollowUps.splice(index, 1)
     this.pushQueueSnapshot(backend)
 
@@ -3206,19 +3489,31 @@ export class AgentBridge {
     request: import('../../shared/types').QueuedMessageEditRequest, ownerId: number, allowRetainedEdit = false
   ) {
     if (!this.win || this.win.webContents.id !== ownerId || this.win.isDestroyed?.()
-      || this.win.webContents.isDestroyed?.()) throw new Error('只允许所属主窗口操作排队消息')
+      || this.win.webContents.isDestroyed?.()) throw new QueuedMessageTargetError('只允许所属主窗口操作排队消息')
     if (!request || typeof request.runId !== 'string' || !request.runId || request.runId.length > 256
       || typeof request.cwd !== 'string' || !request.cwd || request.cwd.length > 16_000
       || (request.sessionFile !== undefined && (typeof request.sessionFile !== 'string'
-        || !request.sessionFile || request.sessionFile.length > 16_000))) throw new Error('无效的排队消息编辑参数')
-    const backend = this.getActiveBackend()
+        || !request.sessionFile || request.sessionFile.length > 16_000))) throw new QueuedMessageTargetError('无效的排队消息编辑参数')
+    const nativeFence = request.backendId !== undefined || request.queueRevision !== undefined
+    if (nativeFence && (typeof request.backendId !== 'string' || !request.backendId || request.backendId.length > 512
+      || request.backendId.includes('\0') || typeof request.queueRevision !== 'number'
+      || !Number.isSafeInteger(request.queueRevision) || request.queueRevision < 0)) {
+      throw new QueuedMessageTargetError('无效的排队消息来源凭据')
+    }
+    // A native card carries its exact existing runtime receipt. Electron's
+    // legacy requests remain tied to the active selection.
+    const candidates = nativeFence
+      ? [...this.backendPool.values()].filter(candidate => candidate.liveState?.backendId === request.backendId)
+      : []
+    const backend = nativeFence ? (candidates.length === 1 ? candidates[0] : null) : this.getActiveBackend()
     const target = request.sessionFile === undefined ? undefined : resolve(request.sessionFile)
     if (!backend || !this.backendStillOwned(backend) || backend.phase !== 'running'
       || this.stopping || this.newSessionInFlight || this.messageRevertInFlight
       || backend.historyMutation || backend.historyStopFailed
-      || resolve(request.cwd) !== backend.cwd || this.activeCwd !== backend.cwd
-      || target !== backend.sessionPath || this.activeSessionPath !== backend.sessionPath) {
-      throw new Error('会话已切换，请刷新排队消息后重试')
+      || (nativeFence && (!this.nativeBackendAvailable(backend) || !target))
+      || resolve(request.cwd) !== backend.cwd || (!nativeFence && this.activeCwd !== backend.cwd)
+      || target !== backend.sessionPath || (!nativeFence && this.activeSessionPath !== backend.sessionPath)) {
+      throw new QueuedMessageTargetError('会话已切换，请刷新排队消息后重试')
     }
     const items = backend.localFollowUps ?? []
     const index = items.findIndex((item) => item.runId === request.runId)
@@ -3227,7 +3522,11 @@ export class AgentBridge {
     if (!run || (!retainedEdit && (index < 0 || run.state !== 'queued')) || this.hasRunDispatchEvidence(run)
       || run.cwd !== backend.cwd || run.sessionPath !== backend.sessionPath
       || backend.activeRunId === run.id || backend.promptDispatch?.runId === run.id) {
-      throw new Error('排队消息已被发送或移除')
+      throw new QueuedMessageTargetError('排队消息已被发送或移除')
+    }
+    if (nativeFence && (request.backendId !== backend.liveState?.backendId || backend.queueRevision === undefined
+      || request.queueRevision! > backend.queueRevision || (!retainedEdit && request.queueRevision !== backend.queueRevision))) {
+      throw new QueuedMessageTargetError('排队消息修订已变化，请使用当前快照')
     }
     return { backend, items, index, run, retainedEdit }
   }
@@ -3237,10 +3536,17 @@ export class AgentBridge {
     request: import('../../shared/types').QueuedMessageEditRequest, ownerId: number
   ): import('../../shared/types').QueuedMessageEditResult {
     const { backend, items, index, run, retainedEdit } = this.queuedMessageTarget(request, ownerId, true)
+    // Reject before removing: native text must fit its bounded G1 editor envelope.
+    if (request.backendId !== undefined && run.prompt.images.some(image => image.mimeType !== 'image/png' && image.mimeType !== 'image/jpeg')) {
+      throw new QueuedMessageTargetError('原生附件编辑暂支持 PNG/JPEG；原排队消息保持不变')
+    }
+    if (request.backendId !== undefined && run.prompt.message.length > 12000) {
+      throw new QueuedMessageTargetError('正文超出原生编辑预算；原排队消息保持不变')
+    }
     // Reject before removing: retained editor drafts have a bounded footprint.
     if (run.prompt.images.length > 32
       || run.prompt.images.reduce((bytes, image) => bytes + image.data.length, run.prompt.message.length) > 24 * 1024 * 1024) {
-      throw new Error('图片附件过大，暂不支持取回编辑；原排队消息保持不变')
+      throw new QueuedMessageTargetError('图片附件过大，暂不支持取回编辑；原排队消息保持不变')
     }
     // The root payload is authoritative; never reconstruct attachments from a
     // display placeholder, body text, or the SDK's native queue.
@@ -3278,8 +3584,17 @@ export class AgentBridge {
     request: import('../../shared/types').QueuedMessageEditRequest, ownerId: number
   ): Promise<void> {
     const { backend, index } = this.queuedMessageTarget(request, ownerId)
-    await this.promoteLocalFollowUp(backend, index)
-    if (this.backendStillOwned(backend)) await this.syncBackendSession(backend)
+    const scope = this.captureSessionInfoScope(backend)
+    const path = backend.sessionPath
+    const win = this.win
+    const backendId = backend.liveState?.backendId
+    const ownsTarget = request.backendId === undefined ? () => true : () => this.win === win
+      && !win?.isDestroyed?.() && !win?.webContents.isDestroyed?.()
+      && this.nativeBackendAvailable(backend) && this.sessionInfoScopeOwned(backend, scope)
+      && !backend.controlDispatchPromises?.size && !backend.steeringDispatchPromises?.size
+      && backend.sessionPath === path && backend.liveState?.backendId === backendId
+    await this.promoteLocalFollowUp(backend, index, ownsTarget)
+    if (this.backendStillOwned(backend) && ownsTarget()) await this.syncBackendSession(backend)
   }
 
   private hasSubagentSourceReceipt(backend: BackendRecord, parentToolCallId: string, running = true): boolean {
@@ -3328,6 +3643,8 @@ export class AgentBridge {
     client.onEvent((event) => {
       if (this.stopping || backend.historyMutation || backend.historyStopFailed
         || backend.client !== client || this.backendPool.get(backend.key) !== backend) return
+      const capability = backend.capability
+      const capabilityEpoch = capability?.epoch
       if (this.handleComputerUseAgentRequest(backend, client, event)) return
       if ((event as { title?: unknown }).title === SUBAGENT_SESSION_ADMISSION_TITLE) {
         this.handleSubagentAdmission(backend, client, event)
@@ -3395,7 +3712,7 @@ export class AgentBridge {
         this.usageLedger?.scheduleSession(backend.sessionPath)
       }
       const liveState = backend.liveState ??= new LiveSessionProjection()
-      liveState.record(stripComputerUseAgentImages(event))
+      liveState.record(stripComputerUseAgentImages(event), this.captureLiveMessageIdentityScope(backend, client))
       // Observe only admitted root events, after all private/nested consumers.
       this.notificationTurns ??= new WeakMap()
       let notificationTurn = this.notificationTurns.get(backend)
@@ -3526,7 +3843,20 @@ export class AgentBridge {
           console.warn('[pion] session publication failed:', error)
         })
       }
-      if (this.activeKey !== backend.key) return
+      if (this.activeKey !== backend.key) {
+        // Native selection is metadata-only: retain each already-owned source's
+        // stream without changing the active backend or refreshing global state.
+        // Reuse the admitted/projected event above, after private consumers.
+        if (this.host?.nativeScopedEvents === true && !this.hostServicesClosing
+          && this.backendStillOwned(backend) && backend.client === client
+          && backend.capability === capability && backend.capability?.epoch === capabilityEpoch) {
+          this.win?.webContents.send(EVENT_CHANNEL, {
+            ...liveState.annotateEvent(forwardedEvent),
+            _pionLive: liveState.metadata(backend.cwd, backend.sessionPath)
+          })
+        }
+        return
+      }
       if (type === 'agent_start') this.setActiveBackendStatus()
       this.win?.webContents.send(EVENT_CHANNEL, {
         ...liveState.annotateEvent(forwardedEvent),
@@ -3557,7 +3887,7 @@ export class AgentBridge {
       if (this.capabilityQuarantinedCwds?.has(resolve(cwd))) throw new Error('此项目仍有能力应用收尾未知的后端，未新建替代连接')
     }
     assertStartOwnership()
-    const cliPath = pionRuntimePath()
+    const cliPath = this.runtimeFactory?.cliPath() ?? pionRuntimePath()
     const args = await this.backendArgs(cwd, sessionPath)
     // Read failure must reject BEFORE spawning, never silently use default switches.
     const capabilityStore = this.capabilitySettings
@@ -3567,20 +3897,80 @@ export class AgentBridge {
     const subagentViewNonce = randomUUID()
     const questionUiNonce = randomUUID()
     const computerUseAgentNonce = randomUUID()
-    const client = new RpcClient({
+    let backend!: BackendRecord
+    let client!: RpcClient
+    const clientOptions = {
       cliPath,
       cwd,
       args,
-      env: { PION_TOOL_PERMISSION_CONFIG: this.toolPermissionStore.filePath,
-        PION_SUBAGENT_SETTINGS_FILE: subagentSettingsFilePath(),
+      env: { PI_CODING_AGENT_DIR: this.sdkPaths().agentDir,
+        PION_TOOL_PERMISSION_CONFIG: this.toolPermissionStore.filePath,
+        PION_SUBAGENT_SETTINGS_FILE: subagentSettingsFilePath(this.hostUserData()),
         PION_SUBAGENT_VIEW_NONCE: subagentViewNonce,
-        PION_QUESTION_SETTINGS_FILE: questionSettingsFilePath(),
+        PION_QUESTION_SETTINGS_FILE: questionSettingsFilePath(this.hostUserData()),
         PION_QUESTION_UI_NONCE: questionUiNonce,
         PION_COMPUTER_USE_AGENT_NONCE: computerUseAgentNonce,
         PION_COMPUTER_USE_AGENT_DEVELOPMENT: this.computerUseAgentHost?.enabled ? '1' : '0',
-        ...(capabilityStore ? { PION_CAPABILITY_SETTINGS_FILE: capabilityStore.filePath } : {}) }
-    })
-    const backend: BackendRecord = {
+        ...(this.runtimeFactory ? { PION_POLICY_OWNER_REQUIRED: '1', PION_POLICY_CLIENT_ENTRY: join(dirname(cliPath), 'policy-client.mjs') } : {}),
+        ...(capabilityStore ? { PION_CAPABILITY_SETTINGS_FILE: capabilityStore.filePath } : {}) },
+      ...(this.runtimeFactory ? { onHostPipe: (stream: Duplex) => {
+        backend.startupProcess = (client as unknown as { process: unknown }).process
+        if (this.policyPipes.has(client)) throw new Error('Agent 策略管道重复')
+        const pipe = this.attachOwnedPolicyPipe(stream, {
+          cwd,
+          assertCurrent: () => {
+            if (!backend || this.backendPool.get(key) !== backend || backend.client !== client || backend.historyStopFailed) {
+              throw new Error('Agent 策略管道归属已改变')
+            }
+          },
+          authorize: (request, assertPipe) => this.authorizeRuntimeExecution(backend, client, request, assertPipe),
+          generatedImageConsumer: header => {
+            const observer = this.nativeGeneratedImageObserver
+            const tool = backend.nativeToolReceipts?.get(header.toolCallId)
+            const runId = backend.activeRunId, backendId = backend.usageBackendId
+            const capability = backend.capability, epoch = capability?.epoch
+            const path = backend.sessionPath
+            const run = runId ? this.runStore.get(runId) : undefined
+            const win = this.win, frame = win?.webContents.mainFrame
+            const check = () => {
+              const currentRun = runId ? this.runStore.get(runId) : undefined
+              if (!observer || this.nativeGeneratedImageObserver !== observer || this.host?.nativeScopedEvents !== true
+                || this.hostServicesClosing || this.stopping || !this.nativeBackendAvailable(backend)
+                || this.backendPool.get(key) !== backend || backend.client !== client || backend.usageBackendId !== backendId || !backendId
+                || backend.cwd !== cwd || header.cwd !== cwd || backend.sessionPath !== path
+                || backend.capability !== capability || capability?.epoch !== epoch
+                || (capability && (capability.noticeClient !== client || capability.notice?.runtimeId !== header.runtimeId || backend.capabilityNoticeEpoch !== epoch))
+                || !tool || backend.nativeToolReceipts?.get(header.toolCallId) !== tool || tool.name !== 'pion_generate_image'
+                || tool.parentId || tool.rootId !== header.toolCallId || tool.backendId !== backendId || tool.runId !== runId
+                || !run || !currentRun || currentRun.cwd !== cwd || currentRun.sessionPath !== path || currentRun.sessionId !== run.sessionId
+                || !win || this.win !== win || win.isDestroyed?.() || win.webContents.isDestroyed?.()
+                || win.webContents.mainFrame !== frame || frame?.detached) throw new Error('Generated image source retired')
+            }
+            check()
+            if (tool?.state !== 'running' || backend.activeRunId !== runId) throw new Error('Generated image execution retired')
+            let consumed = false
+            return Object.assign(async (bytes: Uint8Array) => {
+              if (consumed) throw new Error('Generated image source consumed')
+              consumed = true; check()
+              if (tool?.state !== 'running' || backend.activeRunId !== runId) throw new Error('Generated image execution retired')
+              const receipt = Object.freeze({})
+              this.nativeGeneratedImageSources.set(receipt, { toolCallId: header.toolCallId, cwd, bytes, details: header.details, assertCurrent: check })
+              try { await observer!(receipt, { cwd, sessionPath: path ?? null, sessionId: run!.sessionId ?? null }) }
+              finally { this.nativeGeneratedImageSources.delete(receipt) }
+            }, { assertCurrent: check })
+          },
+          onRetire: () => {
+            for (const request of this.pendingRequests.getToolPermissionRequests()) {
+              const pending = this.pendingRequests.getToolPermission(request.id)
+              if (pending?.scope?.client === client && this.policyPendingScopes.has(request.id)) this.clearToolPermissionRequest(request.id)
+            }
+          }
+        })
+        this.policyPipes.set(client, pipe)
+      } } : {})
+    }
+    client = this.runtimeFactory ? this.runtimeFactory.createClient(clientOptions) : new RpcClient(clientOptions)
+    backend = {
       key,
       cwd,
       sessionPath,
@@ -3626,6 +4016,12 @@ export class AgentBridge {
     }).then(async () => {
         startSucceeded = true
         assertInitializationOwned()
+        if (this.runtimeFactory) {
+          const pipe = this.policyPipes.get(client)
+          if (!pipe) throw new Error('Agent 策略管道缺失')
+          await pipe.ready
+          assertInitializationOwned()
+        }
         this.observeSubagentProcessExit(backend)
         // RpcClient.start() only waits 100 ms. The permission and plan
         // extensions can make cold startup longer, so require one successful
@@ -3673,8 +4069,14 @@ export class AgentBridge {
         try {
           // The SDK may clear its handle during stop. Keep the child captured
           // at invocation, including after a rejected start or a late timeout.
-          await stopWithProcessExit({ process: backend.startupProcess, stop: () => client.stop() } as unknown as RpcClient,
-            startSucceeded || !noProcessCreated)
+          const actualProcess = (client as unknown as { process?: unknown }).process
+          const didNotSpawn = this.runtimeFactory?.didNotSpawn?.(client) === true
+          if (backend.historyStop?.client === client) await backend.historyStop.promise
+          else {
+            await stopWithProcessExit({ process: actualProcess ?? backend.startupProcess ?? null, stop: () => client.stop() } as unknown as RpcClient,
+              startSucceeded || !(noProcessCreated || didNotSpawn))
+            await this.policyPipes.get(client)?.confirmProcessExit()
+          }
           exitConfirmed = true
         } catch {
           this.startupQuarantinedCwds ??= new Set()
@@ -3803,7 +4205,16 @@ export class AgentBridge {
     this.pushRunningSessionPaths()
     this.restoreQueuedRuns(backend)
     if (backend.sidebarPublishedSessionPath !== normalizedPath) {
-      const sessions = await this.listSessions(backend.cwd)
+      let sessions: SessionMeta[]
+      try {
+        sessions = await this.listSessions(backend.cwd)
+      } catch (error) {
+        // Discovery is a secondary projection: an SDK append can invalidate its
+        // snapshot after prompt acceptance. Keep the last published rows and
+        // retry only on a later event, without changing the dispatch receipt.
+        console.warn('[pion] session publication failed:', error)
+        return
+      }
       // Pi can allocate a path before it writes the JSONL. Retry on subsequent
       // message events until listSessions actually sees the persisted session.
       if (revision === this.historyRevision && this.backendPool.get(backend.key) === backend
@@ -3855,10 +4266,17 @@ export class AgentBridge {
   }
 
   stop(): Promise<void> {
-    if (this.stopInFlight) return this.stopInFlight
-    this.sessionSelectionGeneration += 1
-    const operation = this.stopBackends()
-    this.stopInFlight = operation.finally(() => { this.stopInFlight = undefined })
+    if (this.hostServicesClosing && this.hostStopPromise) return this.hostStopPromise
+    if (!this.stopInFlight) {
+      this.sessionSelectionGeneration += 1
+      const operation = this.stopBackends()
+      this.stopInFlight = operation.finally(() => { this.stopInFlight = undefined })
+    }
+    if (this.hostServicesClosing) {
+      return this.hostStopPromise = this.stopInFlight.then(() => {
+        if (this.unconfirmedStoppedWorktreeCwds?.size) throw new Error('此前 Agent 进程退出未核验，宿主继续隔离')
+      })
+    }
     return this.stopInFlight
   }
 
@@ -3868,15 +4286,47 @@ export class AgentBridge {
       if (backend.historyStop.client !== client) return Promise.reject(new Error('历史写入进程的所属 client 已改变'))
       return backend.historyStop.promise
     }
-    const promise = Promise.resolve().then(() => stopForHistory(client))
+    this.policyPipes?.get(client)?.retire()
+    const promise = Promise.resolve().then(async () => {
+      await stopForHistory(client)
+      await this.policyPipes?.get(client)?.confirmProcessExit()
+    })
     backend.historyStop = { client, promise }
     return promise
+  }
+
+  private recordUnconfirmedStop(backend: BackendRecord): void {
+    const receipts = this.unconfirmedStopReceipts ??= new Map<object, string>(
+      [...(this.unconfirmedStoppedWorktreeCwds ?? [])].map(cwd => [{}, cwd] as const))
+    const cwd = resolve(backend.cwd)
+    receipts.set(backend, cwd)
+    this.unconfirmedStoppedWorktreeCwds ??= new Set()
+    this.unconfirmedStoppedWorktreeCwds.add(cwd)
+  }
+
+  private confirmStoppedBackend(backend: BackendRecord): void {
+    const cwd = resolve(backend.cwd)
+    this.unconfirmedStopReceipts?.delete(backend)
+    if (![...(this.unconfirmedStopReceipts?.values() ?? [])].includes(cwd)) this.unconfirmedStoppedWorktreeCwds?.delete(cwd)
   }
 
   private async stopBackends(): Promise<void> {
     this.revokeComputerUseAgent()
     for (const request of this.pendingRequests.getToolPermissionRequests()) this.pendingRequests.getToolPermission(request.id)?.resolveApproval?.(false)
     this.stopping = true
+    // Retire factory preflights synchronously, and still await their original start.
+    // Unknown null handles never provide a process-exit receipt.
+    const preflightStops: Promise<void>[] = []
+    if (this.runtimeFactory) for (const backend of this.backendPool.values()) {
+      const client = backend.client
+      const process = (client as unknown as { process?: unknown }).process
+      if (process) void this.stopHistoryWriter(backend).catch(() => {})
+      else if (this.runtimeFactory.didNotSpawn?.(client) === true) {
+        try { preflightStops.push(Promise.resolve(client.stop())) }
+        catch (error) { preflightStops.push(Promise.reject(error)) }
+      }
+    }
+    const preflightResults = Promise.allSettled(preflightStops)
     // Logical stop cannot retire an in-flight replacement or release its pool slot.
     await Promise.allSettled([...this.backendPool.values()].flatMap(backend => backend.capability?.applyPromise ? [backend.capability.applyPromise] : []))
     this.cancelModelProviderAuth()
@@ -3884,11 +4334,12 @@ export class AgentBridge {
     await Promise.allSettled(pendingStarts)
     const backends = [...this.backendPool.values()]
     for (const backend of backends) this.markSubagentBackendGone(backend, false)
-    await Promise.all(backends.map((backend) => this.interruptBackendRuns(
+    const interruptions = await Promise.allSettled(backends.map((backend) => this.interruptBackendRuns(
       backend,
       'Pion 已退出；本轮及未发送的排队消息都未自动重放。'
     )))
     this.pendingRequests.clearAll()
+    this.policyPendingScopes?.clear()
     // Do not clear quarantinedSessionPaths: SDK stop() may already have lost
     // its child handle. Dropping a record/mapping does not prove writer exit.
     this.backendPool.clear()
@@ -3897,10 +4348,16 @@ export class AgentBridge {
     this.activeKey = null
     this.activeCwd = undefined
     this.activeSessionPath = undefined
-    await Promise.all(backends.map(async (backend) => {
-      const { client, cwd, historyStopFailed, historyStop } = backend
+    const stops = await Promise.allSettled(backends.map(async (backend) => {
+      const { client, historyStopFailed, historyStop } = backend
       this.unconfirmedStoppedWorktreeCwds ??= new Set<string>()
-      this.unconfirmedStoppedWorktreeCwds.add(resolve(cwd))
+      this.recordUnconfirmedStop(backend)
+      if (this.hostServicesClosing || this.runtimeFactory) {
+        // Permanent host exit and policy leases require a positive exit/stdio barrier.
+        await this.stopHistoryWriter(backend)
+        this.confirmStoppedBackend(backend)
+        return
+      }
       if (historyStopFailed && !historyStop) return // a null-handle retry cannot establish exit
       try {
         if (historyStop) await historyStop.promise
@@ -3909,6 +4366,9 @@ export class AgentBridge {
         // the subprocess may already be gone; nothing to recover
       }
     }))
+    const failures = [...await preflightResults, ...interruptions, ...stops].flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+    if (this.hostServicesClosing && this.unconfirmedStoppedWorktreeCwds?.size) failures.push(new Error('旧 Agent 进程收据仍未核验'))
+    if (failures.length) throw new AggregateError(failures, 'Agent 退出收口未核验')
     this.setStatus({ phase: 'stopped', cwd: undefined })
     this.pushRunCheckpoint()
     await this.runStore.flush()
@@ -4160,6 +4620,34 @@ export class AgentBridge {
     const client = this.client
     const backend = this.getActiveBackend()
     if (!client || !backend) return
+    await this.abortBackend(backend, client)
+  }
+
+  /** Explicit native control never selects, opens or replaces a runtime. */
+  async abortNativeConversation(
+    target: { cwd: string; sessionPath: string | null; sessionId: string | null }, expectedBackendId: string
+  ): Promise<void> {
+    const backend = this.existingNativeBackend(target)
+    if (!backend || typeof expectedBackendId !== 'string' || !expectedBackendId
+      || backend.liveState?.backendId !== expectedBackendId) throw new Error('Native conversation backend changed')
+    const client = backend.client
+    const scope = this.captureSessionInfoScope(backend)
+    const win = this.win
+    const path = target.sessionPath
+    const sessionId = target.sessionId
+    const owned = () => this.win === win && !win?.isDestroyed?.() && !win?.webContents.isDestroyed?.()
+      && this.nativeBackendAvailable(backend) && this.sessionInfoScopeOwned(backend, scope)
+      && backend.sessionPath === path && backend.liveState?.backendId === expectedBackendId
+    if (!owned()) throw new Error('Native conversation backend is retired')
+    const info = await this.querySessionInfo(backend)
+    if (!owned() || info?.sessionId !== sessionId || info?.sessionFile !== path) {
+      throw new Error('Native conversation identity is unverified')
+    }
+    this.revokeComputerUseAgent()
+    await this.abortBackend(backend, client)
+  }
+
+  private async abortBackend(backend: BackendRecord, client: BackendRecord['client']): Promise<void> {
     const lifecycle = this.dispatchLifecycle(backend)
     const generation = lifecycle.generation
     const token = lifecycle.token
@@ -4289,15 +4777,85 @@ export class AgentBridge {
     if (activeBackend) this.pushQueueSnapshot(activeBackend)
   }
 
-  private createEmptyChildSession(manager: SessionManager, parentSession: string): string {
+  private sessionPublicationFacts = new Set<SessionPublicationFact>()
+
+  private createEmptyChildSession(manager: SessionManager, parentSession: string): SessionManager {
     const child = SessionManager.create(manager.getCwd(), manager.getSessionDir())
     child.newSession({ parentSession })
-    const path = child.getSessionFile()
-    if (!path) throw new Error('无法创建新的会话文件')
-    return resolve(path)
+    return child
   }
 
-  private createForkedSession(manager: SessionManager, entryId: string): { path: string; text: string } {
+  private async createPublishedSessionBranch(manager: SessionManager, leafId: string | null,
+    nativeIntent?: import('../../shared/desktop-protocol/native-p4-sessions').NativeP4SessionCoreHooks,
+    draft: { text: string; images: ImageContent[] } = { text: '', images: [] }
+  ) {
+    const sourcePath = manager.getSessionFile()
+    if (!sourcePath) throw new Error('当前会话尚未持久化')
+    const selection = this.sessionSelectionGeneration
+    let fact: SessionPublicationFact | undefined
+    try {
+      const result = await publishSessionChild(manager, retained => {
+        if (leafId === null) return this.createEmptyChildSession(manager, resolve(sourcePath))
+        try {
+          if (!manager.createBranchedSession(leafId)) throw new Error('无法创建分支会话')
+          return manager
+        } finally {
+          if (manager.getSessionFile() !== sourcePath) {
+            retained.child = manager
+            retained.path = manager.getSessionFile() ? resolve(manager.getSessionFile()!) : undefined
+          }
+        }
+      }, {
+        assertCurrent: () => {
+          this.assertUsageSelection(selection)
+          this.assertSessionLoadAllowed(sourcePath)
+          nativeIntent?.assertCurrent()
+        },
+        beforeMutation: () => { nativeIntent?.beforeMutation() },
+        retain: retained => { fact = retained; (this.sessionPublicationFacts ??= new Set()).add(retained) },
+        published: evidence => {
+          // Journal the actual file before starting the single ledger operation.
+          // Its rejection must leave verify/sync/close and committed facts intact.
+          nativeIntent?.published?.(evidence)
+          fact!.usageCapture = this.captureForkUsage(sourcePath, evidence.path)
+          // Observe immediately while file publication continues; await the original
+          // Promise below, preserving its failure and the original child fact.
+          void fact!.usageCapture.catch(() => {})
+        },
+        committed: path => {
+          nativeIntent?.committed(path)
+          const header = fact!.evidence!.header
+          nativeIntent?.realTarget({ cwd: resolve(header.cwd), sessionPath: path, sessionId: header.id }, draft.text, draft.images)
+        }
+      })
+      this.sessionManagers.set(result.path, result.manager)
+      this.sessionManagerSignatures.delete(result.path)
+      await fact!.usageCapture
+      this.assertUsageSelection(selection, result.path)
+      nativeIntent?.assertCurrent()
+      return { ...result, publicationFact: fact! }
+    } catch (error) {
+      // Failed publication still owns the actual ledger request until it settles.
+      // Preserve the primary error; the observed Promise remains in the fact.
+      if (fact?.usageCapture) { try { await fact.usageCapture } catch { /* retained original failure */ } }
+      if (fact && (fact.child || fact.source || fact.target || fact.stage || fact.directory)) {
+        this.quarantinedSessionPaths ??= new Set<string>()
+        this.quarantinedSessionPaths.add(resolve(sourcePath))
+        if (fact.path) this.quarantinedSessionPaths.add(fact.path)
+      }
+      throw error
+    } finally {
+      // SDK branching changes the original manager into the child. The source
+      // cache key must never retain that mutated manager, including on failure.
+      this.sessionManagers.delete(resolve(sourcePath))
+      this.sessionManagerSignatures.delete(resolve(sourcePath))
+    }
+  }
+
+  private async createForkedSession(manager: SessionManager, entryId: string,
+    nativeIntent?: import('../../shared/desktop-protocol/native-p4-sessions').NativeP4SessionCoreHooks,
+    images: ImageContent[] = []
+  ) {
     const entry = manager.getEntry(entryId)
     if (!entry || entry.type !== 'message' || entry.message.role !== 'user') {
       throw new Error('无效的分叉消息')
@@ -4306,12 +4864,12 @@ export class AgentBridge {
     const currentPath = manager.getSessionFile()
     if (!currentPath) throw new Error('当前会话尚未持久化')
     this.assertSessionLoadAllowed(currentPath)
-    const path = entry.parentId
-      ? manager.createBranchedSession(entry.parentId)
-      : this.createEmptyChildSession(manager, currentPath)
-    if (!path) throw new Error('无法创建分支会话')
+    if (!sessionBranch(manager.getEntries(), manager.getLeafId()).some(candidate => candidate.id === entryId)) {
+      throw new Error('分叉消息已离开当前分支')
+    }
+    const result = await this.createPublishedSessionBranch(manager, entry.parentId, nativeIntent, { text, images })
     this.sessionListCache?.invalidate(manager.getCwd())
-    return { path: resolve(path), text }
+    return { ...result, text }
   }
 
   private assertUsageSelection(generation: number, createdPath?: string): void {
@@ -4361,19 +4919,19 @@ export class AgentBridge {
     const manager = this.openSessionManager(target)
     await this.usageLedger?.captureSession(target)
     this.assertUsageSelection(selection)
-    const result = this.createForkedSession(manager, entryId)
-    await this.captureForkUsage(target, result.path)
+    const result = await this.createForkedSession(manager, entryId)
     await this.rememberTranscriptModel(result.path)
     this.assertUsageSelection(selection, result.path)
     this.activateLogicalSession(result.path, manager.getCwd())
     await this.pushSessionInfo()
     void this.refreshSidebarSessions()
+    this.sessionPublicationFacts.delete(result.publicationFact)
     return { text: result.text, cancelled: false }
   }
 
   /** Holds a global host-operation gate; not an OS sandbox for external writers. */
   async deleteBranch(
-    request: BranchDeleteRequest, ownerId: number, assertExternalIdle: () => void | Promise<void>
+    request: BranchDeleteRequest, ownerId: number, assertExternalIdle: () => void | Promise<void>, nativeHooks?: NativeWorktreeHooks
   ): Promise<BranchDeleteResult> {
     this.assertHistoryAvailable()
     if (!request || typeof request.projectCwd !== 'string' || !request.projectCwd
@@ -4466,10 +5024,16 @@ export class AgentBridge {
     assertIdle()
     this.branchDeletionInFlight = true
     this.historyRevision += 1
+    const nativeLease = this.nativeGitMutationScope.getStore()
+    if (nativeHooks && nativeLease && nativeLease === this.nativeGitMutationLease) {
+      // The actual original deletion transaction owns this exact reservation
+      // set. Only its own markers are excluded; SDK/RPC/run facts stay visible.
+      this.nativeGitReservedBackends.set(nativeLease, reserved)
+    }
     try {
       await assertDeletionIdle()
       // Capture Git/filesystem identities before querying or stopping any backend.
-      const commit = await prepareWorktreeBranchDeletion(project, target, request.name, assertDeletionIdle)
+      const commit = await prepareWorktreeBranchDeletion(project, target, request.name, assertDeletionIdle, nativeHooks)
       await assertDeletionIdle()
       const targets = [...this.backendPool.values()].filter((backend) => backend.cwd === target)
       for (const backend of targets) {
@@ -4533,8 +5097,305 @@ export class AgentBridge {
     }
   }
 
+  /** Host-only exact native lease. No backend creation, selection, manager open,
+   * or legacy copy/fork fallback. The caller retains the original operation lane. */
+  captureNativeSessionIntent(
+    target: import('../../shared/desktop-protocol/native-conversation').NativeConversationTarget,
+    ownerId: number,
+    assertSelection: () => void
+  ) {
+    const backend = this.getActiveBackend()
+    const client = backend?.client
+    const generation = this.sessionSelectionGeneration
+    target = Object.freeze({ ...target })
+    const sessionPath = target.sessionPath
+    let mutationUsed = false
+    let ownsMutation = false
+    const guard = (): void => {
+      assertSelection()
+      if (!ownsMutation) {
+        this.assertHistoryAvailable()
+        this.assertSessionLoadAllowed(sessionPath ?? undefined)
+      }
+      if (this.providerMutationInFlight || this.newSessionInFlight || this.backendPool.pendingStartCount > 0
+        || !sessionPath || !target.sessionId || resolve(sessionPath) !== sessionPath
+        || !backend || !client || this.stopping || this.win?.webContents.id !== ownerId
+        || (this.getActiveBackend() !== backend && (!ownsMutation || this.getActiveBackend() !== null || this.activeKey !== backend.key))
+        || backend.client !== client
+        || this.sessionSelectionGeneration !== generation || backend.phase !== 'running'
+        || backend.historyStopFailed || backend.capability?.quarantined || backend.capability?.applyPromise
+        || this.activeSessionPath !== sessionPath || backend.sessionPath !== sessionPath
+        || resolve(backend.cwd) !== target.cwd) throw new Error('Native session source retired or unavailable')
+    }
+    const read = async () => {
+      guard()
+      const state = await client!.getState()
+      guard()
+      if (state.sessionId !== target.sessionId || !state.sessionFile || resolve(state.sessionFile) !== sessionPath) {
+        throw new Error('Native session source identity changed')
+      }
+      return state
+    }
+    const idle = (ownControl?: Promise<unknown>): void => {
+      guard()
+      const otherControls = [...(backend!.controlDispatchPromises ?? [])].some(work => work !== ownControl)
+      if (backend!.busy || backend!.compacting || backend!.awaitingRetry || backend!.activeRunId
+        || backend!.pendingRunIds.length || otherControls
+        || backend!.localQueueDispatchPromise || backend!.runCompletionPromise
+        || backend!.checkpointCreatePromise || backend!.checkpointRefreshPromise || backend!.subagentsModePending
+        || (backend!.localFollowUps?.length ?? 0) || (backend!.companionRunIds?.length ?? 0)
+        || (backend!.directSteering?.length ?? 0) || (backend!.rawQueue?.steering.length ?? 0)
+        || (backend!.rawQueue?.followUp.length ?? 0) || backend!.localQueueDispatching
+        || this.runStore.hasUnsettledSessionRuns(sessionPath!)
+        || this.getPendingToolPermissionRequests().some(item => item.sessionPath === sessionPath)
+        || this.getPendingExtensionUiRequests().some(item => item.sessionPath === sessionPath)) throw new Error('Native session source pending')
+    }
+    guard()
+    return {
+      forkPoints: async (): Promise<import('../../shared/desktop-protocol/native-p4-sessions').NativeP4SessionForkPoints> => {
+        await read()
+        guard()
+        const history = await client!.getEntries()
+        guard()
+        const branch = sessionBranch(history.entries, history.leafId)
+        return { leafId: history.leafId, points: branch.flatMap(entry => {
+          if (entry.type !== 'message' || entry.message.role !== 'user') return []
+          return [{ entryId: entry.id, preview: messageText(entry.message as unknown as WireMessage).slice(0, 2000) }]
+        }) }
+      },
+      mutate: async (operation: 'copy' | 'fork' | 'revert' | 'delete' | 'migrate', args: { entryId?: string; expectedLeafId?: string | null; destinationCwd?: string },
+        hooks: import('../../shared/desktop-protocol/native-p4-sessions').NativeP4SessionCoreHooks): Promise<void> => {
+        if (mutationUsed) throw new Error('Native session mutation lease already used')
+        mutationUsed = true
+        const state = await read()
+        guard()
+        hooks.assertCurrent()
+        if (state.isStreaming || state.isCompacting || state.pendingMessageCount > 0) throw new Error('Native session source pending')
+        if (operation === 'delete' || operation === 'migrate') {
+          idle()
+          ownsMutation = true
+          const guarded = { ...hooks, assertCurrent: () => { guard(); hooks.assertCurrent() },
+            beforeMutation: () => { guard(); hooks.beforeMutation() } }
+          if (operation === 'delete') await this.deleteSession(sessionPath!, guarded)
+          else {
+            if (!args.destinationCwd) throw new Error('Registered migration destination required')
+            await this.migrateSessionToProject(args.destinationCwd, guarded)
+          }
+        } else if (operation === 'revert') {
+          if (!args.entryId || args.expectedLeafId === undefined) throw new Error('Actual revert entry and leaf required')
+          await this.revertMessage({ sessionPath: sessionPath!, sessionId: target.sessionId!,
+            entryId: args.entryId, expectedLeafId: args.expectedLeafId }, ownerId, hooks)
+        } else {
+          await this.withSessionOperation(async () => {
+            const history = await client!.getEntries()
+            guard()
+            if (args.expectedLeafId !== undefined && args.expectedLeafId !== history.leafId) throw new Error('Native source leaf changed')
+            idle()
+            const guardedHooks = { ...hooks, sourceLeafId: history.leafId,
+              assertCurrent: () => { idle(); hooks.assertCurrent() },
+              beforeMutation: () => { idle(); hooks.beforeMutation() } }
+            if (operation === 'copy') await this.copySession(sessionPath!, guardedHooks)
+            else {
+              if (!args.entryId) throw new Error('Actual fork entry required')
+              await this.forkSession(sessionPath!, args.entryId, guardedHooks)
+            }
+          })
+        }
+      },
+      rename: (name: string, hooks: { beforeMutation(): void; committed(): void }): Promise<void> => {
+        if (mutationUsed) return Promise.reject(new Error('Native session mutation lease already used'))
+        mutationUsed = true
+        return this.withSessionOperation(async () => {
+          const state = await read()
+          idle()
+          if (state.isStreaming || state.isCompacting || state.pendingMessageCount > 0
+            || backend!.controlDispatchPromises?.size) throw new Error('Native session source is pending')
+          await this.renameSession(name, sessionPath!, { assertCurrent: idle,
+            beforeMutation: ownControl => { idle(ownControl); hooks.beforeMutation() }, committed: hooks.committed })
+        })
+      }
+    }
+  }
+
+  /** Failed file/FD transactions retain their original resources and path gates. */
+  private nativeSessionFileUnknown = new Set<object>()
+
+  /** Scoped persisted-file branch of the legacy methods. No target SDK startup. */
+  private async mutateNativeSessionFile(operation: 'delete' | 'migrate',
+    hooks: import('../../shared/desktop-protocol/native-p4-sessions').NativeP4SessionCoreHooks,
+    destination?: string): Promise<string | null> {
+    hooks.assertCurrent()
+    this.assertHistoryAvailable()
+    const source = hooks.source.sessionPath
+    const backend = this.getActiveBackend()
+    if (!source || !hooks.source.sessionId || !backend || backend.sessionPath !== source
+      || resolve(backend.cwd) !== hooks.source.cwd || !this.usageLedger) throw new Error('Actual archived native source required')
+    const targetCwd = destination === undefined ? undefined : resolve(destination)
+    if (operation === 'migrate' && (!destination || targetCwd !== destination || targetCwd === hooks.source.cwd)) throw new Error('Distinct exact migration destination required')
+    const targetDir = targetCwd ? this.sessionDirFor(targetCwd) : undefined
+    const targetPath = targetDir ? join(targetDir, basename(source)) : undefined
+    if (dirname(source) !== this.sessionDirFor(hooks.source.cwd) || targetPath === source) throw new Error('Native session bucket mismatch')
+    const removals = this.sessionRemovalPaths ??= new Set<string>()
+    if (removals.has(source) || (targetPath && removals.has(targetPath))) throw new Error('Native session file pending')
+    const resources: { source?: Awaited<ReturnType<typeof open>>; stage?: Awaited<ReturnType<typeof open>>;
+      staged?: string; published?: string; sourceClose?: Promise<void>; stageClose?: Promise<void>;
+      removed: boolean; stopAttempted: boolean; stopped: boolean } =
+      { removed: false, stopAttempted: false, stopped: false }
+    let invoked = false, complete = false
+    let publishedStamp: string | undefined
+    removals.add(source)
+    if (targetPath) removals.add(targetPath)
+    this.sessionMigrationInFlight = true
+    backend.historyMutation = true
+    backend.busy = true
+    const stamp = (s: Awaited<ReturnType<typeof stat>>) => `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`
+    try {
+      // The common barrier waits original stop, process exit and all stdio close.
+      hooks.assertCurrent()
+      hooks.beforeMutation(); invoked = true
+      resources.stopAttempted = true
+      this.markSubagentBackendGone(backend, false)
+      await this.stopHistoryWriter(backend)
+      resources.stopped = true
+      hooks.assertCurrent()
+      if (await realpath(source) !== source) throw new Error('Native source path rebound')
+      resources.source = await open(source, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW)
+      const before = await resources.source.stat()
+      if (!before.isFile() || stamp(before) !== stamp(await stat(source))) throw new Error('Native source stamp changed')
+      const content = await resources.source.readFile('utf8')
+      const lines = content.split('\n')
+      const header = JSON.parse(lines[0]) as { type?: string; id?: string; cwd?: string }
+      if (header.type !== 'session' || header.id !== hooks.source.sessionId || header.cwd !== hooks.source.cwd) throw new Error('Native source header changed')
+      const sourceCurrent = async () => {
+        hooks.assertCurrent()
+        if (stamp(before) !== stamp(await resources.source!.stat()) || stamp(before) !== stamp(await stat(source))
+          || await realpath(source) !== source) throw new Error('Native source stamp retired')
+        hooks.assertCurrent()
+      }
+      await this.usageLedger.captureSession(source)
+      await sourceCurrent()
+      if (targetDir && targetPath && targetCwd) {
+        this.assertSessionNotQuarantined(targetPath)
+        if ([...this.backendPool.values()].some(other => other !== backend && other.sessionPath === targetPath)) throw new Error('Native destination writer occupied')
+        // From here failures can follow a real FS mutation. Keep the original journal.
+        hooks.beforeMutation(); invoked = true
+        await mkdir(targetDir, { recursive: true })
+        hooks.assertCurrent()
+        if (await realpath(targetDir) !== targetDir) throw new Error('Native destination directory rebound')
+        resources.staged = join(targetDir, `.${basename(source)}.${randomUUID()}.tmp`)
+        resources.stage = await open(resources.staged, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600)
+        header.cwd = targetCwd
+        lines[0] = JSON.stringify(header)
+        await resources.stage.writeFile(lines.join('\n'), 'utf8')
+        await resources.stage.sync()
+        const stagedIdentity = await resources.stage.stat()
+        resources.stageClose = resources.stage.close()
+        await resources.stageClose
+        resources.stage = undefined
+        resources.stageClose = undefined
+        await sourceCurrent()
+        await link(resources.staged, targetPath)
+        resources.published = targetPath
+        hooks.committed(targetPath)
+        // Retire our extra hard link before capturing the destination stamp:
+        // unlink changes this inode's ctime, even while its bytes stay unchanged.
+        await unlink(resources.staged)
+        resources.staged = undefined
+        resources.stage = await open(targetDir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
+        await resources.stage.sync()
+        resources.stageClose = resources.stage.close()
+        await resources.stageClose
+        resources.stage = undefined
+        resources.stageClose = undefined
+        // Destination is the exact privately written bytes, with the original SDK ID.
+        resources.stage = await open(targetPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW)
+        const actual = await resources.stage.stat()
+        publishedStamp = stamp(actual)
+        const published = await resources.stage.readFile('utf8')
+        if (!actual.isFile() || actual.dev !== stagedIdentity.dev || actual.ino !== stagedIdentity.ino || actual.nlink !== 1
+          || published !== lines.join('\n') || await realpath(targetPath) !== targetPath
+          || stamp(await resources.stage.stat()) !== publishedStamp || stamp(await stat(targetPath)) !== publishedStamp) throw new Error('Published native session changed')
+        // Keep this exact verified destination FD through ledger and preferences.
+        await this.usageLedger.captureSession(targetPath)
+        await sourceCurrent()
+        const preference = this.sessionModelPreferences?.getSessionModel(source)
+        if (preference) await this.sessionModelPreferences!.setSessionModel(targetPath, preference)
+        await sourceCurrent()
+        if (stamp(await resources.stage.stat()) !== publishedStamp
+          || await realpath(targetPath) !== targetPath || stamp(await stat(targetPath)) !== publishedStamp) throw new Error('Native destination stamp retired')
+        resources.stageClose = resources.stage.close()
+        await resources.stageClose
+        resources.stage = undefined
+        resources.stageClose = undefined
+      } else { hooks.beforeMutation(); invoked = true }
+      await sourceCurrent()
+      if (targetPath && (await realpath(targetPath) !== targetPath || stamp(await stat(targetPath)) !== publishedStamp)) throw new Error('Native destination stamp retired')
+      hooks.assertCurrent()
+      await unlink(source)
+      resources.removed = true
+      if (!targetPath) hooks.committed()
+      resources.sourceClose = resources.source.close()
+      await resources.sourceClose
+      resources.source = undefined
+      resources.stage = await open(dirname(source), fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
+      await resources.stage.sync()
+      resources.stageClose = resources.stage.close()
+      await resources.stageClose
+      resources.stage = undefined
+      resources.stageClose = undefined
+      if (targetPath && targetCwd) hooks.realTarget({ cwd: targetCwd, sessionPath: targetPath, sessionId: header.id! }, '', [])
+      else hooks.newDraft?.(hooks.source.cwd)
+      // Metadata failures after unlink retain accepted/partial facts, never retryable.
+      if (operation === 'delete') {
+        this.deletedSubagentParentPaths ??= new Set<string>()
+        this.deletedSubagentParentPaths.add(source)
+        this.subagentVisibilityRevision = (this.subagentVisibilityRevision ?? 0) + 1
+        this.pushSubagentSessions()
+      }
+      if (this.unreadSessionPaths.delete(source)) this.pushUnreadSessions()
+      await this.sessionModelPreferences?.deleteSessionModel(source)
+      this.sessionListCache?.invalidate(hooks.source.cwd)
+      if (targetCwd) this.sessionListCache?.invalidate(targetCwd)
+      for (const path of [source, ...(targetPath ? [targetPath] : [])]) {
+        this.sessionManagers.delete(path); this.sessionManagerSignatures.delete(path)
+      }
+      this.clearBackendToolPermissionRequests(backend.key)
+      this.clearBackendExtensionUiRequests(backend.key)
+      if (this.backendPool.get(backend.key) === backend) this.backendPool.delete(backend.key)
+      if (this.backendKeysBySessionPath.get(source) === backend.key) this.backendKeysBySessionPath.delete(source)
+      hooks.completed()
+      complete = true
+      return targetPath ?? null
+    } catch (error) {
+      if (resources.stopAttempted && !resources.stopped) { backend.historyStopFailed = true; backend.phase = 'error' }
+      if (resources.source && !resources.sourceClose) {
+        resources.sourceClose = resources.source.close()
+        try { await resources.sourceClose; resources.source = undefined } catch { /* retain original close Promise and FD */ }
+      }
+      if (invoked || resources.source || resources.stage || (resources.stopAttempted && !resources.stopped)) {
+        this.nativeSessionFileUnknown ??= new Set<object>()
+        this.nativeSessionFileUnknown.add(resources)
+        this.quarantinedSessionPaths ??= new Set<string>()
+        this.quarantinedSessionPaths.add(source)
+        if (targetPath) this.quarantinedSessionPaths.add(targetPath)
+      }
+      throw error
+    } finally {
+      // Clear only a positively completed transaction or a closed pre-mutation rejection.
+      if (complete || (!invoked && !resources.source && !resources.stage && (!resources.stopAttempted || resources.stopped))) {
+        removals.delete(source)
+        if (targetPath) removals.delete(targetPath)
+        this.sessionMigrationInFlight = false
+        backend.historyMutation = false
+        backend.busy = false
+      }
+    }
+  }
+
   /** Rewind conversation only, with exactly one writer and a durable SDK branch marker. */
-  async revertMessage(request: MessageRevertRequest, ownerId: number): Promise<MessageRevertResult> {
+  async revertMessage(request: MessageRevertRequest, ownerId: number,
+    nativeIntent?: import('../../shared/desktop-protocol/native-p4-sessions').NativeP4SessionCoreHooks
+  ): Promise<MessageRevertResult> {
     if (!this.win || this.win.webContents.id !== ownerId) throw new Error('只允许所属主窗口撤销消息')
     this.assertHistoryAvailable()
     if (!request || typeof request.sessionPath !== 'string' || !request.sessionPath || request.sessionPath.length > 16_000
@@ -4562,6 +5423,7 @@ export class AgentBridge {
     }
     const generation = this.sessionSelectionGeneration
     const assertOwner = (): void => {
+      nativeIntent?.assertCurrent()
       if (this.stopping || this.win?.webContents.id !== ownerId || this.activeKey !== backend.key
         || this.activeSessionPath !== target || generation !== this.sessionSelectionGeneration) {
         throw new Error('会话已切换，未撤销消息')
@@ -4585,6 +5447,10 @@ export class AgentBridge {
       if (history.leafId !== request.expectedLeafId || position < 0) throw new Error('会话分支已变化，请刷新后重试')
       const mode = sessionMode(branch.slice(0, position))
 
+      if (nativeIntent) {
+        await this.usageLedger?.captureSession(target)
+        assertOwner()
+      }
       // RpcClient.stop() alone can resolve before SIGKILL has actually exited.
       // Do not use a second SessionManager writer until this stronger barrier.
       stoppingWriter = true
@@ -4600,7 +5466,11 @@ export class AgentBridge {
       assertOwner()
       // Synchronous revalidation + append: no selection/other host mutation can
       // interleave between the final identity check and the durable commit.
+      nativeIntent?.beforeMutation()
       const result = revertSessionMessage(request)
+      nativeIntent?.committed(result.sessionPath)
+      nativeIntent?.realTarget({ cwd: resolve(backend.cwd), sessionPath: result.sessionPath, sessionId: result.sessionId }, result.text, result.images)
+      nativeIntent?.completed()
       // The same persisted parent can have retained children from several
       // process incarnations. Hide every existing incarnation only after the
       // durable commit, not the parent path: a new backend's children belong
@@ -4627,7 +5497,7 @@ export class AgentBridge {
         }) // Historical billing and project-file checkpoints remain untouched.
         this.pushRunCheckpoint()
         this.pushRunningSessionPaths()
-        await this.refresh()
+        if (!nativeIntent) await this.refresh()
       } catch (error) {
         console.warn('[pion] reverted history refresh failed:', error)
       }
@@ -4651,7 +5521,7 @@ export class AgentBridge {
       this.historyRevision += 1
       // Recreate only the idle session runtime (never a window or terminal).
       // Restores SDK context/tools/tasks from the selected persisted branch.
-      if (writerStopped && !this.stopping && this.activeSessionPath === target && this.activeKey === backend.key) {
+      if (!nativeIntent && writerStopped && !this.stopping && this.activeSessionPath === target && this.activeKey === backend.key) {
         void Promise.resolve().then(() => this.ensureActiveBackend())
           .then(() => this.pushSessionInfo()).catch(() => undefined)
       }
@@ -4745,21 +5615,35 @@ export class AgentBridge {
     this.markSubagentBackendGone(backend, false)
     this.clearBackendToolPermissionRequests(key)
     this.clearBackendExtensionUiRequests(key)
+    this.unconfirmedStoppedWorktreeCwds ??= new Set<string>()
+    this.recordUnconfirmedStop(backend)
+    if (this.runtimeFactory) {
+      try {
+        await this.stopHistoryWriter(backend)
+        this.confirmStoppedBackend(backend)
+      } catch (error) {
+        backend.historyStopFailed = true
+        throw error
+      }
+    }
     this.backendPool.delete(key)
     this.pushRunningSessionPaths()
     if (backend.sessionPath && this.backendKeysBySessionPath.get(resolve(backend.sessionPath)) === key) {
       this.backendKeysBySessionPath.delete(resolve(backend.sessionPath))
     }
-    this.unconfirmedStoppedWorktreeCwds ??= new Set<string>()
-    this.unconfirmedStoppedWorktreeCwds.add(resolve(backend.cwd))
-    try {
-      await backend.client.stop()
-    } catch {
-      // the subprocess may already be gone; nothing to recover
+    if (!this.runtimeFactory) {
+      try { await backend.client.stop() } catch { /* Legacy stop has no positive receipt. */ }
     }
   }
 
-  async deleteSession(sessionPath: string): Promise<DeleteSessionResult> {
+  async deleteSession(sessionPath: string,
+    nativeIntent?: import('../../shared/desktop-protocol/native-p4-sessions').NativeP4SessionCoreHooks
+  ): Promise<DeleteSessionResult> {
+    if (nativeIntent) {
+      if (sessionPath !== nativeIntent.source.sessionPath) throw new Error('Native deletion source changed')
+      await this.mutateNativeSessionFile('delete', nativeIntent)
+      return { activeSessionChanged: true }
+    }
     this.assertHistoryAvailable()
     const target = await this.resolveListedSession(sessionPath)
     const removals = this.sessionRemovalPaths ??= new Set<string>()
@@ -4805,7 +5689,9 @@ export class AgentBridge {
     return { activeSessionChanged: active }
   }
 
-  async copySession(sessionPath: string): Promise<{ cancelled: boolean }> {
+  async copySession(sessionPath: string,
+    nativeIntent?: import('../../shared/desktop-protocol/native-p4-sessions').NativeP4SessionCoreHooks
+  ): Promise<{ cancelled: boolean }> {
     this.assertHistoryAvailable()
     const selection = this.sessionSelectionGeneration
     const target = await this.resolveListedSession(sessionPath)
@@ -4813,19 +5699,23 @@ export class AgentBridge {
     this.sessionManagerSignatures.delete(target)
     const manager = this.openSessionManager(target)
     const leafId = manager.getLeafId()
+    if (nativeIntent && (nativeIntent.source.sessionPath !== target || nativeIntent.source.sessionId !== manager.getSessionId()
+      || nativeIntent.source.cwd !== resolve(manager.getCwd()))) throw new Error('Native copy source header changed')
+    if (nativeIntent?.sourceLeafId !== undefined && nativeIntent.sourceLeafId !== leafId) throw new Error('Native copy source leaf changed')
     if (!leafId) return { cancelled: true }
     await this.usageLedger?.captureSession(target)
     this.assertUsageSelection(selection)
     this.assertSessionLoadAllowed(target)
-    const path = manager.createBranchedSession(leafId)
-    if (!path) return { cancelled: true }
-    await this.captureForkUsage(target, path)
+    nativeIntent?.assertCurrent()
+    const { path, publicationFact } = await this.createPublishedSessionBranch(manager, leafId, nativeIntent)
     this.sessionListCache?.invalidate(manager.getCwd())
     await this.rememberTranscriptModel(path)
+    if (nativeIntent) { nativeIntent.completed(); this.sessionPublicationFacts.delete(publicationFact); return { cancelled: false } }
     this.assertUsageSelection(selection, path)
     this.activateLogicalSession(path, manager.getCwd())
     await this.pushSessionInfo()
     void this.refreshSidebarSessions()
+    this.sessionPublicationFacts.delete(publicationFact)
     return { cancelled: false }
   }
 
@@ -4841,7 +5731,8 @@ export class AgentBridge {
 
   async forkSession(
     sessionPath: string,
-    entryId: string
+    entryId: string,
+    nativeIntent?: import('../../shared/desktop-protocol/native-p4-sessions').NativeP4SessionCoreHooks
   ): Promise<{ text: string; cancelled: boolean }> {
     this.assertHistoryAvailable()
     const selection = this.sessionSelectionGeneration
@@ -4849,15 +5740,29 @@ export class AgentBridge {
     this.sessionManagers.delete(target)
     this.sessionManagerSignatures.delete(target)
     const manager = this.openSessionManager(target)
+    if (nativeIntent && (nativeIntent.source.sessionPath !== target || nativeIntent.source.sessionId !== manager.getSessionId()
+      || nativeIntent.source.cwd !== resolve(manager.getCwd()))) throw new Error('Native fork source header changed')
+    if (nativeIntent?.sourceLeafId !== undefined && nativeIntent.sourceLeafId !== manager.getLeafId()) throw new Error('Native fork source leaf changed')
     await this.usageLedger?.captureSession(target)
     this.assertUsageSelection(selection)
-    const result = this.createForkedSession(manager, entryId)
-    await this.captureForkUsage(target, result.path)
+    nativeIntent?.assertCurrent()
+    if (nativeIntent && !sessionBranch(manager.getEntries(), manager.getLeafId()).some(entry => entry.id === entryId
+      && entry.type === 'message' && entry.message.role === 'user')) throw new Error('Native fork entry is outside current branch')
+    // SDK createBranchedSession replaces this manager's entries with the child
+    // branch, which excludes the selected user message. Capture its images first.
+    const sourceEntry = nativeIntent ? manager.getEntry(entryId) : undefined
+    const sourceContent = sourceEntry?.type === 'message' && sourceEntry.message.role === 'user' ? sourceEntry.message.content : []
+    const images: ImageContent[] = Array.isArray(sourceContent) ? sourceContent.flatMap(part =>
+      part.type === 'image' && typeof part.data === 'string' && typeof part.mimeType === 'string'
+        ? [{ type: 'image' as const, data: part.data, mimeType: part.mimeType }] : []) : []
+    const result = await this.createForkedSession(manager, entryId, nativeIntent, images)
     await this.rememberTranscriptModel(result.path)
+    if (nativeIntent) { nativeIntent.completed(); this.sessionPublicationFacts.delete(result.publicationFact); return { text: result.text, cancelled: false } }
     this.assertUsageSelection(selection, result.path)
     this.activateLogicalSession(result.path, manager.getCwd())
     await this.pushSessionInfo()
     void this.refreshSidebarSessions()
+    this.sessionPublicationFacts.delete(result.publicationFact)
     return { text: result.text, cancelled: false }
   }
 
@@ -5068,20 +5973,22 @@ export class AgentBridge {
     return [...merged.values()]
   }
 
-  async setYoloMode(enabled: boolean): Promise<void> {
+  async setYoloMode(enabled: boolean, nativeGuard?: { assertCurrent(): void; assertIdle(ownBusy?: boolean): void }): Promise<void> {
+    nativeGuard?.assertIdle()
     if (enabled) this.revokeComputerUseAgent()
     const key = this.activeKey
     if (!key) throw new Error('没有活动会话')
     if (enabled) this.yoloSessions.add(key)
     else this.yoloSessions.delete(key)
-    void this.pushSessionInfo()
+    // Native metadata is memory-only; legacy refresh behavior stays unchanged.
+    if (!nativeGuard) void this.pushSessionInfo()
   }
 
   private clearSubagentPermissions(backend: BackendRecord): void {
     for (const request of this.getPendingToolPermissionRequests()) {
       const pending = this.pendingRequests.getToolPermission(request.id)
       if (!request.subagent || pending?.backendKey !== backend.key) continue
-      this.respondToExtensionUi(backend.client, pending.extensionRequestId, { value: 'deny' })
+      if (!pending.resolveApproval) this.respondToExtensionUi(backend.client, pending.extensionRequestId, { value: 'deny' })
       this.clearToolPermissionRequest(request.id)
     }
   }
@@ -5126,7 +6033,8 @@ export class AgentBridge {
     }
   }
 
-  async setMode(mode: AgentMode): Promise<void> {
+  async setMode(mode: AgentMode, nativeGuard?: { assertCurrent(): void; assertIdle(ownBusy?: boolean): void; ownsBackend(): boolean }): Promise<void> {
+    nativeGuard?.assertIdle()
     if (mode === 'plan') this.revokeComputerUseAgent()
     this.assertHistoryAvailable()
     const key = this.activeKey
@@ -5138,10 +6046,15 @@ export class AgentBridge {
     }
     if (backend.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Pion 后再使用此会话')
     await backend.startPromise
+    nativeGuard?.assertIdle()
     const lease = this.reserveDispatch(backend)
-    const currentState = await backend.client.getState().catch(() => null)
+    const currentState = await backend.client.getState().catch(error => { if (nativeGuard) throw error; return null })
+    nativeGuard?.assertIdle()
     this.assertDispatchLease(lease)
     this.assertHistoryAvailable()
+    if (nativeGuard && (!currentState || currentState.sessionFile !== backend.sessionPath
+      || currentState.sessionId !== this.sessionInfoSnapshots?.get(backend)?.info.sessionId
+      || currentState.pendingMessageCount)) throw new Error('Native mode state unverified')
     if (
       backend.busy
       || backend.compacting
@@ -5155,16 +6068,33 @@ export class AgentBridge {
     }
     backend.busy = true
     try {
+      nativeGuard?.assertCurrent()
       const commands = await backend.client.getCommands()
+      nativeGuard?.assertIdle(true)
       this.assertDispatchLease(lease)
+      if (nativeGuard && !backend.capability?.planCommandPath) throw new Error('Native plan source unverified')
       if (backend.capability ? !backend.capability.planCommandPath || !capabilityCommandFrom(commands, 'plan', backend.capability.planCommandPath)
         : !commands.some((command) => command.name === 'plan')) {
         throw new Error('Pion 计划模式未加载')
       }
-      await this.capabilityControl(backend, () => backend.client.prompt(mode === 'plan' ? '/plan start' : '/plan exit'))
-      this.assertDispatchLease(lease)
-      this.desiredModes.set(key, mode)
-      backend.modePrimed = mode
+      await this.capabilityControl(backend, () => backend.client.prompt(mode === 'plan' ? '/plan start' : '/plan exit'),
+        undefined, undefined, nativeGuard ? () => {
+          nativeGuard.assertCurrent()
+          this.assertDispatchLease(lease)
+        } : undefined)
+      // A successful command is a backend fact even after the UI intent retires.
+      // Never write it onto a replacement runtime or a different branch.
+      if (nativeGuard) {
+        if (nativeGuard.ownsBackend() && lease.ownsReservation()) {
+          this.desiredModes.set(key, mode)
+          backend.modePrimed = mode
+        }
+        nativeGuard.assertCurrent()
+      } else {
+        this.assertDispatchLease(lease)
+        this.desiredModes.set(key, mode)
+        backend.modePrimed = mode
+      }
     } finally {
       // A command can launch independent extension work. Its events own busy,
       // even if the command's own disposition is handled.
@@ -5178,6 +6108,401 @@ export class AgentBridge {
   }
 
   // ---------------------------------------------------------------- models
+
+  private nativeExistingModelSnapshot?: { assertCurrent(): void; models: { provider: string; id: string }[] }
+
+  /** Composition-only public metadata: never enters the lazy authentication factory. */
+  readNativeExistingSubagentModels(): { provider: string; id: string }[] | null {
+    const snapshot = this.nativeExistingModelSnapshot
+    if (!snapshot) return null
+    try { snapshot.assertCurrent() } catch { return null }
+    return snapshot.models.map(model => ({ ...model }))
+  }
+
+  /** Accepted cached session facts only; never queries or prepares a backend. */
+  cachedNativeTaskScope(target: Pick<NativeConversationTarget, 'cwd' | 'sessionPath' | 'sessionId'>, assertCurrent: () => void): import('../../shared/desktop-protocol/native-p4-tasks').NativeP4TaskScope | null {
+    assertCurrent()
+    let backend: BackendRecord | null
+    try { backend = this.existingNativeBackend(target) } catch { assertCurrent(); return null }
+    if (!backend) return null
+    const cached = this.sessionInfoSnapshots?.get(backend)
+    const display = backend.liveState
+    if (!cached || !display || !this.sessionInfoScopeOwned(backend, cached)
+      || cached.revision !== this.historyRevision || cached.sessionPath !== target.sessionPath
+      || cached.info.sessionFile !== target.sessionPath || cached.info.sessionId !== target.sessionId
+      || !target.sessionId || !target.sessionPath || !Number.isSafeInteger(display.revision) || display.revision < 0) return null
+    assertCurrent()
+    return { cwd: backend.cwd, sessionPath: target.sessionPath, sessionId: target.sessionId,
+      backendId: display.backendId, ...(backend.usageBackendId ? { usageBackendId: backend.usageBackendId } : {}), revision: display.revision }
+  }
+
+  /** Only the captured FD3 connection's owned-factory full branch receipt.
+   * Reading stays pure memory and never restores tool/permission/usage events. */
+  readNativeTaskSnapshot(scope: NativeP4TaskScope): { scope: NativeP4TaskScope; tasks: readonly import('../../shared/types').SessionTask[] } | undefined {
+    const current = this.cachedNativeTaskScope(scope, () => undefined)
+    if (!current || current.backendId !== scope.backendId || current.revision !== scope.revision
+      || current.usageBackendId !== scope.usageBackendId) return undefined
+    const backend = this.existingNativeBackend(scope)
+    if (!backend || (backend.capability && capabilityNeedsApplication(backend))) return undefined
+    const receipt = this.policyPipes.get(backend.client)?.readNativeTasks()
+    if (!receipt || receipt.cwd !== scope.cwd || receipt.sessionPath !== scope.sessionPath
+      || receipt.sessionId !== scope.sessionId) return undefined
+    const capability = backend.capability
+    if (capability && (capability.noticeClient !== backend.client
+      || backend.capabilityNoticeEpoch !== capability.epoch || capability.notice?.runtimeId !== receipt.runtimeId)) return undefined
+    return { scope: { ...current }, tasks: receipt.tasks }
+  }
+
+  /** Private runtime composition only. Never exposed as a business.request or
+   * inferred from tool text/path. Bind this claimer before wiring the builtin
+   * factory callback; only its once-consumed receipt carries original bytes. */
+  captureNativeGeneratedImageClaim(target: NativeConversationTarget, assertCurrent: () => void): NativeGeneratedImageClaimer | null {
+    assertCurrent()
+    if (this.host?.nativeScopedEvents !== true) return null
+    const backend = this.existingNativeBackend(target)
+    if (!backend || !this.nativeBackendAvailable(backend)) return null
+    const client = backend.client, backendId = backend.usageBackendId
+    const capability = backend.capability, epoch = capability?.epoch
+    const cwd = backend.cwd, path = backend.sessionPath
+    const win = this.win, frame = win?.webContents.mainFrame
+    const check = () => {
+      assertCurrent()
+      if (this.hostServicesClosing || this.stopping || !this.nativeBackendAvailable(backend)
+        || backend.client !== client || backend.usageBackendId !== backendId || !backendId
+        || backend.cwd !== cwd || backend.sessionPath !== path || backend.capability !== capability
+        || capability?.epoch !== epoch || !win || this.win !== win || win.isDestroyed?.()
+        || win.webContents.isDestroyed?.() || win.webContents.mainFrame !== frame || frame?.detached) throw new Error('Generated image backend retired')
+    }
+    check()
+    return receipt => {
+      // Destructive consume precedes every admission check, including stale owners.
+      const transported = this.nativeGeneratedImageSources.get(receipt)
+      this.nativeGeneratedImageSources.delete(receipt)
+      const source = transported ?? claimBuiltinGeneratedImage(receipt)
+      transported?.assertCurrent()
+      check()
+      if (!source || source.cwd !== cwd) return undefined
+      const toolCallId = source.toolCallId
+      const tool = backend.nativeToolReceipts?.get(toolCallId)
+      if (!tool || tool.name !== 'pion_generate_image' || tool.parentId || tool.rootId !== toolCallId
+        || tool.backendId !== backendId || tool.runId !== backend.activeRunId || tool.state !== 'running') return undefined
+      const run = this.runStore.get(tool.runId)
+      if (!run || run.cwd !== cwd || run.sessionPath !== path) return undefined
+      const sourceCurrent = () => {
+        transported?.assertCurrent()
+        check()
+        const currentRun = this.runStore.get(tool.runId)
+        if (backend.nativeToolReceipts?.get(toolCallId) !== tool
+          || !currentRun || currentRun.cwd !== cwd || currentRun.sessionPath !== path) throw new Error('Generated image run retired')
+      }
+      sourceCurrent()
+      return { cwd, bytes: source.bytes, details: source.details, assertCurrent: sourceCurrent }
+    }
+  }
+
+  /** Pure-memory metadata over an exact existing backend. No ensure/start path. */
+  captureNativeModeControl(target: NativeConversationTarget, assertCurrent: () => void): NativeP4ModeLease | null {
+    const scope = this.cachedNativeTaskScope(target, assertCurrent)
+    if (!scope) return null
+    const backend = this.existingNativeBackend(target)!
+    const client = backend.client, win = this.win, frame = win?.webContents.mainFrame
+    const capability = backend.capability, epoch = capability?.epoch
+    const cwd = backend.cwd, path = backend.sessionPath, backendId = scope.backendId, sessionId = target.sessionId
+    const selection = this.sessionSelectionGeneration
+    const trust = JSON.stringify(this.getProjectTrust(cwd))
+    const ownsBackend = () => this.nativeBackendAvailable(backend) && backend.client === client
+      && backend.cwd === cwd && backend.sessionPath === path && backend.liveState?.backendId === backendId
+      && backend.capability === capability && capability?.epoch === epoch
+    const check = () => {
+      assertCurrent()
+      const cached = this.sessionInfoSnapshots?.get(backend)
+      if (!ownsBackend() || !win || this.win !== win || win.isDestroyed?.() || win.webContents.isDestroyed?.()
+        || win.webContents.mainFrame !== frame || frame?.detached
+        || !cached || !this.sessionInfoScopeOwned(backend, cached) || cached.info.sessionId !== sessionId
+        || cached.info.sessionFile !== path || cached.revision !== this.historyRevision
+        || JSON.stringify(this.getProjectTrust(cwd)) !== trust) throw new Error('Native mode target retired')
+    }
+    const active = () => this.getActiveBackend() === backend && this.activeCwd === cwd && this.activeSessionPath === path
+    let pending: Promise<void> | undefined
+    const controls = backend.controlDispatchPromises ??= new Set()
+    const assertActive = () => {
+      check(); this.assertHistoryAvailable()
+      if (!active() || this.sessionSelectionGeneration !== selection
+        || this.providerMutationInFlight || this.providerReloading || this.newSessionInFlight) throw new Error('Native mode control target inactive')
+      if (capability && capabilityNeedsApplication(backend)) throw new Error('Native mode control requires capability idle')
+    }
+    const assertIdle = (ownBusy = false) => {
+      assertActive()
+      if (!capabilityBackendIdle({ ...backend, ...(ownBusy ? { busy: false } : {}),
+        controlDispatchPromises: new Set([...controls].filter(work => work !== pending)) })
+        || backend.pendingRunIds.length || backend.localFollowUps?.length || this.capabilityHasPendingInteraction(backend)
+        || (capability && capabilityNeedsApplication(backend))) throw new Error('Native mode control requires actual idle')
+    }
+    const mutate = (kind: 'plan' | 'yolo', enabled: boolean): Promise<void> => {
+      if (typeof enabled !== 'boolean' || pending) throw new Error('Native mode control unavailable')
+      assertIdle()
+      const work = Promise.resolve().then(async () => {
+        assertIdle()
+        const guard = { assertCurrent: assertActive, assertIdle, ownsBackend }
+        if (kind === 'plan') await this.setMode(enabled ? 'plan' : 'build', guard)
+        else await this.setYoloMode(enabled, guard)
+        assertActive()
+      })
+      pending = work
+      controls.add(work)
+      const release = () => {
+        controls.delete(work)
+        if (pending === work) pending = undefined
+        this.scheduleCapabilityApplications()
+        if (ownsBackend() && backend.queueAutoReady === true) this.dispatchNextLocalFollowUp(backend)
+      }
+      void work.then(release, release)
+      return work
+    }
+    check()
+    return { assertCurrent: check, assertMutable: () => assertIdle(), read: () => {
+      check()
+      return { backendId, mode: backend.modePrimed ?? null,
+        yolo: this.yoloSessions.has(backend.key), active: active() && this.sessionSelectionGeneration === selection }
+    }, setPlan: enabled => mutate('plan', enabled), setYolo: enabled => mutate('yolo', enabled) }
+  }
+
+  private nativeCommandReceipts = new WeakMap<BackendRecord, import('../../host/native-p4-commands').NativeP4CommandLease>()
+
+  /** Cached command fences remain usable by their own retained export. The
+   * original export API separately excludes new readers/operations and checks
+   * actual idle; this exception grants no new SDK or mutation entry point. */
+  private assertNativeCommandTarget(backend: BackendRecord): void {
+    if (!this.sessionCommandExportInFlight || !backend.sessionExportPending) {
+      this.assertHistoryAvailable()
+      return
+    }
+    if (this.hostServicesClosing || this.sessionMigrationInFlight || this.branchDeletionInFlight || this.messageRevertInFlight
+      || (this.capabilitySettings && [...this.backendPool.values()].some(owner => owner.capability?.applyPromise))) {
+      throw new Error('Native command host mutation pending')
+    }
+  }
+
+  /** Pure cache capture. A receipt exists only after explicit existing-SDK prepare. */
+  captureNativeCommandLease(target: NativeConversationTarget, assertCurrent: () => void): import('../../host/native-p4-commands').NativeP4CommandLease | null {
+    assertCurrent()
+    if (!target.sessionId || !target.sessionPath) return null
+    const backend = this.existingNativeBackend(target)
+    if (!backend || this.getActiveBackend() !== backend) return null
+    const lease = this.nativeCommandReceipts?.get(backend)
+    if (!lease || lease.scope.cwd !== target.cwd || lease.scope.sessionPath !== target.sessionPath
+      || lease.scope.sessionId !== target.sessionId || lease.scope.selectionRevision !== target.selectionRevision) return null
+    try { lease.assertCurrent() } catch { assertCurrent(); return null }
+    return { ...lease, assertCurrent: () => { assertCurrent(); lease.assertCurrent() },
+      assertIdle: ownControl => { assertCurrent(); lease.assertIdle(ownControl) },
+      compact: (instructions, assertOperationCurrent = () => {}) => {
+        const beforeMutation = () => { assertOperationCurrent(); assertCurrent() }
+        beforeMutation(); return lease.compact(instructions, beforeMutation)
+      } }
+  }
+
+  /** User-requested metadata only, never ensures a backend or reads a session file. */
+  async prepareNativeCommandLease(target: NativeConversationTarget, assertCurrent: () => void): Promise<import('../../host/native-p4-commands').NativeP4CommandLease | null> {
+    assertCurrent()
+    if (!target.sessionId || !target.sessionPath) return null
+    const sessionId = target.sessionId
+    const backend = this.existingNativeBackend(target)
+    if (!backend || this.getActiveBackend() !== backend || !backend.liveState) return null
+    const client = backend.client, win = this.win, frame = win?.webContents.mainFrame
+    const capability = backend.capability, epoch = capability?.epoch
+    const cwd = backend.cwd, path = backend.sessionPath, backendId = backend.liveState.backendId
+    const selection = this.sessionSelectionGeneration, historyRevision = this.historyRevision
+    const revision = backend.liveState.revision, trust = JSON.stringify(this.getProjectTrust(cwd))
+    if (!backendId || !Number.isSafeInteger(revision) || revision < 0) return null
+    const lifecycle = this.capturePendingScope(backend)
+    const ownsBackend = () => this.nativeBackendAvailable(backend) && backend.client === client
+      && this.getActiveBackend() === backend && backend.cwd === cwd && backend.sessionPath === path
+      && backend.liveState?.backendId === backendId && backend.capability === capability && capability?.epoch === epoch
+      && this.sessionSelectionGeneration === selection && this.win === win && win?.webContents.mainFrame === frame
+      && !win?.isDestroyed?.() && !win?.webContents.isDestroyed?.() && !frame?.detached
+      && JSON.stringify(this.getProjectTrust(cwd)) === trust
+    const check = () => {
+      assertCurrent(); this.assertNativeCommandTarget(backend)
+      if (!ownsBackend() || !win || this.win !== win || win.isDestroyed?.() || win.webContents.isDestroyed?.()
+        || win.webContents.mainFrame !== frame || frame?.detached || this.activeCwd !== cwd || this.activeSessionPath !== path
+        || this.sessionSelectionGeneration !== selection || this.historyRevision !== historyRevision
+        || backend.liveState?.revision !== revision || JSON.stringify(this.getProjectTrust(cwd)) !== trust
+        || lifecycle.runId !== backend.activeRunId || lifecycle.token !== this.dispatchLifecycle(backend).token
+        || lifecycle.generation !== this.dispatchLifecycle(backend).generation
+        || this.providerMutationInFlight || this.providerReloading || this.newSessionInFlight) throw new Error('Native command target retired')
+    }
+    const stateCheck = (state: Awaited<ReturnType<RpcClient['getState']>>) => {
+      check()
+      if (state.sessionId !== sessionId || state.sessionFile !== path) throw new Error('Native command SDK header changed')
+    }
+    check()
+    const state = await client.getState(); stateCheck(state)
+    const entries = await client.getEntries(); check()
+    const branch = sessionBranch(entries.entries, entries.leafId)
+    const after = await client.getState(); stateCheck(after)
+    const verified = await client.getEntries(); check()
+    const verifiedBranch = sessionBranch(verified.entries, verified.leafId)
+    if (entries.leafId !== verified.leafId || JSON.stringify(branch) !== JSON.stringify(verifiedBranch)
+      || state.messageCount !== after.messageCount) throw new Error('Native command branch changed during prepare')
+    const final = await client.getState(); stateCheck(final)
+    if (after.messageCount !== final.messageCount) throw new Error('Native command branch changed during prepare')
+    let pending: Promise<void> | undefined
+    const controls = backend.controlDispatchPromises ??= new Set()
+    const idle = (ownControl = false) => {
+      check()
+      const others = [...controls].filter(work => work !== pending)
+      if (backend.controlDispatchPromises !== controls || this.sessionOperationsInFlight > 1 || this.backendPool.pendingStartCount > 0
+        || others.length > (ownControl ? 1 : 0)
+        || !capabilityBackendIdle({ ...backend, controlDispatchPromises: new Set() })
+        || backend.pendingRunIds.length || backend.localFollowUps?.length || backend.rawQueue?.steering.length
+        || backend.rawQueue?.followUp.length || backend.directSteering?.length || backend.companionRunIds?.length
+        || backend.subagentsModePending || this.capabilityHasPendingInteraction(backend)
+        || (backend.sessionPath && this.runStore.hasUnsettledSessionRuns(backend.sessionPath))
+        || (capability && capabilityNeedsApplication(backend))) throw new Error('Native command requires actual idle')
+    }
+    const lease: import('../../host/native-p4-commands').NativeP4CommandLease = {
+      scope: { cwd, ...(path ? { sessionPath: path } : {}), sessionId, backendId,
+        selectionRevision: target.selectionRevision, revision, leafId: verified.leafId },
+      statusText: `backend=${backendId}\nsession=${target.sessionId}\nleaf=${verified.leafId ?? 'empty'}\nrevision=${revision}\nstreaming=${final.isStreaming}\ncompacting=${final.isCompacting}\npending=${final.pendingMessageCount}`,
+      assertCurrent: check, assertIdle: ownControl => idle(ownControl),
+      compact: (instructions, assertOperationCurrent = () => {}) => {
+        const operationCheck = () => { assertOperationCurrent(); check() }
+        const operationIdle = (ownControl = false) => { operationCheck(); idle(ownControl) }
+        if (pending) throw new Error('Native command still pending')
+        operationIdle()
+        if (final.isStreaming !== false || final.isCompacting !== false || final.pendingMessageCount !== 0) throw new Error('Native command SDK idle unverified')
+        const work = Promise.resolve().then(async () => {
+          operationIdle()
+          const current = await client.getState(); stateCheck(current); operationIdle()
+          if (current.isStreaming !== false || current.isCompacting !== false || current.pendingMessageCount !== 0) throw new Error('Native command SDK idle unverified')
+          const currentEntries = await client.getEntries(); operationIdle()
+          if (currentEntries.leafId !== verified.leafId
+            || JSON.stringify(sessionBranch(currentEntries.entries, currentEntries.leafId)) !== JSON.stringify(verifiedBranch)) throw new Error('Native compact branch changed')
+          const last = await client.getState(); stateCheck(last); operationIdle()
+          if (last.isStreaming !== false || last.isCompacting !== false || last.pendingMessageCount !== 0) throw new Error('Native command SDK idle unverified')
+          return this.compactNow(instructions, { assertCurrent: operationCheck, assertIdle: operationIdle, ownsBackend })
+        })
+        pending = work; controls.add(work)
+        const release = () => { controls.delete(work); if (pending === work) pending = undefined; this.nativeCommandReceipts.delete(backend) }
+        void work.then(release, release)
+        return work
+      }
+    }
+    check(); (this.nativeCommandReceipts ??= new WeakMap()).set(backend, lease)
+    return lease
+  }
+
+  /** Exact existing-client lease. Background reads are supported; setters require
+   * this same backend to remain active throughout the original control Promise. */
+  captureNativeModelControl(target: NativeConversationTarget, assertCurrent: () => void): NativeP4ModelsLease | null {
+    assertCurrent()
+    const backend = this.existingNativeBackend(target)
+    if (!backend) return null
+    const client = backend.client, win = this.win, frame = win?.webContents.mainFrame
+    const capability = backend.capability, epoch = capability?.epoch
+    const backendId = backend.liveState!.backendId
+    const path = backend.sessionPath, cwd = backend.cwd, sessionId = target.sessionId
+    const trust = JSON.stringify(this.getProjectTrust(cwd))
+    const assertLease = () => {
+      assertCurrent()
+      if (!win || this.win !== win || win.isDestroyed?.() || win.webContents.isDestroyed?.()
+        || win.webContents.mainFrame !== frame || frame?.detached
+        || !this.nativeBackendAvailable(backend) || backend.client !== client
+        || backend.cwd !== cwd || backend.sessionPath !== path || backend.liveState?.backendId !== backendId
+        || backend.capability !== capability || capability?.epoch !== epoch
+        || JSON.stringify(this.getProjectTrust(cwd)) !== trust) throw new Error('Native model target retired')
+    }
+    assertLease()
+    const same = (a: NativeP4ModelIdentity, b: NativeP4ModelIdentity) => a.provider === b.provider && a.id === b.id && a.transport === b.transport
+    // RpcClient's narrow ModelInfo declaration omits api; the actual SDK
+    // catalogue carries it. Missing runtime evidence fails closed here.
+    const identity = (model: { provider: string; id: string }): NativeP4ModelIdentity => ({
+      provider: nativeModelText(model.provider, 128), id: nativeModelText(model.id), transport: nativeModelText('api' in model ? model.api : undefined, 64)
+    })
+    const read = async (): ReturnType<NativeP4ModelsLease['read']> => {
+      assertLease()
+      const state = await client.getState(); assertLease()
+      if (state.sessionId !== sessionId || state.sessionFile !== path) throw new Error('Native model identity unverified')
+      const catalogue = await client.getAvailableModels(); assertLease()
+      const thinkingLevels = await client.getAvailableThinkingLevels(); assertLease()
+      const after = await client.getState(); assertLease()
+      if (after.sessionId !== sessionId || after.sessionFile !== path
+        || JSON.stringify(after.model) !== JSON.stringify(state.model) || after.thinkingLevel !== state.thinkingLevel) {
+        throw new Error('Native model state changed during read')
+      }
+      const models = catalogue.map(model => ({ ...identity(model), reasoning: model.reasoning === true }))
+      const selected = after.model ? identity(after.model) : null
+      if (selected && !models.some(model => same(model, selected))) throw new Error('Selected model unavailable')
+      this.nativeExistingModelSnapshot = { assertCurrent: assertLease, models: models.map(({ provider, id }) => ({ provider, id })) }
+      return { models, selected, thinkingLevels: thinkingLevels.map(level => nativeModelText(level, 64)), thinking: after.thinkingLevel ?? null }
+    }
+    const mutate = (choice: NativeP4ModelIdentity | string): Promise<void> => {
+      assertLease()
+      const generation = this.sessionSelectionGeneration
+      const assertActive = () => {
+        assertLease(); this.assertHistoryAvailable()
+        if (this.getActiveBackend() !== backend || this.activeCwd !== cwd || this.activeSessionPath !== path
+          || this.sessionSelectionGeneration !== generation) throw new Error('Inactive native model control unsupported')
+        if (this.providerMutationInFlight || this.newSessionInFlight || this.providerReloading) throw new Error('Model control unavailable')
+      }
+      let pending: Promise<void>
+      const controls = backend.controlDispatchPromises ??= new Set()
+      const assertIdle = () => {
+        assertActive()
+        if (!capabilityBackendIdle({ ...backend, controlDispatchPromises: new Set([...controls].filter(work => work !== pending)) })
+          || backend.pendingRunIds.length || backend.localFollowUps?.length || this.capabilityHasPendingInteraction(backend)
+          || (capability && capabilityNeedsApplication(backend))) throw new Error('Native model control requires actual idle')
+      }
+      assertIdle()
+      // Reserve before preflight awaits and retain through RPC, persistence and refresh.
+      pending = Promise.resolve().then(async () => {
+        assertIdle()
+        const metadata = await read(); assertIdle()
+        if (typeof choice === 'string') {
+          if (!metadata.thinkingLevels.includes(choice)) throw new Error('Thinking level unavailable')
+        } else if (!metadata.models.some(model => same(model, choice))
+          || metadata.models.filter(model => model.provider === choice.provider && model.id === choice.id).length !== 1) {
+          throw new Error('Exact model transport unavailable')
+        }
+        const state = await client.getState(); assertIdle()
+        if (state.sessionId !== sessionId || state.sessionFile !== path || state.isStreaming || state.isCompacting || state.pendingMessageCount
+          || (metadata.selected ? !state.model || !same(identity(state.model), metadata.selected) : !!state.model)
+          || (state.thinkingLevel ?? null) !== metadata.thinking) {
+          throw new Error('Native model control state unavailable')
+        }
+        this.revokeComputerUseAgent()
+        await this.capabilityControl(backend, async () => {
+          assertActive()
+          if (typeof choice === 'string') await client.setThinkingLevel(choice as Parameters<RpcClient['setThinkingLevel']>[0])
+          else await client.setModel(choice.provider, choice.id)
+        }, typeof choice === 'string' ? undefined : { command: 'set_model', provider: choice.provider, modelId: choice.id })
+        assertActive()
+        const after = await client.getState(); assertActive()
+        if (after.sessionId !== sessionId || after.sessionFile !== path
+          || (typeof choice === 'string' ? after.thinkingLevel !== choice : !after.model || !same(identity(after.model), choice))) {
+          this.quarantineCapabilityBackend(backend)
+          throw new Error('Native model control receipt mismatch')
+        }
+        if (typeof choice !== 'string' && this.sessionModelPreferences) {
+          await this.sessionModelPreferences.setSessionModel(path!, { provider: choice.provider, modelId: choice.id })
+          assertActive()
+        }
+        await this.refresh(); assertActive()
+      })
+      controls.add(pending)
+      const release = () => {
+        controls.delete(pending)
+        this.scheduleCapabilityApplications()
+        if (this.nativeBackendAvailable(backend) && backend.client === client && backend.capability === capability
+          && capability?.epoch === epoch && backend.queueAutoReady === true) this.dispatchNextLocalFollowUp(backend)
+      }
+      void pending.then(release, release)
+      return pending
+    }
+    return { backendId, assertCurrent: assertLease, read,
+      setModel: model => mutate({ provider: nativeModelText(model.provider, 128), id: nativeModelText(model.id), transport: nativeModelText(model.transport, 64) }),
+      setThinking: level => mutate(nativeModelText(level, 64)) }
+  }
 
   private async readBackendModels(backend: BackendRecord): Promise<ModelOption[]> {
     const models = await backend.client.getAvailableModels()
@@ -5224,8 +6549,8 @@ export class AgentBridge {
     }
     assertOwner()
     if (!this.subagentModelsRead) {
-      if (!this.providerMutationInFlight) this.providerAuthService.invalidate()
-      const pending = this.providerAuthService.listAvailableModels()
+      if (!this.providerMutationInFlight) this.authService().invalidate()
+      const pending = this.authService().listAvailableModels()
       this.subagentModelsRead = pending
       const clear = () => { if (this.subagentModelsRead === pending) this.subagentModelsRead = null }
       void pending.then(clear, clear)
@@ -5236,8 +6561,9 @@ export class AgentBridge {
   }
 
   async getModelProviders(): Promise<ModelProviderInfo[]> {
-    if (!this.providerMutationInFlight) this.providerAuthService.invalidate()
-    const providers = await this.providerAuthService.listProviders()
+    if (!this.providerMutationInFlight) this.authService().invalidate()
+    const providers = await this.authService().listProviders()
+    this.nativeProviderCatalogue = providers
     return this.providerVisibility ? this.providerVisibility.projectProviders(providers) : providers
   }
 
@@ -5258,6 +6584,41 @@ export class AgentBridge {
     await this.providerVisibility.setEnabled(providerId, enabled)
     assertOwner()
     return this.getModelProviders()
+  }
+
+  /** Composition-only global auth binding. Merely constructing/reading the port
+   * never materializes the authentication factory or loads its credential source. */
+  captureNativeProviderAuthPort(assertOwner: () => void, observer: () => void): import('../../host/native-p4-auth-source').BridgeProviderAuthPort {
+    if (!this.host?.nativeProviderAuth) throw new Error('Native authentication composition unavailable')
+    const win = this.win, frame = win?.webContents.mainFrame
+    const guard = () => {
+      assertOwner()
+      if (this.hostServicesClosing || !win || this.win !== win || win.isDestroyed?.()
+        || win.webContents.isDestroyed?.() || win.webContents.mainFrame !== frame || frame?.detached) throw new Error('Native authentication owner retired')
+    }
+    guard()
+    this.nativeAuthObserver = () => { try { guard(); observer() } catch { /* retired observers never publish */ } }
+    return {
+      assertOwner: guard,
+      getCurrentOperation: () => this.providerAuthOperation,
+      readProviders: () => { guard(); return this.nativeProviderCatalogue?.map(provider => ({ id: provider.id,
+        authMethods: provider.authMethods.map(method => ({ type: method.type, interactive: method.interactive })) })) ?? null },
+      prepare: async () => {
+        guard(); this.beginProviderMutation()
+        try { this.authService().invalidate(); await this.getModelProviders(); guard() }
+        finally { this.providerMutationInFlight = false }
+      },
+      begin: (operation, provider, authType, operationId, register) => {
+        guard()
+        const bind = (actual: ProviderAuthOperation) => {
+          guard()
+          register({ operation: actual, ui: this.providerAuthUi })
+        }
+        return operation === 'login'
+          ? this.loginModelProvider(provider, authType, { operationId, register: bind, assertCurrent: guard }).then(() => undefined)
+          : this.logoutModelProvider(provider, { operationId, register: bind, assertCurrent: guard }).then(() => undefined)
+      }
+    }
   }
 
   private beginProviderMutation(): void {
@@ -5298,17 +6659,24 @@ export class AgentBridge {
 
   async loginModelProvider(
     providerId: string,
-    authType: ModelProviderAuthType
+    authType: ModelProviderAuthType,
+    native?: { operationId: string; register(operation: ProviderAuthOperation): void; assertCurrent(): void }
   ): Promise<ModelProviderInfo[]> {
+    native?.assertCurrent()
     this.beginProviderMutation()
     const operation: ProviderAuthOperation = {
-      id: randomUUID(),
+      id: native?.operationId ?? randomUUID(),
       controller: new AbortController()
     }
     this.providerAuthOperation = operation
     let authenticated = false
     try {
-      const provider = (await this.providerAuthService.listProviders())
+      native?.register(operation)
+      native?.assertCurrent()
+      const catalogue = await this.authService().listProviders()
+      native?.assertCurrent()
+      this.nativeProviderCatalogue = catalogue
+      const provider = catalogue
         .find((candidate) => candidate.id === providerId.trim())
       if (!provider) throw new Error(`未知提供商：${providerId}`)
       this.setModelProviderAuthState({
@@ -5321,7 +6689,8 @@ export class AgentBridge {
         startedAt: Date.now()
       })
 
-      await this.providerAuthService.login(provider.id, authType, {
+      native?.assertCurrent()
+      await this.authService().login(provider.id, authType, {
         signal: operation.controller.signal,
         prompt: (prompt) => this.providerAuthUi.prompt(operation, provider.name, prompt),
         notify: (event) => this.providerAuthUi.handleEvent(
@@ -5334,6 +6703,7 @@ export class AgentBridge {
       })
       if (operation.controller.signal.aborted) throw new Error('提供商认证已取消')
       authenticated = true
+      native?.assertCurrent()
       await this.reloadBackendsAfterProviderMutation()
       this.setModelProviderAuthState({
         operationId: operation.id,
@@ -5344,7 +6714,7 @@ export class AgentBridge {
         message: '认证成功，Pi 模型列表已重新加载。',
         startedAt: this.providerAuthUi.getState()?.startedAt ?? Date.now()
       })
-      return await this.providerAuthService.listProviders()
+      return await this.authService().listProviders()
     } catch (error) {
       const originalMessage = error instanceof Error ? error.message : String(error)
       const cancelled = operation.controller.signal.aborted || originalMessage.includes('取消')
@@ -5371,14 +6741,26 @@ export class AgentBridge {
     }
   }
 
-  async logoutModelProvider(providerId: string): Promise<ModelProviderInfo[]> {
+  async logoutModelProvider(providerId: string,
+    native?: { operationId: string; register(operation: ProviderAuthOperation): void; assertCurrent(): void }
+  ): Promise<ModelProviderInfo[]> {
+    native?.assertCurrent()
     this.beginProviderMutation()
+    const operation: ProviderAuthOperation | undefined = native ? { id: native.operationId, controller: new AbortController() } : undefined
+    if (operation) this.providerAuthOperation = operation
     try {
-      await this.providerAuthService.logout(providerId)
+      if (operation) native!.register(operation)
+      native?.assertCurrent()
+      await this.authService().logout(providerId)
+      native?.assertCurrent()
       await this.reloadBackendsAfterProviderMutation()
       this.setModelProviderAuthState(null)
-      return await this.providerAuthService.listProviders()
+      const providers = await this.authService().listProviders()
+      this.nativeProviderCatalogue = providers
+      return providers
     } finally {
+      if (operation && this.providerAuthOperation === operation) this.providerAuthOperation = null
+      this.nativeAuthObserver?.()
       this.providerMutationInFlight = false
     }
   }
@@ -5388,10 +6770,10 @@ export class AgentBridge {
     this.beginProviderMutation()
     try {
       try {
-        await this.providerConfigStore.addProvider(input)
+        await this.configStore().addProvider(input)
       } finally {
         // Pi may commit credentials before metadata publication fails.
-        this.providerAuthService.invalidate()
+        this.authService().invalidate()
       }
       return await this.reloadBackendsAfterProviderMutation()
     } finally {
@@ -5518,13 +6900,19 @@ export class AgentBridge {
     await this.client.setAutoRetry(enabled)
   }
 
-  async compactNow(customInstructions?: string): Promise<void> {
+  async compactNow(customInstructions?: string, guard?: { assertCurrent(): void; assertIdle(ownControl?: boolean): void; ownsBackend(): boolean }): Promise<void> {
+    guard?.assertCurrent(); guard?.assertIdle()
     this.assertHistoryAvailable()
     const client = this.client
     if (!client) throw new Error('agent 未启动')
     const owner = this.getActiveBackend()!
     await this.capabilityControl(owner, () => client.compact(customInstructions?.trim() || undefined),
-      capabilityBackendIdle(owner) ? { command: 'compact' } : undefined)
+      guard || capabilityBackendIdle(owner) ? { command: 'compact' } : undefined, undefined, guard ? () => {
+        guard.assertCurrent(); guard.assertIdle(!!owner.capability)
+        if (!guard.ownsBackend() || this.getActiveBackend() !== owner || owner.client !== client) throw new Error('Native compact target retired')
+      } : undefined)
+    // A successful compaction changes the branch receipt; ownership stays captured.
+    if (guard && !guard.ownsBackend()) throw new Error('Native compact owner retired')
     const backend = this.getActiveBackend()
     if (
       backend
@@ -5537,6 +6925,7 @@ export class AgentBridge {
       this.dispatchNextLocalFollowUp(backend)
     }
     await this.refresh()
+    if (guard && !guard.ownsBackend()) throw new Error('Native compact owner retired')
   }
 
   private captureSessionCommand(target: SessionCommandTarget, ownerId: number, exporting = false) {
@@ -5617,13 +7006,16 @@ export class AgentBridge {
   }
 
   /** Reads only an existing runtime; no factory, history-page approximation or model call. */
-  async getSessionCommandInfo(target: SessionCommandTarget, ownerId: number): Promise<SessionCommandInfo> {
+  async getSessionCommandInfo(target: SessionCommandTarget, ownerId: number, nativeGuard: () => void = () => {}): Promise<SessionCommandInfo> {
+    nativeGuard()
     const scope = this.captureSessionCommand(target, ownerId)
+    const check = () => { nativeGuard(); scope.assertOwned() }
     return this.withSessionCommandRead('info', async () => {
+      check()
       const state = await scope.client.getState()
-      scope.assertState(state)
+      check(); scope.assertState(state)
       const stats = await scope.client.getSessionStats()
-      scope.assertOwned()
+      check()
       if (!stats || stats.sessionId !== scope.sessionId || stats.sessionFile !== state.sessionFile) {
         throw new Error('SDK 会话统计身份已变化')
       }
@@ -5635,7 +7027,7 @@ export class AgentBridge {
         throw new Error('SDK 会话统计缺失或无效，未以零值替代')
       }
       const current = await scope.client.getState()
-      scope.assertState(current)
+      check(); scope.assertState(current)
       if (current.sessionFile !== state.sessionFile) throw new Error('SDK 会话身份已变化')
       if (current.sessionName !== undefined && (typeof current.sessionName !== 'string'
         || current.sessionName.length > 4096)) throw new Error('SDK 会话名称无效或过长')
@@ -5649,22 +7041,40 @@ export class AgentBridge {
     })
   }
 
-  async copyLastAssistantText(target: SessionCommandTarget, ownerId: number): Promise<boolean> {
+  async copyLastAssistantText(target: SessionCommandTarget, ownerId: number, nativeGuard: () => void = () => {}): Promise<boolean> {
+    nativeGuard()
     const scope = this.captureSessionCommand(target, ownerId)
+    const check = () => { nativeGuard(); scope.assertOwned() }
     return this.withSessionCommandRead('copy', async () => {
+      check()
       const state = await scope.client.getState()
-      scope.assertState(state)
+      check(); scope.assertState(state)
       const text = await scope.client.getLastAssistantText()
-      scope.assertOwned()
+      check()
       // SDK 1.0.4 can omit text despite the RPC declaration's null contract.
       if (text != null && (typeof text !== 'string' || text.length > SESSION_COMMAND_TEXT_MAX_BYTES
         || Buffer.byteLength(text, 'utf8') > SESSION_COMMAND_TEXT_MAX_BYTES)) throw new Error('助手正文无效或超过复制上限')
+      const host = this.requireHost()
+      let lastReplySource: object | undefined
+      if (text && host.nativeScopedEvents) {
+        if (Buffer.byteLength(text, 'utf8') > 64 * 1024) throw new Error('助手正文超过原生复制上限')
+        const messages = await scope.client.getMessages()
+        check()
+        const last = messages.slice().reverse().find(message => message.role === 'assistant'
+          && !(message.stopReason === 'aborted' && message.content.length === 0))
+        if (!last || last.role !== 'assistant'
+          || last.content.filter(part => part.type === 'text').map(part => part.text).join('').trim() !== text) {
+          throw new Error('SDK 最后助手来源已变化')
+        }
+        lastReplySource = last
+      }
       const current = await scope.client.getState()
-      scope.assertState(current)
+      check(); scope.assertState(current)
       if (current.sessionFile !== state.sessionFile) throw new Error('SDK 会话身份已变化')
       if (!text) return false
-      scope.assertOwned()
-      clipboard.writeText(text)
+      check()
+      if (lastReplySource) await host.writeClipboardText(text, { lastReplySource, context: scope, assertCurrent: check })
+      else await host.writeClipboardText(text)
       return true
     })
   }
@@ -5686,12 +7096,13 @@ export class AgentBridge {
     })
   }
 
-  async exportSessionForCommand(target: SessionCommandTarget, outputPath: string | undefined, ownerId: number): Promise<string> {
+  async exportSessionForCommand(target: SessionCommandTarget, outputPath: string | undefined, ownerId: number, nativeGuard: () => void = () => {}): Promise<string> {
+    nativeGuard()
     if (this.sessionCommandFilesUnknown) throw new Error('先前导出的私有文件收尾未知，请重启 Pion 后再导出')
     const scope = this.captureSessionCommand(target, ownerId, true)
     const backend = scope.backend
     const assertIdle = () => {
-      scope.assertOwned()
+      nativeGuard(); scope.assertOwned()
       // One reservation is this IPC's own. Other already-admitted host mutations
       // must finish before export takes its synchronous exclusive gate.
       if (this.sessionOperationsInFlight > 1 || this.backendPool.pendingStartCount > 0
@@ -5726,7 +7137,7 @@ export class AgentBridge {
       let content: string | undefined
       if (destination.toLowerCase().endsWith('.jsonl')) {
         const history = await scope.client.getEntries()
-        scope.assertOwned()
+        assertIdle()
         const current = await scope.client.getState()
         assertState(current)
         if (current.sessionFile !== state.sessionFile) throw new Error('SDK 会话身份已变化')
@@ -5770,7 +7181,7 @@ export class AgentBridge {
             // possibly late SDK writer stopped, and never delete its scratch.
             throw new SessionCommandFileStateUnknownError('SDK 未确认 HTML 导出完成；保留私有恢复目录，重启后再导出')
           }
-          scope.assertOwned()
+          assertIdle()
           if (!result || result.path !== scratchPath) throw new Error('SDK 未确认指定的私有导出路径')
           const current = await scope.client.getState()
           assertState(current)
@@ -5798,7 +7209,11 @@ export class AgentBridge {
     return result.path
   }
 
-  async renameSession(name: string, sessionPath?: string): Promise<void> {
+  async renameSession(name: string, sessionPath?: string, nativeIntent?: {
+    assertCurrent(ownControl?: Promise<unknown>): void; beforeMutation(ownControl?: Promise<unknown>): void; committed(): void
+  }): Promise<void> {
+    nativeIntent?.assertCurrent()
+    if (nativeIntent && !sessionPath) throw new Error('Explicit native session target required')
     this.assertHistoryAvailable()
     if (typeof name !== 'string') throw new Error('会话名称无效')
     const normalizedName = name.replace(/[\r\n]+/g, ' ').trim()
@@ -5823,18 +7238,26 @@ export class AgentBridge {
       return
     }
 
-    const target = await this.resolveListedSession(sessionPath)
+    const target = nativeIntent ? resolve(sessionPath) : await this.resolveListedSession(sessionPath)
+    nativeIntent?.assertCurrent()
     const backendKey = this.backendKeysBySessionPath.get(target) ?? target
     const backend = this.backendPool.get(backendKey)
     const ownerCwd = this.sessionManagers.get(target)?.getCwd() ?? backend?.cwd
     this.assertHistoryAvailable()
+    if (nativeIntent && (!backend || backend !== this.getActiveBackend())) throw new Error('Native session backend unavailable')
     if (backend) {
       if (backend.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Pion 后再使用此会话')
       await backend.startPromise
+      nativeIntent?.assertCurrent()
       this.assertHistoryAvailable()
       this.invalidateNotificationName(backend, true)
       try {
-        await this.capabilityControl(backend, () => backend.client.setSessionName(normalizedName))
+        await this.capabilityControl(backend, () => backend.client.setSessionName(normalizedName), undefined, undefined, ownControl => {
+          nativeIntent?.assertCurrent(ownControl)
+          nativeIntent?.beforeMutation(ownControl)
+        })
+        // Positive SDK completion is independent of later UI publication.
+        nativeIntent?.committed()
       } finally {
         this.invalidateNotificationName(backend)
       }
@@ -5870,8 +7293,8 @@ export class AgentBridge {
     return listBranchInfos(cwd)
   }
 
-  async createBranch(cwd: string, branchName: string): Promise<BranchInfo> {
-    return createWorktreeBranch(cwd, branchName)
+  async createBranch(cwd: string, branchName: string, nativeHooks?: NativeWorktreeHooks): Promise<BranchInfo> {
+    return createWorktreeBranch(cwd, branchName, nativeHooks)
   }
 
   async renameBranch(cwd: string, oldBranchName: string, newBranchName: string): Promise<BranchInfo> {
@@ -5881,7 +7304,7 @@ export class AgentBridge {
   // ---------------------------------------------------------------- sessions list
 
   private async loadSessionList(directory: string): Promise<SessionMeta[]> {
-    const sessions = await (this.sessionDiscovery ??= new SessionDiscovery(getAgentDir)).list(directory)
+    const sessions = await (this.sessionDiscovery ??= new SessionDiscovery(() => this.sdkPaths().agentDir)).list(directory)
     const sidebarRevision = this.sessionListRevision = (this.sessionListRevision ?? 0) + 1
     return sessions.map(session => ({ ...session, sidebarRevision }))
   }
@@ -5911,6 +7334,148 @@ export class AgentBridge {
   }
 
   // ---------------------------------------------------------------- state
+
+  /** Internal composition hook for an explicit native Send. Metadata/selection
+   * callers must stay on their read-only path; this deliberately awaits startup. */
+  async prepareNativeConversation(
+    target: { cwd: string; sessionPath: string | null; sessionId: string | null },
+    assertCurrent: () => void
+  ): Promise<SessionInfo> {
+    const cwd = resolve(target.cwd)
+    const targetPath = target.sessionPath === null ? undefined : resolve(target.sessionPath)
+    const key = this.activeKey
+    const selection = this.sessionSelectionGeneration
+    const revision = this.historyRevision
+    const initialPath = this.activeSessionPath
+    const initialBackend = this.getActiveBackend()
+    const initialClient = initialBackend?.client
+    const assertSelection = () => {
+      assertCurrent()
+      this.assertHistoryAvailable()
+      if (this.getProjectTrust(cwd).decision !== 'trusted') throw new Error('Native conversation project is untrusted')
+      if (this.stopping || !key || this.activeKey !== key || this.activeCwd !== cwd
+        || this.sessionSelectionGeneration !== selection || this.historyRevision !== revision
+        || (targetPath !== undefined && this.activeSessionPath !== targetPath)
+        || (initialPath !== undefined && this.activeSessionPath !== initialPath)
+        || (initialBackend && (this.getActiveBackend() !== initialBackend || initialBackend.client !== initialClient))) {
+        throw new Error('Native conversation selection changed')
+      }
+    }
+    assertSelection()
+    const backend = await this.ensureActiveBackend()
+    const client = backend.client
+    const assertBackend = () => {
+      assertSelection()
+      if (backend.key !== key || this.getActiveBackend() !== backend || this.backendPool.get(key!) !== backend
+        || backend.client !== client || backend.cwd !== cwd || backend.phase !== 'running'
+        || backend.historyMutation || backend.historyStopFailed || backend.capability?.applyPromise
+        || backend.capability?.quarantined
+        || (targetPath !== undefined && backend.sessionPath !== targetPath)) {
+        throw new Error('Native conversation backend changed')
+      }
+    }
+    assertBackend()
+    await this.syncBackendSession(backend)
+    assertBackend()
+    const sessionPath = backend.sessionPath
+    if (!sessionPath || this.activeSessionPath !== sessionPath) throw new Error('Native conversation session is unavailable')
+    const info = await this.getSessionInfo()
+    assertBackend()
+    if (!info?.sessionId || info.sessionFile !== sessionPath || backend.sessionPath !== sessionPath
+      || this.activeSessionPath !== sessionPath || !info.liveState?.backendId
+      || info.liveState.cwd !== cwd || info.liveState.sessionPath !== sessionPath
+      || (target.sessionId !== null && info.sessionId !== target.sessionId)) {
+      throw new Error('Native conversation identity is unverified')
+    }
+    return info
+  }
+
+  private nativeBackendAvailable(backend: BackendRecord): boolean {
+    return this.backendStillOwned(backend) && backend.phase === 'running' && !!backend.liveState?.backendId
+      && backend.historyStop?.client !== backend.client
+      && !this.hostServicesClosing && !this.providerReloading
+      && !this.newSessionInFlight && !this.messageRevertInFlight
+      && !backend.capability?.applyPromise && !backend.capability?.quarantined
+      && !(backend.sessionPath && this.quarantinedSessionPaths?.has(resolve(backend.sessionPath)))
+  }
+
+  private existingNativeBackend(
+    target: { cwd: string; sessionPath: string | null; sessionId: string | null } | null
+  ): BackendRecord | null {
+    if (target === null || (target?.sessionPath === null && target?.sessionId === null)) return null
+    const valid = (value: unknown): value is string => typeof value === 'string'
+      && value.length > 0 && value.length <= 16_000 && !value.includes('\0')
+    if (!target || !valid(target.cwd) || !isAbsolute(target.cwd)
+      || !valid(target.sessionPath) || !isAbsolute(target.sessionPath) || !valid(target.sessionId)
+      || resolve(target.cwd) !== target.cwd || resolve(target.sessionPath) !== target.sessionPath) {
+      throw new Error('Native conversation identity is incomplete')
+    }
+    const candidates = [...this.backendPool.values()].filter(backend => backend.cwd === target.cwd
+      && backend.sessionPath === target.sessionPath)
+    if (candidates.length === 0) return null
+    if (candidates.length !== 1 || !this.nativeBackendAvailable(candidates[0])) {
+      throw new Error('Native conversation backend is retired')
+    }
+    return candidates[0]
+  }
+
+  /** Native selection/status reads may describe an existing runtime only. */
+  async getNativeConversationState(
+    target?: { cwd: string; sessionPath: string | null; sessionId: string | null } | null
+  ): Promise<SessionInfo | null> {
+    if (target !== undefined) {
+      const backend = this.existingNativeBackend(target)
+      if (!backend || !target) return null
+      const scope = this.captureSessionInfoScope(backend)
+      const win = this.win
+      const path = backend.sessionPath
+      const sessionId = target.sessionId
+      const backendId = backend.liveState?.backendId
+      const owned = () => this.win === win && !win?.isDestroyed?.() && !win?.webContents.isDestroyed?.()
+        && this.nativeBackendAvailable(backend) && this.sessionInfoScopeOwned(backend, scope)
+        && backend.sessionPath === path && backend.liveState?.backendId === backendId
+      if (!owned()) return null
+      const info = await this.querySessionInfo(backend)
+      if (!owned()) return null
+      if (!info || info.sessionId !== sessionId || info.sessionFile !== path) {
+        throw new Error('Native conversation identity is unverified')
+      }
+      const global = this.capabilitySettings?.getSnapshot()
+      info.subagentsEnabled = (backend.subagentsEnabled ?? DEFAULT_SUBAGENTS_ENABLED)
+        && (!this.capabilitySettings || (!!global && capabilityEnabled(global, 'tool:pion_subagents', 'subagent')))
+        && (!backend.capability || (backend.capability.noticeClient === backend.client && backend.capability.notice?.subagentsEnabled === true))
+      info.yolo = this.yoloSessions.has(backend.key)
+      return info
+    }
+    const backend = this.getActiveBackend()
+    if (!backend || backend.phase !== 'running') return null
+    const scope = this.captureSessionInfoScope(backend)
+    const key = this.activeKey
+    const cwd = this.activeCwd
+    const path = this.activeSessionPath
+    const selection = this.sessionSelectionGeneration
+    const revision = this.historyRevision
+    const win = this.win
+    const owned = () => this.win === win && !win?.isDestroyed?.() && !win?.webContents.isDestroyed?.()
+      && this.activeKey === key && this.activeCwd === cwd && this.activeSessionPath === path
+      && this.sessionSelectionGeneration === selection && this.historyRevision === revision
+      && this.getActiveBackend() === backend && backend.phase === 'running'
+      && this.sessionInfoScopeOwned(backend, scope)
+      && !backend.capability?.applyPromise && !backend.capability?.quarantined
+    if (!owned()) return null
+    // Await the original existing-client RPC. Errors/unknown remain visible;
+    // metadata reads never enter the persisted SDK-open or startup fallback.
+    const info = await this.querySessionInfo(backend)
+    if (!owned()) return null
+    if (info) {
+      const global = this.capabilitySettings?.getSnapshot()
+      info.subagentsEnabled = (backend.subagentsEnabled ?? DEFAULT_SUBAGENTS_ENABLED)
+        && (!this.capabilitySettings || (!!global && capabilityEnabled(global, 'tool:pion_subagents', 'subagent')))
+        && (!backend.capability || (backend.capability.noticeClient === backend.client && backend.capability.notice?.subagentsEnabled === true))
+      info.yolo = key ? this.yoloSessions.has(key) : false
+    }
+    return info
+  }
 
   async getSessionInfo(): Promise<SessionInfo | null> {
     const backend = this.getActiveBackend()
@@ -5985,6 +7550,24 @@ export class AgentBridge {
     }
   }
 
+  /** Only existing positive capability/state receipts establish append identity scope. */
+  private captureLiveMessageIdentityScope(backend: BackendRecord, client: RpcClient): LiveMessageIdentityScope | undefined {
+    const capability = backend.capability
+    const notice = capability?.notice
+    const cached = this.sessionInfoSnapshots?.get(backend)
+    if (!cached || !capability || !notice || backend.client !== client || cached.client !== client
+      || !this.sessionInfoScopeOwned(backend, cached) || backend.phase !== 'running'
+      || backend.historyMutation || backend.historyStopFailed || capability.applyPromise || capability.quarantined
+      || capability.noticeClient !== client || backend.capabilityNoticeEpoch !== capability.epoch
+      || cached.revision !== this.historyRevision || cached.identitySelectionGeneration !== this.sessionSelectionGeneration
+      || !notice.runtimeId || cached.identityRuntimeId !== notice.runtimeId
+      || notice.cwd !== backend.cwd || notice.sessionPath !== backend.sessionPath
+      || !backend.sessionPath || cached.sessionPath !== backend.sessionPath
+      || cached.info.sessionFile !== backend.sessionPath || !cached.info.sessionId) return undefined
+    return { runtimeId: notice.runtimeId, cwd: backend.cwd,
+      sessionId: cached.info.sessionId, sessionPath: backend.sessionPath }
+  }
+
   private captureSessionInfoScope(backend: BackendRecord): BackendSessionInfoScope {
     return { client: backend.client, cwd: backend.cwd, capability: backend.capability, capabilityEpoch: backend.capability?.epoch }
   }
@@ -6050,6 +7633,9 @@ export class AgentBridge {
   private async querySessionInfo(backend: BackendRecord): Promise<SessionInfo | null> {
     const scope = this.captureSessionInfoScope(backend)
     const notificationNameEpoch = this.notificationNameEpochs?.get(backend)
+    const identitySelectionGeneration = this.sessionSelectionGeneration
+    const identityRuntimeId = backend.capability?.noticeClient === scope.client
+      && backend.capabilityNoticeEpoch === scope.capability?.epoch ? scope.capability?.notice?.runtimeId : undefined
     const revision = this.historyRevision
     const sessionPath = backend.sessionPath
     const lifecycle = this.dispatchLifecycle(backend).generation
@@ -6081,7 +7667,8 @@ export class AgentBridge {
       queuedMessages: this.projectedQueueSnapshot(backend),
       liveState: backend.liveState?.snapshot(backend.cwd, backend.sessionPath)
     }
-    this.sessionInfoSnapshots?.set(backend, { ...scope, revision, sessionPath, info, notificationNameEpoch })
+    this.sessionInfoSnapshots?.set(backend, { ...scope, revision, sessionPath, info, notificationNameEpoch,
+      identityRuntimeId, identitySelectionGeneration })
     return info
   }
 

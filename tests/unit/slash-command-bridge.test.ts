@@ -87,6 +87,7 @@ function setup() {
   const win = { webContents: { id: owner, mainFrame: frame, isDestroyed: vi.fn(() => false), send: vi.fn() }, isDestroyed: vi.fn(() => false) }
   const fields = {
     win: win as typeof win | null, activeKey: backend.key, activeCwd: cwd,
+    host: { writeClipboardText: mocks.clipboard },
     activeSessionPath: sessionPath as string | undefined,
     sessionSelectionGeneration: 1, historyRevision: 1, stopping: false, providerMutationInFlight: false,
     providerReloading: false, newSessionInFlight: null, messageRevertInFlight: false,
@@ -222,6 +223,35 @@ describe('session slash-command bridge reads', () => {
     text.resolve('late old-session text')
     await observed
     expect(mocks.clipboard).not.toHaveBeenCalled()
+  })
+
+  it('checks native business intent after each read and immediately before clipboard publication', async () => {
+    const h = setup()
+    const entered = deferred<void>(), text = deferred<string | null>()
+    let current = true
+    const guard = () => { if (!current) throw new Error('Native intent retired') }
+    h.client.getLastAssistantText.mockImplementationOnce(() => { entered.resolve(); return text.promise })
+    const work = h.bridge.copyLastAssistantText(h.target, owner, guard)
+    const observed = expect(work).rejects.toThrow('Native intent retired')
+    await entered.promise
+    current = false
+    text.resolve('old intent text')
+    await observed
+    expect(mocks.clipboard).not.toHaveBeenCalled()
+    expect(h.client.getState).toHaveBeenCalledTimes(1)
+    h.noModel()
+  })
+
+  it('retires native info after a pending state read without issuing a following stats RPC', async () => {
+    const h = setup(), state = deferred<RpcState>()
+    let current = true
+    h.client.getState.mockReturnValueOnce(state.promise)
+    const work = h.bridge.getSessionCommandInfo(h.target, owner, () => { if (!current) throw new Error('Native intent retired') })
+    const observed = expect(work).rejects.toThrow('Native intent retired')
+    current = false; state.resolve(h.state)
+    await observed
+    expect(h.client.getSessionStats).not.toHaveBeenCalled()
+    h.noModel()
   })
 
   it('checks the second SDK state even if Bridge selection did not change', async () => {
@@ -362,6 +392,55 @@ describe('explicit slash-command export', () => {
     expect(h.internals.sessionOperationsInFlight).toBe(0)
     expect(h.backend.historyMutation).not.toBe(true)
     expect(h.backend.sessionExportPending).toBe(false)
+  })
+
+  it('holds the real JSONL writer reservation and refuses publish after native intent retirement', async () => {
+    const h = setup(), entered = deferred<void>(), written = deferred<void>()
+    let current = true
+    const guard = () => { if (!current) throw new Error('Native intent retired') }
+    const published = vi.fn()
+    mocks.writeJsonl.mockImplementationOnce(async (_path: string, _content: string, check: () => void) => {
+      check(); entered.resolve()
+      await written.promise
+      check()
+    })
+    mocks.publish.mockImplementationOnce(async (destination: string, produce: (path: string) => Promise<void>, check: () => void) => {
+      check(); await produce(scratch); check(); published(); return destination
+    })
+    const work = h.bridge.withSessionOperation(() => h.bridge.exportSessionForCommand(h.target, 'out.jsonl', owner, guard))
+    const observed = expect(work).rejects.toThrow('Native intent retired')
+    await entered.promise
+    current = false
+    expect(h.internals.sessionOperationsInFlight).toBe(1)
+    expect(h.internals.sessionCommandExportInFlight).toBe(true)
+    expect(h.backend.sessionExportPending).toBe(true)
+    expect(h.backend.historyMutation).not.toBe(true)
+    written.resolve()
+    await observed
+    expect(published).not.toHaveBeenCalled()
+    expect(h.internals.sessionOperationsInFlight).toBe(0)
+    expect(h.internals.sessionCommandFilesUnknown).toBe(false)
+    h.noModel()
+  })
+
+  it('checks native intent again at the no-replace publication boundary after writer completion', async () => {
+    const h = setup(), entered = deferred<void>(), publishReady = deferred<void>()
+    let current = true
+    const published = vi.fn()
+    mocks.publish.mockImplementationOnce(async (destination: string, produce: (path: string) => Promise<void>, check: () => void) => {
+      await produce(scratch)
+      entered.resolve(); await publishReady.promise
+      check(); published(); return destination
+    })
+    const work = h.bridge.withSessionOperation(() => h.bridge.exportSessionForCommand(h.target, 'out.jsonl', owner,
+      () => { if (!current) throw new Error('Native intent retired') }))
+    const observed = expect(work).rejects.toThrow('Native intent retired')
+    await entered.promise
+    current = false; publishReady.resolve()
+    await observed
+    expect(published).not.toHaveBeenCalled()
+    expect(mocks.writeJsonl).toHaveBeenCalledOnce()
+    h.noModel()
   })
 
   it('does not release the export gate while helper FS publication/cleanup remains pending', async () => {

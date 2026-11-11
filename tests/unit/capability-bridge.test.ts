@@ -97,6 +97,7 @@ async function harness(persisted = false) {
   const pool = new BackendPool()
   pool.add(backend)
   const runStore = new RunStore(join(cwd, 'runs.json'))
+  await runStore.load()
   const frame = {}
   // White-box harness: actual Bridge methods and event adapter, only RPC and
   // metadata/trust/history readers mocked; never launch a real SDK/MCP/model.

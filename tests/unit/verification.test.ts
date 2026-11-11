@@ -1,4 +1,3 @@
-import type { BrowserWindow } from 'electron'
 import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import * as fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -159,6 +158,7 @@ describe('VerificationService', () => {
 
   it('guards starts before discovery and after pending discovery', async () => {
     const service = new VerificationService(join(tmpdir(), 'unused-verification.json'), new FakeRunner([]))
+    await service.load()
     let finish!: () => void
     const discovery = vi.spyOn(service, 'discover').mockImplementation(async (cwd) => {
       await new Promise<void>((done) => { finish = done })
@@ -168,6 +168,7 @@ describe('VerificationService', () => {
     service.setMutationGuard(() => { if (blocked) throw new Error('deletion active') })
     const pending = service.start(join(tmpdir(), 'project'))
     expect(() => service.assertWorktreeDeletionIdle('/other')).toThrow(/验证/)
+    await vi.waitFor(() => expect(discovery).toHaveBeenCalledOnce())
     blocked = true
     finish()
     await expect(pending).rejects.toThrow('deletion active')
@@ -181,14 +182,16 @@ describe('VerificationService', () => {
     const runner = new FakeRunner([])
     const execute = vi.spyOn(runner, 'run')
     const service = new VerificationService(stateFile, runner)
+    await service.load()
     const plan = await service.discover(root)
     const discovery = deferred<VerificationPlan>()
-    vi.spyOn(service, 'discover').mockImplementationOnce(() => discovery.promise)
+    const discover = vi.spyOn(service, 'discover').mockImplementationOnce(() => discovery.promise)
     const send = vi.fn()
-    service.bind({ webContents: { send } } as unknown as BrowserWindow)
+    service.bind({ isAlive: () => true, send })
     const controller = new AbortController()
     const pending = service.start(root, {}, controller.signal)
     const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    await vi.waitFor(() => expect(discover).toHaveBeenCalledOnce())
     controller.abort()
     expect(() => service.assertWorktreeDeletionIdle(root)).toThrow(/验证/)
     discovery.resolve(plan)
@@ -206,7 +209,7 @@ describe('VerificationService', () => {
     const repair = vi.fn(async () => null)
     service.setAutoRepairHandler(repair)
     const writing = deferred<void>()
-    const persistence = vi.spyOn(service, 'flush').mockImplementationOnce(() => writing.promise)
+    const persistence = vi.spyOn(service as unknown as { flushAdmitted(): Promise<void> }, 'flushAdmitted').mockImplementationOnce(() => writing.promise)
     const controller = new AbortController()
     const started = await service.start(root, {}, controller.signal)
     await vi.waitFor(() => expect(persistence).toHaveBeenCalledOnce())
@@ -241,7 +244,7 @@ describe('VerificationService', () => {
         controller.abort()
       }
     })
-    service.bind({ webContents: { send } } as unknown as BrowserWindow)
+    service.bind({ isAlive: () => true, send })
     const started = await service.start(root, {}, controller.signal)
     await service.waitForRun(started.id)
     expect(execute).toHaveBeenCalledOnce()

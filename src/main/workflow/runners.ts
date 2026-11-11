@@ -1,8 +1,13 @@
 import { RpcClient } from '@earendil-works/pi-coding-agent'
-import { resolve, sep } from 'node:path'
+import { constants } from 'node:fs'
+import { open } from 'node:fs/promises'
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import type { Duplex } from 'node:stream'
+import type { AgentRuntimeFactory } from '../../host/agent-runtime'
+import type { attachPolicyOwnerPipe } from '../../host/policy-pipe'
+import type { PolicyExecutionRequest } from '../../shared/desktop-protocol/policy-runtime'
 import type { VerificationRun } from '../../shared/operations'
 import type { VerificationService } from '../verification'
-import { piCliPath } from '../pi-runtime'
 import { stopWithProcessExit } from '../process-exit'
 import { ACTIVE_VERIFICATION, MAX_ACTIVE_WORKERS, WORKER_TIMEOUT_MS } from './constants'
 import { clip } from './utils'
@@ -41,11 +46,18 @@ function respondToUi(client: RpcClient, id: string, value: string): void {
   stdin.write(`${JSON.stringify({ type: 'extension_ui_response', id, value })}\n`)
 }
 
+type WorkflowPolicyPort = ReturnType<typeof attachPolicyOwnerPipe>
+interface WorkflowRunnerOptions {
+  runtimeFactory: AgentRuntimeFactory & { didNotSpawn?(client: RpcClient): boolean }
+  sdkAgentDir: string
+  attachPolicyPipe(stream: Duplex, options: { cwd: string; assertCurrent(): void; authorize(request: PolicyExecutionRequest): Promise<() => void> }): WorkflowPolicyPort
+}
+
 /** Isolated Pi runner. Explicit CLI flags disable discovered extensions, skills and project resources. */
 export class PiWorkflowWorkerRunner implements WorkflowWorkerRunner {
   private readonly clients = new Map<string, { cwd: string; cancel: () => void; stop: () => Promise<void> }>()
 
-  constructor(private readonly permissionExtensionPath: () => Promise<string>) {}
+  constructor(private readonly permissionExtensionPath: () => Promise<string>, private readonly options?: WorkflowRunnerOptions) {}
 
   assertWorktreeDeletionIdle(cwd: string): void {
     const target = resolve(cwd)
@@ -92,13 +104,20 @@ export class PiWorkflowWorkerRunner implements WorkflowWorkerRunner {
     let stopped: Promise<void> | undefined
     let cleanedUp: Promise<void> | undefined
     let startInvoked = false
+    let port: WorkflowPolicyPort | undefined
+    let policyReadUnknown = false
     const stop = (): Promise<void> => {
       const target = client
       // A preparation-stage cancellation must not cache a no-client stop.
       if (!target) return Promise.resolve()
       // SDK start spawns synchronously, before its initialization await. Do not
       // wait for start's promise here: it can remain pending indefinitely.
-      return stopped ??= stopWithProcessExit(target, startInvoked)
+      return stopped ??= (async () => {
+        const neverSpawned = !startInvoked || this.options?.runtimeFactory.didNotSpawn?.(target) === true
+        await stopWithProcessExit(target, !neverSpawned)
+        if (port) await port.confirmProcessExit()
+        else if (!neverSpawned) throw new Error('工作流策略管道未确认')
+      })()
     }
     const operation = {
       cwd: resolve(input.cwd),
@@ -119,6 +138,7 @@ export class PiWorkflowWorkerRunner implements WorkflowWorkerRunner {
       // Stop first: SDK initialization/RPC can otherwise remain pending forever.
       await stop()
       while (pending.size > 0) await Promise.allSettled([...pending])
+      if (policyReadUnknown) throw new Error('工作流策略读取或关闭收口未知')
       if (this.clients.get(input.id) === operation) this.clients.delete(input.id)
     })()
     // Preparation counts toward both concurrency and the operation deadline.
@@ -152,8 +172,60 @@ export class PiWorkflowWorkerRunner implements WorkflowWorkerRunner {
     try {
       const extensionPath = await wait(() => this.permissionExtensionPath())
       check()
-      client = new RpcClient({
-        cliPath: piCliPath(),
+      const options = this.options
+      if (!options || !isAbsolute(options.sdkAgentDir)) throw new Error('工作流 Node runtime 尚未接线')
+      const entry = options.runtimeFactory.cliPath()
+      client = options.runtimeFactory.createClient({
+        cliPath: entry,
+        onHostPipe: (stream) => {
+          if (port) throw new Error('工作流策略管道重复')
+          port = options.attachPolicyPipe(stream, {
+            cwd: input.cwd,
+            assertCurrent: () => {
+              check()
+              if (this.clients.get(input.id) !== operation) throw new Error('工作流 owner 已退休')
+            },
+            authorize: async (request) => {
+              const risks = request.permission?.risks
+              // Missing risk evidence must not grant a role execution.
+              if (!Array.isArray(risks) || risks.length !== 0) throw new Error('工作流风险凭证不可用或请求包含风险')
+              let handle: Awaited<ReturnType<typeof open>> | undefined
+              let bytes: Buffer
+              try {
+                handle = await open(input.permissionConfigPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+                const stat = await handle.stat()
+                if (!stat.isFile() || stat.size > 65536) throw new Error('工作流策略文件无效')
+                const buffer = Buffer.alloc(65537)
+                let size = 0
+                while (size < buffer.length) {
+                  const read = await handle.read(buffer, size, buffer.length - size, size)
+                  if (read.bytesRead === 0) break
+                  size += read.bytesRead
+                }
+                if (size > 65536) throw new Error('工作流策略文件过大')
+                const after = await handle.stat()
+                if (size !== stat.size || after.size !== stat.size || after.ino !== stat.ino || after.dev !== stat.dev || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs) throw new Error('工作流策略读取期间发生变化')
+                bytes = buffer.subarray(0, size)
+              } catch (error) {
+                if (handle) policyReadUnknown = true
+                throw error
+              } finally {
+                if (handle) {
+                  try { await handle.close() } catch (error) { policyReadUnknown = true; throw error }
+                }
+              }
+              const config: unknown = JSON.parse(bytes.toString('utf8'))
+              const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+              if (!object(config) || Object.keys(config).sort().join(',') !== 'projects,version' || config.version !== 1 || !object(config.projects)) throw new Error('工作流策略格式无效')
+              const entries = Object.entries(config.projects)
+              const keys = ['read', 'write', 'shell', 'network', 'external']
+              if (entries.length > 16 || entries.some(([cwd, rules]) => !isAbsolute(cwd) || resolve(cwd) !== cwd || !object(rules) || Object.keys(rules).length !== keys.length || keys.some(key => rules[key] !== 'allow' && rules[key] !== 'deny'))) throw new Error('工作流角色策略无效')
+              const rules = config.projects[resolve(input.cwd)]
+              if (!object(rules) || request.categories.some(category => rules[category] !== 'allow')) throw new Error('工作流角色策略拒绝')
+              return () => undefined
+            }
+          })
+        },
         cwd: input.cwd,
         args: [
           '--no-approve',
@@ -165,7 +237,10 @@ export class PiWorkflowWorkerRunner implements WorkflowWorkerRunner {
         env: {
           PION_TOOL_PERMISSION_CONFIG: input.permissionConfigPath,
           PION_WORKFLOW_ID: input.workflowId,
-          PION_WORKFLOW_ROLE: input.role
+          PION_WORKFLOW_ROLE: input.role,
+          PI_CODING_AGENT_DIR: options.sdkAgentDir,
+          PION_POLICY_OWNER_REQUIRED: '1',
+          PION_POLICY_CLIENT_ENTRY: join(dirname(entry), 'policy-client.mjs')
         }
       })
       const currentClient = client
@@ -214,6 +289,8 @@ export class PiWorkflowWorkerRunner implements WorkflowWorkerRunner {
         startInvoked = true
         return currentClient.start()
       })
+      if (!port) throw new Error('工作流策略管道未创建')
+      await wait(() => port!.ready)
       await wait(() => currentClient.getState())
       check()
       onProgress('Agent 已启动')

@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, open, rename, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type {
@@ -92,6 +92,12 @@ export class RunStore {
   private readonly usageReceipts = new Map<string, number>()
   private usageReplayFloor = 0
   private loaded = false
+  private loadPromise: Promise<void> | null = null
+  private shutdownPromise: Promise<void> | null = null
+  private closing = false
+  private failure: unknown
+  private failed = false
+  private dirty = false
   private writeTimer: ReturnType<typeof setTimeout> | null = null
   private writeQueue: Promise<void> = Promise.resolve()
 
@@ -99,15 +105,40 @@ export class RunStore {
     this.filePath = resolve(filePath)
   }
 
-  async load(): Promise<void> {
-    if (this.loaded) return
-    this.loaded = true
+  load(): Promise<void> {
+    if (this.closing) return Promise.reject(new Error('运行记录存储正在关闭'))
+    if (this.loadPromise) return this.loadPromise
+    this.loadPromise = this.loadFile().catch((error: unknown) => {
+      this.failed = true
+      this.failure = error
+      throw error
+    })
+    return this.loadPromise
+  }
+
+  private async loadFile(): Promise<void> {
     let recovered = false
+    let handle
     try {
-      const parsed: unknown = JSON.parse(await readFile(this.filePath, 'utf8'))
-      const values = typeof parsed === 'object' && parsed !== null && Array.isArray((parsed as RunStoreFile).runs)
-        ? (parsed as RunStoreFile).runs
-        : []
+      handle = await open(this.filePath, 'r')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        this.loaded = true
+        return
+      }
+      throw error
+    }
+    let text: string
+    try {
+      text = await handle.readFile('utf8')
+    } finally {
+      await handle.close()
+    }
+    {
+      const parsed: unknown = JSON.parse(text)
+      if (!parsed || typeof parsed !== 'object' || (parsed as RunStoreFile).version !== 1
+        || !Array.isArray((parsed as RunStoreFile).runs)) throw new Error('无效的运行记录文件')
+      const values = (parsed as RunStoreFile).runs
       const ledger = parsed && typeof parsed === 'object' ? parsed as Partial<RunStoreFile> : {}
       const floor = ledger.usageReplayFloor
       this.usageReplayFloor = typeof floor === 'number' && Number.isFinite(floor) && floor >= 0 ? floor : 0
@@ -117,7 +148,7 @@ export class RunStore {
       this.trimUsageReceipts()
       for (const value of values) {
         const run = normalizeRun(value)
-        if (!run) continue
+        if (!run) throw new Error('无效的运行记录文件')
         if (ACTIVE_STATES.has(run.state)) {
           const now = Date.now()
           run.state = 'interrupted'
@@ -135,10 +166,43 @@ export class RunStore {
         this.runs.set(run.id, run)
       }
       this.trim()
-    } catch {
-      // Missing or malformed ledgers start empty.
     }
-    if (recovered) await this.flush()
+    if (recovered) {
+      this.dirty = true
+      await this.enqueueWrite()
+    }
+    this.loaded = true
+  }
+
+  private assertWritable(): void {
+    if (this.closing) throw new Error('运行记录存储正在关闭')
+    if (this.failed) throw this.failure
+    if (!this.loaded) throw new Error('运行记录存储尚未加载')
+  }
+
+  /** Stop producers first. All calls share the same actual drain and final flush. */
+  shutdown(): Promise<void> {
+    if (this.shutdownPromise) return this.shutdownPromise
+    this.closing = true
+    if (this.writeTimer) {
+      clearTimeout(this.writeTimer)
+      this.writeTimer = null
+    }
+    this.shutdownPromise = (async () => {
+      let loadError: unknown
+      let loadFailed = false
+      try {
+        if (this.loadPromise) await this.loadPromise
+      } catch (error) {
+        loadFailed = true
+        loadError = error
+      }
+      await this.writeQueue
+      if (loadFailed) throw loadError
+      if (this.failed) throw this.failure
+      if (this.loaded && this.dirty) await this.enqueueWrite()
+    })()
+    return this.shutdownPromise
   }
 
   onChanged(listener: (run: RunOperation) => void): () => void {
@@ -147,12 +211,14 @@ export class RunStore {
   }
 
   create(run: RunOperation): RunOperation {
+    this.assertWritable()
     const normalized = normalizeRun(run)
     if (!normalized) throw new Error('无效的运行记录')
-    this.runs.set(normalized.id, normalized)
+    const stored = cloneRun(normalized)
+    this.runs.set(stored.id, stored)
     this.trim()
-    this.changed(normalized)
-    return cloneRun(normalized)
+    this.changed(stored)
+    return cloneRun(stored)
   }
 
   get(id: string): RunOperation | null {
@@ -188,12 +254,17 @@ export class RunStore {
   }
 
   update(id: string, mutate: (run: RunOperation) => void): RunOperation | null {
-    const run = this.runs.get(id)
-    if (!run) return null
+    this.assertWritable()
+    const current = this.runs.get(id)
+    if (!current) return null
+    const run = cloneRun(current)
     mutate(run)
+    this.assertWritable()
     run.revision += 1
-    this.changed(run)
-    return cloneRun(run)
+    const stored = cloneRun(run)
+    this.runs.set(id, stored)
+    this.changed(stored)
+    return cloneRun(stored)
   }
 
   /** Account SDK standalone usage, never streaming/context occupancy. The SDK JSONL
@@ -201,6 +272,7 @@ export class RunStore {
    * trimmed history); we neither invent a run nor attach that cost to a future one.
    */
   recordUsageEntry(source: { cwd: string; sessionPath?: string; backendId?: string }, event: unknown): RunOperation | null {
+    this.assertWritable()
     if (!source.sessionPath || !source.backendId || !event || typeof event !== 'object') return null
     const envelope = event as { type?: string; entry?: unknown }
     if (envelope.type !== 'entry_appended' || !envelope.entry || typeof envelope.entry !== 'object') return null
@@ -262,8 +334,8 @@ export class RunStore {
 
   private changed(run: RunOperation): void {
     const snapshot = cloneRun(run)
-    for (const listener of this.listeners) listener(snapshot)
     this.scheduleWrite()
+    for (const listener of this.listeners) listener(snapshot)
   }
 
   private trim(): void {
@@ -278,18 +350,34 @@ export class RunStore {
   }
 
   private scheduleWrite(): void {
-    if (this.writeTimer) return
+    this.dirty = true
+    if (this.closing || this.writeTimer) return
     this.writeTimer = setTimeout(() => {
       this.writeTimer = null
-      void this.flush()
+      void this.flush().catch((error) => console.error('[pion] failed to persist run ledger:', error))
     }, WRITE_DEBOUNCE_MS)
   }
 
   flush(): Promise<void> {
+    // A status-only bridge may stop before initialization ever touched this store.
+    if (!this.loaded && !this.loadPromise && !this.dirty && !this.closing && !this.failed) return Promise.resolve()
+    if (!this.loaded && this.loadPromise && !this.closing) return this.loadPromise.then(() => this.flush())
+    try {
+      this.assertWritable()
+    } catch (error) {
+      return Promise.reject(error)
+    }
     if (this.writeTimer) {
       clearTimeout(this.writeTimer)
       this.writeTimer = null
     }
+    return this.enqueueWrite()
+  }
+
+  private enqueueWrite(): Promise<void> {
+    if (!this.dirty) return this.writeQueue.then(() => {
+      if (this.failed) throw this.failure
+    })
     const target = this.filePath
     const temp = `${target}.${randomUUID()}.tmp`
     const payload: RunStoreFile = {
@@ -298,14 +386,24 @@ export class RunStore {
       usageReplayFloor: this.usageReplayFloor,
       runs: [...this.runs.values()].sort((left, right) => left.createdAt - right.createdAt)
     }
-    const serialized = `${JSON.stringify(payload, null, 2)}\n`
+    let serialized: string
+    try {
+      serialized = `${JSON.stringify(payload, null, 2)}\n`
+    } catch (error) {
+      this.failed = true
+      this.failure = error
+      return Promise.reject(error)
+    }
+    this.dirty = false
     const write = this.writeQueue.then(async () => {
+      if (this.failed) throw this.failure
       await mkdir(dirname(target), { recursive: true })
       await writeFile(temp, serialized, 'utf8')
       await rename(temp, target)
     })
-    this.writeQueue = write.catch((error) => {
-      console.error('[pion] failed to persist run ledger:', error)
+    this.writeQueue = write.catch((error: unknown) => {
+      this.failed = true
+      this.failure = error
     })
     return write
   }

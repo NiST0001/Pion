@@ -11,6 +11,9 @@ import { RunStore } from '../../src/main/run-store'
 import { SessionListCache } from '../../src/main/agent/session-list-cache'
 import { PendingRequestStore } from '../../src/main/agent/pending-requests'
 import { TOOL_PERMISSION_MARKER } from '../../src/main/tool-permissions'
+import { SUBAGENT_SESSION_WIDGET_KEY } from '../../src/shared/subagent-sessions'
+
+const nativeEventChannel = 'pion:agent-event'
 
 function messageOf(event: WireEventInput): WireMessage {
   if (event.type !== 'message_start' && event.type !== 'message_end') throw new Error('Expected a message lifecycle event')
@@ -49,6 +52,7 @@ async function harness() {
   const root = await mkdtemp(join(tmpdir(), 'pion-send-queue-'))
   roots.push(root)
   const runStore = new RunStore(join(root, 'runs.json'))
+  await runStore.load()
   const state = { sessionId: 'session-1', isStreaming: false, isCompacting: false, messageCount: 1, pendingMessageCount: 0 }
   let listener: (event: unknown) => void = () => undefined
   const getState = vi.fn(async () => state)
@@ -67,6 +71,7 @@ async function harness() {
   const bridge = Object.assign(Object.create(AgentBridge.prototype), {
     activeKey: backend.key, activeCwd: root, runStore,
     sessionSelectionGeneration: 0, historyRevision: 0, yoloSessions: new Set(),
+    policyPendingScopes: new Map(), policySessionGrants: new WeakMap(), policyEpoch: {},
     win: { webContents: { id: 7, send: wireSend } },
     backendPool: pool, desiredModes: new Map([[backend.key, 'build']]),
     sessionCompletedListeners: new Set(), runCompletedListeners: new Set(), unreadSessionPaths: new Set(),
@@ -101,6 +106,39 @@ async function dispatchGap() {
 }
 
 describe('AgentBridge queue draft retrieval', () => {
+  it('fences native edits by backend/revision, permits exact retained-run recovery, and rejects future revisions', async () => {
+    const h = await harness()
+    h.backend.sessionPath = join(h.backend.cwd, 'native-session.jsonl')
+    const run = h.addQueued('native original')
+    const snapshot = h.bridge.projectedQueueSnapshot(h.backend)
+    const fence = { cwd: h.backend.cwd, sessionFile: h.backend.sessionPath, runId: run.id, backendId: snapshot.queueScope!.backendId,
+      queueRevision: snapshot.queueScope!.revision }
+    expect(() => h.bridge.editQueuedMessage({ ...fence, backendId: 'other' }, 7)).toThrow()
+    expect(() => h.bridge.editQueuedMessage({ ...fence, queueRevision: fence.queueRevision - 1 }, 7)).toThrow()
+    expect(h.backend.localFollowUps).toHaveLength(1)
+    expect(h.bridge.editQueuedMessage(fence, 7)).toEqual({ runId: run.id, text: 'native original', images: [] })
+    expect(h.bridge.editQueuedMessage(fence, 7)).toEqual({ runId: run.id, text: 'native original', images: [] })
+    expect(() => h.bridge.editQueuedMessage({ ...fence, queueRevision: h.backend.queueRevision! + 1 }, 7)).toThrow()
+    expect(h.prompt).not.toHaveBeenCalled()
+    await h.runStore.shutdown()
+  })
+
+  it.each(['text-budget', 'unsupported-image'])('preserves the original queued native payload on %s preflight rejection', async reason => {
+    const h = await harness()
+    h.backend.sessionPath = join(h.backend.cwd, 'native-session.jsonl')
+    const run = h.addQueued(reason === 'text-budget' ? 'x'.repeat(12001) : 'original')
+    if (reason === 'unsupported-image') h.runStore.update(run.id, value => {
+      value.prompt.images = [{ type: 'image', mimeType: 'image/webp', data: 'original-image' }]
+    })
+    const snapshot = h.bridge.projectedQueueSnapshot(h.backend)
+    expect(() => h.bridge.editQueuedMessage({ cwd: h.backend.cwd, sessionFile: h.backend.sessionPath, runId: run.id,
+      backendId: snapshot.queueScope!.backendId, queueRevision: snapshot.queueScope!.revision }, 7)).toThrow(reason === 'text-budget'
+      ? '正文超出原生编辑预算' : '原生附件编辑暂支持 PNG/JPEG')
+    expect(h.backend.localFollowUps!.map(item => item.runId)).toEqual([run.id])
+    expect(h.runStore.get(run.id)?.state).toBe('queued')
+    expect(h.prompt).not.toHaveBeenCalled()
+    await h.runStore.shutdown()
+  })
   it('takes root images in order by real id after queue positions drift without dispatching other items', async () => {
     const h = await harness()
     const first = h.addQueued('same')
@@ -704,6 +742,95 @@ describe('AgentBridge latest history window', () => {
 })
 
 describe('AgentBridge live session state', () => {
+  it('forwards native inactive owned delta/identity/settled once with its actual scope and no selection or global refresh', async () => {
+    const h = await harness()
+    await h.bridge.send('owned A')
+    h.emit('agent_start')
+    h.backend.sessionPath = join(h.backend.cwd, 'actual-A.jsonl')
+    Object.assign(h.bridge, { host: { nativeScopedEvents: true } })
+    h.bridge.activeKey = 'backend-B'
+    h.wireSend.mockClear()
+    const pushSessionInfo = vi.fn(async () => undefined)
+    const refreshSidebarSessions = vi.fn(async () => undefined)
+    const setActiveBackendStatus = vi.fn()
+    Object.assign(h.bridge, { pushSessionInfo, refreshSidebarSessions, setActiveBackendStatus })
+    const message = { role: 'assistant', timestamp: 2, content: [] }
+    h.emit('message_start', { message })
+    h.emit('message_update', { assistantMessageEvent: { type: 'text_delta', delta: 'A delta' } })
+    h.emit('message_end', { message: { ...message, stopReason: 'aborted' } })
+    h.emit('agent_end', { messages: [{ ...message, stopReason: 'aborted' }] })
+    h.emit('agent_settled')
+    const events = h.wireSend.mock.calls.filter(call => call[0] === nativeEventChannel).map(call => call[1])
+    expect(events.map(event => event.type)).toEqual(['message_start', 'message_update', 'message_end', 'agent_end', 'agent_settled'])
+    const scope = h.backend.liveState!.metadata(h.backend.cwd, h.backend.sessionPath)
+    for (const event of events) expect(event._pionLive).toMatchObject({ backendId: scope.backendId,
+      cwd: h.backend.cwd, sessionPath: h.backend.sessionPath })
+    expect(events.map(event => event._pionLive.revision)).toEqual([2, 3, 4, 5, 6])
+    expect(events[0].message._pionLiveMessageId).toBe(`${scope.backendId}:1`)
+    expect(events[2].message._pionLiveMessageId).toBe(events[0].message._pionLiveMessageId)
+    expect(events[1].assistantMessageEvent.delta).toBe('A delta')
+    expect(h.runs()[0].state).toBe('aborted')
+    expect(h.bridge.activeKey).toBe('backend-B')
+    expect(h.prompt).toHaveBeenCalledTimes(1)
+    expect(h.ensureActiveBackend).toHaveBeenCalledTimes(1)
+    expect(pushSessionInfo).not.toHaveBeenCalled()
+    expect(refreshSidebarSessions).not.toHaveBeenCalled()
+    expect(setActiveBackendStatus).not.toHaveBeenCalled()
+    await h.runStore.shutdown()
+  })
+
+  it.each([undefined, false])('keeps default/Electron inactive streams private with opt-in %s', async nativeScopedEvents => {
+    const h = await harness()
+    if (nativeScopedEvents !== undefined) Object.assign(h.bridge, { host: { nativeScopedEvents } })
+    h.bridge.activeKey = 'backend-B'
+    h.emit('message_start', { message: { role: 'assistant', content: [] } })
+    h.emit('message_update', { assistantMessageEvent: { type: 'text_delta', delta: 'private A' } })
+    h.emit('agent_settled')
+    expect(h.wireSend.mock.calls.filter(call => call[0] === nativeEventChannel)).toEqual([])
+    expect(h.backend.liveState!.snapshot(h.backend.cwd).events).toHaveLength(2)
+  })
+
+  it.each(['retired', 'replaced-client', 'replaced-backend', 'capability-epoch'])('rejects inactive native publication after %s', async retirement => {
+    const h = await harness()
+    Object.assign(h.bridge, { host: { nativeScopedEvents: true } })
+    h.bridge.activeKey = 'backend-B'
+    if (retirement === 'retired') Object.assign(h.bridge, { hostServicesClosing: true })
+    if (retirement === 'replaced-client') h.backend.client = {} as BackendRecord['client']
+    if (retirement === 'replaced-backend') h.pool.delete(h.backend.key)
+    if (retirement === 'capability-epoch') {
+      Object.assign(h.backend, { capability: { epoch: {} } })
+      // A synchronous lifecycle callback may retire the scope during admission.
+      Object.assign(h.bridge, { syncBackendSession: vi.fn(async () => { h.backend.capability!.epoch = {} }) })
+    }
+    h.emit('message_start', { message: { role: 'assistant', content: [] } })
+    h.emit('agent_settled')
+    expect(h.wireSend.mock.calls.filter(call => call[0] === nativeEventChannel)).toEqual([])
+  })
+
+  it('accepts subsequent events in the current capability epoch after a completed capability change', async () => {
+    const h = await harness()
+    Object.assign(h.bridge, { host: { nativeScopedEvents: true } })
+    h.bridge.activeKey = 'backend-B'
+    Object.assign(h.backend, { capability: { epoch: {} } })
+    h.emit('message_start', { message: { role: 'assistant', content: [] } })
+    h.backend.capability!.epoch = {}
+    h.emit('message_update', { assistantMessageEvent: { type: 'text_delta', delta: 'new epoch' } })
+    expect(h.wireSend.mock.calls.filter(call => call[0] === nativeEventChannel).map(call => call[1].type))
+      .toEqual(['message_start', 'message_update'])
+  })
+
+  it('keeps native scoped publication behind private/nested consumers and avoids active duplicates', async () => {
+    const h = await harness()
+    Object.assign(h.bridge, { host: { nativeScopedEvents: true } })
+    h.bridge.activeKey = 'backend-B'
+    h.emit('extension_ui_request', { widgetKey: SUBAGENT_SESSION_WIDGET_KEY, method: 'setWidget', widgetLines: ['private'] })
+    h.emit('message_start', { parentToolCallId: 'child', message: { role: 'assistant', content: 'nested' } })
+    expect(h.wireSend.mock.calls.filter(call => call[0] === nativeEventChannel)).toEqual([])
+    h.bridge.activeKey = h.backend.key
+    h.emit('message_start', { message: { role: 'assistant', content: [] } })
+    expect(h.wireSend.mock.calls.filter(call => call[0] === nativeEventChannel)).toHaveLength(1)
+  })
+
   it('forwards stable root identities shared by the snapshot without resending the prompt or mutating SDK messages', async () => {
     const h = await harness()
     await h.bridge.send('one question')
@@ -879,6 +1006,69 @@ describe('AgentBridge live session state', () => {
     expect(load).toHaveBeenCalledTimes(2)
     expect(h.backend.sidebarPublishedSessionPath).toBe(path)
     expect(h.wireSend.mock.calls.some((call) => Array.isArray(call[1]) && call[1][0]?.path === path)).toBe(true)
+  })
+
+  it.each(['send', 'queue'] as const)('keeps an accepted %s when sidebar discovery fails, then publishes on a later message', async (method) => {
+    const h = await harness()
+    const path = join(h.backend.cwd, 'first.jsonl')
+    Object.assign(h.state, { sessionFile: path })
+    const old = { path: join(h.backend.cwd, 'old.jsonl'), id: 'old', timestamp: '', mtime: 1, preview: 'old', messageCount: 1 }
+    const persisted = { ...old, path, id: 'session-1', preview: 'first' }
+    const failure = new Error('SessionDiscoveryError: file changed during read')
+    const load = vi.fn().mockResolvedValueOnce([old]).mockRejectedValueOnce(failure).mockResolvedValue([old, persisted])
+    const cache = new SessionListCache(load)
+    const previous = await cache.list(h.backend.cwd)
+    cache.invalidate(h.backend.cwd)
+    const prototype = AgentBridge.prototype as unknown as { syncBackendSession(backend: BackendRecord): Promise<void> }
+    Object.assign(h.bridge, {
+      sessionListCache: cache, backendKeysBySessionPath: new Map(),
+      updateRunSession: vi.fn(), restoreQueuedRuns: vi.fn(),
+      listSessions: (cwd: string) => cache.list(cwd), syncBackendSession: prototype.syncBackendSession
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      await expect(h.bridge[method]('first')).resolves.toBeUndefined()
+      expect(h.prompt).toHaveBeenCalledExactlyOnceWith('first', [])
+      expect(h.runs()).toHaveLength(1)
+      expect(h.runs()[0]).toMatchObject({ state: 'dispatching', dispatchedAt: expect.any(Number) })
+      expect(h.backend.busy).toBe(true)
+      expect(h.backend.queueAutoReady).toBe(false)
+      expect(h.backend.sidebarPublishedSessionPath).toBeUndefined()
+      expect(h.backend.localFollowUps).toEqual([])
+      expect(warn).toHaveBeenCalledExactlyOnceWith('[pion] session publication failed:', failure)
+      expect(h.wireSend.mock.calls.filter(call => Array.isArray(call[1]))).toEqual([])
+      // The failed scan left its prior source intact, with no fabricated empty result.
+      expect(previous).toEqual([old])
+      expect((cache as unknown as { entries: Map<string, { value: unknown }> }).entries.get(h.backend.cwd)?.value).toEqual([old])
+      expect(load).toHaveBeenCalledTimes(2) // failure did not start a retry loop
+      h.emit('message_end', { message: { role: 'user', timestamp: 1, content: [] } })
+      await dispatchGap()
+      expect(load).toHaveBeenCalledTimes(3)
+      expect(h.backend.sidebarPublishedSessionPath).toBe(path)
+      expect(h.wireSend.mock.calls.some(call => Array.isArray(call[1]) && call[1].some(row => row.path === path))).toBe(true)
+      expect(h.prompt).toHaveBeenCalledTimes(1)
+    } finally {
+      warn.mockRestore()
+      await h.runStore.flush()
+    }
+  })
+
+  it.each(['send', 'queue'] as const)('still rejects an actual %s prompt RPC failure and holds its unknown dispatch', async (method) => {
+    const h = await harness()
+    const failure = new Error('prompt transport closed after invocation')
+    h.prompt.mockRejectedValueOnce(failure)
+    const listSessions = vi.fn().mockRejectedValue(new Error('sidebar unavailable'))
+    const prototype = AgentBridge.prototype as unknown as { syncBackendSession(backend: BackendRecord): Promise<void> }
+    Object.assign(h.bridge, { listSessions, syncBackendSession: prototype.syncBackendSession })
+    await expect(h.bridge[method]('first')).rejects.toBe(failure)
+    expect(h.prompt).toHaveBeenCalledExactlyOnceWith('first', [])
+    expect(h.runs()).toHaveLength(1)
+    expect(h.runs()[0]).toMatchObject({ state: 'interrupted', dispatchedAt: expect.any(Number) })
+    expect(h.backend.busy).toBe(true)
+    expect(h.backend.queueAutoReady).toBe(false)
+    expect(h.backend.localFollowUps).toEqual([])
+    expect(listSessions).not.toHaveBeenCalled()
+    await h.runStore.flush()
   })
 
   it('records background output without forwarding ordinary events and returns a complete selected snapshot', async () => {

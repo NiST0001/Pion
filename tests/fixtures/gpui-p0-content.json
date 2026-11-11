@@ -1,0 +1,105 @@
+{
+  "fixtureVersion": 1,
+  "purpose": "Synthetic, deterministic in-memory content and proposed interaction replay for P0/P2; no user data, network, authentication, model, system clipboard or real GUI operation.",
+  "status": "Fixture inputs and expected invariants only. Adapters, replay, precise geometry tolerance and actual Wayland verification remain pending.",
+  "conventions": {
+    "encoding": "JSON strings are Unicode; encode text as UTF-8 without BOM and preserve code points exactly, including combining marks, ZWJ and bidi characters. Do not normalize. Newlines in generated content are LF (U+000A).",
+    "identities": "All IDs in this fixture identify synthetic in-memory objects only; they are not SDK entries or evidence of persisted sessions.",
+    "ordering": "Arrays define exact order. Actions run sequentially after the preceding action and its named barrier complete; there are no wall-clock deadlines. A failed or unknown barrier stops replay and is recorded as such.",
+    "indices": "Offsets are zero-based, half-open boundaries into the exact decoded string. UTF-8 counts bytes, UTF-16 counts code units. Grapheme examples are explicitly enumerated; their boundaries refer to Unicode extended grapheme clusters for these fixed code points, not glyphs or visual positions.",
+    "expectations": "Only stated text, structure and invariants are expected. Font metrics, actual line wrapping, bidi visual order, scroll position tolerance, selection behavior, rendering and performance remain to be measured. No assertion here establishes GUI success.",
+    "resources": "Attachments are the embedded static bytes only. Resource release/failure is controlled in memory; no external file, network, user image or credentials are consulted. The failure action is an injected loader result, not a malformed PNG."
+  },
+  "unicodeCase": {
+    "id": "unicode-boundaries",
+    "text": "中😀é👩‍💻Z",
+    "utf8ByteLength": 22,
+    "utf16CodeUnitLength": 11,
+    "segments": [
+      { "text": "中", "utf8": [0, 3], "utf16": [0, 1], "grapheme": [0, 1] },
+      { "text": "😀", "utf8": [3, 7], "utf16": [1, 3], "grapheme": [1, 2] },
+      { "text": "é", "codePoints": ["U+0065", "U+0301"], "utf8": [7, 10], "utf16": [3, 5], "grapheme": [2, 3] },
+      { "text": "👩‍💻", "codePoints": ["U+1F469", "U+200D", "U+1F4BB"], "utf8": [10, 21], "utf16": [5, 10], "grapheme": [3, 4] },
+      { "text": "Z", "utf8": [21, 22], "utf16": [10, 11], "grapheme": [4, 5] }
+    ],
+    "copyExample": { "utf8": [3, 21], "utf16": [1, 10], "grapheme": [1, 4], "expectedText": "😀é👩‍💻" }
+  },
+  "markdownCase": {
+    "id": "mixed-markdown",
+    "source": "中文与 emoji 😀；组合字符 é 和 👩‍💻。\n\n- 第一项\n- 第二项\n\n| 名称 | 值 |\n| --- | --- |\n| 示例 | 42 |\n\n```ts\nconst greeting = \"你好 😀\";\nconsole.log(greeting);\n```\n\n双向文本：abc שלום 123\n",
+    "expectedSourceCopy": "中文与 emoji 😀；组合字符 é 和 👩‍💻。\n\n- 第一项\n- 第二项\n\n| 名称 | 值 |\n| --- | --- |\n| 示例 | 42 |\n\n```ts\nconst greeting = \"你好 😀\";\nconsole.log(greeting);\n```\n\n双向文本：abc שלום 123\n",
+    "expectedStructure": { "topLevelParagraphs": 2, "listItems": 2, "tables": 1, "tableBodyRows": 1, "fencedCodeBlocks": 1, "codeLanguage": "ts" },
+    "selectionNote": "The exact source copy above applies to source text selection. Cross-block rendered selection and system clipboard formatting need separate implementation and authorized verification."
+  },
+  "longContent": {
+    "id": "long-code-and-lines",
+    "kind": "deterministic-recipe",
+    "seed": null,
+    "algorithm": "Concatenate prefix, then 512 lines for integer i from 0 through 511 in ascending order, then suffix, then longLine, then finalNewline. Replace {i} with base-10 ASCII padded on the left with zeroes to exactly four digits; there is no locale formatting or random input.",
+    "prefix": "```text\n",
+    "lineTemplate": "line-{i}: 固定内容 😀\n",
+    "lineCount": 512,
+    "firstLine": "line-0000: 固定内容 😀\n",
+    "lastLine": "line-0511: 固定内容 😀\n",
+    "suffix": "```\n\n",
+    "longLine": { "repeat": "0123456789", "count": 4096, "utf8ByteLength": 40960, "utf16CodeUnitLength": 40960 },
+    "finalNewline": "\n",
+    "scope": "This is a fixed stress sample, not an agreed representative workload or performance threshold. The generated string has exactly 512 fenced content lines and one 40960-character unbroken ASCII line."
+  },
+  "attachments": [
+    {
+      "id": "square-2x2",
+      "mimeType": "image/png",
+      "width": 2,
+      "height": 2,
+      "byteLength": 71,
+      "sha256": "5e8fd9db8460446cd5933fa24d787bf23b5d392eea15c28e878ddd47a0afe83f",
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAADklEQVR42mNwAAMGCAUAFQ4DAcn8NZ0AAAAASUVORK5CYII=",
+      "staticStructure": { "ihdrCrc32": "fdd49a73", "idatCrc32": "c9fc359d", "iendCrc32": "ae426082", "inflatedScanlinesHex": "0040404040404000404040404040" }
+    },
+    {
+      "id": "tall-2x4",
+      "mimeType": "image/png",
+      "width": 2,
+      "height": 4,
+      "byteLength": 71,
+      "sha256": "7af41825a6b62cbb48bf4db10ac6784d54c48cc7893cccf953a86125957bbf41",
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAAECAIAAAArjXluAAAADklEQVR42mNwAAMGbBQAVBwGAT/yMFYAAAAASUVORK5CYII=",
+      "staticStructure": { "ihdrCrc32": "2b8d796e", "idatCrc32": "3ff23056", "iendCrc32": "ae426082", "inflatedScanlinesHex": "00404040404040004040404040400040404040404000404040404040" }
+    }
+  ],
+  "pngInterpretation": "Both images have only PNG signature, IHDR, IDAT and IEND; non-interlaced 8-bit RGB, filter 0 on every row, each pixel (64,64,64), no metadata. SHA-256 covers the complete decoded bytes. The listed CRC-32 values cover each chunk type plus payload; inflated hex includes filter bytes. Embedded bytes are authoritative, rather than recompressing at replay time.",
+  "heightReplay": {
+    "id": "manual-reading-and-resource-height",
+    "initial": {
+      "viewport": { "widthLogicalPx": 640, "heightLogicalPx": 480 },
+      "messages": [
+        { "id": "image-row", "kind": "attachments", "text": "合成图片", "attachments": ["square-2x2", "tall-2x4", "injected-failure"] },
+        { "id": "anchor-row", "kind": "text", "text": "阅读锚点：保持当前相对偏移。" },
+        { "id": "tool-row", "kind": "tool-group", "title": "合成工具", "details": "第一行\n第二行\n第三行", "expanded": false },
+        { "id": "long-row", "kind": "generated-text", "contentRef": "long-code-and-lines" },
+        { "id": "tail-row", "kind": "text", "text": "会话末尾" }
+      ],
+      "resourceSlots": [
+        { "id": "square-2x2", "state": "pending", "reservedWidthLogicalPx": 128, "reservedHeightLogicalPx": 64, "resolvedWidthLogicalPx": 128, "resolvedHeightLogicalPx": 128 },
+        { "id": "tall-2x4", "state": "pending", "reservedWidthLogicalPx": 160, "reservedHeightLogicalPx": 80, "resolvedWidthLogicalPx": 160, "resolvedHeightLogicalPx": 320 },
+        { "id": "injected-failure", "state": "pending", "reservedWidthLogicalPx": 64, "reservedHeightLogicalPx": 64 }
+      ],
+      "resourceSizing": "Fixed slot widths and reserved heights are fixture inputs. Resolve with the specified image aspect ratio and no up-front decode; the synthetic display size intentionally differs from native pixels."
+    },
+    "actions": [
+      { "order": 1, "type": "mount", "waitFor": "initial-layout", "expectedMessageOrder": ["image-row", "anchor-row", "tool-row", "long-row", "tail-row"], "expectedAttachmentOrder": ["square-2x2", "tall-2x4", "injected-failure"] },
+      { "order": 2, "type": "user-scroll-to-anchor", "target": "anchor-row", "waitFor": "layout-and-scroll-settled", "capture": "actual anchor-row offset from the viewport reading reference point", "expected": "User reading intent is active and follow-tail is off; the measured offset, not a guessed absolute scroll position, is the comparison baseline." },
+      { "order": 3, "type": "release-resource", "target": "square-2x2", "waitFor": "decode-and-layout-settled", "expected": "Slot height changes from 64 to 128 logical px; attachment order and manual reading intent persist." },
+      { "order": 4, "type": "release-resource", "target": "tall-2x4", "waitFor": "decode-and-layout-settled", "expected": "Slot height changes from 80 to 320 logical px; attachment order and manual reading intent persist." },
+      { "order": 5, "type": "fail-resource", "target": "injected-failure", "waitFor": "failure-layout-settled", "expected": "Only that slot receives the injected failure state; earlier resolved images and attachment order persist." },
+      { "order": 6, "type": "set-tool-expanded", "target": "tool-row", "value": true, "waitFor": "disclosure-and-layout-settled", "expected": "Tool detail order is retained and manual reading intent persists." },
+      { "order": 7, "type": "set-tool-expanded", "target": "tool-row", "value": false, "waitFor": "disclosure-and-layout-settled", "expected": "Tool detail is hidden and manual reading intent persists." },
+      { "order": 8, "type": "resize-viewport", "widthLogicalPx": 480, "heightLogicalPx": 480, "waitFor": "layout-settled", "expected": "Content and attachment order persist; manual reading intent persists." },
+      { "order": 9, "type": "set-composer-height", "heightLogicalPx": 120, "waitFor": "layout-settled", "expected": "Manual reading intent persists; input growth does not initiate tail follow." },
+      { "order": 10, "type": "append-text", "target": "tail-row", "text": "\n新的合成尾部。", "waitFor": "layout-settled", "expected": "Tail text is 会话末尾 followed by LF and 新的合成尾部。; manual reading intent persists." }
+    ],
+    "anchorExpectation": "After each completed layout while anchor-row remains mounted and the captured offset is geometrically reachable, preserve its identity and relative reading offset; never initiate tail follow from these mutations. Capture actual pre/post geometry and any clamping or unknown state. Pixel tolerance is pending; this fixture alone supplies no numerical pass threshold.",
+    "measurementBoundary": "Injected events, in-memory states and deterministic bytes are proposed replay inputs. Actual image decode, native layout, gesture handling and Wayland behavior require separate implementation and authorization."
+  }
+}

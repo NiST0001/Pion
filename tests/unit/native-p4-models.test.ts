@@ -1,0 +1,377 @@
+import { describe, expect, it, vi } from 'vitest'
+import { createNativeP4ModelsDomain, type NativeP4ModelsLease, type NativeP4ModelsPorts } from '../../src/host/native-p4-models'
+import type { NativeBusinessContext } from '../../src/host/native-business-types'
+import { nativeDisplayPayload } from '../../src/host/native-display-payload'
+import type { NativeP4ModelsSnapshot } from '../../src/shared/desktop-protocol/native-p4-models'
+import { parseNativeP4ModelsArgs } from '../../src/shared/desktop-protocol/native-p4-models'
+import { DEFAULT_SUBAGENT_SETTINGS, validateSubagentSettings } from '../../src/shared/subagents'
+import { NATIVE_MODEL_CATALOG_LIMIT } from '../../src/host/native-model-catalog'
+
+function harness() {
+  let current = true
+  const identity = { provider: 'provider-a', id: 'model-a', transport: 'sse' }
+  const metadata = { models: [{ ...identity, reasoning: true }], selected: identity, thinkingLevels: ['off', 'high'], thinking: 'off' }
+  const lease: NativeP4ModelsLease = {
+    backendId: 'backend-a', assertCurrent: () => { if (!current) throw new Error('stale backend') },
+    read: vi.fn().mockResolvedValue(metadata), setModel: vi.fn().mockResolvedValue(undefined), setThinking: vi.fn().mockResolvedValue(undefined)
+  }
+  const ports: NativeP4ModelsPorts = {
+    captureExisting: vi.fn().mockReturnValue(lease),
+    readProviders: vi.fn().mockResolvedValue([{ id: 'provider-a', name: 'Provider A', visible: true, configured: true, secret: 'SECRET' }]),
+    readSubagentModels: vi.fn().mockResolvedValue([identity]),
+    setProviderVisible: vi.fn().mockResolvedValue(undefined),
+    subagents: { get: vi.fn().mockResolvedValue({ ...DEFAULT_SUBAGENT_SETTINGS }), set: vi.fn(async settings => settings as typeof DEFAULT_SUBAGENT_SETTINGS) }
+  }
+  const ctx: NativeBusinessContext = { target: { cwd: '/a', sessionPath: '/a/session.jsonl', sessionId: 's-a', selectionRevision: 1 }, ownerId: 7, intentRevision: 1,
+    assertCurrent() { if (!current) throw new Error('stale owner') } }
+  const domain = createNativeP4ModelsDomain(ports)
+  return { domain, ports, lease, ctx, identity, metadata, retireScope() { current = false }, run: (op: string, args: unknown = {}) => Promise.resolve(domain.execute(op, args, ctx)) }
+}
+describe('native P4 models explicit existing-service domain', () => {
+  it('pages 4096 cold models through the unchanged G1 projection without truncation or runtime access', async () => {
+    const h = harness()
+    vi.mocked(h.ports.captureExisting).mockReturnValue(null)
+    const providers = Array.from({ length: 16 }, (_, index) => ({ id: `provider-${index}`, name: '界'.repeat(256), configured: 'unknown' as const }))
+    const models = Array.from({ length: 4096 }, (_, index) => ({ provider: providers[index % 16].id, id: `model-${index}`, name: '界'.repeat(256), transport: 'physical-api', api: 'physical-api', reasoning: true,
+      contextWindow: 32000, maxTokens: 4096, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }))
+    h.ports.readCatalog = vi.fn().mockResolvedValue({ source: 'fixed-sdk-builtin-and-models-json', providers, models })
+    const first = await h.run('snapshot') as NativeP4ModelsSnapshot
+    const ids: string[] = []
+    for (let offset = 0; offset < models.length; offset += first.pagination.pageSize) {
+      const page = offset === 0 ? first : await h.run('pageSnapshot', { snapshotId: first.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: offset }) as NativeP4ModelsSnapshot
+      const frame = { kind: 'response', id: 1, ok: true, value: { domain: 'models', operation: 'pageSnapshot', target: h.ctx.target, intentRevision: 1, payload: page } }
+      if (offset === 0 || offset === 2048 || offset === models.length - first.pagination.pageSize) {
+        expect(nativeDisplayPayload(frame)).toEqual(frame)
+        expect(Buffer.byteLength(JSON.stringify(frame))).toBeLessThan(1024 * 1024)
+      }
+      ids.push(...page.catalog!.models.map(model => model.id))
+    }
+    expect(ids).toEqual(models.map(model => model.id))
+    const filtered = await h.run('pageSnapshot', { snapshotId: first.pagination.snapshotId, provider: 'provider-15', providerOffset: 8, modelOffset: 248 }) as NativeP4ModelsSnapshot
+    expect(filtered.providers).toHaveLength(first.pagination.pageSize)
+    expect(filtered.catalog!.models.every(model => model.provider === 'provider-15')).toBe(true)
+    expect(filtered.pagination.modelTotal).toBe(256)
+    expect(h.ports.readCatalog).toHaveBeenCalledTimes(1)
+    expect(h.lease.read).not.toHaveBeenCalled()
+    const args = { snapshotId: first.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: 0 }
+    await expect(h.domain.execute('pageSnapshot', args, { ...h.ctx, ownerId: 99 })).rejects.toThrow('owner retired')
+    await expect(h.domain.execute('pageSnapshot', args, { ...h.ctx, target: { ...h.ctx.target!, selectionRevision: 3 } })).rejects.toThrow('owner retired')
+    await h.run('snapshot')
+    await expect(h.run('pageSnapshot', args)).rejects.toThrow('owner retired')
+    expect(() => parseNativeP4ModelsArgs('pageSnapshot', { ...args, modelOffset: 1 })).toThrow()
+  })
+  it('unions the complete cold catalog with materialized runtime identities and keeps runtime-only defaults reachable', async () => {
+    const h = harness()
+    const catalogModels = Array.from({ length: 1599 }, (_, index) => ({ provider: 'provider-a', id: `builtin-${index}`, name: 'Shared label',
+      transport: 'catalog-api', api: 'catalog-api', reasoning: false, contextWindow: 32000, maxTokens: 4096,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }))
+    h.ports.readCatalog = vi.fn().mockResolvedValue({ source: 'fixed-sdk-builtin-and-models-json',
+      providers: [{ id: 'provider-a', name: 'Provider A', configured: 'unknown' }], models: catalogModels })
+    const runtimeOnly = Array.from({ length: 3 }, (_, index) => ({ provider: 'faux/plugin', id: `runtime-${index}` }))
+    // Same pair deduplicates across and within sources; the same id on another
+    // provider remains independent, regardless of labels or array positions.
+    const sharedId = { provider: 'faux/plugin', id: catalogModels[0].id }
+    vi.mocked(h.ports.readSubagentModels).mockResolvedValue([catalogModels[0], catalogModels[0], ...runtimeOnly, sharedId])
+    vi.mocked(h.ports.readProviders).mockResolvedValue([
+      { id: 'provider-a', name: 'Provider A', visible: true, configured: 'unknown' },
+      { id: 'faux/plugin', name: 'Shared label', visible: false, configured: 'unknown' }
+    ])
+    h.metadata.models.push({ provider: 'faux/plugin', id: runtimeOnly[0].id, transport: 'runtime-sse', reasoning: true })
+    let currentFakeSource = { ...DEFAULT_SUBAGENT_SETTINGS }
+    vi.mocked(h.ports.subagents.get).mockImplementation(async () => currentFakeSource)
+    vi.mocked(h.ports.subagents.set).mockImplementation(async (settings, guard) => {
+      guard?.(); currentFakeSource = validateSubagentSettings(settings); return currentFakeSource
+    })
+    const first = await h.run('snapshot') as NativeP4ModelsSnapshot
+    expect(first.pagination).toMatchObject({ catalogModelTotal: 1599, subagentModelTotal: 1603, modelTotal: 1603 })
+    const identities: { provider: string; id: string }[] = []
+    for (let offset = 0; offset < first.pagination.modelTotal; offset += first.pagination.pageSize) {
+      const page = offset === 0 ? first : await h.run('pageSnapshot', { snapshotId: first.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: offset }) as NativeP4ModelsSnapshot
+      identities.push(...page.subagentModels)
+    }
+    expect(identities).toEqual([...catalogModels.map(({ provider, id }) => ({ provider, id })), ...runtimeOnly, sharedId])
+    expect(h.ports.readCatalog).toHaveBeenCalledTimes(1)
+    const filtered = await h.run('pageSnapshot', { snapshotId: first.pagination.snapshotId, provider: 'faux/plugin', providerOffset: 0, modelOffset: 2 }) as NativeP4ModelsSnapshot
+    expect(filtered).toMatchObject({ catalog: { models: [] }, models: [], subagentModels: [runtimeOnly[2], sharedId],
+      pagination: { modelTotal: 4, subagentModelTotal: 4 }, providers: [{ configured: 'unknown' }, { visible: false, configured: 'unknown' }] })
+    const saved = await h.run('setSubagentDefaults', { model: runtimeOnly[2], thinking: 'high' }) as NativeP4ModelsSnapshot
+    expect(currentFakeSource).toEqual({ ...DEFAULT_SUBAGENT_SETTINGS, defaultModel: runtimeOnly[2], defaultThinkingLevel: 'high' })
+    expect(saved.subagents).toEqual(currentFakeSource)
+    const savedLast = await h.run('pageSnapshot', { snapshotId: saved.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: 1602 }) as NativeP4ModelsSnapshot
+    expect(savedLast.subagentModels).toEqual([sharedId])
+    const savedFiltered = await h.run('pageSnapshot', { snapshotId: saved.pagination.snapshotId, provider: 'faux/plugin', providerOffset: 0, modelOffset: 2 }) as NativeP4ModelsSnapshot
+    expect(savedFiltered.subagentModels).toContainEqual(runtimeOnly[2])
+    expect(saved.selected).toEqual(h.identity)
+    expect(h.lease.setModel).not.toHaveBeenCalled()
+    expect(h.lease.setThinking).not.toHaveBeenCalled()
+    expect(h.ports.setProviderVisible).not.toHaveBeenCalled()
+    await h.run('setModel', { backendId: 'backend-a', ...runtimeOnly[0], transport: 'runtime-sse' })
+    expect(h.lease.setModel).toHaveBeenCalledExactlyOnceWith({ ...runtimeOnly[0], transport: 'runtime-sse' })
+  })
+  it('rejects malformed or getter-backed runtime identities even alongside a valid catalog', async () => {
+    const h = harness()
+    h.ports.readCatalog = vi.fn().mockResolvedValue({ source: 'fixed-sdk-builtin-and-models-json', providers: [], models: [] })
+    const getter = vi.fn(() => 'provider-a')
+    const accessor = Object.defineProperty({ id: 'model-a' }, 'provider', { get: getter })
+    const rowGetter = vi.fn(() => h.identity)
+    const accessorArray = Object.defineProperty([], '0', { get: rowGetter })
+    for (const source of [[accessor], accessorArray, [null], [{ provider: 'provider-a', id: 3 }], { models: [] }, new Array(1)]) {
+      vi.mocked(h.ports.readSubagentModels).mockResolvedValue(source as never)
+      await expect(h.run('snapshot')).rejects.toThrow()
+      await expect(h.run('setSubagentDefaults', { model: { provider: 'provider-a', id: 'model-a' }, thinking: null })).rejects.toThrow()
+    }
+    expect(getter).not.toHaveBeenCalled()
+    expect(rowGetter).not.toHaveBeenCalled()
+    expect(h.ports.subagents.set).not.toHaveBeenCalled()
+  })
+  it('rejects the actual union budget overflow without truncating either source', async () => {
+    const h = harness()
+    vi.mocked(h.ports.captureExisting).mockReturnValue(null)
+    const models = Array.from({ length: NATIVE_MODEL_CATALOG_LIMIT }, (_, index) => ({ provider: 'provider-a', id: `model-${index}`,
+      name: 'Model', transport: 'catalog-api', api: 'catalog-api', reasoning: false, contextWindow: 32000, maxTokens: 4096,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }))
+    h.ports.readCatalog = vi.fn().mockResolvedValue({ source: 'fixed-sdk-builtin-and-models-json', providers: [], models })
+    vi.mocked(h.ports.readSubagentModels).mockResolvedValue([models[0]])
+    expect((await h.run('snapshot') as NativeP4ModelsSnapshot).pagination.subagentModelTotal).toBe(NATIVE_MODEL_CATALOG_LIMIT)
+    vi.mocked(h.ports.readSubagentModels).mockResolvedValue([{ provider: 'runtime-only', id: 'last' }])
+    await expect(h.run('snapshot')).rejects.toThrow('exceeds budget')
+    await expect(h.run('setSubagentDefaults', { model: { provider: 'runtime-only', id: 'last' }, thinking: null })).rejects.toThrow('exceeds budget')
+    expect(h.ports.subagents.set).not.toHaveBeenCalled()
+    vi.mocked(h.ports.readSubagentModels).mockResolvedValue(new Array(NATIVE_MODEL_CATALOG_LIMIT + 1))
+    await expect(h.run('snapshot')).rejects.toThrow('exceeds budget')
+  })
+  it('refreshes actual existing runtime metadata only for explicit command page intent, preserving cursor', async () => {
+    const h = harness()
+    h.metadata.models.push(...['second', 'third', 'fourth'].map(id => ({ ...h.identity, id, reasoning: true })))
+    vi.mocked(h.ports.captureExisting).mockReturnValue(null)
+    vi.mocked(h.ports.readSubagentModels).mockResolvedValue(h.metadata.models)
+    const cold = await h.run('snapshot') as NativeP4ModelsSnapshot
+    const cursor = { snapshotId: cold.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: 2 }
+    vi.mocked(h.ports.captureExisting).mockReturnValue(h.lease)
+    expect(await h.run('pageSnapshot', cursor)).toMatchObject({ availability: 'unavailable', backendId: null })
+    expect(h.lease.read).not.toHaveBeenCalled()
+    const actual = await h.run('pageSnapshot', { ...cursor, runtimeActual: true }) as NativeP4ModelsSnapshot
+    expect(actual).toMatchObject({ availability: 'available', backendId: 'backend-a', pagination: { modelOffset: 2 }, selected: h.identity })
+    expect(actual.pagination.snapshotId).not.toBe(cold.pagination.snapshotId)
+    expect(h.lease.read).toHaveBeenCalledTimes(1)
+    expect(h.lease.setModel).not.toHaveBeenCalled()
+    expect(h.lease.setThinking).not.toHaveBeenCalled()
+    expect(() => parseNativeP4ModelsArgs('pageSnapshot', { ...cursor, runtimeActual: false })).toThrow()
+    expect(() => parseNativeP4ModelsArgs('pageSnapshot', { ...cursor, runtimeActual: true, ensure: true })).toThrow()
+  })
+  it('resolves an exact command beyond the two-row page from the real full runtime and retains cursor', async () => {
+    const h = harness()
+    h.metadata.models.push(...['second', 'family/model', 'fourth'].map(id => ({ ...h.identity, id, reasoning: true })))
+    const first = await h.run('snapshot') as NativeP4ModelsSnapshot
+    const args = { snapshotId: first.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: 2,
+      backendId: 'backend-a', kind: 'models', arg: 'provider-a/family/model' }
+    expect(first.models.map(model => model.id)).not.toContain('family/model')
+    const result = await h.run('resolveCommand', args) as NativeP4ModelsSnapshot
+    expect(h.lease.setModel).toHaveBeenCalledExactlyOnceWith({ ...h.identity, id: 'family/model' })
+    expect(result.pagination).toMatchObject({ modelOffset: 2, providerOffset: 0, provider: null })
+    expect(h.lease.setThinking).not.toHaveBeenCalled()
+    expect(h.ports.subagents.set).not.toHaveBeenCalled()
+    expect(() => parseNativeP4ModelsArgs('resolveCommand', { ...args, transport: 'websocket' })).toThrow()
+    expect(() => parseNativeP4ModelsArgs('resolveCommand', { ...args, backendId: undefined })).toThrow()
+  })
+  it('rejects ambiguous IDs, labels, stale page/backend and exact thinking mismatches without mutations', async () => {
+    const h = harness()
+    h.metadata.models.push({ ...h.identity, provider: 'other-provider', reasoning: true })
+    const first = await h.run('snapshot') as NativeP4ModelsSnapshot
+    const args = { snapshotId: first.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: 0,
+      backendId: 'backend-a', kind: 'models', arg: 'model-a' }
+    await expect(h.run('resolveCommand', args)).rejects.toThrow('ambiguous')
+    await expect(h.run('resolveCommand', { ...args, arg: 'Model A' })).rejects.toThrow()
+    await expect(h.run('resolveCommand', { ...args, backendId: 'invented' })).rejects.toThrow('unavailable')
+    await expect(h.run('resolveCommand', { ...args, kind: 'thinking', arg: 'HIGH' })).rejects.toThrow('unavailable')
+    await h.run('snapshot')
+    await expect(h.run('resolveCommand', { ...args, arg: 'provider-a/model-a' })).rejects.toThrow('owner retired')
+    expect(h.lease.setModel).not.toHaveBeenCalled()
+    expect(h.lease.setThinking).not.toHaveBeenCalled()
+  })
+  it('applies only an exact thinking level and holds the existing mutation lane until actual completion', async () => {
+    const h = harness()
+    const first = await h.run('snapshot') as NativeP4ModelsSnapshot
+    const args = { snapshotId: first.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: 0,
+      backendId: 'backend-a', kind: 'thinking', arg: 'high' }
+    let finish!: () => void
+    let entered!: () => void
+    const enteredPromise = new Promise<void>(resolve => { entered = resolve })
+    const actual = new Promise<void>(resolve => { finish = resolve })
+    vi.mocked(h.lease.setThinking).mockImplementation(() => { entered(); return actual })
+    const call = h.run('resolveCommand', args)
+    await enteredPromise
+    expect(() => h.domain.execute('resolveCommand', args, h.ctx)).toThrow('pending')
+    expect(() => h.domain.execute('setModel', { backendId: 'backend-a', ...h.identity }, h.ctx)).toThrow('pending')
+    finish()
+    await call
+    expect(h.lease.setThinking).toHaveBeenCalledExactlyOnceWith('high')
+    expect(h.lease.setModel).not.toHaveBeenCalled()
+    expect(h.ports.subagents.set).not.toHaveBeenCalled()
+    // A previously listed level is independently rechecked from the actual lease.
+    const fresh = await h.run('snapshot') as NativeP4ModelsSnapshot
+    h.metadata.thinkingLevels = ['off']
+    await expect(h.run('resolveCommand', { ...args, snapshotId: fresh.pagination.snapshotId })).rejects.toThrow('unavailable')
+    expect(h.lease.setThinking).toHaveBeenCalledTimes(1)
+  })
+  it('keeps cold commands dormant and rechecks the captured lease after metadata reads', async () => {
+    const cold = harness()
+    vi.mocked(cold.ports.captureExisting).mockReturnValue(null)
+    const first = await cold.run('snapshot') as NativeP4ModelsSnapshot
+    const cursor = { snapshotId: first.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: 0 }
+    await expect(cold.run('resolveCommand', { ...cursor, backendId: 'backend-a', kind: 'models', arg: 'provider-a/model-a' })).rejects.toThrow('not applied')
+    expect(cold.lease.read).not.toHaveBeenCalled()
+    expect(cold.lease.setModel).not.toHaveBeenCalled()
+    const h = harness()
+    const live = await h.run('snapshot') as NativeP4ModelsSnapshot
+    vi.mocked(h.lease.read).mockImplementation(async () => { h.retireScope(); return h.metadata })
+    await expect(h.run('resolveCommand', { ...cursor, snapshotId: live.pagination.snapshotId, backendId: 'backend-a', kind: 'models', arg: 'provider-a/model-a' })).rejects.toThrow('stale')
+    expect(h.lease.setModel).not.toHaveBeenCalled()
+  })
+  it('reads the complete injected cold catalog without a backend and keeps application unavailable', async () => {
+    const h = harness()
+    vi.mocked(h.ports.captureExisting).mockReturnValue(null)
+    vi.mocked(h.ports.readProviders).mockResolvedValue([{ id: 'cold-provider', name: 'Saved label', visible: false, configured: 'unknown' }])
+    vi.mocked(h.ports.readSubagentModels).mockResolvedValue(null)
+    h.ports.readCatalog = vi.fn().mockResolvedValue({ source: 'fixed-sdk-builtin-and-models-json',
+      providers: [{ id: 'cold-provider', name: 'Canonical label', configured: 'unknown' }],
+      models: [{ provider: 'cold-provider', id: 'exact-model', name: 'Exact', transport: 'physical-api', api: 'physical-api', reasoning: true,
+        contextWindow: 32000, maxTokens: 4096, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }, secret: 'PRIVATE' }] })
+    expect(h.ports.readCatalog).not.toHaveBeenCalled()
+    const result = await h.run('snapshot')
+    expect(result).toMatchObject({ availability: 'unavailable', backendId: null, selected: null, catalogAvailability: 'available',
+      providersAvailability: 'available', subagentModelsAvailability: 'available',
+      providers: [{ id: 'cold-provider', name: 'Canonical label', visible: false, configured: 'unknown' }],
+      catalog: { models: [{ id: 'exact-model', api: 'physical-api' }] },
+      subagentModels: [{ provider: 'cold-provider', id: 'exact-model' }] })
+    expect(JSON.stringify(result)).not.toContain('PRIVATE')
+    await expect(h.run('setModel', { backendId: 'invented', provider: 'cold-provider', id: 'exact-model', transport: 'physical-api' })).rejects.toThrow('unavailable')
+    expect(h.lease.setModel).not.toHaveBeenCalled()
+  })
+  it('accepts exact cold catalog subagent defaults and rejects late catalog publications', async () => {
+    const h = harness()
+    vi.mocked(h.ports.captureExisting).mockReturnValue(null)
+    vi.mocked(h.ports.readSubagentModels).mockResolvedValue(null)
+    h.ports.readCatalog = vi.fn().mockResolvedValue({ source: 'fixed-sdk-builtin-and-models-json', providers: [],
+      models: [{ provider: 'cold', id: 'exact', name: 'Exact', transport: 'physical-api', api: 'physical-api', reasoning: false,
+        contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] })
+    await h.run('setSubagentDefaults', { model: { provider: 'cold', id: 'exact' }, thinking: 'high' })
+    expect(h.ports.subagents.set).toHaveBeenCalledWith({ ...DEFAULT_SUBAGENT_SETTINGS,
+      defaultModel: { provider: 'cold', id: 'exact' }, defaultThinkingLevel: 'high' }, expect.any(Function))
+    vi.mocked(h.ports.readCatalog).mockImplementation(async () => { h.retireScope(); return null })
+    await expect(h.run('snapshot')).rejects.toThrow('stale')
+  })
+  it('keeps construction inert and projects unavailable without a runtime factory or secrets', async () => {
+    const h = harness()
+    expect(h.ports.captureExisting).not.toHaveBeenCalled()
+    vi.mocked(h.ports.captureExisting).mockReturnValue(null)
+    const result = await h.run('snapshot')
+    expect(result).toMatchObject({ availability: 'unavailable', backendId: null, models: [], authentication: 'unsupported' })
+    expect(JSON.stringify(result)).not.toContain('SECRET')
+    expect(h.lease.read).not.toHaveBeenCalled()
+  })
+  it('materializes existing runtime before reading metadata and preserves unknown configuration', async () => {
+    const h = harness()
+    let materialized = false
+    vi.mocked(h.lease.read).mockImplementation(async () => { materialized = true; return h.metadata })
+    vi.mocked(h.ports.readProviders).mockImplementation(async () => {
+      expect(materialized).toBe(true)
+      return [{ id: 'provider-a', name: 'provider-a', visible: true, configured: 'unknown' }]
+    })
+    expect(await h.run('snapshot')).toMatchObject({ providersAvailability: 'available', providers: [{ configured: 'unknown' }] })
+  })
+  it('keeps saved subagent defaults readable with absent SDK metadata and allows explicit inheritance', async () => {
+    const h = harness()
+    vi.mocked(h.ports.captureExisting).mockReturnValue(null)
+    vi.mocked(h.ports.readProviders).mockResolvedValue(null)
+    vi.mocked(h.ports.readSubagentModels).mockResolvedValue(null)
+    const saved = { ...DEFAULT_SUBAGENT_SETTINGS, defaultModel: { provider: 'saved', id: 'saved-model' } }
+    vi.mocked(h.ports.subagents.get).mockResolvedValue(saved)
+    expect(await h.run('snapshot')).toMatchObject({ availability: 'unavailable', providersAvailability: 'unavailable', subagentModelsAvailability: 'unavailable', subagents: saved })
+    await h.run('setSubagentDefaults', { model: null, thinking: null })
+    expect(h.ports.subagents.set).toHaveBeenCalledWith({ ...saved, defaultModel: null, defaultThinkingLevel: null }, expect.any(Function))
+    expect(h.lease.read).not.toHaveBeenCalled()
+  })
+  it('requires exact backend/provider/id/transport and rejects stale A before changing B', async () => {
+    const h = harness()
+    await expect(h.run('setModel', { backendId: 'backend-b', ...h.identity })).rejects.toThrow('unavailable')
+    await expect(h.run('setModel', { backendId: 'backend-a', ...h.identity, transport: 'websocket' })).rejects.toThrow('unavailable')
+    vi.mocked(h.lease.read).mockImplementation(async () => { h.retireScope(); return h.metadata })
+    await expect(h.run('setModel', { backendId: 'backend-a', ...h.identity })).rejects.toThrow('stale')
+    expect(h.lease.setModel).not.toHaveBeenCalled()
+  })
+  it('holds actual RPC pending through scope retirement until the original Promise settles', async () => {
+    const h = harness()
+    let finish!: () => void
+    const actual = new Promise<void>(resolve => { finish = resolve })
+    let entered!: () => void
+    const dispatched = new Promise<void>(resolve => { entered = resolve })
+    vi.mocked(h.lease.setModel).mockImplementation(() => { entered(); return actual })
+    const call = h.run('setModel', { backendId: 'backend-a', ...h.identity })
+    await dispatched
+    expect(() => h.domain.execute('snapshot', {}, h.ctx)).toThrow('pending')
+    h.retireScope()
+    let drained = false
+    const close = h.domain.shutdown!().then(() => { drained = true })
+    await Promise.resolve()
+    expect(drained).toBe(false)
+    finish()
+    await expect(call).rejects.toThrow()
+    await close
+    expect(h.lease.setModel).toHaveBeenCalledTimes(1)
+  })
+  it('changes only visibility preferences and keeps hidden providers available to subagents', async () => {
+    const h = harness()
+    vi.mocked(h.ports.readProviders).mockResolvedValue([{ id: 'provider-a', name: 'Provider A', visible: false, configured: true }])
+    const result = await h.run('setProviderVisible', { provider: 'provider-a', visible: false })
+    expect(h.ports.setProviderVisible).toHaveBeenCalledWith('provider-a', false, expect.any(Function))
+    expect(result).toMatchObject({ models: [], subagentModels: [{ provider: 'provider-a', id: 'model-a' }], selected: h.identity })
+    expect(h.lease.setModel).not.toHaveBeenCalled()
+    expect(h.lease.setThinking).not.toHaveBeenCalled()
+  })
+  it('passes the original selection guard into the subagent publication boundary', async () => {
+    const h = harness()
+    let entered!: () => void
+    const admitted = new Promise<void>(resolve => { entered = resolve })
+    let finish!: () => void
+    const blocked = new Promise<void>(resolve => { finish = resolve })
+    let committed = false
+    vi.mocked(h.ports.subagents.set).mockImplementation(async (settings, assertCurrent) => {
+      entered()
+      await blocked
+      assertCurrent?.()
+      committed = true
+      return settings as typeof DEFAULT_SUBAGENT_SETTINGS
+    })
+    const saving = h.run('setSubagentDefaults', { model: null, thinking: null })
+    const rejected = expect(saving).rejects.toThrow('stale')
+    await admitted
+    expect(() => h.domain.execute('snapshot', {}, h.ctx)).toThrow('pending')
+    h.retireScope()
+    finish()
+    await rejected
+    expect(committed).toBe(false)
+  })
+  it('requires explicit inherit and preserves committed numeric settings and bad-read sources', async () => {
+    const h = harness()
+    expect(() => parseNativeP4ModelsArgs('setSubagentDefaults', { thinking: null })).toThrow()
+    await h.run('setSubagentDefaults', { model: null, thinking: null })
+    expect(h.ports.subagents.set).toHaveBeenCalledWith({ ...DEFAULT_SUBAGENT_SETTINGS, defaultModel: null, defaultThinkingLevel: null }, expect.any(Function))
+    vi.mocked(h.ports.subagents.set).mockClear()
+    vi.mocked(h.ports.subagents.get).mockRejectedValue(new Error('bad source'))
+    await expect(h.run('setSubagentDefaults', { model: null, thinking: null })).rejects.toThrow('bad source')
+    expect(h.ports.subagents.set).not.toHaveBeenCalled()
+  })
+  it('returns explicit unsupported auth, rejects credential fields, never touches service ports', async () => {
+    const h = harness()
+    const globalRun = (operation: string, args: unknown = {}) => h.domain.execute(operation, args, { ...h.ctx, target: null })
+    await expect(h.run('authState')).rejects.toThrow('Global authentication scope')
+    await expect(globalRun('login', { provider: 'provider-a', authType: 'oauth' })).rejects.toThrow('unsupported')
+    await expect(globalRun('logout', { provider: 'provider-a' })).rejects.toThrow('unsupported')
+    await expect(globalRun('cancelAuth', { operationId: 'operation-a' })).rejects.toThrow('unsupported')
+    expect(await globalRun('authState')).toMatchObject({ availability: 'unsupported', scope: 'global', actualPending: false })
+    expect(() => parseNativeP4ModelsArgs('login', { provider: 'provider-a', secret: 'PRIVATE' })).toThrow()
+    expect(h.ports.captureExisting).not.toHaveBeenCalled()
+    expect(h.ports.readProviders).not.toHaveBeenCalled()
+  })
+})

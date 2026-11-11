@@ -1,27 +1,19 @@
-import { app } from 'electron'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { IMAGE_GENERATION_TOOL_NAME } from '../../shared/image-generation'
 
-let extensionReady = false
-
 /** Materialize Pion's first-party read-only plan-mode extension. */
-export async function ensureNativePlanModeExtension(): Promise<string> {
-  const path = join(app.getPath('userData'), 'runtime', 'pion-plan-mode-extension.ts')
-  if (extensionReady) return path
+export async function ensureNativePlanModeExtension(userData: string): Promise<string> {
+  const path = join(userData, 'runtime', 'pion-plan-mode-extension.ts')
 
   const source = nativePlanModeExtensionSource()
   await mkdir(dirname(path), { recursive: true })
   try {
-    if (await readFile(path, 'utf8') === source) {
-      extensionReady = true
-      return path
-    }
+    if (await readFile(path, 'utf8') === source) return path
   } catch {
     // Missing or stale runtime extension is written below.
   }
   await writeFile(path, source, 'utf8')
-  extensionReady = true
   return path
 }
 

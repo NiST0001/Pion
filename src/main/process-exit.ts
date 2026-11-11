@@ -8,7 +8,8 @@ type ProcessHandle = Pick<ChildProcess, 'exitCode' | 'signalCode' | 'once' | 're
 
 /**
  * Private adapter for pinned pi SDK 1.4.0: start() assigns a ChildProcess with
- * exactly three pipes; stop() may clear it before SIGKILL's actual exit.
+ * three pipes, or four with the reviewed Pion host patch. stop() may clear the
+ * handle before SIGKILL's actual exit. Every inherited pipe must actually close.
  * Re-review this layout and Node pipe close semantics on SDK upgrades.
  */
 function processHandle(client: RpcClient): ProcessHandle | null {
@@ -22,7 +23,7 @@ function processHandle(client: RpcClient): ProcessHandle | null {
   if ((value.exitCode !== null && !Number.isInteger(value.exitCode))
     || (value.signalCode !== null && (typeof value.signalCode !== 'string' || !value.signalCode))
     || typeof value.once !== 'function' || typeof value.removeListener !== 'function'
-    || !Array.isArray(value.stdio) || value.stdio.length !== 3
+    || !Array.isArray(value.stdio) || (value.stdio.length !== 3 && value.stdio.length !== 4)
     || Array.from(value.stdio).some((stream) => !stream || typeof stream.closed !== 'boolean')) throw incompatible()
   return value as ProcessHandle
 }

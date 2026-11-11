@@ -1,0 +1,90 @@
+{
+  "fixtureVersion": 1,
+  "purpose": "Fixed synthetic display-projection inputs for the GPUI P0 stream and identity baseline; no user data or recorded runtime receipts.",
+  "sources": [
+    "src/shared/types.ts",
+    "src/renderer/src/agent/reducer.ts",
+    "src/renderer/src/agent/timeline.ts",
+    "tests/unit/timeline.test.ts",
+    "tests/unit/tool-image-state.test.ts",
+    "tests/renderer/historyPaging.test.tsx"
+  ],
+  "interpretation": {
+    "status": "Static reference only; adapters, replay and validation are pending.",
+    "isolation": "Each case starts independently. Event steps apply the WireEvent input to the reducer in order; history steps explicitly identify the timeline operation. Inputs are display samples and must never invoke an agent, tools, filesystem, authentication or model.",
+    "identities": "IDs and paths are synthetic fixture labels, scoped per case. Tool call IDs and history entry IDs appear where the corresponding input type requires them. No private live identity, backend revision, runtime receipt or turn timing is asserted.",
+    "clocks": "Entry timestamp strings are fixed synthetic values required by WireEntry, not observations. Message clocks are intentionally absent; timestamps are not used to infer identity or completion.",
+    "expectations": "Expected rows are partial display assertions in order, excluding generated timeline keys and unrelated fields. Intermediate expectations apply after the containing step. busy assertions refer to reducer display state only, not RPC, provider or process settlement."
+  },
+  "cases": [
+    {
+      "id": "stream-final-and-settled",
+      "preconditions": ["Empty initial timeline and busy false.", "At most one assistant row is streaming, so unidentified deltas and final address that unique row."],
+      "inputIdentity": { "cwd": "/synthetic/p0", "sessionPath": "/synthetic/p0/stream.jsonl", "runLabel": "stream-final" },
+      "steps": [
+        { "kind": "event", "event": { "type": "agent_start" }, "expected": { "busy": true, "rows": [] } },
+        { "kind": "event", "event": { "type": "message_start", "message": { "role": "user", "content": "Explain the sample." } }, "expected": { "rows": [{ "kind": "user", "text": "Explain the sample." }] } },
+        { "kind": "event", "event": { "type": "message_start", "message": { "role": "assistant", "content": [] } }, "expected": { "rows": [{ "kind": "user", "text": "Explain the sample." }, { "kind": "assistant", "text": "", "thinking": "", "streaming": true }] } },
+        { "kind": "event", "event": { "type": "message_update", "usage": null, "assistantMessageEvent": { "type": "thinking_delta", "delta": "Check the sample." } }, "expected": { "rows": [{ "kind": "user", "text": "Explain the sample." }, { "kind": "assistant", "text": "", "thinking": "Check the sample.", "streaming": true }] } },
+        { "kind": "event", "event": { "type": "message_update", "usage": null, "assistantMessageEvent": { "type": "text_delta", "delta": "Hello " } }, "expected": { "rows": [{ "kind": "user", "text": "Explain the sample." }, { "kind": "assistant", "text": "Hello ", "thinking": "Check the sample.", "streaming": true }] } },
+        { "kind": "event", "event": { "type": "message_update", "usage": null, "assistantMessageEvent": { "type": "text_delta", "delta": "**world**." } }, "expected": { "rows": [{ "kind": "user", "text": "Explain the sample." }, { "kind": "assistant", "text": "Hello **world**.", "thinking": "Check the sample.", "streaming": true }] } },
+        { "kind": "event", "event": { "type": "message_end", "message": { "role": "assistant", "content": [{ "type": "thinking", "thinking": "Checked." }, { "type": "text", "text": "Hello **world**!" }], "stopReason": "stop" } }, "expected": { "rows": [{ "kind": "user", "text": "Explain the sample." }, { "kind": "assistant", "text": "Hello **world**!", "thinking": "Checked.", "streaming": false }] } },
+        { "kind": "event", "event": { "type": "agent_end", "messages": [{ "role": "assistant", "content": [{ "type": "thinking", "thinking": "Checked." }, { "type": "text", "text": "Hello **world**!" }], "stopReason": "stop" }], "willRetry": false }, "expected": { "busy": true } },
+        { "kind": "event", "event": { "type": "agent_settled" }, "expected": { "busy": false, "rows": [{ "kind": "user", "text": "Explain the sample." }, { "kind": "assistant", "text": "Hello **world**!", "thinking": "Checked.", "streaming": false }] } }
+      ]
+    },
+    {
+      "id": "empty-final",
+      "preconditions": ["Empty initial timeline.", "There is exactly one streaming assistant throughout the draft."],
+      "inputIdentity": { "cwd": "/synthetic/p0", "sessionPath": "/synthetic/p0/empty.jsonl", "runLabel": "empty-final" },
+      "steps": [
+        { "kind": "event", "event": { "type": "agent_start" }, "expected": { "busy": true, "rows": [] } },
+        { "kind": "event", "event": { "type": "message_start", "message": { "role": "assistant", "content": [] } }, "expected": { "rows": [{ "kind": "assistant", "text": "", "thinking": "", "streaming": true }] } },
+        { "kind": "event", "event": { "type": "message_update", "usage": null, "assistantMessageEvent": { "type": "text_delta", "delta": "Provisional draft" } }, "expected": { "rows": [{ "kind": "assistant", "text": "Provisional draft", "thinking": "", "streaming": true }] } },
+        { "kind": "event", "event": { "type": "message_end", "message": { "role": "assistant", "content": [], "stopReason": "stop" } }, "expected": { "rows": [] } },
+        { "kind": "event", "event": { "type": "agent_end", "messages": [{ "role": "assistant", "content": [], "stopReason": "stop" }], "willRetry": false }, "expected": { "busy": true, "rows": [] } },
+        { "kind": "event", "event": { "type": "agent_settled" }, "expected": { "busy": false, "rows": [] } }
+      ]
+    },
+    {
+      "id": "same-text-distinct-entry-identities",
+      "preconditions": ["Project this ordered history directly with entriesToTimeline; no live identity bridge or message clocks are supplied."],
+      "inputIdentity": { "cwd": "/synthetic/p0", "sessionPath": "/synthetic/p0/repeated.jsonl", "entryIds": ["same-1", "same-2"] },
+      "steps": [
+        { "kind": "project-entries", "entries": [
+          { "type": "message", "id": "same-1", "parentId": null, "timestamp": "2000-01-01T00:00:00.000Z", "message": { "role": "user", "content": "same synthetic text" } },
+          { "type": "message", "id": "same-2", "parentId": "same-1", "timestamp": "2000-01-01T00:00:00.000Z", "message": { "role": "user", "content": "same synthetic text" } }
+        ], "expected": { "rows": [{ "kind": "user", "entryId": "same-1", "text": "same synthetic text" }, { "kind": "user", "entryId": "same-2", "text": "same synthetic text" }] } }
+      ]
+    },
+    {
+      "id": "tool-partial-and-authoritative-message",
+      "preconditions": ["Empty initial timeline; all events address the same root tool call.", "A final toolResult message may follow the execution result; late progress is delivered only as a deliberate reducer robustness input."],
+      "inputIdentity": { "cwd": "/synthetic/p0", "sessionPath": "/synthetic/p0/tool.jsonl", "runLabel": "tool-final", "toolCallId": "call-read-1" },
+      "steps": [
+        { "kind": "event", "event": { "type": "tool_execution_start", "toolCallId": "call-read-1", "toolName": "read", "args": { "path": "synthetic.txt" } }, "expected": { "rows": [{ "kind": "tool", "tool": { "id": "call-read-1", "status": "running" } }] } },
+        { "kind": "event", "event": { "type": "tool_execution_update", "toolCallId": "call-read-1", "toolName": "read", "partialResult": { "content": [{ "type": "text", "text": "reading" }] } }, "expected": { "rows": [{ "kind": "tool", "tool": { "id": "call-read-1", "status": "running", "outputText": "reading" } }] } },
+        { "kind": "event", "event": { "type": "tool_execution_end", "toolCallId": "call-read-1", "toolName": "read", "result": { "content": [{ "type": "text", "text": "execution result" }] }, "isError": false }, "expected": { "rows": [{ "kind": "tool", "tool": { "id": "call-read-1", "status": "done", "outputText": "execution result", "resultSource": "execution" } }] } },
+        { "kind": "event", "event": { "type": "message_end", "message": { "role": "toolResult", "toolCallId": "call-read-1", "toolName": "read", "content": [{ "type": "text", "text": "final result" }], "isError": false } }, "expected": { "rows": [{ "kind": "tool", "tool": { "id": "call-read-1", "status": "done", "outputText": "final result", "resultSource": "message" } }] } },
+        { "kind": "event", "event": { "type": "tool_execution_update", "toolCallId": "call-read-1", "toolName": "read", "partialResult": { "content": [{ "type": "text", "text": "late progress" }] } }, "expected": { "rows": [{ "kind": "tool", "tool": { "id": "call-read-1", "status": "done", "outputText": "final result", "resultSource": "message" } }] } }
+      ]
+    },
+    {
+      "id": "history-live-tool-overlap",
+      "preconditions": ["Begin with an empty timeline, execute the live tool events, then project the supplied older page with entriesToTimeline and reconcileOlderTimelineItems.", "The shared toolCallId is the identity proof; the live row and its generated display key remain mounted. The page contains the call without a result."],
+      "inputIdentity": { "cwd": "/synthetic/p0", "sessionPath": "/synthetic/p0/overlap.jsonl", "runLabel": "tool-overlap", "toolCallId": "call-overlap-1", "entryId": "call-entry-1" },
+      "steps": [
+        { "kind": "event", "event": { "type": "tool_execution_start", "toolCallId": "call-overlap-1", "toolName": "read", "args": { "path": "synthetic.txt" } }, "expected": { "rows": [{ "kind": "tool", "tool": { "id": "call-overlap-1", "status": "running" } }] } },
+        { "kind": "event", "event": { "type": "tool_execution_end", "toolCallId": "call-overlap-1", "toolName": "read", "result": { "content": [{ "type": "text", "text": "live result" }] }, "isError": false }, "expected": { "rows": [{ "kind": "tool", "tool": { "id": "call-overlap-1", "status": "done", "outputText": "live result" } }] } },
+        { "kind": "reconcile-older-entries", "entries": [
+          { "type": "message", "id": "call-entry-1", "parentId": null, "timestamp": "2000-01-01T00:00:00.000Z", "message": { "role": "assistant", "content": [{ "type": "toolCall", "id": "call-overlap-1", "name": "read", "arguments": { "path": "synthetic.txt" } }] } }
+        ], "expected": { "prependedCount": 0, "preserveMountedKey": true, "rows": [{ "kind": "tool", "historyReconciled": true, "tool": { "id": "call-overlap-1", "status": "done", "outputText": "live result" } }] } }
+      ]
+    }
+  ],
+  "pendingCases": [
+    { "id": "ordinary-message-history-live-bridge", "reason": "Needs an adapter with a source-backed strong identity or a unique actual SDK message clock and complete final body; fixture labels alone supply no runtime receipt." },
+    { "id": "truncated-cache-empty-final", "reason": "Requires explicit snapshot ownership, truncation and selection lifecycle inputs; do not infer a private receipt from display data." },
+    { "id": "error-retry-and-compaction", "reason": "A complete ordered input and exact terminal projection remain to be specified against the owning runtime and reducer." }
+  ]
+}

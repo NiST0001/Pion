@@ -2,8 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, open, rename, unlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 
+/** Positive no-publish outcome: staged FD closed and cleanup completed. */
+export class AtomicJsonPrecommitError extends Error {
+  constructor(cause: unknown) { super('JSON publication retired before commit', { cause }) }
+}
+
 /** Publish a complete, closed sibling file; callers commit their cache afterwards. */
-export async function writeAtomicJson(file: string, value: unknown): Promise<void> {
+export async function writeAtomicJson(file: string, value: unknown, beforeCommit?: () => void): Promise<void> {
   const json = `${JSON.stringify(value, null, 2)}\n`
   const directory = dirname(file)
   await mkdir(directory, { recursive: true })
@@ -19,6 +24,7 @@ export async function writeAtomicJson(file: string, value: unknown): Promise<voi
       await handle.close()
       closed = true
     }
+    try { beforeCommit?.() } catch (error) { throw new AtomicJsonPrecommitError(error) }
     await rename(temporary, file)
   } catch (error) {
     if (closed) {

@@ -1,0 +1,349 @@
+import { Socket } from 'node:net'
+import { createHash } from 'node:crypto'
+import { assertGeneratedPngData } from '../main/agent/png-validation'
+import { isCodexImageRequestModel, isCodexImageRequestQuality, isCodexImageRequestSize, validateImageReferencePaths } from '../shared/image-generation'
+import { GENERATED_IMAGE_CHUNK_BYTES as IMAGE_CHUNK, GENERATED_IMAGE_TRANSFER_BYTES as IMAGE_LIMIT, type NativeGeneratedImageTransfer } from '../shared/desktop-protocol/policy-runtime'
+import { resolve } from 'node:path'
+import type { Duplex } from 'node:stream'
+import { TextDecoder } from 'node:util'
+import type { ToolPermissionStore } from '../main/tool-permissions'
+import type { ToolPermissionCategory } from '../shared/types'
+import { validateQuestionSettings, type QuestionSettings } from '../shared/question-settings'
+import { parseDesktopJson } from '../shared/desktop-protocol/handshake'
+import { parseNativeTaskRuntimeSnapshot, type NativeTaskRuntimeSnapshot, type PermissionRuntimeChannel, type PolicyExecutionRequest } from '../shared/desktop-protocol/policy-runtime'
+import { encodeFrame, FrameDecoder } from './frame-codec'
+
+const LIMIT = 16 * 1024
+const MAX_PENDING = 64
+const categories = new Set(['read', 'write', 'shell', 'network', 'external'])
+function record(value: unknown): Record<string, any> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid policy frame')
+  return value as Record<string, any>
+}
+function exact(value: Record<string, any>, keys: string[]): void {
+  if (Object.keys(value).length !== keys.length || keys.some(key => !Object.hasOwn(value, key))) throw new Error('Invalid policy schema')
+}
+function bounded(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 4096 && !value.includes('\0')
+}
+function transport(stream: Duplex, receive: (value: Record<string, any>) => void, broken: () => void) {
+  const decoder = new FrameDecoder(LIMIT)
+  const utf8 = new TextDecoder('utf-8', { fatal: true })
+  let failed = false, queued = 0
+  let tail = Promise.resolve()
+  const fail = () => { if (!failed) { failed = true; broken(); stream.destroy() } }
+  stream.on('error', fail); stream.on('close', fail); stream.on('end', fail)
+  stream.on('data', (chunk: Buffer) => {
+    try {
+      if (failed || chunk.length > 2 * (LIMIT + 4)) throw new Error('Policy input budget')
+      let offset = 0
+      while (offset < chunk.length) {
+        const part = decoder.read(chunk.subarray(offset)); offset += part.bytesRead
+        if (part.frame) {
+          const parsed = parseDesktopJson(utf8.decode(part.frame))
+          if (!parsed.ok) throw new Error('Invalid policy JSON')
+          receive(record(parsed.value))
+        }
+      }
+    } catch { fail() }
+  })
+  return {
+    fail,
+    write(value: unknown): Promise<void> {
+      if (failed) return Promise.reject(new Error('Policy pipe closed'))
+      let frame: Uint8Array
+      try { frame = encodeFrame(Buffer.from(JSON.stringify(value)), LIMIT) } catch { fail(); return Promise.reject(new Error('Policy output budget')) }
+      if (queued + frame.length > 8 * LIMIT) { fail(); return Promise.reject(new Error('Policy output backpressure')) }
+      queued += frame.length
+      const written = tail.then(() => new Promise<void>((done, reject) => {
+        if (failed) { reject(new Error('Policy pipe closed')); return }
+        stream.write(frame, error => error ? reject(error) : done())
+      }))
+      tail = written.finally(() => { queued -= frame.length })
+      void tail.catch(fail)
+      return tail
+    },
+    drain: () => tail
+  }
+}
+
+/** Authority is the actual fourth inherited pipe and its captured backend, not a JSON nonce. */
+export function attachPolicyOwnerPipe(stream: Duplex, options: {
+  cwd: string; store: ToolPermissionStore; assertCurrent(): void; questions(): Promise<QuestionSettings>
+  authorize?(request: PolicyExecutionRequest, assertPipe: () => void): Promise<() => void>
+  onRetire?(): void
+  /** Captures original client/backend/run/epoch before any bytes are admitted. */
+  generatedImageConsumer?(header: NativeGeneratedImageTransfer): ((bytes: Uint8Array) => Promise<void>) & { assertCurrent?(): void }
+}) {
+  let retired = false, exited = false, hello = false, lastId = 0
+  let nativeTasks: NativeTaskRuntimeSnapshot | undefined
+  let nativeTaskRuntime: string | undefined
+  let nativeTaskRevision = 0
+  const retire = () => {
+    if (retired) return
+    retired = true
+    nativeTasks = undefined
+    options.onRetire?.()
+  }
+  // A disconnected partial transaction stays held until verified process exit.
+  let image: { id: number; header: NativeGeneratedImageTransfer; bytes: Buffer; offset: number; sequence: number;
+    committing: boolean; consume: ((bytes: Uint8Array) => Promise<void>) & { assertCurrent?(): void } } | undefined
+  const imageCalls = new Set<string>()
+  let imageSerial = 0, imageRequestInFlight = false
+  const leases = new Map<string, { release(): void }>()
+  const pending = new Set<Promise<unknown>>()
+  let readyResolve!: () => void, readyReject!: (error: Error) => void
+  const ready = new Promise<void>((yes, no) => { readyResolve = yes; readyReject = no })
+  void ready.catch(() => {})
+  const assertCurrent = () => {
+    if (retired || exited) throw new Error('Policy owner retired')
+    options.assertCurrent()
+  }
+  const io = transport(stream, message => {
+    if (!hello) {
+      exact(message, ['kind', 'version'])
+      if (message.kind !== 'policy-hello' || message.version !== 1) throw new Error('Policy version')
+      assertCurrent(); hello = true
+      void io.write({ kind: 'policy-ready', version: 1, ...(options.generatedImageConsumer ? { generatedImages: true } : {}) }).then(readyResolve, readyReject)
+      return
+    }
+    exact(message, ['kind', 'id', 'method', 'params'])
+    if (message.kind !== 'request' || !Number.isSafeInteger(message.id) || message.id <= lastId || pending.size >= MAX_PENDING) throw new Error('Policy identity or budget')
+    lastId = message.id
+    const isImageRequest = typeof message.method === 'string' && message.method.startsWith('generatedImage.')
+    if (isImageRequest) {
+      if (imageRequestInFlight) throw new Error('Concurrent generated image transaction')
+      imageRequestInFlight = true
+    }
+    const operation = Promise.resolve().then(async () => {
+      if (message.method === 'execution.end') {
+        const p = record(message.params); exact(p, ['leaseId'])
+        if (!bounded(p.leaseId) || !leases.has(p.leaseId)) throw new Error('Unknown execution receipt')
+        leases.get(p.leaseId)!.release(); leases.delete(p.leaseId)
+        return null
+      }
+      assertCurrent()
+      if (message.method === 'generatedImage.begin') {
+        if (!options.generatedImageConsumer || image) throw new Error('Generated image lane unavailable')
+        const p = record(message.params); exact(p, ['runtimeId', 'toolCallId', 'cwd', 'sha256', 'chunks', 'details'])
+        const d = record(p.details)
+        exact(d, ['version', 'provider', 'requestedModel', 'resolvedModel', 'path', 'mimeType', 'byteLength', 'width', 'height', 'previewAvailable', 'operation', 'requestedSize', 'requestedQuality', 'referenceCount'])
+        if (!bounded(p.runtimeId) || !bounded(p.toolCallId) || !bounded(p.cwd) || resolve(p.cwd) !== resolve(options.cwd)
+          || imageCalls.has(`${p.runtimeId}:${p.toolCallId}`) || imageCalls.size >= 512 || typeof p.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(p.sha256)
+          || d.version !== 2 || d.provider !== 'openai-codex' || d.resolvedModel !== null || d.mimeType !== 'image/png'
+          || !isCodexImageRequestModel(d.requestedModel) || !isCodexImageRequestSize(d.requestedSize) || !isCodexImageRequestQuality(d.requestedQuality)
+          || !Number.isSafeInteger(d.byteLength) || d.byteLength < 1 || d.byteLength > IMAGE_LIMIT
+          || !Number.isSafeInteger(d.width) || !Number.isSafeInteger(d.height) || d.width < 1 || d.height < 1
+          || d.width > 4096 || d.height > 4096 || d.width * d.height > 16_000_000
+          || typeof d.previewAvailable !== 'boolean' || !['generate', 'edit'].includes(d.operation)
+          || !Number.isSafeInteger(d.referenceCount) || d.referenceCount < 0 || d.referenceCount > 5
+          || (d.operation === 'generate') !== (d.referenceCount === 0)
+          || p.chunks !== Math.ceil(d.byteLength / IMAGE_CHUNK)) throw new Error('Invalid generated image transfer')
+        validateImageReferencePaths([d.path])
+        if (!/\.png$/i.test(d.path)) throw new Error('Invalid generated image format')
+        const header = structuredClone(p) as NativeGeneratedImageTransfer
+        const consume = options.generatedImageConsumer(header)
+        consume.assertCurrent?.()
+        imageCalls.add(`${p.runtimeId}:${p.toolCallId}`)
+        image = { id: ++imageSerial, header, consume, bytes: Buffer.alloc(d.byteLength), offset: 0, sequence: 0, committing: false }
+        return { transferId: image.id }
+      }
+      if (message.method === 'generatedImage.chunk') {
+        const p = record(message.params); exact(p, ['transferId', 'sequence', 'data'])
+        if (!image || image.committing || p.transferId !== image.id || p.sequence !== image.sequence || typeof p.data !== 'string'
+          || p.data.length > IMAGE_CHUNK * 4 / 3 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(p.data)) throw new Error('Invalid generated image chunk')
+        image.consume.assertCurrent?.()
+        const part = Buffer.from(p.data, 'base64')
+        if (part.toString('base64') !== p.data || part.length !== Math.min(IMAGE_CHUNK, image.bytes.length - image.offset)
+          || !part.length || image.sequence >= image.header.chunks) throw new Error('Generated image chunk budget')
+        part.copy(image.bytes, image.offset); image.offset += part.length; image.sequence++
+        return null
+      }
+      if (message.method === 'generatedImage.commit') {
+        const p = record(message.params); exact(p, ['transferId'])
+        const transfer = image
+        if (!transfer || transfer.committing || p.transferId !== transfer.id || transfer.offset !== transfer.bytes.length || transfer.sequence !== transfer.header.chunks
+          || createHash('sha256').update(transfer.bytes).digest('hex') !== transfer.header.sha256) throw new Error('Incomplete generated image')
+        transfer.consume.assertCurrent?.()
+        transfer.committing = true
+        assertGeneratedPngData(transfer.bytes, { width: transfer.header.details.width, height: transfer.header.details.height })
+        await transfer.consume(transfer.bytes)
+        assertCurrent()
+        // Cleared only after the response callback below positively drains.
+        return null
+      }
+      if (message.method === 'nativeTasks.publish') {
+        // This captured connection is the software owner boundary. Runtime IDs
+        // correlate replacement; peer strings alone never select another pipe.
+        if (message.params === null) {
+          nativeTasks = undefined; nativeTaskRuntime = undefined; nativeTaskRevision = 0
+          return null
+        }
+        const snapshot = parseNativeTaskRuntimeSnapshot(message.params)
+        if (resolve(snapshot.cwd) !== resolve(options.cwd)
+          || (nativeTaskRuntime !== undefined && snapshot.runtimeId !== nativeTaskRuntime)
+          || snapshot.revision <= nativeTaskRevision) throw new Error('Native task source retired')
+        nativeTaskRuntime = snapshot.runtimeId; nativeTaskRevision = snapshot.revision
+        nativeTasks = snapshot
+        return null
+      }
+      if (message.method === 'questions.get') {
+        if (message.params !== null) throw new Error('Invalid question read')
+        const settings = validateQuestionSettings(await options.questions())
+        assertCurrent(); return settings
+      }
+      if (message.method !== 'execution.begin') throw new Error('Unknown policy operation')
+      const p = record(message.params); exact(p, ['toolCallId', 'toolName', 'cwd', 'categories', ...(Object.hasOwn(p, 'permission') ? ['permission'] : [])])
+      if (!bounded(p.toolCallId) || !bounded(p.toolName) || !bounded(p.cwd) || resolve(p.cwd) !== resolve(options.cwd)
+        || !Array.isArray(p.categories) || p.categories.length > 5 || new Set(p.categories).size !== p.categories.length
+        || p.categories.some((category: unknown) => !categories.has(category as string))) throw new Error('Invalid execution scope')
+      if (p.permission !== undefined) {
+        const meta = record(p.permission)
+        exact(meta, ['toolName', 'category', 'policyCategories', 'summary', 'detail', 'risks', 'canRemember', ...(Object.hasOwn(meta, 'subagent') ? ['subagent'] : [])])
+        if (meta.toolName !== p.toolName || !categories.has(meta.category) || !Array.isArray(meta.policyCategories)
+          || meta.policyCategories.length !== p.categories.length || meta.policyCategories.some((category: unknown) => !p.categories.includes(category))
+          || !bounded(meta.summary) || meta.summary.length > 180 || !bounded(meta.detail) || meta.detail.length > 4000
+          || typeof meta.canRemember !== 'boolean' || (meta.subagent !== undefined && typeof meta.subagent !== 'boolean')
+          || !Array.isArray(meta.risks) || meta.risks.length > 3 || meta.risks.some((risk: unknown) => !['outside-workspace', 'sensitive-path', 'destructive-command'].includes(risk as string))) throw new Error('Invalid permission receipt')
+      }
+      if (!options.authorize) throw new Error('Policy authorization port unavailable')
+      const authorization = await options.authorize(p as unknown as PolicyExecutionRequest, assertCurrent)
+      const lease = await options.store.beginExecution(options.cwd, p.categories as ToolPermissionCategory[], () => { assertCurrent(); authorization() })
+      // Never release a possibly delivered admission on disconnect. Actual SDK
+      // execute end, or its verified process exit, owns release.
+      leases.set(lease.leaseId, lease)
+      return { leaseId: lease.leaseId }
+    })
+    // Keep the slot through the actual response write callback, including failure.
+    // Waiting on the already-settled operation here would spin while a write stalls.
+    const response = operation.then(
+      value => {
+        if (isImageRequest) imageRequestInFlight = false
+        return io.write({ kind: 'response', id: message.id, ok: true, value }).then(() => {
+          if (message.method === 'generatedImage.commit') { image?.bytes.fill(0); image = undefined }
+        })
+      },
+      () => {
+        if (isImageRequest) imageRequestInFlight = false
+        return io.write({ kind: 'response', id: message.id, ok: false }).then(() => {
+          // Explicit refusal after commit is a positive software receipt. The file
+          // and provider usage already succeeded; no retry or new Images request.
+          if (message.method === 'generatedImage.commit' && image?.committing) { image.bytes.fill(0); image = undefined }
+        })
+      }
+    ).catch(() => {})
+    pending.add(response)
+    void response.then(() => pending.delete(response))
+  }, () => { retire(); readyReject(new Error('Policy pipe disconnected')) })
+  return {
+    ready,
+    retire,
+    readNativeTasks(): NativeTaskRuntimeSnapshot | undefined {
+      try { assertCurrent() } catch { return undefined }
+      return nativeTasks ? structuredClone(nativeTasks) : undefined
+    },
+    /** Call only after stopWithProcessExit/stopForHistory has positively returned. */
+    async confirmProcessExit() {
+      retire(); exited = true
+      while (pending.size) await Promise.allSettled([...pending])
+      for (const lease of leases.values()) lease.release()
+      leases.clear()
+      image?.bytes.fill(0); image = undefined
+      stream.destroy()
+    }
+  }
+}
+
+export function connectPermissionRuntimeChannel(stream: Duplex): { channel: PermissionRuntimeChannel; ready: Promise<void> } {
+  let retired = false, id = 0, connected = false, generatedImages = false
+  let imagePending = false
+  const imageRequestIds = new Set<number>()
+  const pending = new Map<number, { resolve(value: any): void; reject(error: Error): void }>()
+  let yes!: () => void, no!: (error: Error) => void
+  const ready = new Promise<void>((resolveReady, rejectReady) => { yes = resolveReady; no = rejectReady })
+  void ready.catch(() => {})
+  const io = transport(stream, message => {
+    if (!connected) {
+      exact(message, ['kind', 'version', ...(Object.hasOwn(message, 'generatedImages') ? ['generatedImages'] : [])])
+      if (message.generatedImages !== undefined && message.generatedImages !== true) throw new Error('Invalid image negotiation')
+      generatedImages = message.generatedImages === true
+      if (message.kind !== 'policy-ready' || message.version !== 1) throw new Error('Policy version')
+      connected = true; yes(); return
+    }
+    if (message.ok === true) exact(message, ['kind', 'id', 'ok', 'value'])
+    else exact(message, ['kind', 'id', 'ok'])
+    if (message.kind !== 'response' || typeof message.ok !== 'boolean' || !Number.isSafeInteger(message.id)) throw new Error('Policy reply')
+    const request = pending.get(message.id)
+    if (!request) throw new Error('Unknown policy reply')
+    pending.delete(message.id)
+    if (message.ok) request.resolve(message.value)
+    else request.reject(new Error('Policy owner denied operation'))
+  }, () => {
+    retired = true; const error = new Error('Policy pipe disconnected')
+    no(error)
+    // The original builtin callback/execute stays pending on unknown delivery.
+    // The parent releases its lease only after actual process/stdio exit.
+    for (const [requestId, request] of pending) if (!imageRequestIds.has(requestId)) { request.reject(error); pending.delete(requestId) }
+  })
+  void io.write({ kind: 'policy-hello', version: 1 }).catch(no)
+  const request = async (method: string, params: unknown, ending = false): Promise<any> => {
+    await ready
+    if ((retired && !ending) || pending.size >= MAX_PENDING || id === Number.MAX_SAFE_INTEGER) throw new Error('Policy channel unavailable')
+    const requestId = ++id
+    if (method.startsWith('generatedImage.')) imageRequestIds.add(requestId)
+    const result = new Promise<any>((resolveRequest, rejectRequest) => pending.set(requestId, { resolve: resolveRequest, reject: rejectRequest }))
+    void io.write({ kind: 'request', id: requestId, method, params }).catch(error => {
+      if (!imageRequestIds.has(requestId)) { pending.get(requestId)?.reject(error); pending.delete(requestId) }
+    })
+    return result.finally(() => imageRequestIds.delete(requestId))
+  }
+  return { ready, channel: {
+    get generatedImagesEnabled() { return generatedImages },
+    async publishGeneratedImage(header, bytes) {
+      if (!generatedImages || imagePending) throw new Error('Generated image channel unavailable')
+      imagePending = true
+      try {
+        const reply = record(await request('generatedImage.begin', header)); exact(reply, ['transferId'])
+        if (!Number.isSafeInteger(reply.transferId) || reply.transferId < 1) { io.fail(); throw new Error('Invalid generated image admission') }
+        for (let offset = 0, sequence = 0; offset < bytes.byteLength; offset += IMAGE_CHUNK, sequence++) {
+          const ack = await request('generatedImage.chunk', { transferId: reply.transferId, sequence,
+            data: Buffer.from(bytes.subarray(offset, offset + IMAGE_CHUNK)).toString('base64') })
+          if (ack !== null) { io.fail(); throw new Error('Invalid generated image chunk ACK') }
+        }
+        const ack = await request('generatedImage.commit', { transferId: reply.transferId })
+        if (ack !== null) { io.fail(); throw new Error('Invalid generated image commit ACK') }
+      } catch (error) {
+        if (retired) await new Promise<never>(() => {})
+        throw error
+      } finally { imagePending = false }
+    },
+    async beginExecution(input: PolicyExecutionRequest) {
+      const reply = await request('execution.begin', input)
+      try {
+        const value = record(reply); exact(value, ['leaseId'])
+        if (!bounded(value.leaseId)) throw new Error('Invalid execution admission')
+        return { leaseId: value.leaseId }
+      } catch (error) { io.fail(); throw error }
+    },
+    async endExecution(leaseId) {
+      const reply = await request('execution.end', { leaseId }, true)
+      if (reply !== null) { io.fail(); throw new Error('Invalid execution completion') }
+    },
+    async getQuestionSettings() {
+      const reply = await request('questions.get', null)
+      try { return validateQuestionSettings(reply) } catch (error) { io.fail(); throw error }
+    },
+    async publishNativeTasks(snapshot) {
+      const reply = await request('nativeTasks.publish', snapshot)
+      if (reply !== null) { io.fail(); throw new Error('Invalid native task acknowledgement') }
+    },
+    retire() { retired = true },
+    async shutdown() { retired = true; await io.drain(); stream.end() }
+  } }
+}
+
+export async function openPermissionRuntimeChannel() {
+  const connection = connectPermissionRuntimeChannel(new Socket({ fd: 3, readable: true, writable: true }))
+  await connection.ready
+  return connection.channel
+}

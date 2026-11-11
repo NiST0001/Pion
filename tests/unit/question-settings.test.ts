@@ -2,13 +2,18 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { assertQuestionSettingsOwner, QuestionSettingsStore } from '../../src/main/question-settings'
+import { assertQuestionSettingsOwner, questionSettingsFilePath, QuestionSettingsStore } from '../../src/main/question-settings'
 import { DEFAULT_QUESTION_SETTINGS, parseQuestionWaitMetadata, validateQuestionSettings } from '../../src/shared/question-settings'
 import { readRuntimeQuestionSettings } from '../../src/main/agent/ask-user'
 
-vi.mock('electron', () => ({ app: { getPath: () => '/unused' } }))
 const roots: string[] = []
 afterEach(async () => { vi.unstubAllEnvs(); await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))) })
+
+it('uses the explicitly supplied userData directory for the settings path', () => {
+  expect(questionSettingsFilePath('/isolated-profile')).toBe(join('/isolated-profile', 'pion-questions.json'))
+  // @ts-expect-error userData is required even for JavaScript callers
+  expect(() => questionSettingsFilePath()).toThrow()
+})
 
 it('validates defaults, finite boundaries and explicit unlimited without coercion', () => {
   expect(DEFAULT_QUESTION_SETTINGS).toEqual({ timeoutMinutes: 10 })
@@ -44,9 +49,9 @@ it('rejects child frames, destroyed senders and non-owning windows', () => {
 it('persists an independent private file, reads next-question settings and rejects simultaneous saves', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pion-question-settings-'))
   roots.push(root)
-  const path = join(root, 'questions.json')
+  const path = questionSettingsFilePath(root)
   vi.stubEnv('PION_QUESTION_SETTINGS_FILE', path)
-  const store = new QuestionSettingsStore(() => path)
+  const store = new QuestionSettingsStore(() => questionSettingsFilePath(root))
   expect(await store.get()).toEqual(DEFAULT_QUESTION_SETTINGS)
   expect(await readRuntimeQuestionSettings()).toEqual(DEFAULT_QUESTION_SETTINGS)
   const input = { timeoutMinutes: 300 }

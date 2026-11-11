@@ -264,6 +264,25 @@ describe('read-only GitCommitTree (mock commands)', () => {
     expect(openFile).not.toHaveBeenCalled()
   })
 
+  it.each(['2026-11-02T00:00:00Z', '2026-11-02T00:00:00+00:00', '2026-11-02T10:20:30-05:30'])(
+    'preserves strict ISO author time %s through the original snapshot helper', async (authoredAt) => {
+      rows = [row().replace(date, authoredAt)]
+      const page = await getGitCommitTree(project)
+      expect(page.commits[0].authoredAt).toBe(authoredAt)
+      expect(page).toMatchObject({ root: project, head: tip, currentBranch: 'main', nextCursor: null })
+      expect(logCalls()).toHaveLength(1)
+      expect(git.mock.calls.filter(([, args]) => args.slice(1).join(' ') === 'rev-parse --show-toplevel')).toHaveLength(2)
+    }
+  )
+
+  it.each(['2026-11-02T00:00:00z', '2026-11-02T00:00:00', '2026-11-02T00:00:00+0000',
+    '2026-11-02 00:00:00Z', '2026-11-02T00:00:00.000Z', '2026-11-02T00:00:00Zextra',
+    '2026-13-02T00:00:00Z', '2026-11-02T00:00:00+25:00'])(
+    'rejects non-Git or invalid author time %s', (authoredAt) => {
+      expect(() => parseGitCommitTreeCommits(row().replace(date, authoredAt))).toThrow('Git 提交内容无效')
+    }
+  )
+
   it('rejects malformed or unexpectedly empty log output', async () => {
     for (const output of ['broken\0', '']) {
       badLog = output

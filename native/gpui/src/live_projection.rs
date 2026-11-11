@@ -1,0 +1,714 @@
+//! UI-independent projection of source-verified G1 `pion:agent-event` and
+//! `SessionInfo.liveState`. No I/O, SDK startup, clock synthesis or execution.
+//!
+//! The caller pins the actual backend UUID at construction and supplies its
+//! captured ChatScope on every delivery (including state responses). JSON fields
+//! alone establish no provenance. Decode frames with agent_wire::parse_json.
+//! A new selection requires fresh state verification, including A→B→A. The
+//! explicit rebind path preserves same-backend associations only after that receipt.
+use std::collections::BTreeMap;
+use serde_json::Value;
+use crate::chat_state::{ChatScope, ChatState, Entry, EntryId, Role};
+use crate::conversation_time::{MessageTime, TurnTiming};
+
+const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+const TEXT_LIMIT: usize = 256 * 1024;
+
+/// Separate, display-only append receipts. The native host annotation is minted
+/// only after the real SDK append object/manager/branch check. Local live row IDs
+/// and legacy `_pionLiveEntryId` associations never enter this collection.
+#[derive(Clone, Debug)]
+pub struct LiveToolReceipts {
+    connection: u64, selection: u64, cwd: String, path: String,
+    backend_id: String, revision: u64, entries: Vec<Value>,
+}
+impl LiveToolReceipts {
+    pub fn from_state(connection: u64, selection: u64, cwd: &str, path: &str, info: &Value) -> Result<Self> {
+        let state = &info["liveState"];
+        let backend = identity(&state["backendId"]).ok_or(LiveError::InvalidSource)?;
+        if info["sessionFile"].as_str() != Some(path) || state["cwd"].as_str() != Some(cwd)
+            || state["sessionPath"].as_str() != Some(path) { return Err(LiveError::InvalidSource); }
+        let version = revision(&state["revision"]).ok_or(LiveError::InvalidSource)?;
+        let events = state["events"].as_array().filter(|v| v.len() <= 2048).ok_or(LiveError::Budget)?;
+        let mut next = Self { connection, selection, cwd: cwd.into(), path: path.into(), backend_id: backend.into(),
+            revision: version, entries: Vec::new() };
+        for event in events { next.append(event)?; }
+        Ok(next)
+    }
+    pub fn matches(&self, connection: u64, selection: u64, cwd: &str, path: &str) -> bool {
+        self.connection == connection && self.selection == selection && self.cwd == cwd && self.path == path
+    }
+    pub fn accept_state(&mut self, info: &Value) -> Result<()> {
+        let next = Self::from_state(self.connection, self.selection, &self.cwd, &self.path, info)?;
+        if next.backend_id != self.backend_id || next.revision < self.revision { return Err(LiveError::Stale); }
+        let mut staged = self.clone();
+        for event in info["liveState"]["events"].as_array().unwrap() { staged.append(event)?; }
+        staged.revision = next.revision; *self = staged; Ok(())
+    }
+    pub fn accept_event(&mut self, connection: u64, selection: u64, event: &Value) -> Result<()> {
+        let source = &event["_pionLive"];
+        if !self.matches(connection, selection, &self.cwd, &self.path)
+            || source["backendId"].as_str() != Some(self.backend_id.as_str())
+            || source["cwd"].as_str() != Some(self.cwd.as_str())
+            || source["sessionPath"].as_str() != Some(self.path.as_str()) { return Err(LiveError::InvalidSource); }
+        let version = revision(&source["revision"]).filter(|v| *v > self.revision).ok_or(LiveError::Stale)?;
+        crate::agent_wire::encode(event).map_err(|_| LiveError::Budget)?;
+        let mut staged = self.clone(); staged.append(event)?;
+        staged.revision = version; *self = staged; Ok(())
+    }
+    fn append(&mut self, event: &Value) -> Result<()> {
+        // Reserved envelopes and nested events are consumed first. The one host
+        // identity notice exposes only its separately verified, narrow DTO.
+        if event.get("widgetKey").is_some() || event.get("widgetLines").is_some()
+            || event.get("parentToolCallId").is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
+            || event["type"].as_str() != Some("entry_appended")
+            || event["entry"]["type"].as_str() != Some("custom")
+            || event["entry"]["customType"].as_str() != Some("pion-message-identity") { return Ok(()); }
+        let Some(entry) = event.get("_pionSdkToolEntry") else { return Ok(()); };
+        let id = identity(&entry["id"]).ok_or(LiveError::InvalidEvent)?;
+        if event["entry"]["data"]["entryId"].as_str() != Some(id) { return Err(LiveError::IdentityConflict); }
+        if !matches!(entry["message"]["role"].as_str(), Some("assistant" | "toolResult")) { return Ok(()); }
+        validate_display_receipts(entry)?;
+        // Clipped result bodies wait for history; an incomplete prefix never
+        // becomes a purported complete tool-result receipt.
+        if display_clipped(&entry["message"])? || entry["message"]["content"].as_array().is_some_and(|parts|
+            parts.iter().any(|part| display_clipped(part).unwrap_or(true))) { return Ok(()); }
+        if let Some(old) = self.entries.iter().find(|old| old["id"].as_str() == Some(id)) {
+            return if old == entry { Ok(()) } else { Err(LiveError::IdentityConflict) };
+        }
+        if self.entries.len() >= 2048 { return Err(LiveError::Budget); }
+        self.entries.push(entry.clone());
+        self.receipts()?; Ok(())
+    }
+    pub fn receipts(&self) -> Result<Vec<crate::history_projection::ToolCallReceipt>> {
+        crate::history_projection::tool_receipts(&serde_json::json!({"page":{"entries":self.entries}}))
+            .map_err(|_| LiveError::Budget)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveError {
+    InvalidSource, Stale, Retired, Budget, InvalidEvent, IdentityConflict,
+    /// ChatState rejected display validation (for example a role conflict).
+    /// Preserve the complete transaction; text/time matching is absent.
+    Display(&'static str),
+}
+type Result<T> = std::result::Result<T, LiveError>;
+
+/// Identity metadata is display-only. A local key is explicitly not a persisted
+/// entry ID. Only `sdk_entry_id` can be used for history navigation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveIdentity {
+    pub display_id: EntryId,
+    pub live_message_id: Option<String>,
+    pub sdk_entry_id: Option<String>,
+    pub tool_call_id: Option<String>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LiveOutcome {
+    pub projected: usize,
+    pub consumed_private: usize,
+    pub unsupported: usize,
+    /// Snapshot-level eviction/clipping; absence of a row never deletes display.
+    pub truncated: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum RowKey { Message(String), Tool(String), Persisted(String) }
+#[derive(Clone)]
+struct Row {
+    identity: LiveIdentity, entry_input_id: Option<String>, role: Role, text: String, thinking: String,
+    thinking_id: Option<EntryId>, final_body: bool, truncated: bool,
+    time: MessageTime,
+}
+#[derive(Clone)]
+pub struct LiveProjection {
+    scope: ChatScope, backend_id: String, revision: u64,
+    hydrated_revision: Option<u64>, serial: u64, display_revision: u64,
+    retired: bool, rows: BTreeMap<RowKey, Row>,
+}
+fn bounded(s: &str, limit: usize) -> bool {
+    !s.is_empty() && !s.contains('\0') && s.encode_utf16().count() <= limit
+}
+fn identity(value: &Value) -> Option<&str> { value.as_str().filter(|s| bounded(s, 512)) }
+fn revision(value: &Value) -> Option<u64> { value.as_u64().filter(|n| *n <= SAFE_INTEGER) }
+fn private(event: &Value) -> bool {
+    // Consume reserved UI envelopes before touching any body/tool/error fields,
+    // including malformed widget requests and custom metadata entries.
+    event.get("widgetKey").is_some() || event.get("widgetLines").is_some()
+        || event["type"].as_str() == Some("extension_ui_request")
+        || (event["type"].as_str() == Some("entry_appended") && event["entry"]["type"].as_str() != Some("message"))
+}
+/// Host display receipt only; never supplies a message identity or source scope.
+/// Reject malformed flags before publishing any part of the display transaction.
+fn display_clipped(value: &Value) -> Result<bool> {
+    crate::history_projection::display_clipped(value).map_err(|_| LiveError::InvalidEvent)
+}
+fn validate_display_receipts(value: &Value) -> Result<()> {
+    match value {
+        Value::Object(object) => {
+            display_clipped(value)?;
+            for child in object.values() { validate_display_receipts(child)?; }
+        },
+        Value::Array(array) => for child in array { validate_display_receipts(child)?; },
+        _ => {},
+    }
+    Ok(())
+}
+fn body(message: &Value) -> Result<(String, String, bool)> {
+    let mut text = String::new(); let mut thinking = String::new();
+    let mut clipped = display_clipped(message)? || message.get("_pionLiveTruncatedFields").is_some();
+    match message.get("content") {
+        Some(Value::String(s)) => text.push_str(s),
+        Some(Value::Array(parts)) if parts.len() <= 2048 => for part in parts {
+            clipped |= display_clipped(part)?;
+            match part["type"].as_str() {
+                Some("text") => if let Some(s) = part["text"].as_str() { text.push_str(s); } else { clipped = true; },
+                Some("thinking") => if let Some(s) = part["thinking"].as_str() { thinking.push_str(s); } else { clipped = true; },
+                // Images, URLs, signatures, arguments and details stay opaque.
+                Some("image" | "toolCall") => {},
+                _ => clipped = true,
+            }
+            if text.len() > TEXT_LIMIT || thinking.len() > TEXT_LIMIT { return Err(LiveError::Budget); }
+        },
+        None => {},
+        _ => clipped = true,
+    }
+    if text.len() > TEXT_LIMIT || thinking.len() > TEXT_LIMIT { return Err(LiveError::Budget); }
+    Ok((text, thinking, clipped))
+}
+impl LiveProjection {
+    /// `backend_id` is the real LiveSessionProjection UUID, separate from the
+    /// caller's numeric ChatScope.backend epoch. No backend is inferred later.
+    pub fn new(scope: ChatScope, backend_id: String) -> Result<Self> {
+        ChatState::new(scope.clone()).map_err(LiveError::Display)?;
+        if !bounded(&backend_id, 512) { return Err(LiveError::InvalidSource); }
+        Ok(Self { scope, backend_id, revision: 0, hydrated_revision: None, serial: 0,
+            display_revision: 0, retired: false, rows: BTreeMap::new() })
+    }
+    pub fn scope(&self) -> &ChatScope { &self.scope }
+    pub fn backend_id(&self) -> &str { &self.backend_id }
+    pub fn revision(&self) -> u64 { self.revision }
+    pub fn identities(&self) -> impl Iterator<Item = &LiveIdentity> {
+        self.rows.values().map(|row| &row.identity)
+    }
+    /// Permanent retirement on disconnect/selection replacement. Does not assert
+    /// that any request, process, model call or billing has stopped.
+    pub fn retire(&mut self) { self.retired = true; }
+    fn source(&self, scope: &ChatScope, display: &ChatState, metadata: &Value) -> Result<u64> {
+        if self.retired { return Err(LiveError::Retired); }
+        if scope != &self.scope || display.scope() != scope { return Err(LiveError::Stale); }
+        if metadata["backendId"].as_str() != Some(self.backend_id.as_str())
+            || metadata["cwd"].as_str() != Some(self.scope.cwd.as_str())
+            || metadata["sessionPath"].as_str() != Some(self.scope.session_path.as_str()) {
+            return Err(LiveError::InvalidSource);
+        }
+        revision(&metadata["revision"]).ok_or(LiveError::InvalidSource)
+    }
+    /// Re-admit a retired source only through a newly selected, verified state.
+    /// For the same real backend preserve actual message/entry associations and
+    /// render identities across A→B→A; changed UUID gets a fresh projection.
+    /// A same-scope state never revives a hidden/retired source.
+    pub fn rebind_session_state(&mut self, scope: &ChatScope, display: &mut ChatState, info: &Value) -> Result<LiveOutcome> {
+        if !self.retired || scope.selection <= self.scope.selection || scope.connection < self.scope.connection
+            || scope.cwd != self.scope.cwd || scope.session_path != self.scope.session_path {
+            return Err(LiveError::Stale);
+        }
+        let backend = info["liveState"]["backendId"].as_str().ok_or(LiveError::InvalidSource)?;
+        let mut staged = if backend == self.backend_id {
+            let mut next = self.clone(); next.scope = scope.clone(); next.retired = false;
+            next.hydrated_revision = None; next
+        } else { Self::new(scope.clone(), backend.to_owned())? };
+        let out = staged.accept_session_state(scope, display, info)?;
+        *self = staged; Ok(out)
+    }
+    /// Accept one actual root event with `_pionLive` metadata. Older/equal
+    /// revisions are rejected atomically; unknown events still advance ordering.
+    pub fn accept_event(&mut self, scope: &ChatScope, display: &mut ChatState, event: &Value) -> Result<LiveOutcome> {
+        let version = self.source(scope, display, &event["_pionLive"])?;
+        if version <= self.revision { return Err(LiveError::Stale); }
+        crate::agent_wire::encode(event).map_err(|_| LiveError::Budget)?;
+        validate_display_receipts(event)?;
+        let mut staged = self.clone(); let mut chat = display.clone();
+        let mut out = LiveOutcome::default();
+        staged.project(&mut chat, event, false, false, &mut None, &mut out)?;
+        staged.revision = version;
+        *self = staged; *display = chat; Ok(out)
+    }
+    /// Accept a source-verified `SessionInfo` response (not just its liveState).
+    /// Same-revision first hydration is allowed; repeated hydration is a no-op.
+    /// Snapshot deltas without per-event identity are associated only with the
+    /// immediately preceding actual message_start inside this bounded snapshot.
+    pub fn accept_session_state(&mut self, scope: &ChatScope, display: &mut ChatState, info: &Value) -> Result<LiveOutcome> {
+        let state = &info["liveState"];
+        let version = self.source(scope, display, state)?;
+        if info["sessionFile"].as_str() != Some(self.scope.session_path.as_str()) { return Err(LiveError::InvalidSource); }
+        if version < self.revision { return Err(LiveError::Stale); }
+        if self.hydrated_revision == Some(version) { return Ok(LiveOutcome::default()); }
+        crate::agent_wire::encode(info).map_err(|_| LiveError::Budget)?;
+        validate_display_receipts(info)?;
+        let events = state["events"].as_array().filter(|e| e.len() <= 2048).ok_or(LiveError::InvalidEvent)?;
+        let mut staged = self.clone(); let mut chat = display.clone();
+        let clipped = display_clipped(info)? | display_clipped(state)?;
+        let mut out = LiveOutcome { truncated: clipped || state["truncated"].as_bool().unwrap_or(false), ..Default::default() };
+        let mut current = None;
+        for event in events { staged.project(&mut chat, event, true, clipped, &mut current, &mut out)?; }
+        // Snapshot replay may rebuild a row from a clipped start/delta/final.
+        // Reconcile against the pre-replay body, within this same verified source
+        // and revision transaction, before publishing either projection.
+        for (key, old) in &self.rows {
+            if let Some(row) = staged.rows.get_mut(key).filter(|row| row.truncated) {
+                if old.text.len() > row.text.len() { row.text.clone_from(&old.text); }
+                if old.thinking.len() > row.thinking.len() { row.thinking.clone_from(&old.thinking); }
+                row.final_body |= old.final_body;
+                staged.emit(&mut chat, key, &mut out)?;
+            }
+        }
+        staged.revision = version; staged.hydrated_revision = Some(version);
+        *self = staged; *display = chat; Ok(out)
+    }
+    fn local_id(&mut self) -> Result<EntryId> {
+        self.serial = self.serial.checked_add(1).ok_or(LiveError::Budget)?;
+        Ok(EntryId::Live(format!("display:{}:{}:{}", self.scope.connection, self.scope.selection, self.serial)))
+    }
+    fn create(&mut self, key: &RowKey, role: Role) -> Result<()> {
+        if self.rows.contains_key(key) { return Ok(()); }
+        if self.rows.len() >= 2048 { return Err(LiveError::Budget); }
+        let display_id = self.local_id()?;
+        self.rows.insert(key.clone(), Row { identity: LiveIdentity { display_id,
+            live_message_id: match key { RowKey::Message(id) => Some(id.clone()), _ => None },
+            sdk_entry_id: None, tool_call_id: match key { RowKey::Tool(id) => Some(id.clone()), _ => None } },
+            entry_input_id: None, role, text: String::new(), thinking: String::new(), thinking_id: None,
+            final_body: false, truncated: false, time: MessageTime::default() });
+        Ok(())
+    }
+    fn emit(&mut self, display: &mut ChatState, key: &RowKey, out: &mut LiveOutcome) -> Result<()> {
+        let needs_thinking = self.rows.get(key).is_some_and(|r| !r.thinking.is_empty() && r.thinking_id.is_none());
+        if needs_thinking { let id = self.local_id()?; self.rows.get_mut(key).unwrap().thinking_id = Some(id); }
+        let row = self.rows.get(key).ok_or(LiveError::InvalidEvent)?;
+        let mut entries = Vec::new();
+        if let Some(id) = &row.thinking_id { entries.push(Entry { id: id.clone(), role: Role::Thinking,
+            text: row.thinking.clone(), final_body: row.final_body, truncated: row.truncated }); }
+        entries.push(Entry { id: row.identity.display_id.clone(), role: row.role, text: row.text.clone(),
+            final_body: row.final_body, truncated: row.truncated });
+        for entry in entries {
+            self.display_revision = self.display_revision.checked_add(1).ok_or(LiveError::Budget)?;
+            display.apply_live(&self.scope, self.display_revision, entry).map_err(LiveError::Display)?;
+            out.projected += 1;
+        }
+        if row.role == Role::User {
+            let mut time = row.time.clone();
+            // A live user clock is real SDK data; an ending additionally needs
+            // the host's actual append identity receipt.
+            if row.identity.sdk_entry_id.is_none() { time.turn = None; }
+            display.apply_time(&self.scope, &row.identity.display_id, time);
+        }
+        Ok(())
+    }
+    fn bind(&mut self, display: &mut ChatState, key: &RowKey, sdk: &str) -> Result<()> {
+        if self.rows.values().any(|r| r.identity.sdk_entry_id.as_deref() == Some(sdk)
+            && &r.identity != &self.rows[key].identity) { return Err(LiveError::IdentityConflict); }
+        let row = self.rows.get_mut(key).ok_or(LiveError::InvalidEvent)?;
+        if let Some(old) = &row.identity.sdk_entry_id {
+            return if old == sdk { Ok(()) } else { Err(LiveError::IdentityConflict) };
+        }
+        let id = EntryId::Sdk(sdk.to_owned());
+        if display.entries().iter().any(|e| e.id == row.identity.display_id) {
+            display.bind_live(&self.scope, &row.identity.display_id, id.clone()).map_err(LiveError::Display)?;
+        }
+        row.identity.display_id = id; row.identity.sdk_entry_id = Some(sdk.to_owned()); Ok(())
+    }
+    fn project(&mut self, display: &mut ChatState, event: &Value, snapshot: bool, inherited_clipped: bool,
+        current: &mut Option<RowKey>, out: &mut LiveOutcome) -> Result<()> {
+        if private(event) {
+            // Bind an assistant row only through the original SDK object token
+            // and the separate positive append receipt, before generic private
+            // consumption. No flattened display ID enters the SDK identity slot.
+            let entry = &event["entry"];
+            if event.get("widgetKey").is_none() && event.get("widgetLines").is_none()
+                && event["type"].as_str() == Some("entry_appended")
+                && entry["type"].as_str() == Some("custom")
+                && entry["customType"].as_str() == Some("pion-message-identity")
+                && !event.get("parentToolCallId").is_some_and(|v| !v.is_null() && v.as_str() != Some("")) {
+                let receipt = &event["_pionSdkToolEntry"];
+                if receipt["message"]["role"].as_str() == Some("assistant") {
+                    if let (Some(input), Some(sdk)) = (identity(&entry["data"]["inputId"]), identity(&receipt["id"])) {
+                        if entry["data"]["entryId"].as_str() == Some(sdk) {
+                            let keys: Vec<_> = self.rows.iter().filter(|(_, row)| row.role == Role::Assistant
+                                && row.entry_input_id.as_deref() == Some(input)).map(|(key, _)| key.clone()).collect();
+                            if keys.len() == 1 { self.bind(display, &keys[0], sdk)?; }
+                        }
+                    }
+                }
+            }
+            // Only the existing root host annotation associates a timing custom
+            // append with a live row. Never match a body, position or SDK clock.
+            let entry = &event["entry"];
+            if event["type"].as_str() == Some("entry_appended")
+                && entry["type"].as_str() == Some("custom")
+                && entry["customType"].as_str() == Some("pion-turn-timing")
+                && !event.get("parentToolCallId").is_some_and(|v| !v.is_null() && v.as_str() != Some("")) {
+                if let Some(source) = identity(&entry["_pionLiveMessageId"]) {
+                    let key = RowKey::Message(source.to_owned());
+                    if let Some(row) = self.rows.get_mut(&key).filter(|row| row.role == Role::User) {
+                        let data = &entry["data"];
+                        if entry["_pionTurnTimingRejected"].as_bool() == Some(true) {
+                            row.time.merge(MessageTime::with_turn(row.time.timestamp, None));
+                        } else if data["version"].as_u64() == Some(1) && identity(&entry["id"]).is_some()
+                            && identity(&data["inputId"]).is_some() && row.identity.sdk_entry_id.is_some()
+                            && identity(&data["userEntryId"]) == row.identity.sdk_entry_id.as_deref() {
+                            if let Some(timing) = TurnTiming::parse(data).filter(|t| Some(t.started_at) == row.time.timestamp) {
+                                row.time.merge(MessageTime::with_turn(row.time.timestamp, Some(timing)));
+                            }
+                        }
+                        display.apply_time(&self.scope, &row.identity.display_id, row.time.clone());
+                    }
+                }
+            }
+            out.consumed_private += 1; return Ok(());
+        }
+        if event.get("parentToolCallId").is_some_and(|v| !v.is_null() && v.as_str() != Some("")) {
+            out.unsupported += 1; return Ok(());
+        }
+        // Tool UI is owned by the source-verified ToolCallReceipt lane. Generic
+        // execution/message packets never add a second flattened result/error.
+        if matches!(event["type"].as_str(), Some("tool_execution_start" | "tool_execution_update" | "tool_execution_end"))
+            || (matches!(event["type"].as_str(), Some("message_start" | "message_end"))
+                && event["message"]["role"].as_str() == Some("toolResult"))
+            || (event["type"].as_str() == Some("entry_appended")
+                && event["entry"]["message"]["role"].as_str() == Some("toolResult")) {
+            out.unsupported += 1; return Ok(());
+        }
+        let event_clipped = display_clipped(event)? || inherited_clipped;
+        match event["type"].as_str() {
+            Some("message_start" | "message_end") => {
+                let message = &event["message"];
+                let role = match message["role"].as_str() { Some("user") => Role::User,
+                    Some("assistant") => Role::Assistant, Some("toolResult") => Role::Tool,
+                    _ => { out.unsupported += 1; return Ok(()); } };
+                let source = if role == Role::Tool { identity(&message["toolCallId"]) }
+                    else { identity(&message["_pionLiveMessageId"]) };
+                let Some(source) = source else { out.unsupported += 1; return Ok(()); };
+                let key = if role == Role::Tool { RowKey::Tool(source.to_owned()) } else { RowKey::Message(source.to_owned()) };
+                self.create(&key, role)?;
+                if self.rows[&key].role != role { return Err(LiveError::IdentityConflict); }
+                if let Some(input) = identity(&message["_pionEntryInputId"]) {
+                    let row = self.rows.get_mut(&key).unwrap();
+                    if row.entry_input_id.as_deref().is_some_and(|old| old != input) { return Err(LiveError::IdentityConflict); }
+                    row.entry_input_id = Some(input.into());
+                }
+                if let Some(sdk) = identity(&message["_pionLiveEntryId"]) { self.bind(display, &key, sdk)?; }
+                let ended = event["type"].as_str() == Some("message_end");
+                if !ended && self.rows[&key].final_body { *current = Some(key); return Ok(()); }
+                let (mut text, mut thinking, clipped) = body(message)?;
+                let clipped = clipped || event_clipped;
+                // Errors are plain inert text, never duplicated from agent_end.
+                if ended && message["stopReason"].as_str() == Some("error") {
+                    if let Some(error) = message["errorMessage"].as_str() {
+                        if !text.is_empty() { text.push('\n'); } text.push_str(error);
+                    }
+                }
+                if text.len() > TEXT_LIMIT { return Err(LiveError::Budget); }
+                let row = self.rows.get_mut(&key).unwrap();
+                if clipped {
+                    if row.text.len() > text.len() { text.clone_from(&row.text); }
+                    if row.thinking.len() > thinking.len() { thinking.clone_from(&row.thinking); }
+                }
+                row.text = text; row.thinking = thinking; row.final_body = ended || role == Role::User;
+                row.truncated = clipped;
+                if role == Role::User { row.time.merge(MessageTime::from_message(message)); }
+                *current = Some(key.clone()); self.emit(display, &key, out)?;
+            },
+            Some("message_update") => {
+                let key = identity(&event["_pionLiveMessageId"]).map(|s| RowKey::Message(s.to_owned()))
+                    .or_else(|| if snapshot { current.clone() } else { None });
+                let Some(key) = key else { out.unsupported += 1; return Ok(()); };
+                let Some(row) = self.rows.get_mut(&key) else { out.unsupported += 1; return Ok(()); };
+                if row.role != Role::Assistant || row.final_body { return Ok(()); }
+                let sub = &event["assistantMessageEvent"];
+                let clipped = display_clipped(sub)? | display_clipped(&sub["error"])? | event_clipped;
+                match sub["type"].as_str() {
+                    Some("text_delta" | "thinking_delta") => {
+                        let delta = sub["delta"].as_str().ok_or(LiveError::InvalidEvent)?;
+                        let target = if sub["type"].as_str() == Some("text_delta") { &mut row.text } else { &mut row.thinking };
+                        if target.len().saturating_add(delta.len()) > TEXT_LIMIT { return Err(LiveError::Budget); }
+                        target.push_str(delta);
+                    },
+                    Some("error") => {
+                        if let Some(error) = sub["error"]["errorMessage"].as_str() {
+                            if error.len() > TEXT_LIMIT { return Err(LiveError::Budget); }
+                            if !clipped || error.len() >= row.text.len() { row.text = error.to_owned(); }
+                        }
+                    },
+                    _ => { out.unsupported += 1; return Ok(()); },
+                }
+                row.truncated |= clipped;
+                self.emit(display, &key, out)?;
+            },
+            Some("entry_appended") => {
+                let entry = &event["entry"]; let message = &entry["message"];
+                let sdk = identity(&entry["id"]).ok_or(LiveError::InvalidEvent)?;
+                let role = match message["role"].as_str() {
+                    Some("user") => Role::User, Some("assistant") => Role::Assistant,
+                    Some("toolResult") => Role::Tool,
+                    _ => { out.unsupported += 1; return Ok(()); },
+                };
+                let key = if role == Role::Tool {
+                    identity(&message["toolCallId"]).map(|s| RowKey::Tool(s.to_owned()))
+                } else {
+                    identity(&message["_pionLiveMessageId"]).map(|s| RowKey::Message(s.to_owned()))
+                }.unwrap_or_else(|| RowKey::Persisted(sdk.to_owned()));
+                if self.rows.contains_key(&key) {
+                    if self.rows[&key].role != role { return Err(LiveError::IdentityConflict); }
+                    self.bind(display, &key, sdk)?;
+                } else if message.get("content").is_some() {
+                    // Unpaired append has its actual SDK ID, with no guessed
+                    // association to an earlier unbound live row.
+                    self.create(&key, role)?;
+                    self.bind(display, &key, sdk)?;
+                    let (text, thinking, clipped) = body(message)?;
+                    let row = self.rows.get_mut(&key).unwrap();
+                    row.text = text; row.thinking = thinking;
+                    row.truncated = clipped || event_clipped || display_clipped(entry)?;
+                    row.final_body = role == Role::User || matches!(message["stopReason"].as_str(), Some("stop" | "length" | "toolUse" | "error" | "aborted"));
+                    self.emit(display, &key, out)?;
+                } else { out.unsupported += 1; }
+                if role == Role::User {
+                    if let Some(row) = self.rows.get_mut(&key) {
+                        row.time.merge(MessageTime::from_message(message));
+                        display.apply_time(&self.scope, &row.identity.display_id, row.time.clone());
+                    }
+                }
+                // Snapshot entry_appended carries identity only. Its missing
+                // content never replaces a prior body with an empty message.
+            },
+            Some("tool_execution_start" | "tool_execution_update" | "tool_execution_end") => {
+                let Some(call) = identity(&event["toolCallId"]) else { out.unsupported += 1; return Ok(()); };
+                let key = RowKey::Tool(call.to_owned()); self.create(&key, Role::Tool)?;
+                let ended = event["type"].as_str() == Some("tool_execution_end");
+                if self.rows[&key].final_body && !ended { return Ok(()); }
+                let result = if ended { &event["result"] } else { &event["partialResult"] };
+                let (text, _, clipped) = body(result)?;
+                let row = self.rows.get_mut(&key).unwrap();
+                let clipped = clipped || event_clipped;
+                if !clipped || text.len() >= row.text.len() { row.text = text; }
+                row.final_body = ended; row.truncated = clipped;
+                self.emit(display, &key, out)?;
+            },
+            _ => out.unsupported += 1,
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn tools_wait_for_sdk_append_receipts_and_reject_stale_or_foreign_sources() {
+        let info = json!({"sessionFile":"/sdk/a.jsonl", "liveState":{"backendId":"actual-backend", "revision":0,
+            "cwd":"/work", "sessionPath":"/sdk/a.jsonl", "events":[]}});
+        let mut tools = LiveToolReceipts::from_state(1, 2, "/work", "/sdk/a.jsonl", &info).unwrap();
+        tools.accept_event(1, 2, &event(1, json!({"type":"message_end", "message":{"role":"assistant",
+            "_pionLiveEntryId":"legacy-display-id", "content":[{"type":"toolCall","id":"call","name":"write"}]}}))).unwrap();
+        assert!(tools.receipts().unwrap().is_empty());
+        let receipt = |id: &str, message: Value| json!({"type":"entry_appended",
+            "entry":{"type":"custom","customType":"pion-message-identity","data":{"entryId":id,"inputId":"input"}},
+            "_pionSdkToolEntry":{"id":id,"message":message}});
+        tools.accept_event(1, 2, &event(2, receipt("assistant-sdk", json!({"role":"assistant",
+            "content":[{"type":"toolCall","id":"call","name":"write"}]})))).unwrap();
+        assert_eq!(tools.receipts().unwrap()[0].entry_id, "assistant-sdk");
+        assert_eq!(tools.receipts().unwrap()[0].result_entry_id, None);
+        let result = event(3, receipt("result-sdk", json!({"role":"toolResult","toolCallId":"call","isError":true,
+            "content":[{"type":"text","text":"original error"}]})));
+        assert_eq!(tools.accept_event(1, 1, &result), Err(LiveError::InvalidSource));
+        let mut foreign = result.clone(); foreign["_pionLive"]["backendId"] = json!("other");
+        assert_eq!(tools.accept_event(1, 2, &foreign), Err(LiveError::InvalidSource));
+        tools.accept_event(1, 2, &result).unwrap();
+        let calls = tools.receipts().unwrap();
+        assert_eq!(calls[0].result_entry_id.as_deref(), Some("result-sdk"));
+        assert_eq!(calls[0].result.as_deref(), Some("original error"));
+        assert_eq!(calls[0].is_error, Some(true));
+        assert_eq!(tools.accept_event(1, 2, &result), Err(LiveError::Stale));
+        let (mut display, mut chat) = setup();
+        accept(&mut display, &mut chat, 1, json!({"type":"message_end","message":{"role":"assistant",
+            "_pionLiveMessageId":"row", "_pionEntryInputId":"input", "content":[]}})).unwrap();
+        accept(&mut display, &mut chat, 2, receipt("assistant-sdk", json!({"role":"assistant",
+            "content":[{"type":"toolCall","id":"call","name":"write"}]}))).unwrap();
+        assert_eq!(chat.entries()[0].id, EntryId::Sdk("assistant-sdk".into()));
+        accept(&mut display, &mut chat, 3, json!({"type":"tool_execution_end","toolCallId":"call",
+            "result":{"content":[{"type":"text","text":"original error"}]},"isError":true})).unwrap();
+        accept(&mut display, &mut chat, 4, json!({"type":"message_end","message":{"role":"toolResult",
+            "toolCallId":"call","content":[{"type":"text","text":"original error"}]}})).unwrap();
+        assert_eq!(chat.entries().len(), 1);
+    }
+    fn setup() -> (LiveProjection, ChatState) {
+        let scope = ChatScope { connection: 1, selection: 2, backend: 3, branch: 4,
+            cwd: "/work".into(), session_path: "/sdk/a.jsonl".into() };
+        (LiveProjection::new(scope.clone(), "actual-backend".into()).unwrap(), ChatState::new(scope).unwrap())
+    }
+    fn event(version: u64, mut event: Value) -> Value {
+        event["_pionLive"] = json!({"backendId":"actual-backend","revision":version,"cwd":"/work","sessionPath":"/sdk/a.jsonl"}); event
+    }
+    fn accept(projection: &mut LiveProjection, chat: &mut ChatState, version: u64, value: Value) -> Result<LiveOutcome> {
+        projection.accept_event(&chat.scope().clone(), chat, &event(version, value))
+    }
+    fn clip(field: &str) -> Value {
+        json!({"version":1,"displayOnly":true,"truncated":true,"fields":[field]})
+    }
+    #[test]
+    fn display_receipts_cover_message_parts_and_deltas_without_creating_identity_or_time() {
+        for part in [false, true] {
+            let (mut p, mut chat) = setup();
+            accept(&mut p, &mut chat, 1, json!({"type":"message_start","message":{"role":"assistant","_pionLiveMessageId":"a","content":"complete body"}})).unwrap();
+            let mut message = json!({"role":"assistant","_pionLiveMessageId":"a","content":"prefix"});
+            if part {
+                message["content"] = json!([{"type":"text","text":"prefix","_pionDisplayTruncation":clip("text")}]);
+            } else {
+                message["content"] = json!("");
+                message["_pionDisplayTruncation"] = clip("content");
+            }
+            accept(&mut p, &mut chat, 2, json!({"type":"message_end","message":message})).unwrap();
+            assert_eq!(chat.entries()[0].text, "complete body");
+            assert!(chat.entries()[0].final_body);
+            assert!(chat.message_time(&chat.entries()[0].id).is_none());
+            assert!(p.identities().all(|id| id.sdk_entry_id.is_none()));
+            // Unmarked empty final remains authoritative after a clipped final.
+            accept(&mut p, &mut chat, 3, json!({"type":"message_end","message":{"role":"assistant","_pionLiveMessageId":"a","content":[]}})).unwrap();
+            assert!(chat.entries()[0].text.is_empty());
+        }
+        let (mut p, mut chat) = setup();
+        accept(&mut p, &mut chat, 1, json!({"type":"message_start","message":{"role":"assistant","_pionLiveMessageId":"a","content":[]}})).unwrap();
+        accept(&mut p, &mut chat, 2, json!({"type":"message_update","_pionLiveMessageId":"a","assistantMessageEvent":{"type":"text_delta","delta":"prefix","_pionDisplayTruncation":clip("delta")}})).unwrap();
+        assert_eq!(chat.entries()[0].text, "prefix");
+        assert!(chat.entries()[0].truncated);
+    }
+    #[test]
+    fn malformed_display_receipts_fail_atomically() {
+        for marker in [json!(true), json!({"version":1,"displayOnly":false,"truncated":true,"fields":["content"]}),
+            json!({"version":1,"displayOnly":true,"truncated":true,"fields":["_pionLiveEntryId"]}),
+            json!({"version":1,"displayOnly":true,"truncated":true,"fields":["content","content"]})] {
+            let (mut p, mut chat) = setup();
+            assert_eq!(accept(&mut p, &mut chat, 1, json!({"type":"message_start","message":{"role":"user","_pionLiveMessageId":"a","content":"x","timestamp":1000,"_pionDisplayTruncation":marker}})), Err(LiveError::InvalidEvent));
+            assert!(chat.entries().is_empty()); assert_eq!(p.revision(), 0);
+        }
+    }
+    #[test]
+    fn clipped_snapshot_replay_keeps_longer_body_and_source_revision_barriers() {
+        let (mut p, mut chat) = setup();
+        accept(&mut p, &mut chat, 1, json!({"type":"message_start","message":{"role":"assistant","_pionLiveMessageId":"a","content":"complete body"}})).unwrap();
+        let info = json!({"sessionFile":"/sdk/a.jsonl","liveState":{"backendId":"actual-backend","revision":2,"cwd":"/work","sessionPath":"/sdk/a.jsonl","events":[
+            {"type":"message_start","message":{"role":"assistant","_pionLiveMessageId":"a","content":[]}},
+            {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"prefix","_pionDisplayTruncation":clip("delta")}}
+        ]}});
+        let scope = chat.scope().clone();
+        p.accept_session_state(&scope, &mut chat, &info).unwrap();
+        assert_eq!(chat.entries()[0].text, "complete body");
+        accept(&mut p, &mut chat, 3, json!({"type":"message_update","_pionLiveMessageId":"a","assistantMessageEvent":{"type":"text_delta","delta":" suffix"}})).unwrap();
+        assert_eq!(chat.entries()[0].text, "complete body suffix");
+        assert_eq!(p.accept_session_state(&scope, &mut chat, &info), Err(LiveError::Stale));
+        let mut retired_scope = scope.clone(); retired_scope.selection += 1;
+        assert_eq!(p.accept_session_state(&retired_scope, &mut chat, &info), Err(LiveError::Stale));
+    }
+    #[test]
+    fn user_clock_and_actual_annotated_turn_append_share_the_existing_row() {
+        let (mut p, mut chat) = setup();
+        accept(&mut p, &mut chat, 1, json!({"type":"message_start","message":{"role":"user","_pionLiveMessageId":"user-live","timestamp":1000,"content":"hello","_pionDisplayTruncation":clip("content")}})).unwrap();
+        let key = chat.render_key(&chat.entries()[0].id);
+        assert_eq!(chat.message_time(&chat.entries()[0].id).unwrap().timestamp, Some(1000.));
+        accept(&mut p, &mut chat, 2, json!({"type":"entry_appended","entry":{"type":"message","id":"user-entry","message":{"role":"user","_pionLiveMessageId":"user-live","timestamp":1000}}})).unwrap();
+        let id = EntryId::Sdk("user-entry".into());
+        assert_eq!(chat.render_key(&id), key);
+        let receipt = json!({"type":"entry_appended","entry":{"type":"custom","id":"turn-receipt","customType":"pion-turn-timing","_pionLiveMessageId":"user-live",
+            "data":{"version":1,"inputId":"runtime:1","userEntryId":"user-entry","startedAt":1000,"finishedAt":3000,"durationMs":2000,"outcome":"completed"}}});
+        accept(&mut p, &mut chat, 3, receipt).unwrap();
+        assert_eq!(chat.turn_time(&id).unwrap().duration_ms, Some(2000.));
+        assert_eq!(chat.entries().len(), 1);
+        // Missing timing in an older-shaped snapshot never erases a known ending.
+        let info = json!({"sessionFile":"/sdk/a.jsonl","liveState":{"backendId":"actual-backend","cwd":"/work","sessionPath":"/sdk/a.jsonl","revision":3,
+            "events":[{"type":"message_end","message":{"role":"user","_pionLiveMessageId":"user-live","_pionLiveEntryId":"user-entry","timestamp":1000,"content":"hello"}}]}});
+        p.accept_session_state(&chat.scope().clone(), &mut chat, &info).unwrap();
+        assert_eq!(chat.turn_time(&id).unwrap().finished_at, 3000.);
+        accept(&mut p, &mut chat, 4, json!({"type":"message_end","message":{"role":"user","_pionLiveMessageId":"user-live","timestamp":1000,"_pionTurnTiming":null,"content":"hello"}})).unwrap();
+        assert!(chat.turn_time(&id).is_none());
+        assert_eq!(chat.render_key(&id), key);
+    }
+    #[test]
+    fn actual_receipt_keeps_key_and_empty_final_clears_text_and_thinking() {
+        let (mut p, mut chat) = setup();
+        accept(&mut p, &mut chat, 1, json!({"type":"message_start","message":{"role":"assistant","_pionLiveMessageId":"actual-live","content":[]}})).unwrap();
+        let live = chat.entries()[0].id.clone(); let key = chat.render_key(&live);
+        accept(&mut p, &mut chat, 2, json!({"type":"message_update","_pionLiveMessageId":"actual-live","assistantMessageEvent":{"type":"text_delta","delta":"draft"}})).unwrap();
+        accept(&mut p, &mut chat, 3, json!({"type":"entry_appended","entry":{"type":"message","id":"actual-entry","message":{"role":"assistant","_pionLiveMessageId":"actual-live"}}})).unwrap();
+        assert_eq!(chat.render_key(&EntryId::Sdk("actual-entry".into())), key);
+        accept(&mut p, &mut chat, 4, json!({"type":"message_end","message":{"role":"assistant","_pionLiveMessageId":"actual-live","content":[]}})).unwrap();
+        assert!(chat.entries()[0].text.is_empty()); assert!(chat.entries()[0].final_body);
+    }
+    #[test]
+    fn stale_backend_selection_and_disconnect_never_publish() {
+        let (mut p, mut chat) = setup();
+        let mut value = event(1, json!({"type":"agent_start"}));
+        value["_pionLive"]["backendId"] = json!("old");
+        assert_eq!(p.accept_event(&chat.scope().clone(), &mut chat, &value), Err(LiveError::InvalidSource));
+        let mut old = chat.scope().clone(); old.selection += 1;
+        assert_eq!(p.accept_event(&old, &mut chat, &event(1, json!({"type":"agent_start"}))), Err(LiveError::Stale));
+        p.retire(); assert_eq!(accept(&mut p, &mut chat, 1, json!({"type":"agent_start"})), Err(LiveError::Retired));
+    }
+    #[test]
+    fn snapshot_identity_deltas_hydrate_once_and_old_state_cannot_rewind() {
+        let (mut p, mut chat) = setup();
+        let info = json!({"sessionFile":"/sdk/a.jsonl", "liveState":{
+            "backendId":"actual-backend","revision":3,"cwd":"/work","sessionPath":"/sdk/a.jsonl",
+            "events":[
+                {"type":"message_start","message":{"role":"assistant","_pionLiveMessageId":"actual-live","content":[]}},
+                {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"snapshot"}},
+                {"type":"entry_appended","entry":{"type":"message","id":"actual-entry","message":{"role":"assistant","_pionLiveMessageId":"actual-live"}}}
+            ]}});
+        let scope = chat.scope().clone();
+        p.accept_session_state(&scope, &mut chat, &info).unwrap();
+        assert_eq!(chat.entries()[0].text, "snapshot");
+        assert_eq!(chat.entries()[0].id, EntryId::Sdk("actual-entry".into()));
+        assert_eq!(p.accept_session_state(&scope, &mut chat, &info).unwrap().projected, 0);
+        accept(&mut p, &mut chat, 4, json!({"type":"message_update","_pionLiveMessageId":"actual-live","assistantMessageEvent":{"type":"text_delta","delta":" suffix"}})).unwrap();
+        assert_eq!(p.accept_session_state(&scope, &mut chat, &info), Err(LiveError::Stale));
+        assert_eq!(chat.entries()[0].text, "snapshot suffix");
+    }
+    #[test]
+    fn reselected_same_backend_retains_actual_message_association_and_key() {
+        let (mut p, mut chat) = setup();
+        accept(&mut p,&mut chat,1,json!({"type":"message_start","message":{
+            "role":"assistant","_pionLiveMessageId":"actual-live","content":"draft"}})).unwrap();
+        let id = chat.entries()[0].id.clone(); let key = chat.render_key(&id);
+        p.retire(); let mut next = chat.scope().clone(); next.selection += 2;
+        chat.rebind(next.clone()).unwrap();
+        let info = json!({"sessionFile":"/sdk/a.jsonl","liveState":{
+            "backendId":"actual-backend","cwd":"/work","sessionPath":"/sdk/a.jsonl","revision":2,
+            "events":[{"type":"message_start","message":{"role":"assistant","_pionLiveMessageId":"actual-live","content":"resumed"}}]}});
+        p.rebind_session_state(&next,&mut chat,&info).unwrap();
+        assert_eq!(chat.entries().len(),1); assert_eq!(chat.entries()[0].text,"resumed");
+        assert_eq!(chat.render_key(&id),key);
+        p.retire(); assert_eq!(p.rebind_session_state(&next,&mut chat,&info),Err(LiveError::Stale));
+    }
+    #[test]
+    fn clipped_final_preserves_body_and_unknown_live_delta_never_selects_last_row() {
+        let (mut p, mut chat) = setup();
+        accept(&mut p, &mut chat, 1, json!({"type":"message_start","message":{"role":"assistant","_pionLiveMessageId":"actual-live","content":[]}})).unwrap();
+        accept(&mut p, &mut chat, 2, json!({"type":"message_update","_pionLiveMessageId":"actual-live","assistantMessageEvent":{"type":"text_delta","delta":"complete draft"}})).unwrap();
+        let out = accept(&mut p, &mut chat, 3, json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"unowned"}})).unwrap();
+        assert_eq!(out.unsupported, 1);
+        accept(&mut p, &mut chat, 4, json!({"type":"message_end","message":{"role":"assistant","_pionLiveMessageId":"actual-live","content":[],"_pionLiveTruncatedFields":["text"]}})).unwrap();
+        assert_eq!(chat.entries()[0].text, "complete draft");
+        assert!(chat.entries()[0].final_body);
+        assert!(p.identities().all(|id| id.sdk_entry_id.is_none()));
+    }
+    #[test]
+    fn equal_text_is_distinct_private_and_images_stay_opaque() {
+        let (mut p, mut chat) = setup();
+        for (version, id) in [(1, "one"), (2, "two")] {
+            accept(&mut p, &mut chat, version, json!({"type":"message_start","message":{"role":"user","_pionLiveMessageId":id,"content":[{"type":"text","text":"same"},{"type":"image","data":"secret"}]}})).unwrap();
+        }
+        let out = accept(&mut p, &mut chat, 3, json!({"type":"message_end","widgetKey":"private","message":{"content":"secret"}})).unwrap();
+        assert_eq!(out.consumed_private, 1); assert_eq!(chat.entries().len(), 2);
+        assert!(chat.entries().iter().all(|e| e.text == "same" && matches!(e.id, EntryId::Live(_))));
+    }
+}

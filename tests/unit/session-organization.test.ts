@@ -2,7 +2,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { SessionOrganizationStore } from '../../src/main/session-organization'
+import { SessionOrganizationStore, sessionOrganizationFilePath } from '../../src/main/session-organization'
 import {
   applySessionOrganizationChange as apply,
   orderedSessionOrganizationItems,
@@ -14,7 +14,6 @@ import {
   type SessionOrganization
 } from '../../src/shared/session-organization'
 
-vi.mock('electron', () => ({ app: { getPath: () => '/unused' } }))
 const roots: string[] = []
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))) })
 const empty = (): SessionOrganization => ({ version: 1, revision: 0, folders: [], sessions: [] })
@@ -22,7 +21,7 @@ const create = (id: string, parentId?: string, cwd = '/project') => ({ type: 'cr
 async function fixture(): Promise<{ root: string; path: string; store: SessionOrganizationStore }> {
   const root = await mkdtemp(join(tmpdir(), 'pion-organization-'))
   roots.push(root)
-  const path = join(root, 'pion-session-organization.json')
+  const path = sessionOrganizationFilePath(root)
   return { root, path, store: new SessionOrganizationStore(() => path) }
 }
 
@@ -289,6 +288,22 @@ describe('session organization graph', () => {
 })
 
 describe('session organization persistence', () => {
+  it('uses the injected path and preserves null folder removal through reload', async () => {
+    const { root, path, store } = await fixture()
+    expect(path).toBe(join(root, 'pion-session-organization.json'))
+    const otherPath = join(root, 'other.json')
+    const other = new SessionOrganizationStore(() => otherPath)
+    await store.update(create('folder'))
+    await store.update({ type: 'setSession', cwd: '/project', path: 'session', folderId: 'folder', archived: true })
+    const saved = await store.update({ type: 'setSession', cwd: '/project', path: 'session', folderId: null })
+    expect(saved.sessions).toEqual([{ cwd: '/project', path: 'session', archived: true }])
+    expect(await new SessionOrganizationStore(() => path).get()).toEqual(saved)
+    expect(await other.get()).toEqual(empty())
+    await other.update(create('other'))
+    expect(await store.get()).toEqual(saved)
+    expect(JSON.parse(await readFile(otherPath, 'utf8')).folders[0].id).toBe('other')
+  })
+
   it('drains admitted operations during shutdown and rejects new filesystem work', async () => {
     const { path, store } = await fixture()
     const admitted = store.update(create('root'))

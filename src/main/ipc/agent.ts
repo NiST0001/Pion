@@ -222,8 +222,8 @@ export function registerAgentIpc({ ipcMain: host, bridge, projects, pushProjects
   )
   ipcMain.handle(
     IPC.ToolPermissionPolicySet,
-    (_event, cwd: string, updates: Partial<ToolPermissionRules> | null) =>
-      bridge.setToolPermissionPolicy(cwd, updates)
+    (event, cwd: string, updates: Partial<ToolPermissionRules> | null) =>
+      bridge.setToolPermissionPolicy(cwd, updates, captureIpcOwner(event, getMainWindowId))
   )
   ipcMain.handle(IPC.ToolPermissionPending, () => bridge.getPendingToolPermissionRequests())
   ipcMain.handle(

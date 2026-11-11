@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AppSettings } from '../../src/main/app-settings'
+import { AppSettings as HostIndependentAppSettings } from '../../src/main/app-settings'
 import { captureIpcOwner } from '../../src/main/ipc/owner'
 import { IPC } from '../../src/shared/ipc'
 
@@ -13,10 +13,12 @@ const mocks = vi.hoisted(() => ({
   userData: '',
   publish: vi.fn<(file: string, value: unknown) => Promise<void>>()
 }))
-vi.mock('electron', () => ({ app: { getPath: () => mocks.userData } }))
 vi.mock('../../src/main/atomic-json-file', () => ({ writeAtomicJson: mocks.publish }))
 let publishJson: typeof import('../../src/main/atomic-json-file').writeAtomicJson
 const path = () => join(mocks.userData, 'pion-settings.json')
+class AppSettings extends HostIndependentAppSettings {
+  constructor() { super(path()) }
+}
 const modelPath = resolve('/project/session.jsonl')
 const model = { provider: 'example', modelId: 'original' }
 
@@ -30,6 +32,25 @@ beforeEach(async () => {
 afterEach(async () => { await rm(mocks.userData, { recursive: true, force: true }) })
 
 describe('shell settings persistence', () => {
+  it('uses the full path fixed at construction for later reads and writes', async () => {
+    let selectedPath = join(mocks.userData, 'custom-settings.json')
+    const originalPath = selectedPath
+    await writeFile(originalPath, JSON.stringify({ completionNotificationsEnabled: false }))
+    const store = new HostIndependentAppSettings(selectedPath)
+    selectedPath = join(mocks.userData, 'other-settings.json')
+    await writeFile(selectedPath, JSON.stringify({ completionNotificationsEnabled: true }))
+    await store.load()
+    expect(store.completionNotificationsEnabled).toBe(false)
+    await store.setWindowEffectsEnabled(true)
+    expect(mocks.publish).toHaveBeenCalledWith(originalPath, {
+      completionNotificationsEnabled: false, windowEffectsEnabled: true
+    })
+    expect(JSON.parse(await readFile(selectedPath, 'utf8'))).toEqual({ completionNotificationsEnabled: true })
+    expect(JSON.parse(await readFile(originalPath, 'utf8'))).toEqual({
+      completionNotificationsEnabled: false, windowEffectsEnabled: true
+    })
+  })
+
   it.each(['{broken', 'null', '{"windowEffectsEnabled":"yes"}', '{"sessionModels":[]}'])('preserves corrupt source without allowing a default write: %s', async (raw) => {
     await writeFile(path(), raw)
     const store = new AppSettings()

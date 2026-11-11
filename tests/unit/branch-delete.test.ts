@@ -27,7 +27,7 @@ describe('branch deletion isolated mock fixtures', () => {
   })
 
   const root = resolve('/pion-tests/project')
-  const legacyTarget = resolve('/pion-tests/branches/space and\nnewline')
+  const legacyTarget = resolve('/pion-tests/branches/space and text')
   let target: string
   const common = join(root, '.git')
   const sha = 'a'.repeat(40)
@@ -90,7 +90,7 @@ describe('branch deletion isolated mock fixtures', () => {
       if (command === 'rev-parse --verify refs/heads/feature') return `${targetTip}\n`
       if (command === 'rev-parse --path-format=absolute --git-common-dir') return `${cwd === root ? common : targetCommon}\n`
       if (command === 'rev-parse --show-toplevel') return `${cwd === root ? root : targetTop}\n`
-      if (command === 'rev-parse --show-superproject-working-tree') return `${cwd === root ? '' : superproject}\n`
+      if (command === 'rev-parse --show-superproject-working-tree') return cwd === root || !superproject ? '' : `${superproject}\n`
       if (command === 'symbolic-ref --quiet HEAD') return `refs/heads/${cwd === root ? 'main' : targetBranch}\n`
       if (args[0] === 'merge-base') { if (notMerged) throw new Error('not ancestor'); return '' }
       if (args[0] === 'status') return dirty
@@ -110,6 +110,7 @@ describe('branch deletion isolated mock fixtures', () => {
 
   describe('NUL worktree deletion parser', () => {
     it('preserves space and LF paths without line parsing', () => {
+      target = targetPath = resolve('/pion-tests/branches/space and\nnewline')
       expect(parseDeletionWorktrees(listing()).map((item) => item.path)).toEqual([root, target])
     })
     it.each(['', 'worktree /x\nHEAD abc\n', `worktree /x\0HEAD ${sha}\0`, `worktree /x\0HEAD bad\0\0`,
@@ -118,6 +119,26 @@ describe('branch deletion isolated mock fixtures', () => {
     })
     it('rejects duplicated registrations', () => {
       expect(() => parseDeletionWorktrees(listing() + record(target, sha, 'feature'))).toThrow()
+    })
+  })
+
+  describe('fixed identity command output', () => {
+    it('accepts zero-byte standalone superproject output without issuing a write during preparation', async () => {
+      await prepareWorktreeBranchDeletion(root, target, 'feature', vi.fn())
+      expect(mocks.git.mock.calls.filter(([, args]) => args.join(' ') === 'rev-parse --show-superproject-working-tree')).toHaveLength(2)
+      expect(sideEffects()).toEqual([])
+    })
+    it.each(['', sha, `${sha}\0\n`, `${sha}\nextra\n`, `${sha}\ufffd\n`, `${sha}\r\n`])('rejects malformed fixed HEAD output %j', async output => {
+      const original = mocks.git.getMockImplementation()!
+      mocks.git.mockImplementation(async (cwd, args) => args.join(' ') === 'rev-parse --verify HEAD' ? output : original(cwd, args))
+      await expect(prepareWorktreeBranchDeletion(root, target, 'feature', vi.fn())).rejects.toThrow('Git 输出格式无效')
+      expect(sideEffects()).toEqual([])
+    })
+    it.each(['rev-parse --show-toplevel', 'rev-parse --path-format=absolute --git-common-dir', 'symbolic-ref --quiet HEAD'])('keeps zero-byte output invalid for %s', async command => {
+      const original = mocks.git.getMockImplementation()!
+      mocks.git.mockImplementation(async (cwd, args) => args.join(' ') === command ? '' : original(cwd, args))
+      await expect(prepareWorktreeBranchDeletion(root, target, 'feature', vi.fn())).rejects.toThrow('Git 输出格式无效')
+      expect(sideEffects()).toEqual([])
     })
   })
 

@@ -1,8 +1,7 @@
 import { execFile } from 'node:child_process'
-import { accessSync, constants } from 'node:fs'
+import { accessSync, constants, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, isAbsolute, join, resolve } from 'node:path'
-import { promisify } from 'node:util'
 import {
   DefaultPackageManager,
   getAgentDir,
@@ -15,7 +14,6 @@ import type {
 } from '../shared/types'
 import { piCliPath } from './pi-runtime'
 
-const execFileAsync = promisify(execFile)
 const PI_PLUGIN_STORE_URL = 'https://pi.dev/packages'
 const CATALOG_TTL_MS = 5 * 60 * 1000
 const CLI_TIMEOUT_MS = 5 * 60 * 1000
@@ -27,8 +25,10 @@ interface CatalogCache {
 }
 
 interface PluginManagerDependencies {
+  getAgentDir?: () => string
   createSettingsManager?: (cwd: string, agentDir: string) => SettingsManager
   findExecutable?: (command: string) => string | null
+  nodeExecutable?: () => string
 }
 
 function decodeHtml(value: string): string {
@@ -135,16 +135,52 @@ function withPackageManagerCommand(settings: SettingsManager, command: string): 
 /** Fetches the official catalog and installs packages through pi's own manager. */
 export class PluginManager {
   private catalogCache: CatalogCache | null = null
+  private readonly pending = new Set<Promise<unknown>>()
+  private readonly catalogControllers = new Set<AbortController>()
+  private closing = false
+  private shutdownPromise: Promise<void> | null = null
+  private agentDir: string | null = null
 
   constructor(private readonly dependencies: PluginManagerDependencies = {}) {}
 
-  async getCatalog(): Promise<PluginCatalogItem[]> {
+  private run<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.closing) return Promise.reject(new Error('插件管理器正在关闭'))
+    const promise = Promise.resolve().then(operation)
+    this.pending.add(promise)
+    void promise.then(() => this.pending.delete(promise), () => this.pending.delete(promise))
+    return promise
+  }
+
+  shutdown(): Promise<void> {
+    if (this.shutdownPromise) return this.shutdownPromise
+    this.closing = true
+    this.shutdownPromise = Promise.allSettled([...this.pending]).then(() => undefined)
+    for (const controller of this.catalogControllers) controller.abort()
+    return this.shutdownPromise
+  }
+
+  private getAgentDir(): string {
+    if (this.agentDir === null) {
+      const agentDir = (this.dependencies.getAgentDir ?? getAgentDir)()
+      if (!agentDir || !isAbsolute(agentDir)) throw new Error('SDK agentDir 必须是绝对路径')
+      this.agentDir = agentDir
+    }
+    return this.agentDir
+  }
+
+  getCatalog(): Promise<PluginCatalogItem[]> {
+    return this.run(() => this.loadCatalog())
+  }
+
+  private async loadCatalog(): Promise<PluginCatalogItem[]> {
+    if (this.closing) throw new Error('插件管理器正在关闭')
     const now = Date.now()
     if (this.catalogCache && now - this.catalogCache.loadedAt < CATALOG_TTL_MS) {
       return this.catalogCache.items
     }
 
     const controller = new AbortController()
+    this.catalogControllers.add(controller)
     const timeout = setTimeout(() => controller.abort(), 20_000)
     try {
       const response = await fetch(PI_PLUGIN_STORE_URL, {
@@ -154,15 +190,21 @@ export class PluginManager {
       if (!response.ok) throw new Error(`插件目录请求失败（HTTP ${response.status}）`)
       const items = parsePackageCatalog(await response.text())
       if (items.length === 0) throw new Error('插件目录暂时没有可用包')
+      if (this.closing) throw new Error('插件管理器正在关闭')
       this.catalogCache = { loadedAt: now, items }
       return items
     } finally {
       clearTimeout(timeout)
+      this.catalogControllers.delete(controller)
     }
   }
 
-  async getInstalled(): Promise<string[]> {
-    const agentDir = getAgentDir()
+  getInstalled(): Promise<string[]> {
+    return this.run(async () => this.readInstalled())
+  }
+
+  private readInstalled(): string[] {
+    const agentDir = this.getAgentDir()
     const settings = this.createSettingsManager(agentDir)
     return [...new Set(settings.getPackages().map((entry) => {
       const source = typeof entry === 'string' ? entry : entry.source
@@ -172,32 +214,36 @@ export class PluginManager {
     }))]
   }
 
-  async install(source: string): Promise<PluginInstallResult> {
-    const normalized = normalizePackageSource(source)
-    const output = await this.runPackageAction('install', normalized)
-    return { source: normalized, output }
+  install(source: string): Promise<PluginInstallResult> {
+    return this.run(async () => {
+      const normalized = normalizePackageSource(source)
+      const output = await this.runPackageAction('install', normalized)
+      return { source: normalized, output }
+    })
   }
 
-  async uninstall(source: string): Promise<PluginUninstallResult> {
-    const normalized = normalizePackageSource(source)
-    const output = await this.runPackageAction('remove', normalized)
-    return { source: normalized, output }
+  uninstall(source: string): Promise<PluginUninstallResult> {
+    return this.run(async () => {
+      const normalized = normalizePackageSource(source)
+      const output = await this.runPackageAction('remove', normalized)
+      return { source: normalized, output }
+    })
   }
 
   private async runPackageAction(action: 'install' | 'remove', source: string): Promise<string> {
-    const agentDir = getAgentDir()
+    const agentDir = this.getAgentDir()
     const settings = this.createSettingsManager(agentDir)
     const configuredCommand = settings.getNpmCommand()
     const npmAvailable = configuredCommand?.length ? true : this.resolveExecutable('npm') !== null
     if (npmAvailable) {
-      const result = await this.runPiCommand([action, source])
+      const result = await this.runPiCommand([action, source], agentDir)
       return formatCommandOutput(result.stdout, result.stderr)
     }
 
     const fallbackCommand = this.resolveExecutable('bun') ?? this.resolveExecutable('pnpm')
     if (!fallbackCommand) {
       if (!source.toLocaleLowerCase().startsWith('npm:')) {
-        const result = await this.runPiCommand([action, source])
+        const result = await this.runPiCommand([action, source], agentDir)
         return formatCommandOutput(result.stdout, result.stderr)
       }
       throw new Error('未找到 npm、bun 或 pnpm，无法管理 npm 插件。请安装任一包管理器，或在 Pi 设置中配置 npmCommand。')
@@ -208,13 +254,17 @@ export class PluginManager {
       agentDir,
       settingsManager: withPackageManagerCommand(settings, fallbackCommand)
     })
-    if (action === 'install') {
-      await manager.installAndPersist(source)
-    } else {
-      const removed = await manager.removeAndPersist(source)
-      if (!removed) throw new Error(`No matching package found for ${source}`)
+    try {
+      // SDK promises expose no independent proof of their internal process or I/O closure.
+      if (action === 'install') {
+        await manager.installAndPersist(source)
+      } else {
+        const removed = await manager.removeAndPersist(source)
+        if (!removed) throw new Error(`No matching package found for ${source}`)
+      }
+    } finally {
+      await settings.flush()
     }
-    await settings.flush()
     const settingsErrors = settings.drainErrors()
     if (settingsErrors.length > 0) {
       const details = settingsErrors.map(({ scope, path, error }) => (
@@ -238,20 +288,42 @@ export class PluginManager {
       : findExecutable(command)
   }
 
-  private async runPiCommand(args: string[]): Promise<{ stdout: string; stderr: string }> {
+  private async runPiCommand(args: string[], agentDir: string): Promise<{ stdout: string; stderr: string }> {
     const cliPath = piCliPath()
-    try {
-      return await execFileAsync('node', [cliPath, ...args], {
+    const node = this.dependencies.nodeExecutable?.()
+    if (!node || !isAbsolute(node) || node.includes('\0') || !statSync(node).isFile()) {
+      throw new Error('插件 CLI 需要显式的绝对 Node 可执行文件路径')
+    }
+    accessSync(node, process.platform === 'win32' ? constants.F_OK : constants.X_OK)
+    // execFile's callback may run on error before the child and its stdio close.
+    return await new Promise((resolvePromise, reject) => {
+      let callbackDone = false
+      let closed = false
+      let result: { stdout: string; stderr: string } | undefined
+      let failure: Error | null = null
+      const finish = (): void => {
+        if (!callbackDone || !closed) return
+        if (failure) reject(failure)
+        else if (result) resolvePromise(result)
+        else reject(new Error('插件操作结果未知'))
+      }
+      const child = execFile(node, [cliPath, ...args], {
         cwd: homedir(),
-        env: { ...process.env, NO_COLOR: '1' },
+        env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, NO_COLOR: '1' },
         encoding: 'utf8',
         maxBuffer: MAX_BUFFER,
         timeout: CLI_TIMEOUT_MS
+      }, (error, stdout, stderr) => {
+        callbackDone = true
+        const output = formatCommandOutput(String(stdout ?? ''), String(stderr ?? ''))
+        if (error) failure = new Error(output || error.message || '插件操作失败')
+        else result = { stdout, stderr }
+        finish()
       })
-    } catch (error) {
-      const details = error as Error & { stdout?: string; stderr?: string }
-      const output = formatCommandOutput(String(details.stdout ?? ''), String(details.stderr ?? ''))
-      throw new Error(output || details.message || '插件操作失败')
-    }
+      child.once('close', () => {
+        closed = true
+        finish()
+      })
+    })
   }
 }

@@ -1,0 +1,195 @@
+{
+  "fixtureVersion": 1,
+  "purpose": "Deterministic legacy dock inputs and planned v3 migration expectations; v3 migration is not yet implemented.",
+  "sources": [
+    "docs/gpui-migration-plan.md#72-旧布局迁移算法",
+    "src/renderer/src/utils/dockLayout.ts",
+    "tests/renderer/dockLayout.test.tsx"
+  ],
+  "interpretation": {
+    "source": "storageKey is the legacy localStorage key; value is the parsed record unless rawValue is present.",
+    "expected": "plannedLayout is the planned v3 structure, not the current normalizeDockLayout result. preserveSource requires retaining the original record on import error and until successful recovery plus confirmation on success.",
+    "scope": "Layout records only; independent visibility import and write timing require separate fixtures. Exact error codes and the final v3 storage key are unspecified."
+  },
+  "cases": [
+    {
+      "id": "v1-explicit-reordered",
+      "source": {
+        "storageKey": "pion:dock-layout-v1",
+        "value": {
+          "version": 1,
+          "slots": { "projects": "right", "chat": "center", "review": "left", "terminal": "bottom" },
+          "left": 320, "right": 480, "bottom": 200
+        }
+      },
+      "expected": {
+        "outcome": "planned-migration", "preserveSource": true,
+        "plannedLayout": {
+          "version": 3,
+          "root": {
+            "type": "split", "axis": "y", "ratio": 0.75,
+            "first": {
+              "type": "split", "axis": "x", "ratio": 0.25,
+              "first": { "type": "panel", "panel": "review" },
+              "second": {
+                "type": "split", "axis": "x", "ratio": 0.5,
+                "first": { "type": "split", "axis": "y", "ratio": 0.6, "first": { "type": "panel", "panel": "chat" }, "second": { "type": "panel", "panel": "gitCommitTree" } },
+                "second": { "type": "panel", "panel": "projects" }
+              }
+            },
+            "second": { "type": "panel", "panel": "terminal" }
+          }
+        }
+      }
+    },
+    {
+      "id": "v1-unversioned-chat-bottom",
+      "source": {
+        "storageKey": "pion:dock-layout-v1",
+        "value": {
+          "slots": { "projects": "left", "chat": "bottom", "review": "center", "terminal": "right" },
+          "left": 320, "right": 480, "bottom": 200
+        }
+      },
+      "expected": {
+        "outcome": "planned-migration", "preserveSource": true,
+        "plannedLayout": {
+          "version": 3,
+          "root": {
+            "type": "split", "axis": "y", "ratio": 0.75,
+            "first": {
+              "type": "split", "axis": "x", "ratio": 0.25,
+              "first": { "type": "panel", "panel": "projects" },
+              "second": { "type": "split", "axis": "x", "ratio": 0.5, "first": { "type": "panel", "panel": "review" }, "second": { "type": "panel", "panel": "terminal" } }
+            },
+            "second": { "type": "split", "axis": "y", "ratio": 0.6, "first": { "type": "panel", "panel": "chat" }, "second": { "type": "panel", "panel": "gitCommitTree" } }
+          }
+        }
+      }
+    },
+    {
+      "id": "v2-no-browser-no-commit-tree",
+      "source": {
+        "storageKey": "pion:dock-layout-v2",
+        "value": {
+          "version": 2,
+          "root": {
+            "type": "split", "axis": "x", "ratio": 0.2,
+            "first": { "type": "panel", "panel": "projects" },
+            "second": {
+              "type": "split", "axis": "x", "ratio": 0.68,
+              "first": { "type": "split", "axis": "y", "ratio": 0.7, "first": { "type": "panel", "panel": "chat" }, "second": { "type": "panel", "panel": "terminal" } },
+              "second": { "type": "panel", "panel": "review" }
+            }
+          }
+        }
+      },
+      "expected": {
+        "outcome": "planned-migration", "preserveSource": true,
+        "plannedLayout": {
+          "version": 3,
+          "root": {
+            "type": "split", "axis": "x", "ratio": 0.2,
+            "first": { "type": "panel", "panel": "projects" },
+            "second": {
+              "type": "split", "axis": "x", "ratio": 0.68,
+              "first": { "type": "split", "axis": "y", "ratio": 0.7, "first": { "type": "split", "axis": "y", "ratio": 0.6, "first": { "type": "panel", "panel": "chat" }, "second": { "type": "panel", "panel": "gitCommitTree" } }, "second": { "type": "panel", "panel": "terminal" } },
+              "second": { "type": "panel", "panel": "review" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "v2-browser-present-no-commit-tree",
+      "source": {
+        "storageKey": "pion:dock-layout-v2",
+        "value": {
+          "version": 2,
+          "root": {
+            "type": "split", "axis": "x", "ratio": 0.2,
+            "first": { "type": "panel", "panel": "projects" },
+            "second": {
+              "type": "split", "axis": "x", "ratio": 0.68,
+              "first": { "type": "split", "axis": "y", "ratio": 0.7, "first": { "type": "split", "axis": "x", "ratio": 0.6, "first": { "type": "panel", "panel": "chat" }, "second": { "type": "panel", "panel": "browser" } }, "second": { "type": "panel", "panel": "terminal" } },
+              "second": { "type": "panel", "panel": "review" }
+            }
+          }
+        }
+      },
+      "expected": {
+        "outcome": "planned-migration", "preserveSource": true,
+        "plannedLayout": {
+          "version": 3,
+          "root": {
+            "type": "split", "axis": "x", "ratio": 0.2,
+            "first": { "type": "panel", "panel": "projects" },
+            "second": {
+              "type": "split", "axis": "x", "ratio": 0.68,
+              "first": { "type": "split", "axis": "y", "ratio": 0.7, "first": { "type": "split", "axis": "y", "ratio": 0.6, "first": { "type": "panel", "panel": "chat" }, "second": { "type": "panel", "panel": "gitCommitTree" } }, "second": { "type": "panel", "panel": "terminal" } },
+              "second": { "type": "panel", "panel": "review" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "v2-nested-browser-first-existing-commit-tree",
+      "source": {
+        "storageKey": "pion:dock-layout-v2",
+        "value": {
+          "version": 2,
+          "root": {
+            "type": "split", "axis": "y", "ratio": 0.31,
+            "first": { "type": "panel", "panel": "terminal" },
+            "second": {
+              "type": "split", "axis": "x", "ratio": 0.47,
+              "first": { "type": "split", "axis": "y", "ratio": 0.24, "first": { "type": "panel", "panel": "browser" }, "second": { "type": "panel", "panel": "review" } },
+              "second": { "type": "split", "axis": "y", "ratio": 0.83, "first": { "type": "panel", "panel": "projects" }, "second": { "type": "split", "axis": "x", "ratio": 0.35, "first": { "type": "panel", "panel": "gitCommitTree" }, "second": { "type": "panel", "panel": "chat" } } }
+            }
+          }
+        }
+      },
+      "expected": {
+        "outcome": "planned-migration", "preserveSource": true,
+        "plannedLayout": {
+          "version": 3,
+          "root": {
+            "type": "split", "axis": "y", "ratio": 0.31,
+            "first": { "type": "panel", "panel": "terminal" },
+            "second": {
+              "type": "split", "axis": "x", "ratio": 0.47,
+              "first": { "type": "panel", "panel": "review" },
+              "second": { "type": "split", "axis": "y", "ratio": 0.83, "first": { "type": "panel", "panel": "projects" }, "second": { "type": "split", "axis": "x", "ratio": 0.35, "first": { "type": "panel", "panel": "gitCommitTree" }, "second": { "type": "panel", "panel": "chat" } } }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "invalid-v1-duplicate-slot",
+      "source": { "storageKey": "pion:dock-layout-v1", "value": { "version": 1, "slots": { "projects": "left", "chat": "center", "review": "right", "terminal": "right" } } },
+      "expected": { "outcome": "preserve-source-error", "preserveSource": true, "reason": "duplicate-slot" }
+    },
+    {
+      "id": "invalid-v2-duplicate-leaf",
+      "source": { "storageKey": "pion:dock-layout-v2", "value": { "version": 2, "root": { "type": "split", "axis": "x", "ratio": 0.5, "first": { "type": "panel", "panel": "chat" }, "second": { "type": "panel", "panel": "chat" } } } },
+      "expected": { "outcome": "preserve-source-error", "preserveSource": true, "reason": "duplicate-leaf-and-missing-required-panels" }
+    },
+    {
+      "id": "invalid-v2-ratio-type",
+      "source": { "storageKey": "pion:dock-layout-v2", "value": { "version": 2, "root": { "type": "split", "axis": "x", "ratio": "0.5", "first": { "type": "panel", "panel": "projects" }, "second": { "type": "split", "axis": "x", "ratio": 0.5, "first": { "type": "panel", "panel": "chat" }, "second": { "type": "split", "axis": "y", "ratio": 0.5, "first": { "type": "panel", "panel": "review" }, "second": { "type": "panel", "panel": "terminal" } } } } } },
+      "expected": { "outcome": "preserve-source-error", "preserveSource": true, "reason": "invalid-ratio-type" }
+    },
+    {
+      "id": "invalid-unknown-version",
+      "source": { "storageKey": "pion:dock-layout-v2", "value": { "version": 99, "slots": { "projects": "left", "chat": "center", "review": "right", "terminal": "bottom" } } },
+      "expected": { "outcome": "preserve-source-error", "preserveSource": true, "reason": "unknown-version" }
+    },
+    {
+      "id": "invalid-json",
+      "source": { "storageKey": "pion:dock-layout-v2", "rawValue": "{broken" },
+      "expected": { "outcome": "preserve-source-error", "preserveSource": true, "reason": "json-parse-error" }
+    }
+  ]
+}

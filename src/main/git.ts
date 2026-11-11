@@ -6,10 +6,31 @@
  */
 import { execFile } from 'node:child_process'
 import { constants, existsSync, type BigIntStats } from 'node:fs'
-import { lstat, mkdir, open, realpath } from 'node:fs/promises'
+import { lstat, mkdir, open, realpath, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type { BranchInfo } from '../shared/types'
+import { getReadonlyGitRunner, withReadonlyGitRunner, type ReadonlyGitRunner } from './git/process'
+
+/** Original helpers remain legacy by default. Native composition owns all receipts. */
+export interface NativeWorktreeHooks {
+  expectedHead: string
+  beforeFirstWrite(): Promise<void>
+  beforeEachWrite(): Promise<void>
+  assertExpectedHead(): Promise<void>
+  opened(file: FileHandle): void
+  closed(file: FileHandle): void
+  unknownClose(file: FileHandle, error: unknown): never
+}
+export const withScopedWorktreeRunner = <T>(runner: ReadonlyGitRunner, operation: () => T): T =>
+  withReadonlyGitRunner(runner, operation)
+
+async function beforeWorktreeWrite(hooks?: NativeWorktreeHooks): Promise<void> {
+  if (!hooks) return
+  await hooks.beforeFirstWrite()
+  await hooks.assertExpectedHead()
+  await hooks.beforeEachWrite()
+}
 
 const execFileAsync = promisify(execFile)
 // Strip only Git's line terminator, not whitespace belonging to the path.
@@ -28,6 +49,11 @@ export async function runGit(
   args: string[],
   options: RunGitOptions = {}
 ): Promise<string> {
+  const scoped = getReadonlyGitRunner()
+  if (scoped) {
+    const output = (await scoped(cwd, args, { input: options.input, env: options.env, timeoutMs: options.timeout })).toString('utf8')
+    return options.trim === false ? output : output.trim()
+  }
   const pending = execFileAsync('git', ['-C', cwd, ...args], {
     encoding: 'utf8',
     maxBuffer: 4 * 1024 * 1024,
@@ -152,7 +178,7 @@ export async function renameGitBranch(cwd: string, oldBranchName: string, newBra
 
 type ProjectWorktreeDirectory = '.pion-worktrees' | '.pion-workflow-worktrees'
 
-async function excludeWorktreeDirectory(root: string, directoryName: ProjectWorktreeDirectory): Promise<void> {
+async function excludeWorktreeDirectory(root: string, directoryName: ProjectWorktreeDirectory, hooks?: NativeWorktreeHooks): Promise<void> {
   const excludePath = resolve(root, (await runGit(root, ['rev-parse', '--path-format=absolute', '--git-path', 'info/exclude'], { trim: false })).replace(gitPathLineEnding, ''))
   const maxBytes = 1024n * 1024n
   const invalidFile = () => new Error('Git 本地排除文件不是稳定的普通文件')
@@ -167,12 +193,17 @@ async function excludeWorktreeDirectory(root: string, directoryName: ProjectWork
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
-  if (!existing) await mkdir(dirname(excludePath), { recursive: true })
+  if (!existing) {
+    await beforeWorktreeWrite(hooks)
+    await mkdir(dirname(excludePath), { recursive: true })
+  }
   // Windows has no supported O_NOFOLLOW. lstat/FD rechecks remain a normal
   // software path gate there (and on other platforms), not an OS sandbox.
   const flags = constants.O_RDWR | constants.O_APPEND | (process.platform === 'win32'
     ? 0 : (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  if (!existing) await beforeWorktreeWrite(hooks)
   const file = await open(excludePath, flags | (existing ? 0 : constants.O_CREAT | constants.O_EXCL), 0o600)
+  hooks?.opened(file)
   try {
     const snapshot = await file.stat({ bigint: true })
     if (!sameSnapshot(snapshot, existing ?? snapshot)) throw invalidFile()
@@ -197,6 +228,8 @@ async function excludeWorktreeDirectory(root: string, directoryName: ProjectWork
     const eol = content.includes('\r\n') ? '\r\n' : '\n'
     const addition = Buffer.from(`${content && !content.endsWith('\n') ? eol : ''}${rule}${eol}`, 'utf8')
     if (snapshot.size + BigInt(addition.length) > maxBytes) throw new Error('Git 本地排除文件过大')
+    await beforeWorktreeWrite(hooks)
+    await checkSnapshot()
     const { bytesWritten } = await file.write(addition, 0, addition.length, null)
     if (bytesWritten !== addition.length) throw invalidFile()
     const updated = await file.stat({ bigint: true })
@@ -204,7 +237,10 @@ async function excludeWorktreeDirectory(root: string, directoryName: ProjectWork
       || updated.size !== snapshot.size + BigInt(addition.length)
       || !sameSnapshot(await lstat(excludePath, { bigint: true }), updated)) throw invalidFile()
   } finally {
-    await file.close()
+    try { await file.close(); hooks?.closed(file) } catch (error) {
+      if (hooks) hooks.unknownClose(file, error)
+      throw error
+    }
   }
 }
 
@@ -224,12 +260,13 @@ async function worktreeDirectoryIdentity(path: string): Promise<string> {
   return `${stat.dev}:${stat.ino}`
 }
 
-async function prepareProjectWorktreeDirectory(root: string, directoryName: ProjectWorktreeDirectory): Promise<string> {
+async function prepareProjectWorktreeDirectory(root: string, directoryName: ProjectWorktreeDirectory, hooks?: NativeWorktreeHooks): Promise<string> {
   // Ignore locally before creating anything in the working tree; never edit .gitignore.
-  await excludeWorktreeDirectory(root, directoryName)
+  await excludeWorktreeDirectory(root, directoryName, hooks)
   const worktreeRoot = join(root, directoryName)
   try {
     // Non-recursive mkdir cannot silently follow an existing directory symlink.
+    await beforeWorktreeWrite(hooks)
     await mkdir(worktreeRoot)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
@@ -253,12 +290,19 @@ export async function ensureProjectWorktreeDirectory(
 }
 
 /** Create a new branch and its worktree under <primary-project>/.pion-worktrees/. */
-export async function createWorktreeBranch(cwd: string, branchName: string): Promise<BranchInfo> {
+export async function createWorktreeBranch(cwd: string, branchName: string, hooks?: NativeWorktreeHooks): Promise<BranchInfo> {
   const name = branchName.trim()
   if (!name) throw new Error('分支名称不能为空')
   const { requestedRoot, records, root } = await projectWorktreeContext(cwd)
   await runGit(root, ['check-ref-format', '--branch', name])
-  const worktreeRoot = await prepareProjectWorktreeDirectory(root, '.pion-worktrees')
+  const capturedRootIdentity = await worktreeDirectoryIdentity(root)
+  const guardedHooks = hooks && { ...hooks, beforeEachWrite: async () => {
+    if (await worktreeDirectoryIdentity(root) !== capturedRootIdentity) throw new Error('Main worktree identity changed')
+    const current = await projectWorktreeContext(cwd)
+    if (current.root !== root || current.requestedRoot !== requestedRoot) throw new Error('Registered main worktree changed')
+    await hooks.beforeEachWrite()
+  } }
+  const worktreeRoot = await prepareProjectWorktreeDirectory(root, '.pion-worktrees', guardedHooks)
   const rootIdentity = await worktreeDirectoryIdentity(worktreeRoot)
   const cleanedName = name.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'branch'
   const safeName = /^(?:\.{1,2}|\.git)$/i.test(cleanedName) ? 'branch' : cleanedName
@@ -281,7 +325,8 @@ export async function createWorktreeBranch(cwd: string, branchName: string): Pro
 
   if (await worktreeDirectoryIdentity(worktreeRoot) !== rootIdentity) throw new Error('工作树根目录已改变')
   // Keep the requested worktree's HEAD as the starting point; only its destination changes.
-  await runGit(requestedRoot, ['worktree', 'add', '-b', name, worktreeCwd])
+  await beforeWorktreeWrite(guardedHooks)
+  await runGit(requestedRoot, ['worktree', 'add', '-b', name, worktreeCwd, ...(hooks ? [hooks.expectedHead] : [])])
   const branch = (await listBranchInfos(root)).find((item) => item.cwd === resolve(worktreeCwd))
   return branch ?? { name, cwd: resolve(worktreeCwd), gitBranch: name, isMain: false }
 }

@@ -1,0 +1,513 @@
+//! Explicit inherited-pipe owner; default spawn remains strictly read-only.
+use std::{fs,io::{Read,Write},path::PathBuf,process::{Child,Command,Stdio},
+    sync::{Arc,atomic::{AtomicBool,Ordering},mpsc::{self,Receiver,SyncSender,TryRecvError}},
+    thread::{self,JoinHandle},time::Duration};
+use serde_json::Value;
+use crate::agent_wire::{AgentMethod,AgentMode,FrameDecoder,Incoming,ReadMethod,Response,Session,validate_request};
+
+#[derive(Clone)]
+pub struct ReadOnlyPaths {
+    pub node:PathBuf,pub entry:PathBuf,pub user_data:PathBuf,pub sdk_agent_dir:PathBuf,pub runtime_entry:PathBuf,
+    pub catalog_coding_root:Option<PathBuf>,pub catalog_ai_root:Option<PathBuf>,
+    pub preview_executable:Option<PathBuf>,
+    pub external_opener:Option<PathBuf>,
+}
+impl ReadOnlyPaths {
+    /// Pure path-shape validation; filesystem checks occur only in explicit spawn().
+    pub fn validate(&self)->Result<(),&'static str> {
+        for path in [&self.node,&self.entry,&self.user_data,&self.sdk_agent_dir,&self.runtime_entry] {
+            if !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0) { return Err("explicit absolute paths required"); }
+        }
+        if self.preview_executable.as_ref().is_some_and(|path| !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0)) {
+            return Err("explicit absolute preview executable required");
+        }
+        if self.external_opener.as_ref().is_some_and(|path| !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0)) {
+            return Err("explicit absolute external opener required");
+        }
+        validate_catalog_paths(self.catalog_coding_root.as_ref(),self.catalog_ai_root.as_ref())?;
+        Ok(())
+    }
+}
+/// Pure lexical validation; optional public library metadata stays independent of SDK configuration.
+pub fn validate_catalog_paths(coding:Option<&PathBuf>,ai:Option<&PathBuf>)->Result<(),&'static str> {
+    match (coding,ai) {
+        (None,None)=>Ok(()),
+        (Some(coding),Some(ai)) if [coding,ai].iter().all(|path|path.is_absolute() && !path.as_os_str().as_encoded_bytes().contains(&0))=>Ok(()),
+        _=>Err("catalog roots require paired explicit absolute paths"),
+    }
+}
+#[derive(Debug)]
+pub enum ClientEvent { Started {epoch:u64,pid:u32},Ready {epoch:u64},Response(Response),
+    Domain(Incoming),Rejected {ticket:u64},Fault {epoch:u64,code:&'static str} }
+/// Constructed only after the owner joins all I/O workers and observes normal child exit.
+#[derive(Debug)]
+pub struct CloseReceipt { epoch:u64,pid:u32,pending_at_shutdown:usize }
+impl CloseReceipt {
+    pub fn epoch(&self)->u64 {self.epoch}
+    pub fn pid(&self)->u32 {self.pid}
+    pub fn pending_at_shutdown(&self)->usize {self.pending_at_shutdown}
+}
+#[derive(Debug)]
+pub struct CloseFailure {pub epoch:u64,pub pid:Option<u32>,pub code:&'static str}
+struct ReadCommand {method:ReadMethod,params:Value,ticket:u64}
+enum IoEvent {Frame(Vec<u8>),StdoutEnd(bool),StderrEnd(bool),WriterEnd(bool),Fault}
+struct WriteFrame {bytes:Vec<u8>,control:bool}
+impl WriteFrame {
+    fn allowed(&self,retiring:bool)->bool {!retiring || self.control}
+}
+fn queue_write(tx:&Option<SyncSender<WriteFrame>>,bytes:Vec<u8>,control:bool)->bool {
+    tx.as_ref().is_some_and(|tx|tx.try_send(WriteFrame {bytes,control}).is_ok())
+}
+
+pub struct ReadOnlyClient {
+    commands:SyncSender<ReadCommand>,events:Receiver<ClientEvent>,closed:Receiver<Result<CloseReceipt,CloseFailure>>,
+    closing:Arc<AtomicBool>,guardian:Option<JoinHandle<()>>,epoch:u64,mode:AgentMode,
+    close_result:Option<Result<CloseReceipt,CloseFailure>>,close_delivered:bool,
+}
+impl ReadOnlyClient {
+    pub fn spawn(paths:ReadOnlyPaths,epoch:u64)->Result<Self,&'static str> {
+        Self::spawn_mode(paths,epoch,AgentMode::ReadOnly)
+    }
+    pub fn spawn_interactive(paths:ReadOnlyPaths,epoch:u64)->Result<Self,&'static str> {
+        Self::spawn_mode(paths,epoch,AgentMode::Interactive)
+    }
+    fn spawn_mode(paths:ReadOnlyPaths,epoch:u64,mode:AgentMode)->Result<Self,&'static str> {
+        paths.validate()?;
+        if mode==AgentMode::ReadOnly && (paths.preview_executable.is_some() || paths.external_opener.is_some()) {return Err("read-only system executable forbidden");}
+        if epoch==0 {return Err("missing connection epoch");}
+        let (commands,rx)=mpsc::sync_channel(32);
+        let (tx,events)=mpsc::sync_channel(8);
+        let (close_tx,closed)=mpsc::sync_channel(1);
+        let closing=Arc::new(AtomicBool::new(false)); let stop=closing.clone();
+        // The guardian exists before Child::spawn; no child is handed to a failing thread spawn.
+        let guardian=thread::Builder::new().name("pion-readonly-owner".into()).spawn(move || {
+            let result=own(paths,epoch,rx,tx,stop,mode);
+            let _=close_tx.send(result);
+        }).map_err(|_|"guardian start failed")?;
+        Ok(Self {commands,events,closed,closing,guardian:Some(guardian),epoch,mode,close_result:None,close_delivered:false})
+    }
+    /// Draft journal requests use this same guardian-owned command/pending lane;
+    /// shutdown drains their actual RPCs before the child/stdio close receipt.
+    /// Success means command admission, not RPC acceptance or completion.
+    pub fn read(&self,method:ReadMethod,params:Value,ticket:u64)->Result<(),&'static str> {
+        self.request(method,params,ticket)
+    }
+    pub fn request(&self,method:AgentMethod,params:Value,ticket:u64)->Result<(),&'static str> {
+        if self.closing.load(Ordering::SeqCst) && method!=AgentMethod::ClipboardAck {return Err("connection retiring");}
+        if ticket==0 {return Err("missing request ticket");}
+        validate_request(self.mode,method,&params)?;
+        self.commands.try_send(ReadCommand {method,params,ticket}).map_err(|_|"agent command admission failed")
+    }
+    /// Ending this wait does not retire the connection or complete any pending operation.
+    pub fn next_timeout(&self,timeout:Duration)->Result<ClientEvent,&'static str> {
+        self.events.recv_timeout(timeout).map_err(|_|"event wait ended")
+    }
+    pub fn try_event(&self)->Result<Option<ClientEvent>,&'static str> {
+        match self.events.try_recv(){Ok(event)=>Ok(Some(event)),Err(TryRecvError::Empty)=>Ok(None),
+            Err(TryRecvError::Disconnected)=>Err("event stream ended")}
+    }
+    pub fn try_closed(&mut self)->Option<Result<CloseReceipt,CloseFailure>> {
+        if self.close_delivered{return None;}
+        if self.close_result.is_none(){
+            match self.closed.try_recv(){Ok(result)=>self.close_result=Some(result),Err(TryRecvError::Empty)=>return None,
+                Err(TryRecvError::Disconnected)=>self.close_result=Some(Err(failure(self.epoch,None,"guardian receipt unavailable")))}
+        }
+        if self.guardian.as_ref().is_some_and(|guardian|!guardian.is_finished()){return None;}
+        if let Some(guardian)=self.guardian.take(){
+            if guardian.join().is_err(){self.close_result=Some(Err(failure(self.epoch,None,"guardian join failed")));}
+        }
+        self.close_delivered=true;
+        self.close_result.take()
+    }
+    pub fn is_retiring(&self)->bool {self.closing.load(Ordering::SeqCst)}
+    pub fn request_shutdown(&self) {self.closing.store(true,Ordering::SeqCst);}
+    /// A caller may stop waiting separately; the guardian continues to own actual pending.
+    pub fn wait_closed(&mut self)->Result<CloseReceipt,CloseFailure> {
+        if self.close_delivered{return Err(failure(self.epoch,None,"close receipt already consumed"));}
+        loop {
+            // Retired consumers still drain bounded publication backpressure. The
+            // authoritative receipt remains the actual child/stdio/guardian join.
+            while self.events.try_recv().is_ok() {}
+            if let Some(result)=self.try_closed() {return result;}
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+impl Drop for ReadOnlyClient {
+    fn drop(&mut self) {
+        self.request_shutdown();
+        // Detaching this handle keeps the guardian and its child/I/O ownership alive.
+        // The GUI must await wait_closed before treating business shutdown as complete.
+    }
+}
+fn configure_command(command:&mut Command,paths:&ReadOnlyPaths,mode:AgentMode) {
+    command.arg(&paths.entry).arg("--user-data").arg(&paths.user_data)
+        .arg("--sdk-agent-dir").arg(&paths.sdk_agent_dir).arg("--node").arg(&paths.node)
+        .arg("--runtime-entry").arg(&paths.runtime_entry);
+    if let (Some(coding),Some(ai))=(&paths.catalog_coding_root,&paths.catalog_ai_root) {
+        command.arg("--catalog-coding-root").arg(coding).arg("--catalog-ai-root").arg(ai);
+    }
+    if mode==AgentMode::ReadOnly {command.arg("--read-only");}
+    else {
+        if let Some(path)=&paths.preview_executable {command.arg("--preview-executable").arg(path);}
+        if let Some(path)=&paths.external_opener {command.arg("--external-opener").arg(path);}
+    }
+}
+// Only the guardian blocks here, never the UI. Keep the bounded queue and
+// propagate pressure to the pipe reader instead of retiring on an ordinary burst.
+fn publish(tx:&SyncSender<ClientEvent>,event:ClientEvent)->bool {tx.send(event).is_ok()}
+fn failure(epoch:u64,pid:Option<u32>,code:&'static str)->CloseFailure {CloseFailure {epoch,pid,code}}
+fn own(paths:ReadOnlyPaths,epoch:u64,commands:Receiver<ReadCommand>,events:SyncSender<ClientEvent>,closing:Arc<AtomicBool>,mode:AgentMode)
+    ->Result<CloseReceipt,CloseFailure> {
+    // Before Child::spawn there is no process/stdio receipt to issue; preserve
+    // the original pid=None startup failures, including an already-retired start.
+    for path in [&paths.node,&paths.entry,&paths.runtime_entry] {
+        if closing.load(Ordering::SeqCst){return Err(failure(epoch,None,"start retired"));}
+        if !fs::metadata(path).is_ok_and(|m|m.is_file()){return Err(failure(epoch,None,"explicit regular executable/entry required"));}
+    }
+    if closing.load(Ordering::SeqCst){return Err(failure(epoch,None,"start retired"));}
+    let mut command=Command::new(&paths.node);
+    configure_command(&mut command,&paths,mode);
+    let mut child=command.env_clear().env("PI_CODING_AGENT_DIR",&paths.sdk_agent_dir).env("HOME",&paths.user_data)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+        .map_err(|_|failure(epoch,None,"node spawn failed"))?;
+    let pid=child.id();
+    let panic_closing=closing.clone();
+    // A failed I/O worker setup must not drop an unreaped child. Unknown stays owned.
+    let outcome=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let started=publish(&events,ClientEvent::Started {epoch,pid});
+    let mut stdin=child.stdin.take().expect("piped stdin");
+    let mut stdout=child.stdout.take().expect("piped stdout");
+    let mut stderr=child.stderr.take().expect("piped stderr");
+    let (io_tx,io_rx)=mpsc::sync_channel(8);
+    let (writer_tx,writer_rx)=mpsc::sync_channel::<WriteFrame>(32);
+    let write_events=io_tx.clone(); let write_closing=closing.clone();
+    let writer=thread::spawn(move || {
+        let mut clean=true;
+        for frame in writer_rx {
+            if !frame.allowed(write_closing.load(Ordering::SeqCst)) {continue;}
+            if stdin.write_all(&frame.bytes).and_then(|_|stdin.flush()).is_err(){clean=false;break;}
+        }
+        drop(stdin);
+        let _=write_events.send(IoEvent::WriterEnd(clean));
+    });
+    let stdout_events=io_tx.clone();
+    let reader=thread::spawn(move || {
+        let mut decoder=FrameDecoder::default(); let mut parsing=true; let mut buf=[0u8;4096];
+        let eof=loop {
+            match stdout.read(&mut buf) {
+                Ok(0)=>break true,
+                Ok(n) if parsing=>match decoder.push(&buf[..n]) {
+                    Ok(frames)=>for frame in frames {if stdout_events.send(IoEvent::Frame(frame)).is_err(){return;}},
+                    Err(_)=>{parsing=false;let _=stdout_events.send(IoEvent::Fault);},
+                },
+                Ok(_)=>{},
+                Err(error) if error.kind()==std::io::ErrorKind::Interrupted=>{},
+                Err(_)=>break false,
+            }
+        };
+        let clean=eof && parsing && decoder.finish().is_ok();
+        drop(stdout);let _=stdout_events.send(IoEvent::StdoutEnd(clean));
+    });
+    let stderr_events=io_tx.clone();
+    let err_reader=thread::spawn(move || {
+        // Drain, never publish raw sidecar stderr, paths, payloads or credentials.
+        let mut buf=[0u8;4096]; let eof=loop {
+            match stderr.read(&mut buf) {Ok(0)=>break true,Ok(_)=>{},
+                Err(e) if e.kind()==std::io::ErrorKind::Interrupted=>{},Err(_)=>break false}
+        };
+        drop(stderr);let _=stderr_events.send(IoEvent::StderrEnd(eof));
+    });
+    drop(io_tx);
+    supervise(&mut child,epoch,pid,commands,events,closing,io_rx,Some(writer_tx),writer,reader,err_reader,!started,mode)
+    }));
+    match outcome {
+        Ok(result)=>result,
+        Err(_)=>{
+            panic_closing.store(true,Ordering::SeqCst);
+            drop(child.stdin.take());drop(child.stdout.take());drop(child.stderr.take());
+            reap_and_hold_unverified_io(&mut child)
+        }
+    }
+}
+/// Unwinding may have detached I/O JoinHandles. Child exit alone leaves those joins
+/// unknown: reap without kill, then retain the guardian and its receipt sender forever.
+/// The owner's blocking shutdown barrier must keep waiting, including after unpark.
+fn reap_and_hold_unverified_io(child:&mut Child)->! {
+    loop {
+        match child.try_wait() {
+            Ok(Some(_))=>break,
+            _=>thread::sleep(Duration::from_millis(50)),
+        }
+    }
+    loop {thread::park();}
+}
+#[allow(clippy::too_many_arguments)]
+fn supervise(child:&mut Child,epoch:u64,pid:u32,commands:Receiver<ReadCommand>,events:SyncSender<ClientEvent>,closing:Arc<AtomicBool>,
+    io:Receiver<IoEvent>,mut writer_tx:Option<SyncSender<WriteFrame>>,writer:JoinHandle<()>,reader:JoinHandle<()>,err_reader:JoinHandle<()>,mut bad:bool,mode:AgentMode)
+    ->Result<CloseReceipt,CloseFailure> {
+    let mut wire=match mode {
+        AgentMode::ReadOnly=>Session::new_read_only(epoch),
+        AgentMode::Interactive=>Session::new_interactive(epoch),
+    }.expect("validated epoch");
+    // Startup control must finish even if retirement raced with Child::spawn.
+    if !queue_write(&writer_tx,wire.hello().expect("static hello"),true){bad=true;}
+    let (mut ready,mut stop_sent,mut stopped)=(false,false,false);
+    let (mut stdout_end,mut stderr_end,mut writer_end)=(None,None,None);
+    let mut exit=None;
+    loop {
+        if bad {closing.store(true,Ordering::SeqCst);wire.retire();writer_tx.take();}
+        // Retirement closes business admission immediately, but a spawned child
+        // still needs strict hello/accept/mode-specific Ready before exact shutdown.
+        // An unresponsive peer remains owned here; no timeout/kill supplies a receipt.
+        if closing.load(Ordering::SeqCst) && ready && !bad && !stop_sent {
+            stop_sent=true;
+            if let Ok(frame)=wire.shutdown() {
+                if !queue_write(&writer_tx,frame,true){bad=true;}
+            }else{bad=true;}
+        }
+        for _ in 0..32 {
+            let command=match commands.try_recv() {
+                Ok(command)=>command,Err(TryRecvError::Empty)=>break,
+                Err(TryRecvError::Disconnected)=>{closing.store(true,Ordering::SeqCst);break;},
+            };
+            let ack=command.method==AgentMethod::ClipboardAck && mode==AgentMode::Interactive && !stopped;
+            if !ready || (closing.load(Ordering::SeqCst) && !ack) || bad {
+                if !publish(&events,ClientEvent::Rejected {ticket:command.ticket}){bad=true;} continue;
+            }
+            match wire.read(command.method,command.params,command.ticket) {
+                Ok((_,frame))=>if !queue_write(&writer_tx,frame,ack){bad=true;},
+                Err(_)=>if !publish(&events,ClientEvent::Rejected {ticket:command.ticket}){bad=true;},
+            }
+        }
+        match io.recv_timeout(Duration::from_millis(10)) {
+            Ok(IoEvent::Frame(bytes)) if !bad=>match wire.receive(&bytes) {
+                Ok(Incoming::Hello)=>{},
+                Ok(Incoming::Selected)=>match wire.accept() {
+                    Ok(frame)=>if !queue_write(&writer_tx,frame,true){bad=true;},Err(_)=>bad=true,
+                },
+                Ok(Incoming::Ready)=>{
+                    ready=true;
+                    if !closing.load(Ordering::SeqCst) && !publish(&events,ClientEvent::Ready {epoch}){bad=true;}
+                },
+                Ok(Incoming::Stopped)=>{stopped=true;writer_tx.take();},
+                Ok(Incoming::Response(response))=>if !publish(&events,ClientEvent::Response(response)){bad=true;},
+                Ok(event@Incoming::Event {..})=>if !publish(&events,ClientEvent::Domain(event)){bad=true;},
+                Err(_)=>{let _=publish(&events,ClientEvent::Fault {epoch,code:"protocol retired"});bad=true;},
+            },
+            Ok(IoEvent::Frame(_))=>{},
+            Ok(IoEvent::StdoutEnd(clean))=>{stdout_end=Some(clean);if !stopped || !clean{bad=true;}},
+            Ok(IoEvent::StderrEnd(clean))=>{stderr_end=Some(clean);if !clean{bad=true;}},
+            Ok(IoEvent::WriterEnd(clean))=>{writer_end=Some(clean);if !clean{bad=true;}},
+            Ok(IoEvent::Fault)=>{bad=true;},
+            Err(mpsc::RecvTimeoutError::Timeout)=>{},
+            Err(mpsc::RecvTimeoutError::Disconnected)=>{
+                if stdout_end.is_none() || stderr_end.is_none() || writer_end.is_none(){bad=true;}
+                thread::sleep(Duration::from_millis(10));
+            },
+        }
+        if exit.is_none(){match child.try_wait(){Ok(Some(status))=>{exit=Some(status);writer_tx.take();},Ok(None)=>{},Err(_)=>{bad=true;}}}
+        if exit.is_some() && stdout_end.is_some() && stderr_end.is_some() && writer_end.is_some(){break;}
+    }
+    let joined=[writer.join(),reader.join(),err_reader.join()].into_iter().all(|r|r.is_ok());
+    if !bad && stopped && exit.is_some_and(|s|s.success()) && stdout_end==Some(true) && stderr_end==Some(true) && writer_end==Some(true) && joined {
+        Ok(CloseReceipt {epoch,pid,pending_at_shutdown:wire.pending_len()})
+    }else{
+        let code=if !joined {"I/O join unverified"} else if !exit.is_some_and(|s|s.success()) {"child exit unsuccessful"}
+            else if !stopped {"stop acknowledgement missing"} else {"read-only transport close unverified"};
+        Err(failure(epoch,Some(pid),code))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires explicit isolated PION_READONLY_TEST_NODE/ENTRY/ROOT; no GUI or SDK client"]
+    fn real_read_only_child_closes_all_stdio_and_releases_its_profile() {
+        let node=PathBuf::from(std::env::var_os("PION_READONLY_TEST_NODE").expect("explicit node"));
+        let entry=PathBuf::from(std::env::var_os("PION_READONLY_TEST_ENTRY").expect("explicit sidecar bundle"));
+        let root=PathBuf::from(std::env::var_os("PION_READONLY_TEST_ROOT").expect("fresh test root"));
+        assert!(root.is_absolute()); fs::create_dir(&root).unwrap();
+        let sdk=root.join("sdk");fs::create_dir(&sdk).unwrap();
+        let sentinel="auth must remain unopened by an SDK client";
+        fs::write(sdk.join("auth.json"),sentinel).unwrap();
+        let paths=ReadOnlyPaths {node,entry:entry.clone(),runtime_entry:entry,user_data:root.join("profile"),sdk_agent_dir:sdk.clone(),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener:None};
+        let mut client=ReadOnlyClient::spawn(paths.clone(),19).unwrap();
+        let result=(||->Result<(),&'static str>{
+            loop {match client.next_timeout(Duration::from_secs(15))? {ClientEvent::Started {..}=>{},ClientEvent::Ready {epoch:19}=>break,_=>return Err("startup")}}
+            client.read(ReadMethod::Status,Value::Null,31)?;
+            loop {match client.next_timeout(Duration::from_secs(15))? {
+                ClientEvent::Response(response) if response.ticket==31=>{
+                    let value=response.result.map_err(|_|"status")?;
+                    if value["agentEnabled"]!=false || value["readOnly"]!=true{return Err("mode");}break;
+                },ClientEvent::Domain(_)=>{},_=>return Err("response"),
+            }}
+            Ok(())
+        })();
+        client.request_shutdown(); let closed=client.wait_closed();
+        // Failed/unknown close deliberately retains the test root and marker for diagnosis.
+        assert!(closed.is_ok(),"{closed:?}"); result.unwrap();
+        assert_eq!(fs::read_to_string(sdk.join("auth.json")).unwrap(),sentinel);
+        assert!(!paths.user_data.join(".pion-profile-writer.lock").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn bounded_publication_preserves_burst_order_without_retirement() {
+        let (tx,rx)=mpsc::sync_channel(8);
+        for ticket in 1..=8 {assert!(publish(&tx,ClientEvent::Rejected {ticket}));}
+        let (entered_tx,entered_rx)=mpsc::sync_channel(1);
+        let worker=thread::spawn(move || {
+            entered_tx.send(()).unwrap();
+            for ticket in 9..=256 {assert!(publish(&tx,ClientEvent::Rejected {ticket}));}
+        });
+        entered_rx.recv().unwrap();
+        // Eight occupied slots keep the producer owned until a consumer drains.
+        assert!(!worker.is_finished());
+        for expected in 1..=256 {
+            assert!(matches!(rx.recv().unwrap(),ClientEvent::Rejected {ticket} if ticket==expected));
+        }
+        worker.join().unwrap();
+    }
+    #[test]
+    fn retired_blocking_close_drains_burst_and_waits_for_actual_guardian_end() {
+        let (commands,_rx)=mpsc::sync_channel(1);
+        let (tx,events)=mpsc::sync_channel(8);
+        let (close_tx,closed)=mpsc::sync_channel(1);
+        let closing=Arc::new(AtomicBool::new(false));let stop=closing.clone();
+        let (drained_tx,drained_rx)=mpsc::sync_channel(1);
+        let (release_tx,release_rx)=mpsc::sync_channel(1);
+        let guardian=thread::spawn(move || {
+            for ticket in 1..=256 {assert!(publish(&tx,ClientEvent::Rejected {ticket}));}
+            assert!(stop.load(Ordering::SeqCst));
+            drained_tx.send(()).unwrap();
+            release_rx.recv().unwrap(); // represents the still-owned I/O joins
+            close_tx.send(Ok(CloseReceipt {epoch:13,pid:29,pending_at_shutdown:0})).unwrap();
+        });
+        let mut client=ReadOnlyClient {commands,events,closed,closing,guardian:Some(guardian),epoch:13,
+            mode:AgentMode::Interactive,close_result:None,close_delivered:false};
+        client.request_shutdown();
+        let waiter=thread::spawn(move ||client.wait_closed());
+        drained_rx.recv().unwrap();assert!(!waiter.is_finished());
+        release_tx.send(()).unwrap();
+        assert_eq!(waiter.join().unwrap().unwrap().epoch(),13);
+    }
+    #[test]
+    fn close_receipt_waits_for_actual_guardian_join_and_is_delivered_once() {
+        let (commands,_rx)=mpsc::sync_channel(1);
+        let (_events_tx,events)=mpsc::sync_channel(1);
+        let (_closed_tx,closed)=mpsc::sync_channel(1);
+        let (release_tx,release_rx)=mpsc::sync_channel(1);
+        let guardian=thread::spawn(move ||{release_rx.recv().unwrap();});
+        let mut client=ReadOnlyClient {commands,events,closed,closing:Arc::new(AtomicBool::new(false)),
+            guardian:Some(guardian),epoch:11,mode:AgentMode::ReadOnly,close_result:Some(Ok(CloseReceipt {epoch:11,pid:23,pending_at_shutdown:0})),
+            close_delivered:false};
+        assert!(client.try_closed().is_none());
+        release_tx.send(()).unwrap();
+        while !client.guardian.as_ref().unwrap().is_finished(){thread::yield_now();}
+        assert_eq!(client.try_closed().unwrap().unwrap().epoch(),11);
+        assert!(client.guardian.is_none());assert!(client.try_closed().is_none());
+    }
+    #[test]
+    fn missing_guardian_receipt_is_failure_after_join() {
+        let (commands,_rx)=mpsc::sync_channel(1);
+        let (_events_tx,events)=mpsc::sync_channel(1);
+        let (closed_tx,closed)=mpsc::sync_channel(1);drop(closed_tx);
+        let guardian=thread::spawn(||{});
+        while !guardian.is_finished(){thread::yield_now();}
+        let mut client=ReadOnlyClient {commands,events,closed,closing:Arc::new(AtomicBool::new(false)),
+            guardian:Some(guardian),epoch:12,mode:AgentMode::ReadOnly,close_result:None,close_delivered:false};
+        assert_eq!(client.try_closed().unwrap().unwrap_err().epoch,12);
+        assert!(client.guardian.is_none());assert!(client.try_closed().is_none());
+    }
+    #[test]
+    fn panic_recovery_source_keeps_unknown_io_owned_after_reap() {
+        // Inspect policy without panicking, starting a child, or parking a test worker.
+        let source=include_str!("agent_client.rs");
+        let recovery=source.split("fn reap_and_hold_unverified_io(child:&mut Child)->! {").nth(1).unwrap()
+            .split("#[allow(clippy::too_many_arguments)]").next().unwrap();
+        assert!(recovery.contains("child.try_wait()"));
+        assert!(recovery.contains("Ok(Some(_))=>break"));
+        assert!(recovery.contains("loop {thread::park();}"));
+        assert!(!recovery.contains("return"));
+        assert!(!recovery.contains(".kill("));
+        let panic_branch=source.split("match outcome {").nth(1).unwrap()
+            .split("/// Unwinding").next().unwrap();
+        assert!(panic_branch.contains("panic_closing.store(true,Ordering::SeqCst)"));
+        assert!(panic_branch.contains("reap_and_hold_unverified_io(&mut child)"));
+        assert!(!panic_branch.contains("failure("));
+    }
+    #[test]
+    fn default_client_rejects_mutation_before_enqueue_and_interactive_retirement_still_blocks() {
+        let (commands,rx)=mpsc::sync_channel(1);
+        let (_events_tx,events)=mpsc::sync_channel(1);
+        let (_closed_tx,closed)=mpsc::sync_channel(1);
+        let mut client=ReadOnlyClient {commands,events,closed,closing:Arc::new(AtomicBool::new(false)),
+            guardian:None,epoch:1,mode:AgentMode::ReadOnly,close_result:None,close_delivered:true};
+        let params=serde_json::json!({"message":"hello"});
+        assert!(client.request(AgentMethod::Send,params.clone(),1).is_err());
+        assert!(rx.try_recv().is_err());
+        client.mode=AgentMode::Interactive;
+        client.request(AgentMethod::Send,params.clone(),2).unwrap();
+        assert_eq!(rx.try_recv().unwrap().method,AgentMethod::Send);
+        client.request_shutdown();
+        assert!(client.request(AgentMethod::Send,params,3).is_err());
+        assert!(rx.try_recv().is_err());
+    }
+    #[test]
+    fn command_modes_are_explicit_and_share_the_same_path_arguments() {
+        let mut paths=ReadOnlyPaths {node:"/fixture/node".into(),entry:"/fixture/entry".into(),user_data:"/fixture/profile".into(),
+            sdk_agent_dir:"/fixture/sdk".into(),runtime_entry:"/fixture/runtime".into(),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener:None};
+        let mut readonly=Command::new(&paths.node);configure_command(&mut readonly,&paths,AgentMode::ReadOnly);
+        let mut interactive=Command::new(&paths.node);configure_command(&mut interactive,&paths,AgentMode::Interactive);
+        let mut args:Vec<_>=readonly.get_args().collect();
+        assert_eq!(args.pop(),Some(std::ffi::OsStr::new("--read-only")));
+        assert_eq!(args,interactive.get_args().collect::<Vec<_>>());
+        assert_eq!(args.len(),9);
+        paths.preview_executable=Some("/fixture/native".into());
+        let mut explicit=Command::new(&paths.node);configure_command(&mut explicit,&paths,AgentMode::Interactive);
+        let explicit:Vec<_>=explicit.get_args().collect();
+        assert_eq!(&explicit[..9],args.as_slice());
+        assert_eq!(&explicit[9..],[std::ffi::OsStr::new("--preview-executable"),std::ffi::OsStr::new("/fixture/native")]);
+        paths.external_opener=Some("/usr/bin/xdg-open".into());
+        let mut both=Command::new(&paths.node);configure_command(&mut both,&paths,AgentMode::Interactive);
+        let both:Vec<_>=both.get_args().collect();
+        assert_eq!(&both[11..],[std::ffi::OsStr::new("--external-opener"),std::ffi::OsStr::new("/usr/bin/xdg-open")]);
+        assert!(ReadOnlyClient::spawn(paths,1).is_err());
+    }
+    #[test]
+    fn catalog_paths_validate_without_io_and_reach_both_sidecar_modes() {
+        let mut paths=ReadOnlyPaths {node:"/fixture/node".into(),entry:"/fixture/entry".into(),user_data:"/fixture/profile".into(),
+            sdk_agent_dir:"/fixture/auth".into(),runtime_entry:"/fixture/runtime".into(),catalog_coding_root:None,catalog_ai_root:None,
+            preview_executable:None,external_opener:None};
+        paths.validate().unwrap();
+        paths.catalog_coding_root=Some("/missing coding/./root".into());assert!(paths.validate().is_err());
+        paths.catalog_ai_root=Some("relative".into());assert!(paths.validate().is_err());
+        paths.catalog_ai_root=Some("/missing/../ai".into());paths.validate().unwrap();
+        for mode in [AgentMode::ReadOnly,AgentMode::Interactive] {
+            let mut command=Command::new(&paths.node);configure_command(&mut command,&paths,mode);
+            let args:Vec<_>=command.get_args().collect();
+            assert_eq!(&args[9..13],[std::ffi::OsStr::new("--catalog-coding-root"),std::ffi::OsStr::new("/missing coding/./root"),
+                std::ffi::OsStr::new("--catalog-ai-root"),std::ffi::OsStr::new("/missing/../ai")]);
+            assert_eq!(args.last()==Some(&std::ffi::OsStr::new("--read-only")),mode==AgentMode::ReadOnly);
+        }
+    }
+    #[test]
+    fn retirement_preserves_control_writes_and_skips_ordinary_requests() {
+        let control=WriteFrame {bytes:Vec::new(),control:true};
+        let request=WriteFrame {bytes:Vec::new(),control:false};
+        assert!(control.allowed(false)); assert!(control.allowed(true));
+        assert!(request.allowed(false)); assert!(!request.allowed(true));
+    }
+    #[test]
+    fn path_validation_is_pure_and_requires_every_explicit_root() {
+        let mut paths=ReadOnlyPaths {node:"/fixture/node".into(),entry:"/fixture/entry".into(),user_data:"/fixture/profile".into(),
+            sdk_agent_dir:"/fixture/sdk".into(),runtime_entry:"/fixture/runtime".into(),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener:None};
+        paths.validate().unwrap();
+        paths.preview_executable=Some("relative".into()); assert!(paths.validate().is_err());
+        paths.preview_executable=None;
+        paths.external_opener=Some("relative".into()); assert!(paths.validate().is_err());
+        paths.external_opener=None;
+        paths.sdk_agent_dir="relative".into();assert!(paths.validate().is_err());
+    }
+}

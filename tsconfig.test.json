@@ -24,6 +24,7 @@
     "vitest.coverage.config.ts",
     "playwright.config.ts",
     "src/shared/**/*.ts",
+    "src/host/**/*.ts",
     "src/main/**/*.ts",
     "src/preload/**/*.ts",
     "src/renderer/src/**/*.ts",

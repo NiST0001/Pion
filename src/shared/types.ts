@@ -11,6 +11,17 @@ export interface QueuedMessageEditRequest {
   runId: string
   cwd: string
   sessionFile?: string
+  /** Optional paired native fence; legacy Electron callers retain run/cwd/path targeting. */
+  backendId?: string
+  queueRevision?: number
+}
+
+/** Only synchronous pre-mutation queue target/budget validation may throw this. */
+export class QueuedMessageTargetError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'QueuedMessageTargetError'
+  }
 }
 
 export interface QueuedMessageEditResult {

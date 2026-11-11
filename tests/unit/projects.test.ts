@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { runInNewContext } from 'node:vm'
@@ -11,7 +11,6 @@ const mocks = {
 }
 let ProjectStore: typeof import('../../src/main/projects').ProjectStore
 let canonicalProjectCwd: typeof import('../../src/main/git').canonicalProjectCwd
-let previousElectron: typeof import('electron')
 let publishJson: typeof import('../../src/main/atomic-json-file').writeAtomicJson
 import type { ProjectMeta } from '../../src/shared/types'
 
@@ -26,12 +25,9 @@ const seed = (projects: ProjectMeta[]) => writeFileSync(join(mocks.userData, 'pr
 
 describe('project store scoped dependencies', () => {
 // Load private module instances only while these non-hoisted mocks are active.
-// Other suites in the coverage isolate retain their own Electron/Git imports.
+// Other suites in the coverage isolate retain their own Git imports.
 beforeAll(async () => {
-  // Preserve the coverage entry's policy mock (or the real standalone module).
-  previousElectron = { ...await import('electron') }
   vi.resetModules()
-  vi.doMock('electron', () => ({ app: { getPath: () => mocks.userData } }))
   ;({ writeAtomicJson: publishJson } = await vi.importActual<typeof import('../../src/main/atomic-json-file')>('../../src/main/atomic-json-file'))
   vi.doMock('../../src/main/atomic-json-file', () => ({ writeAtomicJson: mocks.publish }))
   vi.doMock('node:child_process', async () => {
@@ -48,8 +44,6 @@ beforeAll(async () => {
     ;({ ProjectStore } = await import('../../src/main/projects'))
     ;({ canonicalProjectCwd } = await import('../../src/main/git'))
   } finally {
-    // Restore the original Electron identity, not this suite's userData closure.
-    vi.doMock('electron', () => previousElectron)
     vi.doUnmock('node:child_process')
     vi.doUnmock('../../src/main/atomic-json-file')
     vi.resetModules()
@@ -81,9 +75,37 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(temporary, { recursive: true, force: true }))
 
+describe('injected project storage', () => {
+  it('captures each supplied userData directory at construction and initializes only on missing files', async () => {
+    const firstDir = mocks.userData
+    const secondDir = join(temporary, 'other-user-data')
+    mkdirSync(secondDir)
+    const first = new ProjectStore(mocks.userData)
+    mocks.userData = secondDir
+    const second = new ProjectStore(mocks.userData)
+
+    expect(await first.list()).toEqual([])
+    expect(await second.list()).toEqual([])
+    expect(existsSync(join(firstDir, 'projects.json'))).toBe(false)
+    expect(existsSync(join(secondDir, 'projects.json'))).toBe(false)
+    await first.touch(root)
+    await second.touch(ordinary)
+    expect(JSON.parse(readFileSync(join(firstDir, 'projects.json'), 'utf8')).projects).toEqual([
+      expect.objectContaining({ cwd: root })
+    ])
+    expect(JSON.parse(readFileSync(join(secondDir, 'projects.json'), 'utf8')).projects).toEqual([
+      expect.objectContaining({ cwd: ordinary })
+    ])
+    expect(mocks.publish.mock.calls.map(([file]) => file)).toEqual([
+      join(firstDir, 'projects.json'), join(secondDir, 'projects.json')
+    ])
+    await Promise.all([first.shutdown(), second.shutdown()])
+  })
+})
+
 describe('canonical project registration', () => {
   it('registers main once while preserving worktree cwd as an execution concern', async () => {
-    const store = new ProjectStore()
+    const store = new ProjectStore(mocks.userData)
     await store.touchCanonical(branch)
     await store.touchCanonical(root)
     expect(await store.list()).toHaveLength(1)
@@ -97,7 +119,7 @@ describe('canonical project registration', () => {
   it('projects historical duplicates without rewriting metadata and keeps main name/order', async () => {
     seed([meta(branch, 'feature', 5, 40), meta(ordinary), meta(root, 'My custom project', 10, 20)])
     const before = disk()
-    const store = new ProjectStore()
+    const store = new ProjectStore(mocks.userData)
     expect(await store.listGrouped()).toEqual([
       meta(ordinary), meta(root, 'My custom project', 5, 40)
     ])
@@ -108,7 +130,7 @@ describe('canonical project registration', () => {
   it('touching an old worktree-only entry retains its position and leaves its original record intact', async () => {
     const alias = meta(branch, 'feature', 5, 40)
     seed([alias, meta(ordinary)])
-    const store = new ProjectStore()
+    const store = new ProjectStore(mocks.userData)
     await store.touchCanonical(branch)
     expect(await store.list()).toContainEqual(alias)
     expect(await store.listGrouped()).toEqual([
@@ -119,13 +141,13 @@ describe('canonical project registration', () => {
   it('uses main basename when the only historical record is a worktree', async () => {
     seed([meta(branch, 'feature')])
     const before = disk()
-    expect(await new ProjectStore().listGrouped()).toEqual([meta(root)])
+    expect(await new ProjectStore(mocks.userData).listGrouped()).toEqual([meta(root)])
     expect(disk()).toBe(before)
   })
 
   it('removes hidden registered aliases only on explicit removal, without removing files', async () => {
     seed([meta(branch), meta(root), meta(ordinary)])
-    const store = new ProjectStore()
+    const store = new ProjectStore(mocks.userData)
     await store.removeCanonical(root)
     expect(await store.listGrouped()).toEqual([meta(ordinary)])
     expect(JSON.parse(disk()).projects).toEqual([meta(ordinary)])
@@ -137,7 +159,7 @@ describe('canonical project registration', () => {
 
   it('explicitly removing a worktree removes its main and hidden list aliases', async () => {
     seed([meta(branch), meta(root), meta(ordinary)])
-    const store = new ProjectStore()
+    const store = new ProjectStore(mocks.userData)
     await store.removeCanonical(branch)
     expect(await store.list()).toEqual([meta(ordinary)])
   })
@@ -146,7 +168,7 @@ describe('canonical project registration', () => {
     rmSync(root, { recursive: true })
     seed([meta(branch)])
     const before = disk()
-    expect(await new ProjectStore().listGrouped()).toEqual([meta(branch)])
+    expect(await new ProjectStore(mocks.userData).listGrouped()).toEqual([meta(branch)])
     expect(disk()).toBe(before)
   })
 
@@ -155,12 +177,12 @@ describe('canonical project registration', () => {
     registered.delete(branch)
     rmSync(branch, { recursive: true })
     const before = disk()
-    expect(await new ProjectStore().listGrouped()).toEqual([meta(root, 'custom'), meta(branch), meta(ordinary)])
+    expect(await new ProjectStore(mocks.userData).listGrouped()).toEqual([meta(root, 'custom'), meta(branch), meta(ordinary)])
     expect(disk()).toBe(before)
     expect(await canonicalProjectCwd(ordinary)).toBe(ordinary)
     mocks.git.mockRejectedValue(new Error('Git unavailable'))
     expect(await canonicalProjectCwd(root)).toBe(root)
-    expect(await new ProjectStore().listGrouped()).toHaveLength(3)
+    expect(await new ProjectStore(mocks.userData).listGrouped()).toHaveLength(3)
   })
 
   it('does not fold a subdirectory that Git reports inside a registered worktree', async () => {
@@ -180,7 +202,7 @@ describe('canonical project registration', () => {
       if (first) { first = false; await delayed }
       return normal(cwd, args)
     })
-    const store = new ProjectStore()
+    const store = new ProjectStore(mocks.userData)
     const add = store.touchCanonical(branch)
     const remove = store.removeCanonical(root)
     const later = store.touchCanonical(ordinary)
@@ -203,7 +225,7 @@ describe('canonical project registration', () => {
       if (first) { first = false; entered(); await delayed }
       return normal(cwd, args)
     })
-    const store = new ProjectStore()
+    const store = new ProjectStore(mocks.userData)
     const projection = store.listGrouped()
     await started
     await store.touchCanonical(ordinary)
@@ -215,7 +237,7 @@ describe('canonical project registration', () => {
 describe('project persistence failures', () => {
   it.each(['{broken', '{"projects":{}}', '{"projects":[{"cwd":"/project"}]}'])('preserves unreadable metadata: %s', async (raw) => {
     writeFileSync(join(mocks.userData, 'projects.json'), raw)
-    const store = new ProjectStore()
+    const store = new ProjectStore(mocks.userData)
     await expect(store.list()).rejects.toThrow()
     await expect(store.touchCanonical(root)).rejects.toThrow()
     await expect(store.removeCanonical(root)).rejects.toThrow()
@@ -227,7 +249,7 @@ describe('project persistence failures', () => {
     const path = join(mocks.userData, 'projects.json')
     mkdirSync(path)
     writeFileSync(join(path, 'preserved'), 'original')
-    const store = new ProjectStore()
+    const store = new ProjectStore(mocks.userData)
     await expect(store.list()).rejects.toThrow()
     await expect(store.touch(root)).rejects.toThrow()
     expect(readFileSync(join(path, 'preserved'), 'utf8')).toBe('original')
@@ -238,7 +260,7 @@ describe('project persistence failures', () => {
     const records = [meta(branch, 'feature', 5, 40), meta(root, 'custom', 10, 20), meta(ordinary)]
     seed(records)
     const before = disk()
-    const store = new ProjectStore()
+    const store = new ProjectStore(mocks.userData)
     expect(await store.list()).toEqual(records)
     const failure = new Error('controlled publication failure')
     mocks.publish.mockRejectedValueOnce(failure)
@@ -256,7 +278,7 @@ describe('project persistence failures', () => {
   it('shares the canonical mutation queue with direct writes and drains accepted operations on shutdown', async () => {
     seed([meta(branch), meta(ordinary)])
     const before = disk()
-    const store = new ProjectStore()
+    const store = new ProjectStore(mocks.userData)
     let release!: () => void
     let entered!: () => void
     const blocked = new Promise<void>((resolve) => { release = resolve })
@@ -360,8 +382,6 @@ describe('project dependency cleanup', () => {
     expect(later.execFile).toBe(actual.execFile)
     expect(later.default.execFile).toBe(actual.execFile)
     expect(later.spawn).toBe(actual.spawn)
-    const electron = await import('electron')
-    expect({ ...electron }).toEqual(previousElectron)
     const git = await import('../../src/main/git')
     expect(git.canonicalProjectCwd).not.toBe(canonicalProjectCwd)
   })

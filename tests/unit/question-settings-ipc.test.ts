@@ -2,7 +2,6 @@ import { expect, it, vi } from 'vitest'
 import { registerWindowIpc } from '../../src/main/ipc/window'
 import { IPC } from '../../src/shared/ipc'
 import type { QuestionSettingsStore } from '../../src/main/question-settings'
-vi.mock('electron', () => ({ app: { getPath: () => '/unused' } }))
 
 it('wires settings through the injected store and rejects owner/main-frame and late owner changes', async () => {
   const handlers = new Map<string, (...args: any[]) => any>()

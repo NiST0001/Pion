@@ -165,6 +165,7 @@ describe('RunStore', () => {
     const root = await mkdtemp(join(tmpdir(), 'pion-runs-'))
     roots.push(root)
     const store = new RunStore(join(root, 'runs.json'))
+    await store.load()
     store.create(operation({ id: 'old-pending', cwd: root, state: 'queued', createdAt: 1 }))
     for (let n = 0; n < 110; n++) store.create(operation({ id: `done-${n}`, cwd: root, state: 'completed', createdAt: n + 2 }))
     expect(store.list({ cwd: root, limit: 100 }).every((run) => run.state === 'completed')).toBe(true)

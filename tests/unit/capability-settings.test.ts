@@ -196,7 +196,7 @@ it('never defaults over a corrupt, oversized, non-file or unreadable configurati
   expect(await readCapabilityPreferences(path)).toEqual(DEFAULT_CAPABILITY_PREFERENCES)
 })
 
-it('keeps the committed revision on write failure, cleans its private temp and allows a later retry', async () => {
+it('keeps committed state and recovery evidence after an unknown publication and requires explicit repair', async () => {
   const { root, path, store } = await fixture()
   const before = await store.update(0, { type: 'preset', preset: 'standard' }, ITEMS)
   const original = await readFile(path, 'utf8')
@@ -209,12 +209,19 @@ it('keeps the committed revision on write failure, cleans its private temp and a
   await expect(store.update(1, { type: 'preset', preset: 'minimal' }, ITEMS)).rejects.toThrow('保存失败')
   expect(store.getSnapshot()).toEqual(before)
   expect(listener).not.toHaveBeenCalled()
-  expect((await readdir(root)).sort()).toEqual(['backup', 'pion-capabilities.json', 'unrelated.tmp'])
+  const names = await readdir(root)
+  const stages = names.filter(name => name.startsWith('pion-capabilities.json.') && name.endsWith('.tmp'))
+  expect(stages).toHaveLength(1)
+  expect(names.filter(name => !stages.includes(name)).sort()).toEqual(['backup', 'pion-capabilities.json', 'unrelated.tmp'])
   expect(await readFile(backup, 'utf8')).toBe(original)
+  await expect(store.shutdown()).rejects.toThrow('未知')
   await rm(path, { recursive: true })
   await rename(backup, path)
-  expect((await store.update(1, { type: 'preset', preset: 'minimal' }, ITEMS)).revision).toBe(2)
-  expect(listener).toHaveBeenCalledTimes(1)
+  await expect(store.update(1, { type: 'preset', preset: 'minimal' }, ITEMS)).rejects.toThrow()
+  const repaired = new CapabilitySettingsStore(path)
+  expect((await repaired.update(1, { type: 'preset', preset: 'minimal' }, ITEMS)).revision).toBe(2)
+  expect(listener).not.toHaveBeenCalled()
+  await repaired.shutdown()
 })
 
 it('rechecks owners before IO and after actual rename without publishing a retired result', async () => {

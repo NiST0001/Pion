@@ -1,11 +1,96 @@
 # 开发
 
+## GPUI 原生开发版（Linux Wayland）
+
+当前默认显示简化只读工作区并连接独立 Node **诊断 sidecar**；完整隔离参数存在时，普通工作区首帧自动启动本机只读业务并读取会话及历史；普通界面无连接步骤。原生草稿/样本正文/控件/固定 VT 仅在显式开发 fixture 访问，局部外观及关键原型已完成本机 Wayland G2 定向验收（[P2 记录及临时字体前提](gpui-p2-ui-shell.md)）；显式交互分支已接项目/worktree、发送和权限/提问，隔离 faux 验收见下文；真实模型/认证、设置、商店、真实终端及完整功能矩阵继续迁移。默认诊断入口保持无 SDK/现有配置凭据，显式业务连接只用隔离根且拒绝 SDK client，Node 路径由入口提供；随包 Node 的装配/摘要门已接线，生产构件与正式发行继续待验收。窗口绿色提示表示启动时完成握手，不作为持续健康监控。
+
 ```bash
-./dev.sh                 # 推荐入口：自动处理环境变量/依赖体检，见 ./dev.sh --help
+./dev.sh --branch                          # 选择 GPUI 分支/工作树后编译并启动
+./dev.sh                                   # 当前 GPUI 工作树直接启动
+./dev.sh --probe-only                      # 验证真实 sidecar 握手及退出，无 GUI
+./dev.sh --binary /绝对路径/pion-native-dev # 使用已有开发二进制
+node --test tests/native/dev-sidecar.test.mjs
+```
+
+统一入口为 `./dev.sh --branch`：完成分支/工作树选择后，按所选工作树是否存在 `native/gpui/` 自动选择原生或 Electron。当前工作树直接 `./dev.sh` 也按此规则启动，原生分流先于 Electron 安装和缓存处理。原生布局损坏时明确报错。`scripts/dev-native.mjs` 仅承担原生构建/进程装配；`npm run dev:native` 为该统一入口的别名。原生模式拒绝 Electron 专用参数，不执行 Electron 依赖安装。
+
+启动器会读取当前工作树 Git 忽略的 `native/gpui/dev-runtime.local.json`，仅支持绝对路径 `CARGO_HOME`、`RUSTUP_HOME`、`CARGO_TARGET_DIR`，显式环境变量优先。锁定依赖经授权恢复到持久隔离缓存 `$HOME/.cache/pion/gpui-migration/rust/`，本机配置已指向其 cargo-home/target，复用已装 Rust 工具链。构建保持离线并关闭 rustup 自动安装；缓存缺失或配置损坏会报错，需单独准备依赖，不自动联网补装。缓存被清理后须另行获准恢复并更新本机配置。
+
+当前机器已验证的二进制位于 `/tmp/pion-gpui-p2.wdZF0c/target/debug/pion-native-dev`，可以直接传给 `--binary`；临时目录清理后需重编译。复用本轮隔离 Rust 缓存编译的方式：
+
+```bash
+r=/tmp/pion-gpui-p2.wdZF0c
+CARGO_HOME="$r/cargo" RUSTUP_HOME="$HOME/.rustup" CARGO_TARGET_DIR="$r/target" \
+  ./dev.sh
+```
+
+需要有效的 `WAYLAND_DISPLAY`，相对名称同时需要绝对 `XDG_RUNTIME_DIR`；连接失败直接报告，保持 Wayland-only。仅 `WAYLAND_SOCKET` 的入口与 Windows/macOS 开发运行尚待接入。界面复用 `gpui-base` 的多行编辑、输入法、选区与撤销引擎，未接入组件图标包。关闭按钮或正常关闭窗口后，宿主要求 sidecar 的 stopped、stdout EOF、实际进程退出；未知时报告错误，诊断进程失败按其精确 child 终止并等待，失败不自动重启。该策略限于无业务副作用的诊断端点，不适用于未来 Agent/存储 writer。强制终止、合成器丢失及崩溃恢复尚未验收。
+
+已有本机离线构建、真实管道探针和一次 Wayland 窗口验证：用户确认显示正常并点击关闭，日志观察到 sidecar 实际退出及 stdout 关闭。协议定向测试覆盖半包/粘包、错误版本、重复字段、非法 UTF-8/长度与截断 EOF。这些早期窗口证据覆盖诊断纵切；后续 P2/G2 本机定向交互、GPU 和像素证据见 P2 记录，其他平台继续保留。P1/G1 的纯 Node 业务验收见下节。
+
+### 原生输入验收
+
+输入框使用单个常驻 `TextareaState`，Enter 更新本地预览，Shift+Enter 换行；组合输入的 marked range 存在时拒绝预览。草稿和预览只在内存，不写 SDK、不发 sidecar、不调用模型；预览限制为 16 KiB，超限保留完整草稿和旧预览并提示。关闭窗口后草稿不保留。
+
+已通过离线编译、纯输入策略回归及真实 sidecar 关闭探针。用户在一次真实 Wayland 窗口中反馈中文输入与编辑正常并关闭，日志随后确认实际进程与 stdout 收口。后续 G2 已增加 Fcitx5 手动反馈、固定样本/最小窗口与实际 GPU 像素检查；不同输入法/缩放、全套 grapheme 导航及真实读屏软件继续扩展矩阵。
+
+开发样本可显式选择，均保持业务关闭：
+
+```bash
+PION_NATIVE_DEV_FIXTURE=controls PION_NATIVE_DEV_PALETTE=contrast ./dev.sh
+# FIXTURE: draft/content/controls/terminal/chat/readonly；PALETTE: tidal/pearl/contrast
+```
+
+`chat` 为 P3 进程内合成会话首轮，复用 G1 信封并保留独立 A/B 草稿/视图；真实 Node 业务、SDK、模型与授权交互保持关闭。新增源码已通过离线构建/定向回归，GUI 本轮尚未启动，详见 [P3 记录及待接线门](gpui-p3-chat-slice.md)。
+
+未知选择值在启动时拒绝，未读取/改写原主题配置。正文初始从样本开头阅读，点击“回到底部”恢复跟随；控件与 VT 提供独立滚动，VT 来源仅固定字节。emoji 绘制依赖可用字库，本机 G2 另获准以临时 FONTCONFIG_FILE 加载官方字体，系统字体未安装更新；发行素材方案继续待验收。
+
+### Headless 业务只读探针
+
+新增内部 `p3-readonly-probe`，所有 Node/entry/userData/SDK root/runtime entry 均显式提供，只在新隔离 profile 验证；默认开发窗口继续走诊断入口。服务端 `--read-only` 与永久拒 client 创建工厂独立门控，原始业务模块会加载、SDK client/认证/模型保持关闭。具体参数、真实进程证据及未验范围见 [P3 只读管道](gpui-p3-readonly-pipe.md)。内部探针与正式发行保持独立。新增 GUI 只读页复用相同 owner，默认缺路径时停用连接；页面选择、构造及状态读取均无自动业务启动；正常宿主首帧 hook 是独立单次启动入口。
+
+### 显式只读 GUI 源码入口
+
+`PION_NATIVE_DEV_FIXTURE=readonly` 选择“历史”页；`chat` 选择“合成”页，两者分别走真实只读管道与内存样本。内部 `pion-native-dev` 二进制保原 `--node ABS_NODE --sidecar ABS_DIAGNOSTIC_ENTRY`，可同时附四项 `--read-only-entry ABS_BUSINESS_ENTRY --read-only-user-data ABS_FRESH_PROFILE --read-only-sdk-agent-dir ABS_ISOLATED_SDK --read-only-runtime-entry ABS_RUNTIME_ENTRY`，可选 `--read-only-cwd ABS_CWD`。这些参数限定显式隔离测试根；正式 profile/认证源保持原样。默认维持只读；内部二进制额外提供 `--interactive` 才开放业务意图，元数据选择仍不启动 SDK，显式发送才进入已有 Bridge。隔离补丁 SDK/faux 的进程和本机交互、跨重启阅读收据见[业务纵切](gpui-p3-conversation.md)，冻结范围 G3 已签收，真实模型/认证与完整产品矩阵仍另行验收。开发 launcher 当前未自动装配业务路径；内部二进制普通工作区的首帧会单次启动已显式配置的本机 child，缺配置仅提示。失败/退休无自动重启，probe-only 拒绝上述 GUI 配置。
+
+交互源码另接原生文件选择、顺序图片文字 chip/删除确认及队列移除/编辑/单项发送；Node 私有保原图，UI 仅获 opaque 收据，G1 显示投影剥离 `image.data`，SDK 原始输入沿既有 Bridge。附件 ID 与文字/图片合并预算在 SDK 启动前预验，明确调用前失败保原 UI target、草稿/图片；Stop 仅读既有 backend，不 prepare/open SDK。后续 `references.list` 显式点击菜单、ReferencePanel 受控插入及 `NativeTextReferenceStore` 私有快照 prepare/release 已接源码；prepare 只传 metadata，Send 的 referenceIds 在 SDK 启动前解析并核合并预算，拼接后的 SDK 用户文本沿有界 G1 显示。附件/队列已有离线及隔离 SDK/faux 进程证据，附件顺序与 Tab/队列取回已有本机分层定向 GUI 证据，图片预览、未知取回恢复 UI 与跨后台复杂矩阵继续保留，详见[阶段证据](gpui-p3-conversation.md#附件与队列阶段证据含定向-gui)。GUI 启动须继续采用另行获准的新隔离根。后续 PNG 私有快照预览（Root clip 外常驻 Dialog、Node 完整 CPU 解码/单次重编码、Rust CRC/实际解码）、真实用户/branch 轮末计时、unknown 原 ticket 链恢复及跨现存后台控制也已接源码。后续最新源码已完成离线构建、types、定向回归、实际 SDK/faux 与集中 GUI/正常重开验收，按冻结三门签收 P3/G3，见[签收记录](gpui-p3-g3-acceptance.md)。interactive Node 的 host-owned `nativeScopedEvents` 发布已有后台的 scoped 事件，逐次核 owner/backend/client/capability，保 Electron/默认/只读行为。JPEG 发送原样支持、预览明确 unsupported；图片双击编号引用及完整矩阵移交 P4/P7。失败收据与成功重验分层保存，无本轮新增后台实例。
+
+该页已接 status/list、历史 page/index 与独立会话正文，本机只读服务随普通工作区首帧启动，Ready 后自动读取并选会话；普通界面使用紧凑用户导航及手势触边分页，手动刷新、分组、翻页调试控件仅开发模式保留。隐藏继续排空真实请求；只读模式阅读位置限进程内，显式交互模式经 profile 保存并已验同根恢复。用户已确认两条实际 SDK 文件元数据和长正文加载；截图发现的多行索引摘要重叠已修复，使用单行裁剪、独立分组控件及固定索引视口；重新离线构建/回归与本机用户定向复测通过，实例正常退出。quit hook 发出退休意图，App.run 返回后强 owner 等待真实收口，独立于框架限时 hook。本机隔离窗口的索引滚动/跳转、分页与会话阅读保持已有用户反馈及退出收据；基本阅读持久化已验收，冻结 G3 已签收；复杂交互沿 P4/P7 加固。预算与分层证据见[只读记录](gpui-p3-readonly-pipe.md)及[真实历史 GUI 进展](gpui-p3-history-browser.md)。
+
+### P4 常驻业务工作台（集中证据已记录，G4 待签收）
+
+显式交互入口已接八域 Workbench：Models / Capabilities / Tasks / Git / Workflows / Sessions / Usage / Commands。toolbar 切换只改投影，保聊天 Entity、草稿与阅读；当前可见 tab 仅明确 Refresh 才查询。`business.request` 经 strict schema、owner/exact target captured guard、domain 实际 pending 与 intent 高水位；默认只读八方法继续拒绝该入口。
+
+P4 源码已集成，最新冻结快照 Node 两套 types 与 Rust all build/定向回归收据见工作台；限定实际进程与 GUI 证据见 [工作台记录](gpui-p4-business-workbench.md#当前集中证据与失败历史)，G4 待逐域签收。新增 active backend plan/YOLO、owned task append/FD3 权威缓存、完整 session mutation/effects、commands Send 拦截、Git 写/原工作树生命周期、独立 Auth 与异步 OS helper、显式 binary JPEG worker 已中央接源码；optional Store guard 贯穿 precommit，真实未知 FS/child 保原调用/Bridge/策略槽。离线回归仅覆盖所属快照，完整业务/窗口矩阵保持待验。混合拖排 full-members CAS、私有草稿 blob/journal/分页与活窗口 flush、图片原子恢复/双击编号、生图私有链、受控远程资源、Markdown owned block/leaf 高亮/真实 paint 渐显均已接源码。JPEG 8-bit sequential/progressive/multi-scan 为严格有界子集，预算与兼容性限制见[固定矩阵](gpui-p4-final-matrix.md)。prepareAuth/登录/登出、SDK/网络/收费及业务副作用仍独立许可。上轮基础接线有定向离线构建/tests/types 结果，各域真实 Store/source 与 unsupported、unavailable、disabled 边界及持久缓存日志见 [P4 记录](gpui-p4-business-workbench.md)。combined 首失败日志与修后 final 复验分别保留，旧子代理日志按各自源码快照记录；未执行全项目回归。
+
+Usage 完整分布 UI 分页/月起始日原子偏好/interactive 默认后台、credential-blind 冷目录、captured backend 模型及 mode 控制、Root typed 命令导航与私有 clipboard write→ACK、共享 fork snapshot 发布已闭合源码，具体门见 feature-contracts。只读八方法不扫描 Usage，冷态主模型应用 unavailable，无隐式 SDK 启动。clipboard 无 OS 读取/子进程/Portal，ACK 仅 interface-submitted，实际系统写尚未验证。
+
+统一门已有当前 Node 两套 types/定向回归、Rust all targets 与 v15b 发布的正面收据，精确标识集中见工作台；fullDeps 继承原只读 seal、未重 hash，旧 v14 owner return code 未观测与旧 v15 preflight 保自身范围。v7 Git、v9 Verifier/草稿、v10 合成中断 workflows、v11–v19 会话文件/迁移/删除/Root effect ACK/CAS、v19 models/capabilities/commands/usage 与 default/fixed 冷目录已有分层实际进程证据；本机定向 busy FIFO 已验，qualified 收据保留原 driver 错误断言/exit1/publication；子会话 `subagent-source-04` 独立 qualified 来源/收尾/物理会话快照见工作台：目标来源矩阵及正常收尾已核，原 user `entry_appended` 观察 assert/driver false 保留，未扩签原 case fullPass。TTL 仅核剩余期限、GUI 父 inert 未验，子工具继承 read/bash 未实际执行编码工具；G4/#5 保未完成。活跃 checkpoint、steer 与外部完成监听器延迟未覆盖，real crash、已绑定 Store write 故障及完整八域 UI 保留验收门。原失败、harness 错断言与未知 marker 均保原位，新正面 Root owner 均真实关闭。项目内 picker PNG/JPEG 已获用户反馈；v3 草稿落盘后 owner barrier 挂起，单独获准的一次 SIGTERM 保留为 authorized termination。五文件修复后的 restore-display 已取得 app0/全部 Node0/stdio join/markerAbsent/auth空/runtime0 正常关闭收据；用户反馈点错直接退出，A/B 草稿与 JPEG 目视恢复保持待验，暂缓重开 GUI，完整八页/混合拖排待 G4 签收。
+
+最新恢复窗口仅许可五种实际 Git metadata argv 与 JPEG，使用软件 llvmpipe，无 Portal proxy/D-Bus/截图/远程输入。controlledFileChooser proxy 尚缺精确 onlyFileChooser 边界、未启用；产品系统 picker 支持性另评估。原认证、登录/真实模型与收费、新网络/Git/工作流副作用分别准入；合成仓库写与隔离 SDK/faux 只归所属实际驱动许可。保原 auth、显式隔离根与 profile marker，复用已有集中收据，避免重复验证。
+
+### 内部设置域 sidecar
+
+`src/host/profile-sidecar.ts` 已加入构建输入，目标为 `out/main/profile-sidecar.mjs`；仅显式 profile、私有管道和主题/提问设置协议，无 SDK/Agent。统一原生启动器保持诊断入口，此内部目标尚未接真实产品 profile。Electron 组合入口已共用该 lease：领域加载前取得准入，退出先排空 producer、启动/IPC 与 Store，最后释放。参与该 lease 的实例拒绝已有 `.pion-profile-writer.lock`，异常标记须另行诊断，勿按 PID/年龄删除；正式 GUI/跨平台退出仍待验收。设置域及后续业务验收见 [P1/G1 证据](gpui-p1-profile-sidecar-evidence.md)。
+
+### 内部 Agent 业务 sidecar（G1）
+
+`src/host/agent-sidecar.ts` 构建为 `agent-sidecar.mjs`，仅接受私有管道及四个显式参数：`--user-data`、`--sdk-agent-dir`、`--node`、`--runtime-entry`。业务协议见 `src/shared/desktop-protocol/agent.ts`，复用 AgentBridge/Git/Verification/Workflow 及原 Store。统一原生 launcher 保持诊断模式；业务入口由可信组合宿主装配，开发与验证使用独立 profile。
+
+SDK host patch 通过 `scripts/apply-sdk-patches.mjs` 的版本/内容预检接入 postinstall；显式 Node 与第四条继承 pipe 为实际执行权限及提问提供同一 owner。开发 Node 优先取启动时的 `PION_NODE_EXECUTABLE`，其次为 npm 启动器的绝对 `npm_node_execpath`；其他启动器须显式提供路径。随包路径固定为 `resources/node/bin/node`（Windows 为 `resources/node/node.exe`），入口、`policy-client.mjs` 与共享块解包，policy-client 保留动态导出。
+
+`scripts/prepare-node-runtime.mjs` 仅在提供显式来源、目标及预期 manifest/摘要时暂存构件，支持只读 `--check`。`node-runtime-before-pack.mjs` 按实际目标平台/架构核摘要并配置 `extraResources`；缺构件拒绝打包，准备流程无下载。本轮仅临时副本与合成构件验证，真实依赖保持原样；正式 Node 来源、签名/许可、prepackaged 路径及最终产品包继续保留发行门。
+
+G1 已验证本机无网 Node/SDK fixture 的启动、权限、实际工具、事件、落盘及关闭/重开，Workflow 角色工具上限和实际 Verification 命令均有进程证据。GUI、跨平台、真实 provider/计费与 PTY 深层边界沿各自后续门验收。
+
+## Electron 开发入口
+
+```bash
+./dev.sh                 # 所选旧工作树使用 Electron；GPUI 工作树自动走原生入口
 ./dev.sh --x11           # 经 XWayland 运行（规避 wayland+vulkan 告警）
 ./dev.sh --debug-port 9333  # 附带 CDP 调试端口（配 scripts/gui-inspect.mjs）
 ./dev.sh --branch         # 交互选择本地分支后启动；目标分支已在其他 worktree 检出时自动转到该 worktree 启动
-./dev.sh --branch <name>  # 直接切到指定本地分支后启动
+./dev.sh --branch <name>  # 直接选择本地分支，并交给目标工作树自己的 dev.sh 启动
 
 npm run build          # 产物输出到 out/
 npm run start          # 运行构建产物（preview 模式）
@@ -28,6 +113,8 @@ npm run test:legacy-ui           # 现有完整 CDP UI 回归，逐步迁移至 
 [`docs/coding-agent-platform.md`](docs/coding-agent-platform.md)。
 
 Pi Durable 的渐进替换提案见 [迁移方案](pi-durable-migration.md)；仅为设计，当前后端尚未替换。
+
+GPUI 原生前端迁移见 [实施计划](gpui-migration-plan.md)：移除浏览器面板，插件商店原生化，最终交付物去除全部 WebView；Linux 优先原生 Wayland，Windows 和 macOS 后续分别验收。P0 按用户同意的退出门调整收尾，许可和素材风险保留发行硬门；现有 Electron 构建与功能约束保持现状。
 
 ## 优化与共享基础设施
 

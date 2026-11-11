@@ -1,26 +1,30 @@
-import { app } from 'electron'
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { Type as SchemaType } from 'typebox'
+import { StringEnum as SchemaEnum } from '@earendil-works/pi-ai'
+import { randomUUID as createTaskUUID } from 'node:crypto'
+import type { ExtensionAPI, ExtensionFactory } from '@earendil-works/pi-coding-agent'
 
-let extensionReady = false
+/** Compiled, application-owned factory; publish is never exposed on ExtensionAPI. */
+export function createNativeTaskFactory(publish: (tasks: unknown, manager: unknown, entry?: unknown) => Promise<void>): ExtensionFactory {
+  return pi => ownedNativeTaskFactory(pi, { Type: SchemaType, StringEnum: SchemaEnum, randomUUID: createTaskUUID }, publish)
+}
 
 /**
  * Materialize Pion's native, session-persistent task tool as an explicit CLI
  * extension. It is bundled by Pion and does not depend on rpiv-todo or any
  * package in the user's Pi settings.
  */
-export async function ensureNativeTaskExtension(): Promise<string> {
-  const runtimeDir = join(app.getPath('userData'), 'runtime')
+export async function ensureNativeTaskExtension(userData: string): Promise<string> {
+  const runtimeDir = join(userData, 'runtime')
   const path = join(runtimeDir, 'pion-native-task-extension.ts')
   const legacyPolicyPath = join(runtimeDir, 'pion-task-planning-extension.ts')
-  if (extensionReady) return path
 
   const source = nativeTaskExtensionSource()
   await mkdir(dirname(path), { recursive: true })
   try {
     if (await readFile(path, 'utf8') === source) {
       await unlink(legacyPolicyPath).catch(() => undefined)
-      extensionReady = true
       return path
     }
   } catch {
@@ -28,16 +32,16 @@ export async function ensureNativeTaskExtension(): Promise<string> {
   }
   await writeFile(path, source, 'utf8')
   await unlink(legacyPolicyPath).catch(() => undefined)
-  extensionReady = true
   return path
 }
 
 /** Exported for source-level regression tests without loading Electron. */
 export function nativeTaskExtensionSource(): string {
-  return String.raw`import { StringEnum } from "@earendil-works/pi-ai";
-import { Type } from "typebox";
-import { randomUUID } from "node:crypto";
+  return `import { StringEnum } from "@earendil-works/pi-ai";\nimport { Type } from "typebox";\nimport { randomUUID } from "node:crypto";\nexport default function (pi) { return (${ownedNativeTaskFactory.toString()})(pi, { Type, StringEnum, randomUUID }); }\n`
+}
 
+function ownedNativeTaskFactory(pi: ExtensionAPI, dependencies: { Type: typeof SchemaType; StringEnum: typeof SchemaEnum; randomUUID: typeof createTaskUUID }, publish?: (tasks: unknown, manager: unknown, entry?: unknown) => Promise<void>) {
+const { Type, StringEnum, randomUUID } = dependencies
 const TOOL_NAME = "pion_task";
 const ACTIONS = ["clear", "create", "update", "delete", "list", "get"];
 const STATUSES = ["pending", "in_progress", "completed", "deleted"];
@@ -69,9 +73,46 @@ const Params = Type.Object({
   includeDeleted: Type.Optional(Type.Boolean()),
 });
 
-let tasks = [];
+let tasks: any[] = [];
 let nextId = 1;
-let planId;
+let planId: string | undefined;
+// These are actual objects observed at this factory's successful append boundary.
+// History labels/UUIDs remain display/continuity data and confer no authority.
+const ownedEntries = new WeakSet<object>();
+const unknownAppendScopes = new Set<string>();
+let authority: { manager: any; branch: any[]; entry: any } | undefined;
+
+function authorityCurrent(manager: any) {
+  if (!authority || authority.manager !== manager || !ownedEntries.has(authority.entry)) return false;
+  const branch = manager.getBranch();
+  return branch.length >= authority.branch.length
+    && authority.branch.every((entry, index) => branch[index] === entry && manager.getEntry(entry.id) === entry)
+    && !branch.slice(authority.branch.length).some((entry: any) =>
+      (entry.type === "custom" && entry.customType === "pion-task-state")
+      || (entry.type === "message" && entry.message?.role === "toolResult"
+        && [TOOL_NAME, "todo"].includes(entry.message.toolName)));
+}
+
+// Projection is observational. Always await its actual settlement, while an
+// unavailable witness/pipe only removes private authority from this factory.
+async function observe(tasks: unknown, manager: any, entry?: unknown) {
+  try {
+    await publish?.(tasks, manager, entry);
+    return true;
+  } catch {
+    authority = undefined;
+    return false;
+  }
+}
+
+async function invalidate(manager: any) {
+  authority = undefined;
+  await observe(null, manager);
+}
+
+function hasAuthority(manager: any) {
+  try { return authorityCurrent(manager); } catch { return false; }
+}
 
 function completedPlan() {
   const active = tasks.filter((task) => task.status !== "deleted");
@@ -82,7 +123,7 @@ function snapshot() {
   return tasks.map((task) => ({ ...task, blockedBy: [...(task.blockedBy || [])] }));
 }
 
-function restoredSnapshot(details, nativePlan) {
+function restoredSnapshot(details: any, nativePlan: boolean) {
   if (!details || !Array.isArray(details.tasks)) return undefined;
   for (const task of details.tasks) {
     if (!task || (typeof task.id !== "number" && typeof task.id !== "string")
@@ -93,12 +134,12 @@ function restoredSnapshot(details, nativePlan) {
       || (task.activeForm !== undefined && typeof task.activeForm !== "string")
       || (task.blockedBy !== undefined && (!Array.isArray(task.blockedBy) || !task.blockedBy.every(Number.isFinite)))) return undefined;
   }
-  const restored = details.tasks.map((task) => ({
+  const restored = details.tasks.map((task: any) => ({
     id: task.id, subject: task.subject, description: task.description,
     activeForm: task.activeForm, status: task.status || "pending",
     blockedBy: [...(task.blockedBy || [])],
   }));
-  const minimumId = restored.reduce((max, task) => Math.max(max, Number(task.id) || 0), 0) + 1;
+  const minimumId = restored.reduce((max: number, task: any) => Math.max(max, Number(task.id) || 0), 0) + 1;
   if (details.nextId !== undefined && (!Number.isSafeInteger(details.nextId) || details.nextId < minimumId)) return undefined;
   // Optional identity must agree with history projection. Invalid metadata
   // cannot discard otherwise valid tasks or give a legacy todo a native ID.
@@ -110,7 +151,10 @@ function restoredSnapshot(details, nativePlan) {
   return { tasks: restored, nextId: details.nextId === undefined ? minimumId : details.nextId, planId: restoredPlanId };
 }
 
-function restore(ctx) {
+async function restore(ctx: any) {
+  // Session/tree/compaction are history restoration, never owned writes. A
+  // compaction replacement needs a fresh verified write to regain authority.
+  await invalidate(ctx.sessionManager);
   tasks = [];
   nextId = 1;
   planId = undefined;
@@ -134,26 +178,26 @@ function restore(ctx) {
   }
 }
 
-function requireId(params) {
+function requireId(params: any) {
   if (!Number.isFinite(params.id)) throw new Error("pion_task requires a numeric id for " + params.action);
   const task = tasks.find((candidate) => candidate.id === params.id);
   if (!task) throw new Error("pion_task #" + params.id + " was not found");
   return task;
 }
 
-function assertSingleActive(id) {
+function assertSingleActive(id: number | string) {
   const active = tasks.find((task) => task.status === "in_progress" && task.id !== id);
   if (active) throw new Error("pion_task #" + active.id + " is already in_progress; complete or pause it first");
 }
 
-function response(action, text) {
+function response(action: string, text: string): any {
   return {
     content: [{ type: "text", text }],
     details: { action, tasks: snapshot(), nextId, native: "pion", completed: completedPlan(), ...(planId ? { planId } : {}) },
   };
 }
 
-function formatTasks(list) {
+function formatTasks(list: any[]) {
   if (list.length === 0) return "No Pion tasks";
   return list.map((task) => {
     const mark = task.status === "completed" ? "✓" : task.status === "in_progress" ? "◐" : task.status === "deleted" ? "×" : "○";
@@ -161,7 +205,7 @@ function formatTasks(list) {
   }).join("\n");
 }
 
-export default function (pi) {
+{
   pi.registerTool({
     name: TOOL_NAME,
     label: "Pion Tasks",
@@ -174,22 +218,60 @@ export default function (pi) {
       "All completed tasks are archived/hidden but remain readable. create after full completion starts a new goal; for same-goal follow-ups first reopen an existing task with update, then append tasks."
     ],
     parameters: Params,
-    async execute(_toolCallId, params) {
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       // appendEntry uses this runtime's current session branch. Mutations commit
       // before returning, even when invoked inside a script with no toolResult.
+      const appendScope = publish ? JSON.stringify([ctx.sessionManager.getSessionId(), ctx.sessionManager.getSessionFile()]) : undefined;
+      if (appendScope && unknownAppendScopes.has(appendScope) && ["clear", "create", "update", "delete"].includes(params.action)) {
+        throw new Error("Native task append outcome unknown; reopen the runtime before another mutation");
+      }
+      if (publish && !hasAuthority(ctx.sessionManager)) await restore(ctx);
       const before = { tasks: snapshot(), nextId, planId };
-      const finish = (action, text, planStart = false) => {
+      const finish = async (action: string, text: string, planStart = false) => {
         if (tasks.length && !planId) planId = randomUUID();
         const result = response(action, text);
         if (planStart) result.details.planStart = true;
         if (["clear", "create", "update", "delete"].includes(action)) {
+          const manager = ctx?.sessionManager;
+          let branchBefore: any[] | undefined;
+          if (publish) {
+            try { branchBefore = [...manager.getBranch()]; } catch { /* No source witness. */ }
+          }
+          // Preserve the SDK's synchronous append success/throw contract. Only
+          // an actual append failure rolls local state back and errors the tool.
           try {
             pi.appendEntry("pion-task-state", result.details);
           } catch (error) {
+            // An SDK throw supplies no durable no-write receipt. Preserve the
+            // prior local view while isolating further writes to this session.
+            if (appendScope) unknownAppendScopes.add(appendScope);
             tasks = before.tasks;
             nextId = before.nextId;
             planId = before.planId;
+            await invalidate(manager);
             throw error;
+          }
+          if (publish) {
+            try {
+              const branch = [...manager.getBranch()];
+              const appended = branch.at(-1);
+              if (!branchBefore || branch.length !== branchBefore.length + 1
+                || !branchBefore.every((entry: any, index: number) => branch[index] === entry)
+                || !appended || appended.type !== "custom" || appended.customType !== "pion-task-state"
+                || appended.data !== result.details
+                || branch.some((entry: any) => manager.getEntry(entry.id) !== entry)
+                || manager.getLeafId() !== appended.id) {
+                throw new Error("Native task append source unavailable");
+              }
+              ownedEntries.add(appended);
+              authority = { manager, branch, entry: appended };
+              const published = await observe(result.details.tasks, manager, appended);
+              if (!published || !hasAuthority(manager)) await invalidate(manager);
+            } catch {
+              // The append already committed. Witness/cache failure only
+              // revokes authority, preserving the original SDK result/facts.
+              await invalidate(manager);
+            }
           }
         }
         return result;
@@ -237,7 +319,7 @@ export default function (pi) {
         if (Array.isArray(params.addBlockedBy)) blockedBy = [...new Set([...blockedBy, ...params.addBlockedBy])];
         if (Array.isArray(params.removeBlockedBy)) {
           const removed = new Set(params.removeBlockedBy);
-          blockedBy = blockedBy.filter((id) => !removed.has(id));
+          blockedBy = blockedBy.filter((id: number) => !removed.has(id));
         }
         if (blockedBy.includes(task.id)) throw new Error("A Pion task cannot block itself");
         updated.blockedBy = blockedBy;
@@ -272,7 +354,7 @@ export default function (pi) {
     }
   };
 
-  function planModeEnabled(ctx) {
+  function planModeEnabled(ctx: any) {
     let enabled = false;
     for (const entry of ctx.sessionManager.getBranch()) {
       if (entry.type !== "custom" || entry.customType !== "plan-mode-state") continue;
@@ -285,7 +367,7 @@ export default function (pi) {
     // Pion's plan extension is loaded before this extension. Do not re-add
     // pion_task after plan mode has reduced the active tools to read-only ones.
     if (!planModeEnabled(ctx)) ensureToolActive();
-    restore(ctx);
+    await restore(ctx);
   });
   pi.on("session_tree", async (_event, ctx) => restore(ctx));
   pi.on("session_compact", async (_event, ctx) => restore(ctx));
@@ -295,5 +377,4 @@ export default function (pi) {
     return { systemPrompt: event.systemPrompt + "\n\n" + POLICY };
   });
 }
-`;
 }

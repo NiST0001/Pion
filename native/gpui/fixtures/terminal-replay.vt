@@ -1,0 +1,11 @@
+Pion terminal replay · local fixture
+[1;36mANSI cyan[0m  [31mred[0m  [38;5;208m256-color[0m  [38;2;110;200;155mRGB[0m
+Progress: 100% stale textProgress: done[K
+Cursor and erase: ABCDE[3D[KXYZ
+Unicode: 中文 😀 é  next-column
+Width replay: 012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789
+OSC52 and OSC8 are inert: ]52;c;bm90LWNsaXBib2FyZA==]8;id=fixture;https://example.invalid/\link text]8;;\
+Ruler:  |01234567890123456789|
+Cells:  |中A😀B éC       |
+Background: [30;43m ANSI [0m [48;5;24m 256 [0m [48;2;80;45;90m RGB [0m
+End of local replay.

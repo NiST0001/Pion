@@ -34,6 +34,20 @@ it('shares the actual load promise and defaults to visible without saving a miss
   expect(await readdir(root)).toEqual([])
 })
 
+it('refuses retired native publication after staging and preserves the prior file', async () => {
+  const { root, path, store } = await fixture()
+  await store.setEnabled('openai', false)
+  const before = await readFile(path, 'utf8')
+  let checks = 0
+  await expect(store.setEnabled('anthropic', false, () => {
+    if (++checks === 4) throw new Error('retired before commit')
+  })).rejects.toThrow('retired before commit')
+  expect(await readFile(path, 'utf8')).toBe(before)
+  expect(await readdir(root)).toEqual(['pion-provider-visibility.json'])
+  expect(store.disabledProviderIds).toEqual(['openai'])
+  await store.shutdown()
+})
+
 it('serializes concurrent changes, persists only disabled IDs, and restores them', async () => {
   const { path, store } = await fixture()
   await Promise.all([store.setEnabled('openai', false), store.setEnabled('anthropic', false), store.setEnabled('openai', true)])
@@ -137,7 +151,7 @@ it('enforces the disabled-provider bound while allowing a disabled provider to b
   expect(store.disabledProviderIds).toHaveLength(256)
 })
 
-it('retains committed state/revision on write failure, cleans only its temp, and lets the queue recover', async () => {
+it('retains committed state and recovery evidence after a rejected rename, requiring explicit repair', async () => {
   const { root, path, store } = await fixture()
   await store.setEnabled('openai', false)
   const revision = store.getRevision()
@@ -150,13 +164,20 @@ it('retains committed state/revision on write failure, cleans only its temp, and
   await expect(store.setEnabled('anthropic', false)).rejects.toThrow()
   expect(store.disabledProviderIds).toEqual(['openai'])
   expect(store.getRevision()).toBe(revision)
-  expect((await readdir(root)).sort()).toEqual(['backup', 'pion-provider-visibility.json', 'unrelated.tmp'])
+  const names = await readdir(root)
+  const stages = names.filter(name => name.startsWith('pion-provider-visibility.json.') && name.endsWith('.tmp'))
+  expect(stages).toHaveLength(1)
+  expect(names.filter(name => !stages.includes(name)).sort()).toEqual(['backup', 'pion-provider-visibility.json', 'unrelated.tmp'])
   expect(await readFile(backup, 'utf8')).toBe(original)
+  await expect(store.shutdown()).rejects.toThrow('未知')
   await rm(path, { recursive: true })
   await rename(backup, path)
-  await store.setEnabled('anthropic', false)
-  expect(store.disabledProviderIds).toEqual(['anthropic', 'openai'])
-  expect(store.getRevision()).toBe(revision + 1)
+  await expect(store.setEnabled('anthropic', false)).rejects.toThrow()
+  const repaired = new ProviderVisibilityStore(path)
+  await repaired.setEnabled('anthropic', false)
+  expect(repaired.disabledProviderIds).toEqual(['anthropic', 'openai'])
+  expect(store.getRevision()).toBe(revision)
+  await repaired.shutdown()
 })
 
 it('rejects non-file settings and changes only the explicitly supplied Pion file, not neighboring SDK fixtures', async () => {

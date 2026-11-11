@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { lstat, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -34,7 +34,11 @@ async function fixture(): Promise<{
 }> {
   const root = await mkdtemp(join(tmpdir(), 'pion-extension-ui-'))
   roots.push(root)
-  const bridge = new AgentBridge(new RunStore(join(root, 'runs.json')))
+  const runStore = new RunStore(join(root, 'runs.json'))
+  await runStore.load()
+  const bridge = new AgentBridge(runStore, undefined, undefined, undefined, undefined, {
+    userDataPath: () => root, sdkAgentDirPath: () => join(root, 'agent'), writeClipboardText: vi.fn(), openExternal: vi.fn().mockResolvedValue(undefined)
+  })
   const writes: string[] = []
   let listener: ((event: unknown) => void) | undefined
   const backend = {
@@ -330,7 +334,11 @@ describe('AgentBridge extension UI requests', () => {
     Object.assign(value.backend, { cwd: join(policyCwd, 'project-link'), sessionPath })
     const store = (value.bridge as unknown as { toolPermissionStore: ToolPermissionStore }).toolPermissionStore
     const policy = { cwd: policyCwd, source: 'saved' as const, rules: { ...DEFAULT_TOOL_PERMISSION_RULES } }
-    const grant = vi.spyOn(store, 'allowProjectCategories').mockResolvedValue(policy)
+    const grant = vi.spyOn(store, 'allowProjectCategories').mockImplementation(async (_cwd, _categories, assertPending) => {
+      expect(assertPending).toBeTypeOf('function')
+      expect(() => assertPending!()).not.toThrow()
+      return policy
+    })
     value.handle({
       type: 'extension_ui_request', id: 'alias-permission', method: 'select',
       title: `${TOOL_PERMISSION_MARKER}${JSON.stringify({
@@ -341,7 +349,7 @@ describe('AgentBridge extension UI requests', () => {
     const request = value.bridge.getPendingToolPermissionRequests()[0]
     expect(request).toMatchObject({ cwd: value.backend.cwd, sessionPath })
     await value.bridge.resolveToolPermission(request.id, 'allow-project')
-    expect(grant).toHaveBeenCalledWith(policyCwd, ['write'])
+    expect(grant).toHaveBeenCalledWith(policyCwd, ['write'], expect.any(Function))
     expect(value.bridge.getPendingToolPermissionRequests()).toEqual([])
   })
 
@@ -352,7 +360,11 @@ describe('AgentBridge extension UI requests', () => {
       cwd: value.backend.cwd as string, source: 'saved' as const,
       rules: { ...DEFAULT_TOOL_PERMISSION_RULES, network: 'deny' as const, write: 'ask' as const }
     }
-    const grant = vi.spyOn(store, 'allowProjectCategories').mockResolvedValue(policy)
+    const grant = vi.spyOn(store, 'allowProjectCategories').mockImplementation(async (_cwd, _categories, assertPending) => {
+      expect(assertPending).toBeTypeOf('function')
+      expect(() => assertPending!()).not.toThrow()
+      return policy
+    })
     value.handle({
       type: 'extension_ui_request', id: 'pi-image-permission-denied', method: 'select',
       title: `${TOOL_PERMISSION_MARKER}${JSON.stringify({
@@ -363,11 +375,43 @@ describe('AgentBridge extension UI requests', () => {
     })
     const request = value.bridge.getPendingToolPermissionRequests()[0]
     expect(await value.bridge.resolveToolPermission(request.id, 'allow-project')).toEqual(policy)
-    expect(grant).toHaveBeenCalledWith(value.backend.cwd, ['network', 'write'])
+    expect(grant).toHaveBeenCalledWith(value.backend.cwd, ['network', 'write'], expect.any(Function))
     expect(value.bridge.getPendingToolPermissionRequests()).toEqual([])
     expect(JSON.parse(value.writes[0])).toEqual({
       type: 'extension_ui_response', id: 'pi-image-permission-denied', value: 'deny'
     })
+  })
+
+  it('rejects the store guard before persistence when the owner retires', async () => {
+    const value = await fixture()
+    const store = (value.bridge as unknown as { toolPermissionStore: ToolPermissionStore }).toolPermissionStore
+    let release!: () => void, entered!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const started = new Promise<void>(resolve => { entered = resolve })
+    const guardCalled = vi.fn()
+    const original = store.allowProjectCategories.bind(store)
+    vi.spyOn(store, 'allowProjectCategories').mockImplementation(async (cwd, categories, assertPending) => {
+      expect(assertPending).toBeTypeOf('function')
+      expect(() => assertPending!()).not.toThrow()
+      entered()
+      await gate
+      return original(cwd, categories, () => { guardCalled(); assertPending!() })
+    })
+    value.handle({ type: 'extension_ui_request', id: 'retired-permission', method: 'select',
+      title: `${TOOL_PERMISSION_MARKER}${JSON.stringify({
+        cwd: value.backend.cwd, toolName: 'write', category: 'write', policyCategories: ['write'],
+        summary: '修改文件', detail: '', risks: [], canRemember: true
+      })}` })
+    const request = value.bridge.getPendingToolPermissionRequests()[0]
+    const resolving = value.bridge.resolveToolPermission(request.id, 'allow-project')
+    const rejected = expect(resolving).rejects.toThrow('所属会话已关闭')
+    await started
+    value.bridge.retire()
+    release()
+    await rejected
+    expect(guardCalled).toHaveBeenCalled()
+    await expect(lstat(store.filePath)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(value.writes).toEqual([])
   })
 
   it('auto-approves tool permission requests while yolo mode is enabled', async () => {

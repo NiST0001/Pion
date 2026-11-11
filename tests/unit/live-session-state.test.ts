@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { LIVE_MAX_BYTES, LIVE_MAX_ROWS, LiveSessionProjection } from '../../src/main/agent/live-session-state'
 import type { WireEntry, WireEvent, WireEventInput, WireMessage } from '../../src/shared/types'
+import { PION_MESSAGE_IDENTITY_TYPE } from '../../src/shared/message-identities'
 
 function messageOf(event: WireEventInput | undefined): WireMessage {
   if (event?.type !== 'message_start' && event?.type !== 'message_end') throw new Error('Expected a message lifecycle event')
@@ -686,5 +687,162 @@ describe('root user timing receipt projection', () => {
     state.record({ type: 'message_start', message: timedUser('bounded-0') })
     state.record(timingReceipt('bounded-0', 'reused-after-trim'))
     expect(messageOf(state.snapshot('/project').events.at(-1))._pionTurnTiming).toBeNull()
+  })
+})
+
+const identityScope = { runtimeId: 'runtime', cwd: '/project', sessionId: 'session', sessionPath: '/session' }
+const identityMessage = (token: string, role = 'assistant') => ({ role, timestamp: 10,
+  content: [{ type: 'text', text: 'identical' }], _pionEntryInputId: token })
+const identityReceipt = (token: string, entryId = `disk-${token}`, overrides: Record<string, unknown> = {}) => ({
+  type: 'entry_appended', entry: { type: 'custom', customType: PION_MESSAGE_IDENTITY_TYPE, id: `custom-${token}`,
+    data: { version: 1, ...identityScope, inputId: token, entryId, role: 'assistant', ...overrides } }
+})
+const identityRows = (state: LiveSessionProjection) => state.snapshot('/project', '/session').events
+  .filter((event) => event.type === 'message_end').map(messageOf)
+
+describe('actual append message identity receipts', () => {
+  it('binds identical assistant rows solely by their source tokens without replay or accounting', () => {
+    const state = new LiveSessionProjection()
+    const ends: object[] = []
+    for (const token of ['one', 'two']) {
+      state.record({ type: 'message_start', message: identityMessage(`${token}-start`) }, identityScope)
+      const end = { type: 'message_end', message: identityMessage(token) }
+      state.record(end, identityScope)
+      ends.push(end)
+    }
+    expect(identityRows(state).map((row) => row._pionLiveEntryId)).toEqual([undefined, undefined])
+    const before = state.snapshot('/project', '/session').events
+    state.record(identityReceipt('two'), identityScope)
+    state.record(identityReceipt('one-start', 'disk-one'), identityScope)
+    state.record(identityReceipt('one', 'disk-one'), identityScope)
+    const receipt = identityReceipt('one')
+    state.record(receipt, identityScope)
+    expect(state.annotateEvent(receipt)).toBe(receipt)
+    const snapshot = state.snapshot('/project', '/session')
+    expect(snapshot.events.map((event) => event.type)).toEqual(before.map((event) => event.type))
+    expect(identityRows(state).map((row) => row._pionLiveEntryId)).toEqual(['disk-one', 'disk-two'])
+    expect(identityRows(state).map((row) => row.content)).toEqual(before.filter((event) => event.type === 'message_end').map((event) => messageOf(event).content))
+    expect(messageOf(state.annotateEvent(ends[0]) as WireEventInput)._pionLiveEntryId).toBe('disk-one')
+    expect((ends[0] as { message: Record<string, unknown> }).message._pionLiveEntryId).toBeUndefined()
+    expect(snapshot.events.some((event) => event.type === 'entry_appended' || event.type === 'message_update')).toBe(false)
+  })
+
+  it('keeps missing receipts and unowned source tokens unknown, including matching content/timestamps', () => {
+    const state = new LiveSessionProjection()
+    const message = identityMessage('source')
+    state.record({ type: 'message_start', message }, identityScope)
+    state.record({ type: 'message_end', message }, identityScope)
+    state.record({ type: 'entry_appended', entry: { type: 'message', id: 'guessed', message } })
+    state.record(identityReceipt('unknown'), identityScope)
+    state.record(identityReceipt('source'))
+    state.record(identityReceipt('source', 'disk-source', { extra: 'invalid' }), identityScope)
+    expect(identityRows(state)[0]._pionLiveEntryId).toBeUndefined()
+    state.record(identityReceipt('source'), identityScope)
+    expect(identityRows(state)[0]._pionLiveEntryId).toBe('disk-source')
+  })
+
+  it('leaves an unknown end source unbound when multiple same-role lifecycles remain open', () => {
+    const state = new LiveSessionProjection()
+    state.record({ type: 'message_start', message: identityMessage('first') }, identityScope)
+    state.record({ type: 'message_start', message: identityMessage('second') }, identityScope)
+    state.record({ type: 'message_end', message: identityMessage('unknown-end') }, identityScope)
+    state.record(identityReceipt('unknown-end'), identityScope)
+    expect(identityRows(state)).toEqual([])
+    const snapshot = state.snapshot('/project', '/session')
+    expect(snapshot.events.map((event) => messageOf(event)._pionLiveEntryId)).toEqual([undefined, undefined])
+  })
+
+  it('rejects foreign runtime/cwd/session/path/backend and nested receipts', () => {
+    const state = new LiveSessionProjection(), other = new LiveSessionProjection()
+    for (const projection of [state, other]) {
+      projection.record({ type: 'message_start', message: identityMessage('source') }, identityScope)
+      projection.record({ type: 'message_end', message: identityMessage('source') }, identityScope)
+    }
+    for (const field of ['runtimeId', 'cwd', 'sessionId', 'sessionPath']) {
+      state.record(identityReceipt('source', 'foreign', { [field]: 'foreign' }), identityScope)
+    }
+    state.record({ ...identityReceipt('source'), parentToolCallId: 'nested' }, identityScope)
+    expect(identityRows(state)[0]._pionLiveEntryId).toBeUndefined()
+    other.record(identityReceipt('source'), { ...identityScope, runtimeId: 'other' })
+    expect(identityRows(other)[0]._pionLiveEntryId).toBeUndefined()
+    state.record(identityReceipt('source'), identityScope)
+    expect(identityRows(state)[0]._pionLiveEntryId).toBe('disk-source')
+  })
+
+  it('permanently retires cross-row tokens and conflicting role/entry receipts', () => {
+    for (const conflict of ['token', 'role', 'entry', 'owner']) {
+      const state = new LiveSessionProjection()
+      const end = (token: string) => {
+        state.record({ type: 'message_start', message: identityMessage(token) }, identityScope)
+        state.record({ type: 'message_end', message: identityMessage(token) }, identityScope)
+      }
+      end('first')
+      state.record(identityReceipt('first', 'owned'), identityScope)
+      if (conflict === 'token') end('first')
+      else if (conflict === 'role') state.record(identityReceipt('first', 'owned', { role: 'user' }), identityScope)
+      else if (conflict === 'entry') state.record(identityReceipt('first', 'different'), identityScope)
+      else {
+        end('second')
+        state.record(identityReceipt('second', 'owned'), identityScope)
+        state.record(identityReceipt('second', 'fresh'), identityScope)
+      }
+      state.record(identityReceipt('first', 'owned'), identityScope)
+      expect(identityRows(state).map((row) => row._pionLiveEntryId)).toEqual(conflict === 'owner'
+        ? ['owned', undefined] : conflict === 'token' ? [undefined, undefined] : [undefined])
+    }
+  })
+
+  it('projects user/toolResult identities without changing tool execution events or using source as identity', () => {
+    const state = new LiveSessionProjection()
+    const user = identityMessage('user', 'user')
+    state.record({ type: 'message_start', message: user }, identityScope)
+    state.record({ type: 'message_end', message: user }, identityScope)
+    state.record({ type: 'tool_execution_start', toolCallId: 'call', toolName: 'read', args: {} })
+    state.record({ type: 'tool_execution_end', toolCallId: 'call', result: { content: [{ type: 'text', text: 'tool output' }] } })
+    const result = { ...identityMessage('tool', 'toolResult'), toolCallId: 'call', toolName: 'read' }
+    state.record({ type: 'message_end', message: result }, identityScope)
+    const before = state.snapshot('/project', '/session').events
+    expect(identityRows(state).every((row) => row._pionLiveEntryId === undefined)).toBe(true)
+    state.record(identityReceipt('user', 'sdk-user', { role: 'user' }), identityScope)
+    state.record(identityReceipt('tool', 'sdk-tool', { role: 'toolResult' }), identityScope)
+    expect(identityRows(state).map((row) => row._pionLiveEntryId)).toEqual(['sdk-user', 'sdk-tool'])
+    expect(state.snapshot('/project', '/session').events.filter((event) => event.type.startsWith('tool_execution')))
+      .toEqual(before.filter((event) => event.type.startsWith('tool_execution')))
+  })
+
+  it('retires tool/assistant source collisions while keeping distinct tool sources bound', () => {
+    const state = new LiveSessionProjection()
+    for (const [call, token] of [['first', 'shared'], ['second', 'tool-only']]) {
+      state.record({ type: 'tool_execution_start', toolCallId: call, toolName: 'read', args: {} })
+      state.record({ type: 'message_end', message: { ...identityMessage(token, 'toolResult'), toolCallId: call } }, identityScope)
+      state.record(identityReceipt(token, `disk-${call}`, { role: 'toolResult' }), identityScope)
+    }
+    state.record({ type: 'message_start', message: identityMessage('shared') }, identityScope)
+    state.record({ type: 'message_end', message: identityMessage('shared') }, identityScope)
+    state.record(identityReceipt('shared'), identityScope)
+    state.record(identityReceipt('tool-only', 'disk-second', { role: 'toolResult' }), identityScope)
+    expect(identityRows(state).map((row) => row._pionLiveEntryId)).toEqual([undefined, 'disk-second', undefined])
+    expect(new Set(identityRows(state).map((row) => row._pionLiveMessageId)).size).toBe(3)
+  })
+
+  it('keeps retired sources rejected across row trimming and the next run', () => {
+    const state = new LiveSessionProjection()
+    state.record({ type: 'agent_start' })
+    state.record({ type: 'message_start', message: identityMessage('retired') }, identityScope)
+    state.record({ type: 'message_end', message: identityMessage('retired') }, identityScope)
+    state.record(identityReceipt('retired'), identityScope)
+    for (let i = 0; i < LIVE_MAX_ROWS + 2; i++) {
+      state.record({ type: 'message_start', message: identityMessage(`new-${i}`) }, identityScope)
+    }
+    state.record(identityReceipt('retired'), identityScope)
+    state.record({ type: 'agent_settled' })
+    state.record({ type: 'agent_start' })
+    state.record({ type: 'message_start', message: identityMessage('retired') }, identityScope)
+    state.record({ type: 'message_end', message: identityMessage('retired') }, identityScope)
+    state.record(identityReceipt('retired'), identityScope)
+    expect(identityRows(state)[0]._pionLiveEntryId).toBeUndefined()
+    const snapshot = state.snapshot('/project', '/session')
+    expect(snapshot.events).toHaveLength(2)
+    expect(Buffer.byteLength(JSON.stringify(snapshot))).toBeLessThan(LIVE_MAX_BYTES)
   })
 })

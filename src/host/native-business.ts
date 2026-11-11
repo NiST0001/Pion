@@ -1,0 +1,139 @@
+import type { NativeConversationTarget } from '../shared/desktop-protocol/native-conversation'
+import {
+  NATIVE_BUSINESS_DOMAINS, parseNativeBusinessRequest,
+  type NativeBusinessResponse
+} from '../shared/desktop-protocol/native-business'
+import type { NativeBusinessContext, NativeBusinessDomain, NativeBusinessDomainName } from './native-business-types'
+
+export interface NativeBusinessDependencies {
+  /** Already composed adapters only: this service creates no SDK, store or service. */
+  domains: readonly NativeBusinessDomain[]
+  ownerId: number
+  assertCurrent(): void
+  /** Synchronous exact-selection check. An optional captured guard retains the
+   * original selection incarnation; void supports an already capturing closure. */
+  assertTarget(target: NativeConversationTarget): void | (() => void)
+}
+
+/** A completed operation stays completed even when its result loses publication
+ * authority. Callers must retain this distinction and never automatically retry. */
+export class NativeBusinessPublicationRetiredError extends Error {
+  readonly code = 'business-publication-retired'
+  readonly operationCompleted = true
+  constructor() { super('Native business result publication retired') }
+}
+
+/** Validate and snapshot the private operation catalogue without invoking adapters. */
+export function registerNativeBusinessDomains(domains: readonly NativeBusinessDomain[]): ReadonlyMap<NativeBusinessDomainName, {
+  adapter: NativeBusinessDomain; operations: ReadonlySet<string>
+}> {
+  const registry = new Map<NativeBusinessDomainName, { adapter: NativeBusinessDomain; operations: ReadonlySet<string> }>()
+  for (const adapter of domains) {
+    if (!NATIVE_BUSINESS_DOMAINS.includes(adapter.domain) || registry.has(adapter.domain)
+      || !Array.isArray(adapter.operations) || adapter.operations.length === 0
+      || adapter.operations.some(op => typeof op !== 'string' || !/^[a-z][a-zA-Z0-9.-]{0,63}$/.test(op))
+      || new Set(adapter.operations).size !== adapter.operations.length
+      || typeof adapter.parse !== 'function' || typeof adapter.execute !== 'function') {
+      throw new Error('Invalid native business domain registration')
+    }
+    registry.set(adapter.domain, { adapter, operations: new Set(adapter.operations) })
+  }
+  return registry
+}
+
+/** Host-derived lanes only; RPC arguments never select or manufacture a slot. */
+export function nativeBusinessLane(domain: NativeBusinessDomainName, operation: string, target: NativeConversationTarget | null): string {
+  if (domain === 'workflows' && (operation === 'workflow.cancel' || operation === 'verification.cancel')) return 'workflows:cancel'
+  if (domain === 'models' && target === null) {
+    if (operation === 'authState') return 'models:auth-read'
+    if (['prepareAuth', 'login', 'logout'].includes(operation)) return 'models:auth-mutation'
+    if (operation === 'openAuthUrl') return 'models:auth-opener'
+    if (operation === 'cancelAuth') return 'models:auth-cancel'
+    if (operation === 'replyAuth') return 'models:auth-reply'
+  }
+  return domain
+}
+
+/** One actual Promise per host-derived lane, no queue, timeout release, discovery or retry.
+ * Adapters guard their own internal awaits and final mutation boundary through
+ * context.assertCurrent; this layer guards admission and final publication. */
+export function createNativeBusinessService(deps: NativeBusinessDependencies) {
+  if (!Number.isSafeInteger(deps.ownerId) || deps.ownerId <= 0) throw new Error('Invalid native business owner')
+  const registry = registerNativeBusinessDomains(deps.domains)
+  const pending = new Map<string, Promise<NativeBusinessResponse>>()
+  const highWater = new Map<string, number>()
+  const retirementErrors: unknown[] = []
+  let retired = false
+  let closing: Promise<void> | undefined
+  const owner = () => {
+    if (retired) throw new Error('Native business owner retired')
+    deps.assertCurrent()
+  }
+  function retire(): void {
+    if (retired) return
+    retired = true
+    for (const { adapter } of registry.values()) {
+      try { adapter.retire?.() } catch (error) { retirementErrors.push(error) }
+    }
+  }
+  return {
+    request(raw: unknown): Promise<NativeBusinessResponse> {
+      const p = parseNativeBusinessRequest(raw)
+      owner()
+      const entry = registry.get(p.domain)
+      if (!entry || !entry.operations.has(p.operation)) throw new Error('Unsupported native business operation')
+      const lane = nativeBusinessLane(p.domain, p.operation, p.target)
+      if (pending.has(lane)) throw new Error('Native business operation pending')
+      if (p.intentRevision <= (highWater.get(lane) ?? 0)) throw new Error('Stale native business intent')
+      const captured = p.target ? deps.assertTarget(p.target) : undefined
+      let stale = false
+      const assertCurrent = () => {
+        if (stale) throw new Error('Native business intent retired')
+        try {
+          owner()
+          if (highWater.get(lane) !== p.intentRevision) throw new Error('Stale native business intent')
+          if (p.target) {
+            if (captured) captured()
+            else deps.assertTarget(p.target)
+          }
+        } catch (error) { stale = true; throw error }
+      }
+      // Reserve before calling domain code, including parse, to fence reentry.
+      highWater.set(lane, p.intentRevision)
+      const context: NativeBusinessContext = Object.freeze({ target: p.target,
+        ownerId: deps.ownerId, intentRevision: p.intentRevision, assertCurrent })
+      const actual = Promise.resolve().then(async () => {
+        assertCurrent()
+        const args = entry.adapter.parse(p.operation, p.args)
+        assertCurrent()
+        let payload: unknown
+        try { payload = await entry.adapter.execute(p.operation, args, context) } catch (error) {
+          // Recheck rejected awaits too, retaining the actual operation error.
+          try { assertCurrent() } catch { /* publication is retired; mutation outcome remains unknown */ }
+          throw error
+        }
+        try { assertCurrent() } catch { throw new NativeBusinessPublicationRetiredError() }
+        return { domain: p.domain, operation: p.operation, target: p.target,
+          intentRevision: p.intentRevision, payload }
+      })
+      const held = actual.finally(() => { pending.delete(lane) })
+      pending.set(lane, held)
+      return held
+    },
+    retire,
+    shutdown(): Promise<void> {
+      if (closing) return closing
+      retire()
+      closing = (async () => {
+        // Rejected requests are drained too; they are not lifecycle failures.
+        await Promise.allSettled([...pending.values()])
+        const results = await Promise.allSettled([...registry.values()].map(({ adapter }) =>
+          Promise.resolve().then(() => adapter.shutdown?.())))
+        const errors = [...retirementErrors, ...results.flatMap(result => result.status === 'rejected' ? [result.reason] : [])]
+        if (errors.length) throw new AggregateError(errors, 'Native business shutdown incomplete')
+      })()
+      return closing
+    },
+    get operationPending(): boolean { return pending.size > 0 }
+  }
+}

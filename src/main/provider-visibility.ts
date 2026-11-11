@@ -27,6 +27,30 @@ export class ProviderVisibilityStore {
   private writes: Promise<void> = Promise.resolve()
   private disabled = new Set<string>()
   private revision = 0
+  private readonly pending = new Set<Promise<unknown>>()
+  private unknown = false
+  private readCloseUnknown = false
+  private shutdownPromise: Promise<void> | undefined
+
+  private track<T>(operation: Promise<T>): Promise<T> {
+    this.pending.add(operation)
+    void operation.then(() => this.pending.delete(operation), () => this.pending.delete(operation))
+    return operation
+  }
+
+  private assertAvailable(): void {
+    if (this.unknown) throw new Error('提供商显示设置收口状态未知')
+  }
+
+  shutdown(): Promise<void> {
+    if (!this.shutdownPromise) {
+      this.shutdownPromise = Promise.resolve().then(async () => {
+        while (this.pending.size) await Promise.allSettled([...this.pending])
+        this.assertAvailable()
+      })
+    }
+    return this.shutdownPromise
+  }
 
   constructor(private readonly filePath: string) {}
 
@@ -36,7 +60,17 @@ export class ProviderVisibilityStore {
   // Deliberately return the actual operation promise, including after failure: a
   // failed read must not let a later write replace an unreadable configuration.
   load(): Promise<void> {
-    this.loadPromise ??= this.readSettings()
+    if (this.shutdownPromise) return Promise.reject(new Error('提供商显示设置正在关闭'))
+    return this.loadAdmitted()
+  }
+
+  private loadAdmitted(): Promise<void> {
+    if (this.unknown && !this.readCloseUnknown) return Promise.reject(new Error('提供商显示设置收口状态未知'))
+    // Register the shared operation before filesystem callbacks can initiate shutdown.
+    this.loadPromise ??= this.track(Promise.resolve().then(() => {
+      this.assertAvailable()
+      return this.readSettings()
+    }))
     return this.loadPromise
   }
 
@@ -65,56 +99,85 @@ export class ProviderVisibilityStore {
       if (length > MAX_FILE_BYTES) throw new Error('提供商显示设置文件超过 64 KiB')
       next = parseDisabledProviders(JSON.parse(buffer.subarray(0, length).toString('utf8')))
     } finally {
-      await handle.close()
+      try { await handle.close() } catch (error) { this.unknown = this.readCloseUnknown = true; throw error }
     }
     this.disabled = next
     this.revision++
   }
 
-  async setEnabled(providerId: string, enabled: boolean): Promise<void> {
-    if (!validProviderId(providerId) || typeof enabled !== 'boolean') throw new Error('提供商显示参数无效')
+  setEnabled(providerId: string, enabled: boolean, assertCurrent: () => void = () => {}): Promise<void> {
+    if (this.shutdownPromise) return Promise.reject(new Error('提供商显示设置正在关闭'))
     const write = this.writes.catch(() => undefined).then(async () => {
-      await this.load()
+      this.assertAvailable()
+      assertCurrent()
+      if (!validProviderId(providerId) || typeof enabled !== 'boolean') throw new Error('提供商显示参数无效')
+      await this.loadAdmitted()
+      assertCurrent()
       if (this.disabled.has(providerId) === !enabled) return
       const next = new Set(this.disabled)
       if (enabled) next.delete(providerId)
       else next.add(providerId)
       if (next.size > MAX_PROVIDERS) throw new Error('隐藏的提供商数量超过上限')
-      await this.save(next)
+      await this.save(next, assertCurrent)
+      // A successful rename is authoritative even if the caller retires afterwards.
       this.disabled = next
       this.revision++
     })
-    this.writes = write
-    await write
+    this.writes = this.track(write)
+    return write
   }
 
-  private async save(disabled: Set<string>): Promise<void> {
+  private async save(disabled: Set<string>, assertCurrent: () => void): Promise<void> {
+    assertCurrent()
     const temporary = `${this.filePath}.${randomUUID()}.tmp`
     await mkdir(dirname(this.filePath), { recursive: true })
     // Only clean up a file after our exclusive open succeeded.
     const handle = await open(temporary, 'wx', 0o600)
     let closed = false
     try {
-      await handle.writeFile(`${JSON.stringify({ version: 1, disabledProviderIds: [...disabled].sort() })}\n`, 'utf8')
-      await handle.sync()
-      closed = true
-      await handle.close()
-      await rename(temporary, this.filePath)
-    } finally {
-      if (!closed) await handle.close().catch(() => undefined)
-      await unlink(temporary).catch(() => undefined)
+      try {
+        await handle.writeFile(`${JSON.stringify({ version: 1, disabledProviderIds: [...disabled].sort() })}\n`, 'utf8')
+        await handle.sync()
+      } finally {
+        try { await handle.close(); closed = true } catch (error) {
+          this.unknown = true
+          throw new Error(`提供商暂存文件关闭状态未知：${temporary}`, { cause: error })
+        }
+      }
+      // Retired writes clean their closed staging file without poisoning the Store.
+      assertCurrent()
+    } catch (error) {
+      if (closed) {
+        try { await unlink(temporary) } catch (cleanupError) {
+          this.unknown = true
+          throw new Error(`提供商暂存文件清理状态未知：${temporary}`, { cause: cleanupError })
+        }
+      }
+      throw error
+    }
+    try { await rename(temporary, this.filePath) } catch (error) {
+      this.unknown = true
+      throw new Error(`提供商提交状态未知，暂存路径：${temporary}`, { cause: error })
     }
   }
 
-  async filterModels<T extends { provider: string }>(models: T[]): Promise<T[]> {
-    await this.load()
-    await this.writes.catch(() => undefined)
-    return models.filter((model) => !this.disabled.has(model.provider))
+  filterModels<T extends { provider: string }>(models: T[]): Promise<T[]> {
+    if (this.shutdownPromise) return Promise.reject(new Error('提供商显示设置正在关闭'))
+    return this.track(Promise.resolve().then(async () => {
+      await this.loadAdmitted()
+      await this.writes.catch(() => undefined)
+      this.assertAvailable()
+      return models.filter((model) => !this.disabled.has(model.provider))
+    }))
   }
 
-  async projectProviders<T extends { id: string }>(providers: T[]): Promise<Array<T & { enabled: boolean }>> {
-    await this.load()
-    await this.writes.catch(() => undefined)
-    return providers.map((provider) => ({ ...provider, enabled: !this.disabled.has(provider.id) }))
+  projectProviders<T extends { id: string }>(providers: T[]): Promise<Array<T & { enabled: boolean }>> {
+    if (this.shutdownPromise) return Promise.reject(new Error('提供商显示设置正在关闭'))
+    return this.track(Promise.resolve().then(async () => {
+      await this.loadAdmitted()
+      await this.writes.catch(() => undefined)
+      this.assertAvailable()
+      return providers.map((provider) => ({ ...provider, enabled: !this.disabled.has(provider.id) }))
+    }))
   }
 }

@@ -17,9 +17,13 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()],
     build: {
       rollupOptions: {
-        input: { index: 'src/main/index.ts', 'agent-runtime': 'src/main/agent-runtime.ts' },
+        // Generated SDK gates import the policy-client entry dynamically.
+        preserveEntrySignatures: 'strict',
+        input: { index: 'src/main/index.ts', 'agent-runtime': 'src/main/agent-runtime.ts',
+          'profile-sidecar': 'src/host/profile-sidecar.ts',
+          'agent-sidecar': 'src/host/agent-sidecar.ts', 'policy-client': 'src/host/policy-client.ts' },
         output: {
-          entryFileNames: (chunk) => chunk.name === 'agent-runtime' ? 'agent-runtime.mjs' : '[name].js',
+          entryFileNames: (chunk) => ['agent-runtime', 'profile-sidecar', 'agent-sidecar', 'policy-client'].includes(chunk.name) ? '[name].mjs' : '[name].js',
           chunkFileNames: '[name]-[hash].mjs'
         }
       }

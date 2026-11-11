@@ -1,4 +1,3 @@
-import { app } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { canonicalProjectCwd } from './git'
@@ -43,7 +42,7 @@ async function projectOwners(records: ProjectMeta[]): Promise<string[]> {
 
 /**
  * Persistent project list (workspaces the user has opened).
- * Stored in Electron's userData directory as projects.json.
+ * Stored in the supplied userData directory as projects.json.
  */
 export class ProjectStore {
   private file: string
@@ -53,8 +52,8 @@ export class ProjectStore {
   private reads = new Set<Promise<unknown>>()
   private closed = false
 
-  constructor() {
-    this.file = join(app.getPath('userData'), 'projects.json')
+  constructor(userData: string) {
+    this.file = join(userData, 'projects.json')
   }
 
   private async readRecords(): Promise<ProjectMeta[]> {
@@ -78,6 +77,22 @@ export class ProjectStore {
     try { return await loading } finally {
       if (this.loading === loading) this.loading = undefined
     }
+  }
+
+  /** Native transaction receipt over the actual loaded Store membership. No SDK
+   * or new configuration root; queued changes retire the captured transaction. */
+  async captureNativeMembership(cwd: string, assertCurrent: () => void): Promise<() => void> {
+    await this.list()
+    assertCurrent()
+    const records = this.cache, mutations = this.mutations
+    if (this.closed || !records?.some(project => project.cwd === cwd)) throw new Error('Registered project membership required')
+    const guard = () => {
+      assertCurrent()
+      if (this.closed || this.cache !== records || this.mutations !== mutations
+        || !records.some(project => project.cwd === cwd)) throw new Error('Native project membership retired')
+    }
+    guard()
+    return guard
   }
 
   list(): Promise<ProjectMeta[]> {

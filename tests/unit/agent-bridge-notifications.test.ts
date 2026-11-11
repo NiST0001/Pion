@@ -19,8 +19,9 @@ afterEach(async () => {
   vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks()
 })
 
-function fixture() {
+async function fixture() {
   const store = new RunStore(join(tmpdir(), `pion-notification-${randomUUID()}.json`))
+  await store.load()
   const bridge = new AgentBridge(store)
   const internal = bridge as unknown as {
     backendPool: { add(backend: BackendRecord): void }
@@ -89,14 +90,14 @@ function fixture() {
 
 const assistant = (content: unknown = [{ type: 'text', text: 'Completed safely' }]) =>
   ({ role: 'assistant', stopReason: 'stop', content })
-function end(h: ReturnType<typeof fixture>, message = assistant()) {
+function end(h: Awaited<ReturnType<typeof fixture>>, message = assistant()) {
   h.background.emit({ type: 'agent_end', messages: [message] })
   h.background.emit({ type: 'agent_settled' })
 }
 
 describe('AgentBridge notification payloads', () => {
-  it('uses the background backend cache and the current root run, without querying SDK state', () => {
-    const h = fixture()
+  it('uses the background backend cache and the current root run, without querying SDK state', async () => {
+    const h = await fixture()
     h.background.start()
     h.background.emit({ type: 'tool_execution_start', toolCallId: 'root-tool', toolName: 'read' })
     h.background.emit({ type: 'tool_execution_end', toolCallId: 'root-tool', toolName: 'read', result: { content: [{ type: 'text', text: 'private tool output' }] } })
@@ -114,8 +115,8 @@ describe('AgentBridge notification payloads', () => {
     expect(JSON.stringify(h.completed.mock.calls)).not.toMatch(/active name|private/)
   })
 
-  it('cleans root final text before the notification formatter without leaving escape or media fragments', () => {
-    const h = fixture()
+  it('cleans root final text before the notification formatter without leaving escape or media fragments', async () => {
+    const h = await fixture()
     h.background.start()
     const message = assistant([
       { type: 'thinking', thinking: 'PRIVATE_THINKING' },
@@ -135,8 +136,8 @@ describe('AgentBridge notification payloads', () => {
     expect(notice.body).not.toMatch(/[\u001b\u0007\ud800-\udfff]/u)
   })
 
-  it('keeps retries in one complete turn and emits only at the existing successful settle', () => {
-    const h = fixture()
+  it('keeps retries in one complete turn and emits only at the existing successful settle', async () => {
+    const h = await fixture()
     h.background.start()
     h.background.emit({ type: 'message_end', message: assistant() })
     h.background.emit({ type: 'agent_end', willRetry: true, messages: [assistant()] })
@@ -153,8 +154,8 @@ describe('AgentBridge notification payloads', () => {
     expect(h.completed.mock.calls[1][0].summary).toBeUndefined()
   })
 
-  it.each([false, true])('resets the preview for a new steer, then accepts only its own observed final (%s)', (hasFinal) => {
-    const h = fixture()
+  it.each([false, true])('resets the preview for a new steer, then accepts only its own observed final (%s)', async (hasFinal) => {
+    const h = await fixture()
     h.background.start()
     h.background.emit({ type: 'message_end', message: assistant([{ type: 'text', text: 'Earlier answer' }]) })
     h.background.emit({ type: 'message_start', message: { role: 'user', content: 'steer' } })
@@ -163,8 +164,8 @@ describe('AgentBridge notification payloads', () => {
     expect(h.completed.mock.calls[0][0].summary).toBe(hasFinal ? 'New answer' : undefined)
   })
 
-  it('keeps nested and private packets out of root completion and summaries', () => {
-    const h = fixture()
+  it('keeps nested and private packets out of root completion and summaries', async () => {
+    const h = await fixture()
     h.background.start()
     h.background.emit({ type: 'agent_end', parentToolCallId: 'parent', messages: [assistant([{ type: 'text', text: 'nested text' }])] })
     h.background.emit({ type: 'agent_settled', parentToolCallId: 'parent' })
@@ -178,16 +179,16 @@ describe('AgentBridge notification payloads', () => {
     expect(h.completed.mock.calls[0][0].summary).toBeUndefined()
   })
 
-  it.each(['error', 'aborted', 'queue'])('preserves notification suppression for %s', (mode) => {
-    const h = fixture()
+  it.each(['error', 'aborted', 'queue'])('preserves notification suppression for %s', async (mode) => {
+    const h = await fixture()
     h.background.start()
     if (mode === 'queue') h.background.record.localFollowUps = [{ runId: 'queued', text: 'next', images: [] }]
     end(h, { ...assistant(), stopReason: mode === 'queue' ? 'stop' : mode })
     expect(h.completed).not.toHaveBeenCalled()
   })
 
-  it('uses final text only, bounds the preview, and treats an empty final as authoritative', () => {
-    const h = fixture()
+  it('uses final text only, bounds the preview, and treats an empty final as authoritative', async () => {
+    const h = await fixture()
     h.background.start()
     h.background.emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'stale stream' } })
     end(h, assistant([{ type: 'text', text: 'x'.repeat(1000) }]))
@@ -200,8 +201,8 @@ describe('AgentBridge notification payloads', () => {
     expect(h.completed.mock.calls[1][0].summary).toBeUndefined()
   })
 
-  it('retires an earlier preview when the root live cache is replaced', () => {
-    const h = fixture()
+  it('retires an earlier preview when the root live cache is replaced', async () => {
+    const h = await fixture()
     h.background.start()
     h.background.emit({ type: 'message_end', message: assistant([{ type: 'text', text: 'Old cache answer' }]) })
     h.background.record.liveState = undefined
@@ -209,8 +210,8 @@ describe('AgentBridge notification payloads', () => {
     expect(h.completed.mock.calls[0][0].summary).toBeUndefined()
   })
 
-  it('excludes thinking, media and raw error text even from a nominal stop message', () => {
-    const h = fixture()
+  it('excludes thinking, media and raw error text even from a nominal stop message', async () => {
+    const h = await fixture()
     h.background.start()
     h.background.emit({ type: 'message_end', message: { ...assistant([
       { type: 'text', text: 'raw provider diagnostic' },
@@ -221,8 +222,8 @@ describe('AgentBridge notification payloads', () => {
     expect(JSON.stringify(h.completed.mock.calls)).not.toMatch(/raw provider|secret/)
   })
 
-  it.each(['backend', 'cwd', 'path', 'session', 'missing-start', 'clock-back', 'full-tools'])('omits unknown or mismatched run details (%s)', (mode) => {
-    const h = fixture()
+  it.each(['backend', 'cwd', 'path', 'session', 'missing-start', 'clock-back', 'full-tools'])('omits unknown or mismatched run details (%s)', async (mode) => {
+    const h = await fixture()
     const run = h.background.start()
     h.store.update(run.id, current => {
       if (mode === 'backend') current.usageBackendId = 'other'
@@ -243,8 +244,8 @@ describe('AgentBridge notification payloads', () => {
     if (['backend', 'cwd', 'path', 'session'].includes(mode)) expect(notice.summary).toBeUndefined()
   })
 
-  it.each(['epoch', 'client', 'path', 'name'])('rejects stale cached session names (%s)', (mode) => {
-    const h = fixture()
+  it.each(['epoch', 'client', 'path', 'name'])('rejects stale cached session names (%s)', async (mode) => {
+    const h = await fixture()
     if (mode === 'epoch') h.background.record.capability = { epoch: {} } as BackendRecord['capability']
     if (mode === 'client') h.internal.sessionInfoSnapshots!.get(h.background.record)!.client = h.active.record.client
     if (mode === 'path') h.internal.sessionInfoSnapshots!.get(h.background.record)!.sessionPath = '/old.jsonl'
@@ -255,7 +256,7 @@ describe('AgentBridge notification payloads', () => {
   })
 
   it.each(['before', 'during'])('keeps a cached name read begun %s rename unconfirmed after its late result', async (mode) => {
-    const h = fixture()
+    const h = await fixture()
     let resolveState!: (state: object) => void
     h.background.getState.mockReturnValueOnce(new Promise<object>(resolve => { resolveState = resolve }))
     if (mode === 'during') h.internal.invalidateNotificationName(h.background.record, true)
@@ -270,8 +271,8 @@ describe('AgentBridge notification payloads', () => {
     expect(h.completed.mock.calls[0][0].sessionName).toBeUndefined()
   })
 
-  it('routes permission context through the exact pending scope even with a policy path alias, without approving', () => {
-    const h = fixture()
+  it('routes permission context through the exact pending scope even with a policy path alias, without approving', async () => {
+    const h = await fixture()
     h.background.start()
     h.background.emit({ type: 'extension_ui_request', id: 'permission-source', method: 'select',
       title: `${TOOL_PERMISSION_MARKER}${JSON.stringify({ cwd: h.active.record.cwd,

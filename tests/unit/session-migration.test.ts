@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgentBridge } from '../../src/main/agent/agent-bridge'
 import type { BackendRecord } from '../../src/main/agent/types'
 import type { AgentStatus, ModelOption } from '../../src/shared/types'
+import type { NativeP4SessionCoreHooks } from '../../src/shared/desktop-protocol/native-p4-sessions'
 
 vi.mock('node:fs/promises', async (original) => {
   const actual = await original<typeof import('node:fs/promises')>()
@@ -177,6 +178,92 @@ function unchanged(h: ReturnType<typeof fixture>) {
   expect(h.internals.activeSessionPath).toBe(h.source.backend.sessionPath)
   if (h.persisted) expect(readFileSync(h.sourcePath, 'utf8')).toBe(h.content)
 }
+
+describe('native persisted delete/migrate core (fixtures only)', () => {
+  function native(h: ReturnType<typeof fixture>) {
+    const captureSession = vi.fn(async (_path: string) => undefined)
+    Object.assign(h.bridge, { usageLedger: { captureSession }, unreadSessionPaths: new Set(),
+      pushSubagentSessions: vi.fn(), pushUnreadSessions: vi.fn() })
+    const hooks: NativeP4SessionCoreHooks = {
+      source: { cwd: h.sourceCwd, sessionPath: h.sourcePath, sessionId: 's-1', selectionRevision: 1 },
+      assertCurrent: vi.fn(() => {
+        if (h.internals.activeSessionPath !== h.sourcePath) throw new Error('Selection retired')
+      }), beforeMutation: vi.fn(), committed: vi.fn(), realTarget: vi.fn(), newDraft: vi.fn(), completed: vi.fn()
+    }
+    return { hooks, captureSession }
+  }
+  it('holds deletion through original writer process and all stdio, then captures before unlink', async () => {
+    const h = fixture({ persisted: true }), n = native(h)
+    const stopping = deferred(undefined)
+    h.source.client.stop.mockImplementation(async () => { await stopping.promise })
+    const work = observe(h.bridge.deleteSession(h.sourcePath, n.hooks))
+    await vi.waitFor(() => expect(h.source.client.stop).toHaveBeenCalledOnce())
+    stopping.resolve(undefined)
+    await Promise.resolve()
+    expect(n.captureSession).not.toHaveBeenCalled()
+    h.source.child.exit()
+    h.source.child.closePipe(0); h.source.child.closePipe(1)
+    expect(existsSync(h.sourcePath)).toBe(true)
+    expect(n.captureSession).not.toHaveBeenCalled()
+    h.source.child.closePipe(2)
+    expect(await work).toEqual({ ok: true, value: { activeSessionChanged: true } })
+    expect(n.captureSession).toHaveBeenCalledWith(h.sourcePath)
+    expect(existsSync(h.sourcePath)).toBe(false)
+    expect(n.hooks.newDraft).toHaveBeenCalledWith(h.sourceCwd)
+    expect(n.hooks.completed).toHaveBeenCalledOnce()
+    expect(h.internals.ensureActiveBackend).not.toHaveBeenCalled()
+  })
+  it('refuses source removal when original usage capture fails and retains the source gate', async () => {
+    const h = fixture({ persisted: true }), n = native(h)
+    n.captureSession.mockRejectedValueOnce(new Error('ledger unavailable'))
+    await expect(h.bridge.deleteSession(h.sourcePath, n.hooks)).rejects.toThrow('ledger unavailable')
+    expect(existsSync(h.sourcePath)).toBe(true)
+    expect(n.hooks.committed).not.toHaveBeenCalled()
+    expect(h.internals.sessionMigrationInFlight).toBe(true)
+    expect((h.bridge as unknown as { sessionRemovalPaths: Set<string> }).sessionRemovalPaths.has(h.sourcePath)).toBe(true)
+  })
+  it('migrates the exact persisted header with its original SDK ID and no target SDK preparation', async () => {
+    const h = fixture({ persisted: true }), n = native(h)
+    await expect(h.bridge.migrateSessionToProject(h.targetCwd, n.hooks)).resolves.toBe(h.targetPath)
+    expect(existsSync(h.sourcePath)).toBe(false)
+    expect(JSON.parse(readFileSync(h.targetPath, 'utf8').split('\n')[0])).toMatchObject({ id: 's-1', cwd: h.targetCwd })
+    expect(n.captureSession.mock.calls.map(([path]) => path)).toEqual([h.sourcePath, h.targetPath])
+    expect(n.hooks.realTarget).toHaveBeenCalledWith({ cwd: h.targetCwd, sessionPath: h.targetPath, sessionId: 's-1' }, '', [])
+    expect(h.internals.ensureActiveBackend).not.toHaveBeenCalled()
+    expect(h.internals.switchSession).not.toHaveBeenCalled()
+  })
+  it('retains a published destination and original source when target ledger follow-up fails', async () => {
+    const h = fixture({ persisted: true }), n = native(h)
+    n.captureSession.mockImplementation(async path => { if (path === h.targetPath) throw new Error('target ledger failed') })
+    await expect(h.bridge.migrateSessionToProject(h.targetCwd, n.hooks)).rejects.toThrow('target ledger failed')
+    expect(existsSync(h.sourcePath)).toBe(true)
+    expect(existsSync(h.targetPath)).toBe(true)
+    expect(n.hooks.committed).toHaveBeenCalledWith(h.targetPath)
+    expect(n.hooks.completed).not.toHaveBeenCalled()
+    expect(h.internals.sessionMigrationInFlight).toBe(true)
+  })
+  it('never overwrites a same-name destination and rejects a changed source header', async () => {
+    const h = fixture({ persisted: true }), n = native(h)
+    mkdirSync(h.targetDir); writeFileSync(h.targetPath, 'foreign existing bytes')
+    await expect(h.bridge.migrateSessionToProject(h.targetCwd, n.hooks)).rejects.toThrow()
+    expect(readFileSync(h.targetPath, 'utf8')).toBe('foreign existing bytes')
+    expect(existsSync(h.sourcePath)).toBe(true)
+    const changed = fixture({ persisted: true }), c = native(changed)
+    writeFileSync(changed.sourcePath, changed.content.replace('s-1', 'other-id'))
+    await expect(changed.bridge.deleteSession(changed.sourcePath, c.hooks)).rejects.toThrow('header changed')
+    expect(c.captureSession).not.toHaveBeenCalled()
+    expect(existsSync(changed.sourcePath)).toBe(true)
+  })
+  it('reports committed deletion even when non-atomic preference metadata fails afterwards', async () => {
+    const h = fixture({ persisted: true }), n = native(h)
+    Object.assign(h.bridge, { sessionModelPreferences: { deleteSessionModel: vi.fn(async () => { throw new Error('metadata failed') }) } })
+    await expect(h.bridge.deleteSession(h.sourcePath, n.hooks)).rejects.toThrow('metadata failed')
+    expect(existsSync(h.sourcePath)).toBe(false)
+    expect(n.hooks.committed).toHaveBeenCalledOnce()
+    expect(n.hooks.newDraft).toHaveBeenCalledWith(h.sourceCwd)
+    expect(n.hooks.completed).not.toHaveBeenCalled()
+  })
+})
 
 describe('AgentBridge migration with isolated session buckets and mocked SDK boundaries', () => {
   it('explicitly prepares a target backend for a pathless new selection', async () => {

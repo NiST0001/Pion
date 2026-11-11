@@ -1,9 +1,12 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, Notification } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, Notification, shell } from 'electron'
 import { dirname, join, resolve } from 'node:path'
 import { homedir, release } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { AgentBridge } from './agent/agent-bridge'
 import { AppSettings } from './app-settings'
+import type { HostEventSink } from '../host/event-sink'
+import { ConnectionOwner } from '../host/connection-owner'
+import { ProfileWriter } from '../host/profile-writer'
 import { formatSessionCompletionNotification, formatToolPermissionNotification,
   type NotificationSessionContext, type SessionCompletionNotice } from './system-notifications'
 import { RunStore } from './run-store'
@@ -12,18 +15,20 @@ import { UsageLedger } from './usage-ledger'
 import { UsageLedgerError } from './usage-ledger-store'
 import { VerificationService } from './verification'
 import { GitService } from './git-service'
-import { ToolPermissionStore } from './tool-permissions'
-import { VerificationWorkflowRunner, WorkflowManager } from './workflow-manager'
+import { PiWorkflowWorkerRunner, VerificationWorkflowRunner, WorkflowManager } from './workflow-manager'
+import { createNodeAgentRuntime } from '../host/agent-runtime'
+import { selectNodeExecutable } from '../host/node-runtime-paths'
+import { pionRuntimePath } from './pi-runtime'
 import { PluginManager } from './plugin-manager'
 import { ProjectStore } from './projects'
 import { IPC, IPC_EVENTS } from '../shared/ipc'
 import { TerminalService } from './terminal-service'
 import { bindBrowserSecurity } from './browser-security'
 import { WindowEffectsService } from './window-effects'
-import { assertSubagentSettingsOwner, SubagentSettingsStore } from './subagent-settings'
+import { assertSubagentSettingsOwner, subagentSettingsFilePath, SubagentSettingsStore } from './subagent-settings'
 import { CapabilitySettingsStore } from './capability-settings'
-import { QuestionSettingsStore } from './question-settings'
-import { SessionOrganizationStore } from './session-organization'
+import { questionSettingsFilePath, QuestionSettingsStore } from './question-settings'
+import { sessionOrganizationFilePath, SessionOrganizationStore } from './session-organization'
 import { registerSessionOrganizationIpc } from './ipc/session-organization'
 import { assertThemeSettingsOwner, ThemeSettingsStore } from './theme-settings'
 import { ProviderVisibilityStore } from './provider-visibility'
@@ -52,17 +57,44 @@ const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 const userDataOverride = process.env.PION_USER_DATA_DIR?.trim()
 if (userDataOverride) app.setPath('userData', resolve(userDataOverride))
 
+const hostOwner = new ConnectionOwner()
+let profileWriter: ProfileWriter | undefined
+let profileServicesStarted = false
+let settleProfileAdmission!: () => void
+const profileAdmission = new Promise<void>(resolve => { settleProfileAdmission = resolve })
+const domainIpcMain: Pick<typeof ipcMain, 'handle' | 'on'> = {
+  handle(channel, listener) {
+    ipcMain.handle(channel, (event, ...args) => hostOwner.run(() => listener(event, ...args)))
+  },
+  on(channel, listener) {
+    return ipcMain.on(channel, (event, ...args) => {
+      if (!hostOwner.isCurrent) return
+      void hostOwner.run(() => listener(event, ...args)).catch(error => {
+        if (hostOwner.isCurrent) console.error('[pion] window action failed:', error)
+      })
+    })
+  }
+}
+const sdkAgentDir = resolve(getAgentDir())
+// Freeze the trusted launcher's Node selection; runtime calls never search PATH.
+const developmentNodeExecutable = process.env.PION_NODE_EXECUTABLE ?? process.env.npm_node_execpath
+const nodeExecutable = () => selectNodeExecutable({
+  packaged: app.isPackaged,
+  resourcesPath: process.resourcesPath,
+  developmentExecutable: developmentNodeExecutable
+})
+const runtimeFactory = createNodeAgentRuntime(() => ({ nodeExecutable: nodeExecutable(), cliPath: pionRuntimePath() }))
 const runStore = new RunStore(join(app.getPath('userData'), 'pion-runs.json'))
 const usageLedger = new UsageLedger({
   ledgerPath: join(app.getPath('userData'), 'pion-usage-ledger.json'),
-  sessionRoot: join(getAgentDir(), 'sessions')
+  sessionRoot: join(sdkAgentDir, 'sessions')
 })
 const terminals = new TerminalService()
-const appSettings = new AppSettings()
-const subagentSettings = new SubagentSettingsStore()
-const questionSettings = new QuestionSettingsStore()
-const sessionOrganization = new SessionOrganizationStore()
-const themeSettings = new ThemeSettingsStore()
+const appSettings = new AppSettings(join(app.getPath('userData'), 'pion-settings.json'))
+const subagentSettings = new SubagentSettingsStore(() => subagentSettingsFilePath(app.getPath('userData')))
+const questionSettings = new QuestionSettingsStore(() => questionSettingsFilePath(app.getPath('userData')))
+const sessionOrganization = new SessionOrganizationStore(() => sessionOrganizationFilePath(app.getPath('userData')))
+const themeSettings = new ThemeSettingsStore(() => join(app.getPath('userData'), 'pion-theme.json'))
 let mainWindowId: number | undefined
 // Host-only manual workflow ledger. These tokens never claim SDK/run/tool identity.
 let localCaptureOwner: ComputerUseOwner | undefined
@@ -179,7 +211,13 @@ const windowEffects = new WindowEffectsService(appSettings, {
   hasDisplay: Boolean(process.env.DISPLAY), hasWaylandDisplay: Boolean(process.env.WAYLAND_DISPLAY)
 }, () => nativeTheme.shouldUseHighContrastColors)
 const providerVisibility = new ProviderVisibilityStore(join(app.getPath('userData'), 'pion-provider-visibility.json'))
-const bridge = new AgentBridge(runStore, appSettings, undefined, undefined, providerVisibility)
+const bridge = new AgentBridge(runStore, appSettings, undefined, undefined, providerVisibility, {
+  userDataPath: () => app.getPath('userData'),
+  sdkAgentDirPath: () => sdkAgentDir,
+  writeClipboardText: (text) => clipboard.writeText(text),
+  openExternal: (url) => shell.openExternal(url)
+}, runtimeFactory)
+bridge.configureQuestionSettings(questionSettings)
 const capabilitySettings = new CapabilitySettingsStore(join(app.getPath('userData'), 'pion-capabilities.json'))
 bridge.configureCapabilitySettings(capabilitySettings)
 bridge.configureUsageLedger(usageLedger)
@@ -220,11 +258,15 @@ bridge.configureComputerUseAgent({
   // No default trusted target/takeover guard: Agent input fails closed.
 })
 const verification = new VerificationService(join(app.getPath('userData'), 'pion-verification.json'))
-const workflowPermissionStore = new ToolPermissionStore()
 const workflows = new WorkflowManager({
   filePath: join(app.getPath('userData'), 'pion-workflows.json'),
   worktreeRoot: join(app.getPath('userData'), 'workflow-worktrees'),
-  permissionExtensionPath: () => workflowPermissionStore.ensureExtension(),
+  permissionExtensionPath: () => bridge.getToolPermissionExtensionPath(),
+  workerRunner: new PiWorkflowWorkerRunner(() => bridge.getToolPermissionExtensionPath(), {
+    runtimeFactory,
+    sdkAgentDir,
+    attachPolicyPipe: (stream, options) => bridge.attachOwnedPolicyPipe(stream, options)
+  }),
   verification: new VerificationWorkflowRunner(verification),
   projectTrusted: (cwd) => bridge.getProjectTrust(cwd).decision === 'trusted'
 })
@@ -232,8 +274,8 @@ terminals.setMutationGuard(() => bridge.assertWorktreeMutationAvailable())
 workflows.setMutationGuard(() => bridge.assertWorktreeMutationAvailable())
 verification.setMutationGuard(() => bridge.assertWorktreeMutationAvailable())
 const git = new GitService()
-const plugins = new PluginManager()
-const projects = new ProjectStore()
+const plugins = new PluginManager({ getAgentDir: () => sdkAgentDir, nodeExecutable })
+const projects = new ProjectStore(app.getPath('userData'))
 let completionNotificationsEnabled = true
 
 function focusMainWindow(): void {
@@ -290,6 +332,7 @@ async function pushProjects(): Promise<void> {
 }
 
 function createWindow(): void {
+  if (!hostOwner.isCurrent) return
   const win = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -312,6 +355,12 @@ function createWindow(): void {
   bindBrowserSecurity(win)
   const ownerId = win.webContents.id
   mainWindowId = ownerId
+  const windowEvents: HostEventSink = {
+    isAlive: () => mainWindowId === ownerId && !win.isDestroyed() && !win.webContents.isDestroyed(),
+    send: (channel, payload) => {
+      if (windowEvents.isAlive()) win.webContents.send(channel, payload)
+    }
+  }
   bindCaptureDocument(win.webContents)
   const push = (list: ProjectMeta[]): void => {
     if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.Projects, list)
@@ -347,16 +396,16 @@ function createWindow(): void {
   win.on('closed', () => {
     if (mainWindowId === ownerId) mainWindowId = undefined
     bridge.unbind(win)
-    verification.unbind(win)
-    workflows.unbind(win)
-    git.unbind(win)
+    verification.unbind(windowEvents)
+    workflows.unbind(windowEvents)
+    git.unbind(windowEvents)
   })
   windowEffects.bind(win)
   terminals.bind(win)
   bridge.bind(win)
-  verification.bind(win)
-  workflows.bind(win)
-  git.bind(win)
+  verification.bind(windowEvents)
+  workflows.bind(windowEvents)
+  git.bind(windowEvents)
 
   win.webContents.on('did-fail-load', (_e, code, desc, url) => {
     console.error(`[pion] page load FAILED: ${code} ${desc} ${url}`)
@@ -381,7 +430,7 @@ function createWindow(): void {
 function registerIpc(): void {
   const getMainWindowId = (): number | undefined => mainWindowId
   const handle: typeof ipcMain.handle = (channel, listener) => {
-    ipcMain.handle(channel, async (event, ...args) => {
+    domainIpcMain.handle(channel, async (event, ...args) => {
       const assertCurrent = captureIpcOwner(event, getMainWindowId)
       const value = await listener(event, ...args)
       assertCurrent()
@@ -389,7 +438,7 @@ function registerIpc(): void {
     })
   }
   registerComputerUseIpc({
-    ipcMain, service: computerUse, getMainWindowId,
+    ipcMain: domainIpcMain, service: computerUse, getMainWindowId,
     createLocalOwner: createLocalCaptureOwner,
     getLocalOwner: requireLocalCaptureOwner
   })
@@ -410,7 +459,7 @@ function registerIpc(): void {
     return subagentSettings.set(settings)
   })
   registerWindowIpc({
-    ipcMain,
+    ipcMain: domainIpcMain,
     windowFromWebContents: (sender) => BrowserWindow.fromWebContents(sender),
     windowEffects,
     terminals,
@@ -418,16 +467,16 @@ function registerIpc(): void {
     getMainWindowId,
     reserveMutation: (operation) => bridge.withSessionOperation(operation)
   })
-  registerSessionOrganizationIpc({ ipcMain, store: sessionOrganization, getMainWindowId })
-  registerUsageIpc({ ipcMain, ledger: usageLedger, appSettings, getMainWindowId })
-  registerAgentIpc({ ipcMain, bridge, projects, pushProjects, getMainWindowId,
+  registerSessionOrganizationIpc({ ipcMain: domainIpcMain, store: sessionOrganization, getMainWindowId })
+  registerUsageIpc({ ipcMain: domainIpcMain, ledger: usageLedger, appSettings, getMainWindowId })
+  registerAgentIpc({ ipcMain: domainIpcMain, bridge, projects, pushProjects, getMainWindowId,
     assertWorktreeDeletionIdle: (cwd) => {
       terminals.assertWorktreeDeletionIdle(cwd)
       workflows.assertWorktreeDeletionIdle(cwd)
       verification.assertWorktreeDeletionIdle(cwd)
     }
   })
-  registerGitIpc({ ipcMain, git, getMainWindowId })
+  registerGitIpc({ ipcMain: domainIpcMain, git, getMainWindowId })
 
   // automatic verification --------------------------------------------------
   handle(IPC.VerificationDiscover, (_event, cwd: string, force?: boolean) =>
@@ -519,15 +568,24 @@ function registerIpc(): void {
   handle(IPC.DefaultWorkspace, () => homedir())
 }
 
-app.whenReady().then(async () => {
-  await Promise.all([
+void hostOwner.run(async () => {
+  await app.whenReady()
+  hostOwner.assertCurrent()
+  profileWriter = await ProfileWriter.acquire(app.getPath('userData'))
+  hostOwner.assertCurrent()
+  profileServicesStarted = true
+  settleProfileAdmission()
+  const loads = await Promise.allSettled([
     appSettings.load().catch(() => {
       const message = 'Pion 设置读取失败，已保留原文件。本次使用默认设置，后续保存前会重新读取。'
       console.error(`[pion] ${message}`)
-      dialog.showErrorBox('Pion 设置读取失败', message)
+      if (hostOwner.isCurrent) dialog.showErrorBox('Pion 设置读取失败', message)
     }),
     bridge.loadToolPermissions(), verification.load(), workflows.load()
   ])
+  const errors = loads.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+  if (errors.length) throw new AggregateError(errors, '宿主初始化未完成')
+  hostOwner.assertCurrent()
   completionNotificationsEnabled = appSettings.completionNotificationsEnabled
   usageLedger.setBackgroundCollectionEnabled(appSettings.usageBackgroundCollectionEnabled)
   registerIpc()
@@ -535,13 +593,18 @@ app.whenReady().then(async () => {
   createWindow()
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    if (hostOwner.isCurrent && BrowserWindow.getAllWindows().length === 0) createWindow()
   })
+}).finally(settleProfileAdmission).catch(error => {
+  if (hostOwner.isCurrent) {
+    console.error('[pion] initialization failed:', error)
+    app.quit()
+  }
 })
 
 let windowShutdown: Promise<unknown> = Promise.resolve()
 app.on('window-all-closed', () => {
-  windowShutdown = Promise.all([bridge.stop(), verification.flush(), workflows.shutdown()])
+  windowShutdown = bridge.stop()
   void windowShutdown.catch((error) => console.error('[pion] window shutdown incomplete:', error))
   if (process.platform !== 'darwin') app.quit()
 })
@@ -555,26 +618,44 @@ app.on('before-quit', (event) => {
     computerUseQuitting = true
     if (!captureQuitPending) {
       captureQuitPending = true
-      void stopLocalCapture().then(async state => {
-        if (state.actualPending) return // Never force-exit an unknown helper lease.
-        await windowShutdown
-        await bridge.stop()
-        await appSettings.shutdown()
-        await subagentSettings.shutdown()
-        await projects.shutdown()
-        await sessionOrganization.shutdown()
-        try { await usageLedger.flush() } catch (error) {
+      hostOwner.retire()
+      bridge.retire()
+      // Close producer admission immediately; await every branch even if another fails.
+      const stopping = Promise.allSettled([
+        stopLocalCapture().then(state => { if (state.actualPending) throw new Error('ComputerUse helper 关闭未核验') }),
+        windowShutdown, bridge.stop(),
+        profileAdmission.then(async () => {
+          if (!profileServicesStarted) return
+          const results = await Promise.allSettled([verification.shutdown(), workflows.shutdown()])
+          const errors = results.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+          if (errors.length) throw new AggregateError(errors, '后台 producer 关闭未核验')
+        }),
+        terminals.shutdown(), git.shutdown(), plugins.shutdown()
+      ])
+      void (async () => {
+        const producers = await stopping
+        await hostOwner.drain()
+        const stores = await Promise.allSettled(profileServicesStarted ? [
+          bridge.shutdownServices(), runStore.shutdown(), appSettings.shutdown(), subagentSettings.shutdown(),
+          themeSettings.shutdown(), questionSettings.shutdown(), projects.shutdown(), sessionOrganization.shutdown(),
+          providerVisibility.shutdown(), capabilitySettings.shutdown()
+        ] : [])
+        const failures = [...producers, ...stores].flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+        if (failures.length) throw new AggregateError(failures, '宿主关闭收口状态未核验')
+        try { if (profileServicesStarted) await usageLedger.flush() } catch (error) {
           // Data collection failures do not trap quit. Unknown physical closes do.
           if (error instanceof UsageLedgerError && error.closeUnknown) throw error
           console.warn('[pion] usage collection incomplete at quit:', error)
         }
+        // All participating profile producers and stores are positively drained above.
+        if (profileWriter) await profileWriter.release(async () => {})
         captureQuitSettled = true
         app.quit()
-      }).catch(error => console.error('[pion] shutdown unverified:', error))
+      })().catch(error => console.error('[pion] shutdown unverified:', error))
     }
     return
   }
   bridge.disposeSubagentSessions()
   terminals.dispose()
-  void Promise.all([bridge.stop(), verification.flush(), workflows.shutdown()])
+  // All producer/store shutdown promises were awaited before the final app.quit().
 })

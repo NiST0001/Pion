@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "scope": "Synthetic in-memory VT output bytes only; no command execution, real PTY, or user data.",
+  "conventions": {
+    "chunkEncoding": "Each chunk is an array of unsigned decimal bytes, delivered in order without resetting the terminal.",
+    "initialState": "Each case starts with a fresh terminal: blank primary screen, default rendition, cursor at row 0 column 0, and standard VT modes.",
+    "checkpoints": "afterChunk is the zero-based index of the last fully processed chunk. Assert only fields present in each checkpoint.",
+    "coordinates": "Expected row and column coordinates are zero-based; VT CUP sequence parameters are one-based.",
+    "screen": "screenRows lists every visible row from top to bottom; each ASCII character or space represents one cell. Trailing spaces are significant.",
+    "cells": "cellAssertions inspect only the stated cell's text or foreground; omitted cell properties and all other cells are unspecified. ansi-index 1 is the SGR 31 palette entry, independent of its rendered RGB color.",
+    "unicode": "The UTF-8 case asserts decoded cell text only; cell width, cursor position and surrounding cells are unspecified.",
+    "omissions": "Font, scrollback, selection, copy, resize, paste, backpressure, and unlisted terminal state have no expectation in this fixture."
+  },
+  "cases": [
+    {
+      "id": "ascii-crlf",
+      "initial": { "rows": 2, "cols": 6 },
+      "chunks": [[72, 105, 13, 10], [79, 75]],
+      "checkpoints": [
+        { "afterChunk": 0, "activeScreen": "primary", "screenRows": ["Hi    ", "      "], "cursor": { "row": 1, "col": 0 } },
+        { "afterChunk": 1, "activeScreen": "primary", "screenRows": ["Hi    ", "OK    "], "cursor": { "row": 1, "col": 2 } }
+      ]
+    },
+    {
+      "id": "sgr-foreground-reset",
+      "initial": { "rows": 2, "cols": 6 },
+      "chunks": [[65, 27, 91, 51, 49, 109, 82], [27, 91, 48, 109, 66]],
+      "checkpoints": [
+        {
+          "afterChunk": 1,
+          "activeScreen": "primary",
+          "screenRows": ["ARB   ", "      "],
+          "cursor": { "row": 0, "col": 3 },
+          "cellAssertions": [
+            { "row": 0, "col": 0, "foreground": { "kind": "default" } },
+            { "row": 0, "col": 1, "foreground": { "kind": "ansi-index", "index": 1 } },
+            { "row": 0, "col": 2, "foreground": { "kind": "default" } }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cup-erase-to-end-of-line",
+      "initial": { "rows": 2, "cols": 6 },
+      "chunks": [[65, 66, 67, 68], [27, 91, 49, 59, 50, 72, 27, 91, 75, 90]],
+      "checkpoints": [
+        { "afterChunk": 0, "activeScreen": "primary", "screenRows": ["ABCD  ", "      "], "cursor": { "row": 0, "col": 4 } },
+        { "afterChunk": 1, "activeScreen": "primary", "screenRows": ["AZ    ", "      "], "cursor": { "row": 0, "col": 2 } }
+      ]
+    },
+    {
+      "id": "utf8-split-codepoint",
+      "initial": { "rows": 2, "cols": 6 },
+      "chunks": [[88, 195], [169]],
+      "checkpoints": [
+        { "afterChunk": 0, "cellAssertions": [{ "row": 0, "col": 0, "text": "X" }] },
+        { "afterChunk": 1, "cellAssertions": [{ "row": 0, "col": 0, "text": "X" }, { "row": 0, "col": 1, "text": "é" }] }
+      ]
+    },
+    {
+      "id": "alternate-screen-1049-restore",
+      "initial": { "rows": 2, "cols": 6 },
+      "chunks": [[65, 66], [27, 91, 63, 49, 48, 52, 57, 104, 27, 91, 49, 59, 49, 72, 90], [27, 91, 63, 49, 48, 52, 57, 108]],
+      "checkpoints": [
+        { "afterChunk": 0, "activeScreen": "primary", "screenRows": ["AB    ", "      "], "cursor": { "row": 0, "col": 2 } },
+        { "afterChunk": 1, "activeScreen": "alternate", "screenRows": ["Z     ", "      "], "cursor": { "row": 0, "col": 1 } },
+        { "afterChunk": 2, "activeScreen": "primary", "screenRows": ["AB    ", "      "], "cursor": { "row": 0, "col": 2 } }
+      ]
+    }
+  ]
+}

@@ -235,7 +235,8 @@ describe('GitService conflict stage safety', () => {
         staged: false, unstaged: true, conflicted: true, binary: true }]
     }
     const service = new GitService()
-    vi.spyOn(service, 'getStatus').mockResolvedValue(snapshot)
+    const internals = service as unknown as { getStatusInternal(cwd: string): Promise<GitWorkspaceSnapshot> }
+    vi.spyOn(internals, 'getStatusInternal').mockResolvedValue(snapshot)
     return { root, path, original, service, snapshot }
   }
 
@@ -345,7 +346,8 @@ describe('GitService workflow', () => {
     const path = 'folder/特殊 name.txt'
     const patch = `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-旧内容\n+新内容😀\n`
     const service = new GitService()
-    const status = vi.spyOn(service, 'getStatus').mockResolvedValue({
+    const internals = service as unknown as { getStatusInternal(cwd: string): Promise<GitWorkspaceSnapshot> }
+    const status = vi.spyOn(internals, 'getStatusInternal').mockResolvedValue({
       root, snapshotId: 'isolated-snapshot', head: 'abc', branch: 'main', ahead: 0, behind: 0,
       operation: 'none', stagedCount: 1, unstagedCount: 1, conflictCount: 0, capturedAt: 0,
       files: [{ path, kind: 'modified', indexCode: 'M', worktreeCode: 'M',

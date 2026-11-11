@@ -1,9 +1,8 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, realpath, rename, writeFile, type FileHandle } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
-import { promisify } from 'node:util'
-import { BrowserWindow } from 'electron'
+import type { HostEventSink } from '../host/event-sink'
 import { IPC_EVENTS } from '../shared/ipc'
 import { ensureProjectWorktreeDirectory } from './git'
 import { parseDeletionWorktrees } from './git/branch-delete'
@@ -35,7 +34,6 @@ export type {
   WorkflowVerificationRunner
 } from './workflow/types'
 
-const execFileAsync = promisify(execFile)
 const MAX_GOAL = 8_000
 const WORKFLOW_DIRECTORY = '.pion-workflow-worktrees' as const
 const WORKFLOW_ROLES: WorkflowRole[] = ['planner', 'implementer', 'reviewer', 'tester']
@@ -116,11 +114,28 @@ function permissionFor(role: WorkflowRole): WorkflowPermissionEnvelope {
 
 async function git(cwd: string, args: string[]): Promise<string> {
   try {
-    const { stdout } = await execFileAsync('git', args, {
-      cwd,
-      encoding: 'utf8',
-      maxBuffer: 16 * 1024 * 1024,
-      env: { ...process.env, GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' }
+    const { stdout } = await new Promise<{ stdout: string }>((resolvePromise, reject) => {
+      let callbackDone = false
+      let closed = false
+      let output = ''
+      let failure: Error | null = null
+      const finish = (): void => {
+        if (!callbackDone || !closed) return
+        if (failure) reject(failure)
+        else resolvePromise({ stdout: output })
+      }
+      const child = execFile('git', args, {
+        cwd,
+        encoding: 'utf8',
+        maxBuffer: 16 * 1024 * 1024,
+        env: { ...process.env, GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' }
+      }, (error, stdout, stderr) => {
+        callbackDone = true
+        output = stdout
+        if (error) failure = Object.assign(error, { stdout, stderr })
+        finish()
+      })
+      child.once('close', () => { closed = true; finish() })
     })
     if (args[0] === 'rev-parse' && (args.includes('--show-toplevel') || args.includes('--git-common-dir'))) {
       return stdout.replace(process.platform === 'win32' ? /\r?\n$/ : /\n$/, '')
@@ -195,7 +210,13 @@ export class WorkflowManager {
   private readonly cancellations = new Map<string, AbortController>()
   private readonly unconfirmedWorkers = new Map<string, string>()
   private storageError?: Error
+  private readonly storageHandles = new Map<string, { handle: FileHandle; close?: Promise<void> }>()
+  private permissionWriteError?: Error
   private pendingMutations = 0
+  private readonly admitted = new Set<Promise<unknown>>()
+  private readonly workerCancellations = new Map<string, Promise<void>>()
+  private closing = false
+  private shutdownPromise?: Promise<void>
   private mutationGuard?: () => void
 
   setMutationGuard(guard: () => void): void { this.mutationGuard = guard }
@@ -213,7 +234,7 @@ export class WorkflowManager {
       || workflow.workers.some((worker) => Boolean(worker.worktreePath && related(worker.worktreePath))))) {
       throw new Error('此目录由工作流管理，不能通过分支菜单删除')
     }
-    if (this.pendingMutations || this.operations.size || this.unconfirmedWorkers.size
+    if (this.permissionWriteError || this.storageError || this.pendingMutations || this.operations.size || this.unconfirmedWorkers.size
       || [...this.workflows.values()].some((workflow) => isWorkflowRunning(workflow.state)
         || workflow.state === 'waiting_permission'
         || workflow.workers.some((worker) => worker.status === 'running'))) {
@@ -221,13 +242,28 @@ export class WorkflowManager {
     }
   }
 
-  private async mutate<T>(operation: () => Promise<T>): Promise<T> {
-    if (this.loading) await this.loading
-    if (this.storageError) throw this.storageError
-    this.mutationGuard?.()
-    this.pendingMutations += 1
-    try { return await operation() }
-    finally { this.pendingMutations -= 1 }
+  private admit<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.closing) return Promise.reject(new Error('工作流正在关闭'))
+    let resolveOperation!: (value: T | PromiseLike<T>) => void
+    let rejectOperation!: (reason: unknown) => void
+    const pending = new Promise<T>((resolve, reject) => { resolveOperation = resolve; rejectOperation = reject })
+    this.admitted.add(pending)
+    void pending.then(() => this.admitted.delete(pending), () => this.admitted.delete(pending))
+    try { resolveOperation(operation()) } catch (error) { rejectOperation(error) }
+    return pending
+  }
+
+  private mutate<T>(operation: () => Promise<T>): Promise<T> {
+    return this.admit(async () => {
+      this.pendingMutations += 1
+      try {
+        if (this.loading) await this.loading
+        if (this.storageError) throw this.storageError
+        if (this.permissionWriteError) throw this.permissionWriteError
+        this.mutationGuard?.()
+        return await operation()
+      } finally { this.pendingMutations -= 1 }
+    })
   }
 
   private git(cwd: string, args: string[]): Promise<string> {
@@ -241,7 +277,7 @@ export class WorkflowManager {
     this.checkWorktreeMutation(workflow)
     return result
   }
-  private win: BrowserWindow | null = null
+  private sink: HostEventSink | null = null
   private loading?: Promise<void>
   private writeQueue: Promise<void> = Promise.resolve()
 
@@ -253,15 +289,16 @@ export class WorkflowManager {
     this.projectTrusted = options.projectTrusted ?? (() => true)
   }
 
-  bind(win: BrowserWindow): void {
-    this.win = win
+  bind(sink: HostEventSink): void {
+    this.sink = sink
   }
 
-  unbind(win: BrowserWindow): void {
-    if (this.win === win) this.win = null
+  unbind(sink: HostEventSink): void {
+    if (this.sink === sink) this.sink = null
   }
 
   load(): Promise<void> {
+    if (this.closing) return Promise.reject(new Error('工作流正在关闭'))
     return this.loading ??= this.loadStorage()
   }
 
@@ -454,7 +491,11 @@ export class WorkflowManager {
     return clone(workflow)
   }
 
-  async cancel(id: string): Promise<WorkflowSnapshot> {
+  cancel(id: string): Promise<WorkflowSnapshot> {
+    return this.admit(() => this.cancelReserved(id))
+  }
+
+  private async cancelReserved(id: string): Promise<WorkflowSnapshot> {
     const workflow = this.require(id)
     if (workflow.state === 'merging') throw new Error('快进合并已开始，不能安全中断 Git 操作')
     if (!isWorkflowRunning(workflow.state) && workflow.state !== 'waiting_permission') {
@@ -499,12 +540,16 @@ export class WorkflowManager {
     workflow.error = undefined
     await this.changed(workflow)
     try {
-      const [branch, head, dirty, candidate] = await Promise.all([
-        this.git(workflow.cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']),
-        this.git(workflow.cwd, ['rev-parse', 'HEAD']),
-        this.git(workflow.cwd, ['status', '--porcelain=v1', '--untracked-files=all']),
-        this.git(workflow.cwd, ['rev-parse', workflow.candidateBranch])
-      ])
+      const checks = [
+        ['symbolic-ref', '--quiet', '--short', 'HEAD'],
+        ['rev-parse', 'HEAD'],
+        ['status', '--porcelain=v1', '--untracked-files=all'],
+        ['rev-parse', workflow.candidateBranch]
+      ]
+      const results = await Promise.allSettled(checks.map((args) => Promise.resolve().then(() => this.git(workflow.cwd, args))))
+      const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+      if (failed) throw failed.reason
+      const [branch, head, dirty, candidate] = results.map((result) => (result as PromiseFulfilledResult<string>).value)
       if (branch !== workflow.targetBranch || head !== workflow.baseOid || dirty) {
         workflow.state = 'stale'
         workflow.error = '目标分支、基准提交或工作区已变化；Pion 拒绝自动调整目标。'
@@ -528,6 +573,50 @@ export class WorkflowManager {
       await this.changed(workflow)
       return clone(workflow)
     }
+  }
+
+  /** Explicit maintenance of an existing failed detached role; never starts a worker.
+   * Target and commit come exclusively from the original workflow receipt. */
+  async recreateRoleFromReceipt(id: string, role: 'reviewer' | 'tester', expectedRevision: number): Promise<WorkflowSnapshot> {
+    return this.mutate(async () => {
+      const workflow = this.require(id)
+      if (!Number.isSafeInteger(expectedRevision) || workflow.revision !== expectedRevision) throw new Error('工作流来源修订已变化')
+      if (role !== 'reviewer' && role !== 'tester') throw new Error('仅支持已登记的审查或测试角色')
+      validateWorkflowRole(workflow.id, role)
+      if (workflow.state !== 'failed' || !this.retainedRolePath(workflow, role)) throw new Error('仅支持失败工作流的原角色重建')
+      if (workflow.workers.some(worker => worker.status === 'running' || worker.status === 'interrupted')) throw new Error('角色 worker 尚未确认停止')
+      this.ensureIdle(workflow)
+      if (!this.projectTrusted(workflow.cwd)) throw new Error('请先信任工作流项目')
+      const { baseOid, candidateOid, candidateBranch } = workflow
+      if (!baseOid || !candidateOid || !GIT_OID.test(baseOid) || !GIT_OID.test(candidateOid)
+        || candidateBranch !== `pion/${workflow.id.slice(0, 8)}/candidate`) throw new Error('缺少冻结的工作流候选来源')
+      this.operations.add(workflow.id)
+      try {
+        // Both frozen commits must still belong to the original candidate lineage.
+        // Reuse the exact existing safe clean/registered-path/rebuild protocol.
+        if (await this.activeGit(workflow, workflow.cwd, ['rev-parse', '--verify', `refs/heads/${candidateBranch}^{commit}`]) !== candidateOid) {
+          throw new Error('候选分支提交已变化')
+        }
+        await this.activeGit(workflow, workflow.cwd, ['merge-base', '--is-ancestor', baseOid, candidateOid])
+        this.assertWorkersIdle(workflow)
+        if (workflow.revision !== expectedRevision) throw new Error('工作流来源修订已变化')
+        await this.recreateDetachedWorktree(workflow, role, candidateOid)
+        if (await this.activeGit(workflow, workflow.cwd, ['rev-parse', '--verify', `refs/heads/${candidateBranch}^{commit}`]) !== candidateOid) {
+          throw new Error('角色重建后候选分支提交已变化')
+        }
+        this.checkWorktreeMutation(workflow)
+        this.assertWorkersIdle(workflow)
+        // Preserve the failed state, worker receipts and original error for retry diagnosis.
+        return clone(workflow)
+      } catch (error) {
+        // Permission writeFile failure carries no positive FD-close receipt.
+        // Retain this original lifecycle operation (and the host execution lease).
+        if (this.permissionWriteError) await new Promise<never>(() => {})
+        workflow.error = [workflow.error, `角色 ${role} 重建未完成：${errorMessage(error)}`].filter(Boolean).join('；')
+        await this.changed(workflow)
+        throw error
+      } finally { this.operations.delete(workflow.id) }
+    })
   }
 
   async cleanup(id: string): Promise<WorkflowSnapshot> {
@@ -592,33 +681,74 @@ export class WorkflowManager {
 
   private cancelWorkers(workflow: WorkflowSnapshot): Promise<void> {
     this.cancellations.get(workflow.id)?.abort()
-    return Promise.all(workflow.workers.filter((worker) => worker.status === 'running').map((worker) => {
-      if (worker.kind === 'agent') return this.runner.cancel(worker.id)
-      if (workflow.verification?.runId) return this.verification.cancel(workflow.verification.runId)
-      return Promise.resolve()
-    })).then(() => undefined)
+    const existing = this.workerCancellations.get(workflow.id)
+    if (existing) return existing
+    const runId = workflow.verification?.runId
+    const cancellation = Promise.allSettled(workflow.workers.filter((worker) => worker.status === 'running').map((worker) =>
+      Promise.resolve().then(() => {
+        if (worker.kind === 'agent') return this.runner.cancel(worker.id)
+        if (runId) return this.verification.cancel(runId)
+      })
+    )).then((results) => {
+      const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+      if (failed) throw failed.reason
+    })
+    this.workerCancellations.set(workflow.id, cancellation)
+    void cancellation.then(() => this.workerCancellations.delete(workflow.id), () => this.workerCancellations.delete(workflow.id))
+    return cancellation
   }
 
-  async shutdown(): Promise<void> {
+  shutdown(): Promise<void> {
+    if (this.shutdownPromise) return this.shutdownPromise
+    this.closing = true
+    let resolveShutdown!: () => void
+    let rejectShutdown!: (reason: unknown) => void
+    this.shutdownPromise = new Promise<void>((resolve, reject) => { resolveShutdown = resolve; rejectShutdown = reject })
+    // Revoke immediately, including callbacks that are still awaiting storage.
+    for (const controller of this.cancellations.values()) controller.abort()
     const active = [...this.workflows.values()].filter((workflow) => isWorkflowRunning(workflow.state) || workflow.state === 'waiting_permission')
     for (const workflow of active) {
       workflow.interruptedFrom = workflow.state
       workflow.state = 'interrupted'
       workflow.error = 'Pion 退出时中断了工作流；不会自动续跑。'
-      this.cancellations.get(workflow.id)?.abort()
     }
-    for (const workflow of active) {
-      await this.cancelWorkers(workflow)
+    try {
+      // A shutdown during startup must read the existing store before final flush.
+      this.loading ??= this.loadStorage()
+      const cancellations = active.map((workflow) => this.cancelWorkers(workflow))
+      void this.finishShutdown(cancellations).then(resolveShutdown, rejectShutdown)
+    } catch (error) { rejectShutdown(error) }
+    return this.shutdownPromise
+  }
+
+  private async finishShutdown(cancellations: Promise<void>[]): Promise<void> {
+    const cancellationResults = await Promise.allSettled(cancellations)
+    if (this.loading) await this.loading
+    await Promise.allSettled(this.admitted)
+    await Promise.allSettled(this.background.values())
+    for (const workflow of this.workflows.values()) {
+      if (isWorkflowRunning(workflow.state) || workflow.state === 'waiting_permission') {
+        workflow.interruptedFrom = workflow.state
+        workflow.state = 'interrupted'
+        workflow.error = 'Pion 退出时中断了工作流；不会自动续跑。'
+      }
       workflow.workers = workflow.workers.map((item) => item.status === 'running'
         ? { ...item, status: 'interrupted', finishedAt: Date.now(), error: '应用退出' }
         : item)
-      if (!this.storageError) await this.changed(workflow)
     }
-    await Promise.allSettled(this.background.values())
-    if (!this.storageError) await this.flush()
+    await this.finalFlush()
+    const failed = cancellationResults.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+    if (failed) throw failed.reason
+    if (this.permissionWriteError) throw this.permissionWriteError
+    if (this.unconfirmedWorkers.size) throw new Error('工作流 worker 退出尚未确认，关闭保持隔离')
+    for (const workflow of this.workflows.values()) this.assertWorkersIdle(workflow)
   }
 
   flush(): Promise<void> {
+    return this.admit(() => this.finalFlush())
+  }
+
+  private finalFlush(): Promise<void> {
     return this.loading ? this.loading.then(() => this.persist()) : this.persist()
   }
 
@@ -629,7 +759,24 @@ export class WorkflowManager {
     const write = this.writeQueue.then(async () => {
       if (this.storageError) throw this.storageError
       await mkdir(dirname(this.filePath), { recursive: true })
-      await writeFile(temp, snapshot, 'utf8')
+      const handle = await open(temp, 'wx', 0o600)
+      const retained: { handle: FileHandle; close?: Promise<void> } = { handle }
+      this.storageHandles.set(temp, retained)
+      try {
+        await handle.writeFile(snapshot, 'utf8')
+        await handle.sync()
+      } finally {
+        try {
+          retained.close = handle.close()
+          await retained.close
+          this.storageHandles.delete(temp)
+        } catch (error) {
+          this.storageError ??= new Error(`工作流存储文件关闭收口未知，保持原操作及句柄：${errorMessage(error)}`)
+          // Keep the original mutation/cleanup and its execution lease pending.
+          // Retain the exact handle and close Promise; no retry or temp removal.
+          await new Promise<never>(() => {})
+        }
+      }
       await rename(temp, this.filePath)
     }).catch((error) => {
       this.storageError ??= new Error(`工作流存储保存失败，已停止后续写入并保留现场：${errorMessage(error)}`)
@@ -668,6 +815,7 @@ export class WorkflowManager {
   }
 
   private launch(workflow: WorkflowSnapshot, operation: () => Promise<void>): void {
+    if (this.closing) return
     this.operations.add(workflow.id)
     const running: Promise<void> = Promise.resolve().then(() => {
       if (this.wasStopped(workflow)) return
@@ -978,6 +1126,8 @@ export class WorkflowManager {
   }
 
   private checkWorktreeMutation(workflow: WorkflowSnapshot): void {
+    if (this.storageError) throw this.storageError
+    if (this.permissionWriteError) throw this.permissionWriteError
     this.mutationGuard?.()
     if (this.wasStopped(workflow)) throw new Error('工作流已停止，未继续执行')
   }
@@ -1139,21 +1289,28 @@ export class WorkflowManager {
     this.checkWorktreeMutation(workflow)
     await mkdir(dirname(path), { recursive: true })
     this.checkWorktreeMutation(workflow)
-    await writeFile(path, `${JSON.stringify({ version: 1, projects }, null, 2)}\n`, 'utf8')
+    try {
+      await writeFile(path, `${JSON.stringify({ version: 1, projects }, null, 2)}\n`, 'utf8')
+    } catch (error) {
+      // A rejected writeFile does not establish that its underlying handle closed.
+      this.permissionWriteError ??= new Error(`工作流权限文件写入收口未知，保持隔离：${errorMessage(error)}`)
+      throw this.permissionWriteError
+    }
     this.checkWorktreeMutation(workflow)
   }
 
   private wasStopped(workflow: WorkflowSnapshot): boolean {
-    return workflow.state === 'cancelling' || workflow.state === 'cancelled' || workflow.state === 'interrupted'
+    return this.closing || workflow.state === 'cancelling' || workflow.state === 'cancelled' || workflow.state === 'interrupted'
   }
 
   private async changed(workflow: WorkflowSnapshot): Promise<void> {
     workflow.updatedAt = Date.now()
     workflow.revision += 1
-    await this.flush()
-    if (this.win && !this.win.isDestroyed()) {
+    await this.finalFlush()
+    const sink = this.sink
+    if (sink?.isAlive() && this.sink === sink) {
       const update: WorkflowUpdate = { workflow: clone(workflow) }
-      this.win.webContents.send(IPC_EVENTS.WorkflowUpdated, update)
+      sink.send(IPC_EVENTS.WorkflowUpdated, update)
     }
   }
 }

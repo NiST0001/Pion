@@ -6,6 +6,9 @@ out/
 dist/
 release/
 *.tsbuildinfo
+# Explicitly staged Node executables; provenance manifests remain reviewable.
+/build/node-runtime/*/bin/
+/build/node-runtime/*/node.exe
 
 # logs
 *.log

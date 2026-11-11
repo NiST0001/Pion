@@ -1,3 +1,5 @@
+import { PassThrough } from 'node:stream'
+import type { RpcClient } from '@earendil-works/pi-coding-agent'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PiWorkflowWorkerRunner, VerificationWorkflowRunner } from '../../src/main/workflow/runners'
 import { CommandRunner } from '../../src/main/command-runner'
@@ -88,8 +90,28 @@ function final(text: string, stopReason = 'stop', errorMessage?: string): Event 
   return { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }], stopReason, errorMessage } }
 }
 
-function runner(): PiWorkflowWorkerRunner {
-  return new PiWorkflowWorkerRunner(async () => '/fake/permission-extension.ts')
+function runner(prepare: () => Promise<string> = async () => '/fake/permission-extension.ts'): PiWorkflowWorkerRunner {
+  return new PiWorkflowWorkerRunner(prepare, {
+    sdkAgentDir: '/fake/agent',
+    runtimeFactory: {
+      cliPath: () => '/fake/pi.js',
+      createClient: (options) => {
+        const client = new rpc.FakeRpc(options)
+        const start = client.start
+        client.start = vi.fn(() => {
+          options.onHostPipe?.(new PassThrough())
+          return start()
+        })
+        return client as unknown as RpcClient
+      }
+    },
+    attachPolicyPipe: (stream) => ({
+      ready: Promise.resolve(),
+      retire: vi.fn(),
+      readNativeTasks: () => undefined,
+      confirmProcessExit: vi.fn(async () => { stream.destroy() })
+    })
+  })
 }
 
 function cleaned(client: InstanceType<typeof rpc.FakeRpc>): void {
@@ -251,7 +273,7 @@ describe('PiWorkflowWorkerRunner RPC completion', () => {
       })
       if (stage === 'getState') client.getState.mockImplementationOnce(() => preparation.promise.then(() => ({ sessionFile: '/fake/late.jsonl' })))
     }
-    const worker = new PiWorkflowWorkerRunner(prepare)
+    const worker = runner(prepare)
     const progress = vi.fn()
     const result = worker.run(input, progress)
     const rejected = reason === 'cancel'
@@ -297,7 +319,7 @@ describe('PiWorkflowWorkerRunner RPC completion', () => {
   it.each(['cancel', 'timeout'] as const)('ignores late permission resolution or rejection after %s', async (reason) => {
     for (const late of ['resolve', 'reject'] as const) {
       const permission = deferred<string>()
-      const worker = new PiWorkflowWorkerRunner(() => permission.promise)
+      const worker = runner(() => permission.promise)
       const result = worker.run(input, vi.fn())
       const rejected = reason === 'cancel'
         ? expect(result).rejects.toMatchObject({ name: 'AbortError' })
@@ -316,7 +338,7 @@ describe('PiWorkflowWorkerRunner RPC completion', () => {
 
   it('keeps synchronous preparation cancellation from creating an RPC client', async () => {
     let cancellation: Promise<void> | undefined
-    const worker = new PiWorkflowWorkerRunner(() => {
+    const worker = runner(() => {
       cancellation = worker.cancel(input.id)
       return Promise.resolve('/fake/permission-extension.ts')
     })
@@ -395,7 +417,7 @@ describe('PiWorkflowWorkerRunner RPC completion', () => {
 
   it('checks the elapsed deadline before constructing a client even before the timer callback runs', async () => {
     const permission = deferred<string>()
-    const worker = new PiWorkflowWorkerRunner(() => permission.promise)
+    const worker = runner(() => permission.promise)
     const result = worker.run(input, vi.fn())
     const rejected = expect(result).rejects.toThrow('Timeout waiting for Agent completion')
     vi.setSystemTime(Date.now() + WORKER_TIMEOUT_MS)
@@ -628,7 +650,7 @@ describe('PiWorkflowWorkerRunner RPC completion', () => {
       })
       if (stage === 'getState') client.getState.mockImplementationOnce(() => pending.promise.then(() => ({ sessionFile: '/fake/late.jsonl' })))
     }
-    const worker = new PiWorkflowWorkerRunner(prepare)
+    const worker = runner(prepare)
     const progress = vi.fn()
     const first = worker.run({ ...input, id: 'first', cwd: '/fake/first' }, progress)
     const second = worker.run({ ...input, id: 'second', cwd: '/fake/second' }, progress)
@@ -732,7 +754,7 @@ describe('PiWorkflowWorkerRunner RPC completion', () => {
     const controller = new AbortController()
     controller.abort()
     const prepare = vi.fn(async () => '/fake/extension.ts')
-    await expect(new PiWorkflowWorkerRunner(prepare).run({ ...input, signal: controller.signal }, vi.fn())).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(runner(prepare).run({ ...input, signal: controller.signal }, vi.fn())).rejects.toMatchObject({ name: 'AbortError' })
     expect(prepare).not.toHaveBeenCalled()
     expect(rpc.FakeRpc.instances).toHaveLength(0)
   })
@@ -814,6 +836,7 @@ describe('VerificationWorkflowRunner cancellation ownership', () => {
     const command = new CommandRunner()
     const execute = vi.spyOn(command, 'run').mockRejectedValue(new Error('unexpected command'))
     const verification = new VerificationService('/fake/verification.json', command)
+    vi.spyOn(verification as unknown as { loadStorage(): Promise<void> }, 'loadStorage').mockResolvedValue(undefined)
     vi.spyOn(verification, 'flush').mockResolvedValue(undefined)
     const plan: VerificationPlan = {
       cwd: input.cwd, discoveredAt: 1, warnings: [],

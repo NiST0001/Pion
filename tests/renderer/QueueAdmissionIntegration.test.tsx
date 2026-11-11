@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
+import * as matchers from '@testing-library/jest-dom/matchers'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { useReducer } from 'react'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -15,6 +16,9 @@ import type { ImageContent, QueuedMessageEditRequest, QueuedMessageEditResult, S
 import { reducer } from '../../src/renderer/src/agent/reducer'
 import { initialState, type Action } from '../../src/renderer/src/agent/types'
 import { QueuedMessagesCard } from '../../src/renderer/src/features/session/QueuedMessagesCard'
+
+// Bind matchers to this test's expect even when dependency isolation uses another module instance.
+expect.extend(matchers)
 
 interface BridgeInternals {
   createRun(backend: BackendRecord, state: null, message: string, images: ImageContent[], kind: 'follow-up', phase: 'queued'): RunOperation
@@ -37,6 +41,7 @@ describe('queue admission error UI integration', () => {
     const path = join(root, 'session.jsonl')
     const runStore = new RunStore(join(root, 'runs.json'))
     resources.push({ root, runStore })
+    await runStore.load()
     const rawState = { sessionId: 'session', sessionFile: path, messageCount: 1, isStreaming: false, isCompacting: false }
     const getState = vi.fn(async () => rawState)
     const prompt = vi.fn(), steer = vi.fn()

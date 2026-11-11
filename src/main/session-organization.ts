@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { app } from 'electron'
 import {
   applySessionOrganizationChange,
   validateSessionOrganization,
@@ -9,13 +8,17 @@ import {
   type SessionOrganization
 } from '../shared/session-organization'
 
+export function sessionOrganizationFilePath(userData: string): string {
+  return join(userData, 'pion-session-organization.json')
+}
+
 /** One serial queue covers reads, publication and temporary-file cleanup.
  * The only filesystem target comes from the trusted constructor, never a placement. */
 export class SessionOrganizationStore {
   private pending: Promise<unknown> = Promise.resolve()
   private closing = false
 
-  constructor(private readonly path: () => string = () => join(app.getPath('userData'), 'pion-session-organization.json')) {}
+  constructor(private readonly path: () => string) {}
 
   private serial<T>(operation: () => Promise<T>): Promise<T> {
     if (this.closing) return Promise.reject(new Error('应用正在退出，会话整理已停止接收新操作。'))

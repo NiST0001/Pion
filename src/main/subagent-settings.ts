@@ -1,11 +1,10 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { app } from 'electron'
 import { DEFAULT_SUBAGENT_SETTINGS, validateSubagentSettings, type SubagentSettings } from '../shared/subagents'
 import { writeAtomicJson } from './atomic-json-file'
 
-export function subagentSettingsFilePath(): string {
-  return join(app.getPath('userData'), 'pion-subagents.json')
+export function subagentSettingsFilePath(userData: string): string {
+  return join(userData, 'pion-subagents.json')
 }
 
 export function assertSubagentSettingsOwner(event: Electron.IpcMainInvokeEvent, ownerId: number | undefined): void {
@@ -18,7 +17,7 @@ export function assertSubagentSettingsOwner(event: Electron.IpcMainInvokeEvent, 
 export class SubagentSettingsStore {
   private operations: Promise<void> = Promise.resolve()
   private closed = false
-  constructor(private readonly path: () => string = subagentSettingsFilePath) {}
+  constructor(private readonly path: () => string) {}
 
   private async read(path: string): Promise<SubagentSettings> {
     let raw: string
@@ -34,14 +33,17 @@ export class SubagentSettingsStore {
     return this.enqueue(() => this.read(this.path()))
   }
 
-  set(value: unknown): Promise<SubagentSettings> {
+  set(value: unknown, assertCurrent: () => void = () => {}): Promise<SubagentSettings> {
     // Capture nested identities before waiting for any earlier operation.
     const settings = validateSubagentSettings(value)
     return this.enqueue(async () => {
+      assertCurrent()
       const path = this.path()
       // Ordinary save requires a valid source; only a missing file initializes defaults.
       await this.read(path)
-      await writeAtomicJson(path, settings)
+      assertCurrent()
+      await writeAtomicJson(path, settings, assertCurrent)
+      // Preserve the positive publication receipt after rename, including late retirement.
       return validateSubagentSettings(settings)
     })
   }

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { open } from 'node:fs/promises'
+import { open, type FileHandle } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import {
   GIT_COMMIT_TREE_PAGE_SIZE,
@@ -10,6 +10,15 @@ import {
   type GitCommitTreeRef
 } from '../../shared/git-commit-tree'
 import { runGit } from '../git'
+
+/** Preserve the original handle when close rejects; scoped native owners retain
+ * this receipt and their real shutdown slot rather than releasing a lost FD. */
+export class GitMetadataCloseUnknown extends Error {
+  constructor(readonly handle: FileHandle, readonly closeFailure: unknown) {
+    super('Git metadata file close unknown')
+    this.name = 'GitMetadataCloseUnknown'
+  }
+}
 
 const HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 const MAX_OUTPUT = 4 * 1024 * 1024
@@ -100,7 +109,8 @@ export function parseGitCommitTreeCommits(output: string): GitCommitTreeCommit[]
     if (!HASH.test(hash) || seen.has(hash) || hash.length !== fields[0].length
       || parents.some((parent) => !HASH.test(parent) || parent.length !== hash.length || parent === hash)
       || new Set(parents).size !== parents.length
-      || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/.test(authoredAt)
+      // Git's strict ISO %aI may spell UTC as Z (including Git 2.56).
+      || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/.test(authoredAt)
       || !Number.isFinite(Date.parse(authoredAt))) fail('Git 提交内容无效')
     seen.add(hash)
     commits.push({ hash, parents, subject, author, authoredAt })
@@ -149,7 +159,8 @@ async function shallowBoundary(cwd: string, hashLength?: number): Promise<string
     if (hashes.some((hash) => !HASH.test(hash) || hash.length !== (hashLength ?? hashes[0].length))) fail('Git 浅克隆边界内容无效')
     return [...new Set(hashes)].sort()
   } finally {
-    await file.close()
+    try { await file.close() }
+    catch (error) { throw new GitMetadataCloseUnknown(file, error) }
   }
 }
 

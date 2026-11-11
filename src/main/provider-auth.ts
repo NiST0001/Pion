@@ -3,6 +3,7 @@ import {
   ModelRuntime,
   SettingsManager
 } from '@earendil-works/pi-coding-agent'
+import { describeAgentSdkPaths } from '../host/agent-sdk-paths'
 import type {
   ModelProviderAuthType,
   ModelProviderInfo,
@@ -25,6 +26,8 @@ type SettingsFactory = () => LoginSettings
  */
 export class ProviderAuthService {
   private runtimePromise: Promise<ModelRuntime> | null = null
+  private readonly pending = new Set<Promise<void>>()
+  private shutdownPromise: Promise<void> | null = null
 
   constructor(
     private readonly createRuntime: RuntimeFactory = () => ModelRuntime.create({
@@ -35,22 +38,70 @@ export class ProviderAuthService {
     )
   ) {}
 
+  /** Explicit host root, retaining lazy runtime and global-only device-ID settings. */
+  static forAgentDir(agentDir: string): ProviderAuthService {
+    const paths = describeAgentSdkPaths(agentDir)
+    return new ProviderAuthService(
+      () => ModelRuntime.create({ authPath: paths.auth, modelsPath: paths.models,
+        modelsStorePath: paths.modelsStore, allowModelNetwork: false }),
+      () => SettingsManager.create(process.cwd(), paths.agentDir, { projectTrusted: false })
+    )
+  }
+
   invalidate(): void {
     this.runtimePromise = null
   }
 
+  /** Close admission synchronously and wait for admitted SDK calls and their local cleanup. */
+  shutdown(): Promise<void> {
+    if (!this.shutdownPromise) {
+      this.shutdownPromise = Promise.all([...this.pending]).then(() => undefined)
+    }
+    return this.shutdownPromise
+  }
+
+  private track<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.shutdownPromise) return Promise.reject(new Error('ProviderAuthService is shutting down'))
+    let release!: () => void
+    const completion = new Promise<void>((resolve) => { release = resolve })
+    this.pending.add(completion)
+    try {
+      return Promise.resolve(operation()).finally(() => {
+        this.pending.delete(completion)
+        release()
+      })
+    } catch (error) {
+      this.pending.delete(completion)
+      release()
+      return Promise.reject(error)
+    }
+  }
+
   private runtime(): Promise<ModelRuntime> {
     if (this.runtimePromise) return this.runtimePromise
-    const pending = this.createRuntime().catch((error) => {
+    let resolve!: (runtime: ModelRuntime) => void
+    let reject!: (error: unknown) => void
+    const creation = new Promise<ModelRuntime>((res, rej) => { resolve = res; reject = rej })
+    const pending = creation.catch((error) => {
       if (this.runtimePromise === pending) this.runtimePromise = null
       throw error
     })
+    // Publish before invoking the factory: it may synchronously re-enter this service.
     this.runtimePromise = pending
+    try {
+      Promise.resolve(this.createRuntime()).then(resolve, reject)
+    } catch (error) {
+      reject(error)
+    }
     return pending
   }
 
   /** Local SDK availability via the existing offline runtime factory; no login or model request. */
-  async listAvailableModels(): Promise<ModelOption[]> {
+  listAvailableModels(): Promise<ModelOption[]> {
+    return this.track(() => this.listAvailableModelsImpl())
+  }
+
+  private async listAvailableModelsImpl(): Promise<ModelOption[]> {
     const runtime = await this.runtime()
     const models = runtime.getAvailableSnapshot()
     if (models.length > 4096) throw new Error('可用模型目录过大')
@@ -63,7 +114,11 @@ export class ProviderAuthService {
     }))
   }
 
-  async listProviders(): Promise<ModelProviderInfo[]> {
+  listProviders(): Promise<ModelProviderInfo[]> {
+    return this.track(() => this.listProvidersImpl())
+  }
+
+  private async listProvidersImpl(): Promise<ModelProviderInfo[]> {
     const runtime = await this.runtime()
     const credentials = new Map(
       (await runtime.listCredentials()).map((credential) => [credential.providerId, credential.type])
@@ -106,7 +161,15 @@ export class ProviderAuthService {
       }))
   }
 
-  async login(
+  login(
+    providerId: string,
+    authType: ModelProviderAuthType,
+    interaction: ProviderLoginInteraction
+  ): Promise<void> {
+    return this.track(() => this.loginImpl(providerId, authType, interaction))
+  }
+
+  private async loginImpl(
     providerId: string,
     authType: ModelProviderAuthType,
     interaction: ProviderLoginInteraction
@@ -174,7 +237,11 @@ export class ProviderAuthService {
     }
   }
 
-  async logout(providerId: string): Promise<void> {
+  logout(providerId: string): Promise<void> {
+    return this.track(() => this.logoutImpl(providerId))
+  }
+
+  private async logoutImpl(providerId: string): Promise<void> {
     const normalizedId = providerId.trim()
     if (!normalizedId) throw new Error('请选择提供商')
     const runtime = await this.runtime()

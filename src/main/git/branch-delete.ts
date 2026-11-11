@@ -1,6 +1,6 @@
 import { lstat, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, relative, resolve, sep, join } from 'node:path'
-import { runGit } from '../git'
+import { runGit, type NativeWorktreeHooks } from '../git'
 
 interface WorktreeRecord {
   path: string
@@ -56,7 +56,9 @@ function branchInput(value: unknown): string {
 const git = (cwd: string, args: string[]) => runGit(cwd, args, { trim: false, timeout: 30_000 })
 async function line(cwd: string, args: string[]): Promise<string> {
   const output = await git(cwd, args)
-  if (!output.endsWith('\n')) fail('Git 输出格式无效')
+  // Git emits zero bytes for this fixed query in a standalone repository.
+  if (output === '' && args.length === 2 && args[0] === 'rev-parse' && args[1] === '--show-superproject-working-tree') return ''
+  if (!output.endsWith('\n') || /[\0\r\n\ufffd]/.test(output.slice(0, -1))) fail('Git 输出格式无效')
   return output.slice(0, -1)
 }
 async function identity(path: string, directory = true): Promise<string> {
@@ -85,7 +87,7 @@ function related(a: string, b: string): boolean {
  */
 export async function prepareWorktreeBranchDeletion(
   projectCwd: string, targetCwd: string, branchName: string,
-  assertIdle: () => void | Promise<void>
+  assertIdle: () => void | Promise<void>, nativeHooks?: NativeWorktreeHooks
 ): Promise<() => Promise<{ worktreeRemoved: boolean; branchDeleted: boolean; warning?: string }>> {
   const root = pathInput(projectCwd)
   const target = pathInput(targetCwd)
@@ -146,6 +148,13 @@ export async function prepareWorktreeBranchDeletion(
     // Idle callback comes before the final filesystem/Git recheck, not after it.
     await assertIdle()
     await checkBeforeRemove()
+    if (nativeHooks) {
+      await nativeHooks.beforeFirstWrite()
+      await nativeHooks.assertExpectedHead()
+      await nativeHooks.beforeEachWrite()
+      await assertIdle()
+      await checkBeforeRemove()
+    }
     await git(root, ['worktree', 'remove', '--', target])
 
     try {
@@ -165,6 +174,13 @@ export async function prepareWorktreeBranchDeletion(
       // Recheck identities and tip immediately before branch -d; never force refs.
       await unchanged(remainingDirs)
       if (await line(root, ['rev-parse', '--verify', `refs/heads/${name}`]) !== targetSha) fail('目标分支提交已改变')
+      if (nativeHooks) {
+        await nativeHooks.assertExpectedHead()
+        await nativeHooks.beforeEachWrite()
+        await assertIdle()
+        await unchanged(remainingDirs)
+        await checkRoot(await records())
+      }
       await git(root, ['branch', '-d', '--', name])
       return { worktreeRemoved: true, branchDeleted: true }
     } catch {

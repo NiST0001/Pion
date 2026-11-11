@@ -4,7 +4,15 @@ import { AgentBridge } from '../../src/main/agent/agent-bridge'
 import { BackendPool } from '../../src/main/agent/backend-pool'
 import type { BackendRecord } from '../../src/main/agent/types'
 
-const sdk = vi.hoisted(() => ({ start: vi.fn(), state: vi.fn(), stop: vi.fn() }))
+const sdk = vi.hoisted(() => ({
+  start: vi.fn(), state: vi.fn(), stop: vi.fn(),
+  settingsPath: vi.fn(() => '/fixture/subagents.json'),
+  questionPath: vi.fn(() => '/fixture/questions.json')
+}))
+vi.mock('electron', async (original) => ({
+  ...await original<typeof import('electron')>(),
+  app: { getPath: () => '/fixture/profile' }
+}))
 vi.mock('@earendil-works/pi-coding-agent', async (original) => {
   const actual = await original<typeof import('@earendil-works/pi-coding-agent')>()
   return { ...actual, RpcClient: class extends actual.RpcClient {
@@ -14,8 +22,8 @@ vi.mock('@earendil-works/pi-coding-agent', async (original) => {
   } }
 })
 vi.mock('../../src/main/pi-runtime', () => ({ pionRuntimePath: () => '/fixture/agent-runtime.mjs' }))
-vi.mock('../../src/main/subagent-settings', () => ({ subagentSettingsFilePath: () => '/fixture/subagents.json' }))
-vi.mock('../../src/main/question-settings', () => ({ questionSettingsFilePath: () => '/fixture/questions.json' }))
+vi.mock('../../src/main/subagent-settings', () => ({ subagentSettingsFilePath: sdk.settingsPath }))
+vi.mock('../../src/main/question-settings', () => ({ questionSettingsFilePath: sdk.questionPath }))
 
 class Child extends EventEmitter {
   exitCode: number | null = null
@@ -34,11 +42,14 @@ function harness() {
   sdk.start.mockReset()
   sdk.state.mockReset().mockRejectedValue(new Error('initial state failed'))
   sdk.stop.mockReset().mockResolvedValue(undefined)
+  sdk.settingsPath.mockClear()
+  sdk.questionPath.mockClear()
   const pool = new BackendPool()
   const cwd = '/fixture/project'
   const path = `${cwd}/saved.jsonl`
   const bridge = Object.assign(Object.create(AgentBridge.prototype), {
     backendPool: pool, backendKeysBySessionPath: new Map(), activeKey: 'writer', activeCwd: cwd, activeSessionPath: path,
+    host: { userDataPath: () => '/fixture/profile', sdkAgentDirPath: () => '/fixture/sdk-agent' },
     toolPermissionStore: { filePath: '/fixture/permissions.json' }, backendArgs: vi.fn(async () => []),
     attachBackendEvents: vi.fn(), setActiveBackendStatus: vi.fn(), setStatus: vi.fn(),
     pushRunningSessionPaths: vi.fn(), pushSessionInfo: vi.fn(), refreshSidebarSessions: vi.fn(),
@@ -58,6 +69,12 @@ describe('backend initialization child ownership', () => {
     sdk.stop.mockImplementation((client: { process: unknown }) => { client.process = null; return stop.promise })
     const rejected = h.bridge.createBackend('writer', h.cwd, h.path).catch((error: Error) => error)
     await gap()
+    expect(sdk.settingsPath).toHaveBeenCalledWith('/fixture/profile')
+    expect(sdk.questionPath).toHaveBeenCalledWith('/fixture/profile')
+    const client = sdk.start.mock.calls[0][0] as { options: { env: Record<string, string> } }
+    expect(client.options.env.PION_SUBAGENT_SETTINGS_FILE).toBe('/fixture/subagents.json')
+    expect(client.options.env.PION_QUESTION_SETTINGS_FILE).toBe('/fixture/questions.json')
+    expect(client.options.env.PI_CODING_AGENT_DIR).toBe('/fixture/sdk-agent')
     expect(sdk.stop).toHaveBeenCalledTimes(1)
     const backend = h.pool.get('writer')!
     expect(backend).toMatchObject({ phase: 'error', historyStopFailed: true })

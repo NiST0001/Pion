@@ -85,6 +85,7 @@ describe('workflow worktree destinations and conservative cleanup', () => {
     }
     vi.doMock('node:fs/promises', () => ({
       ...fs,
+      open: vi.fn(async () => ({ writeFile: fs.writeFile, sync: vi.fn(async () => undefined), close: vi.fn(async () => undefined) })),
       lstat: vi.fn(async (path: string) => {
         const entry = nodes.get(path)
         if (!entry) throw missing()
@@ -127,6 +128,7 @@ describe('workflow worktree destinations and conservative cleanup', () => {
       }
       if (args[0] === 'status') return dirty.get(cwd) ?? ''
       if (args[0] === 'rev-parse') {
+        if (args.includes('--verify') && args[2] === `refs/heads/${value.candidateBranch}^{commit}`) return refs.get(value.candidateBranch!) ?? ''
         if (args.includes('--show-toplevel')) return cwd
         if (args.includes('--git-common-dir')) return join(PRIMARY, '.git')
         return records.find((entry) => entry.path === cwd)?.head ?? BASE
@@ -156,6 +158,54 @@ describe('workflow worktree destinations and conservative cleanup', () => {
     vi.resetModules()
   })
 
+  it('recreates only the exact failed detached role from frozen reachable candidate metadata', async () => {
+    value.state = 'failed'; value.baseOid = BASE; value.candidateOid = CANDIDATE
+    value.candidateBranch = `pion/${ID.slice(0, 8)}/candidate`; value.error = 'original worker failure'
+    value.worktrees.reviewer = projectPath('reviewer')
+    registered(projectPath('reviewer'), 'reviewer')
+    refs.set(value.candidateBranch, CANDIDATE)
+    const result = await manager.recreateRoleFromReceipt(ID, 'reviewer', 0)
+    expect(result.state).toBe('failed')
+    expect(result.error).toBe('original worker failure')
+    expect(commands).toHaveBeenCalledWith(REQUESTED, ['merge-base', '--is-ancestor', BASE, CANDIDATE])
+    expect(commands).toHaveBeenCalledWith(REQUESTED, ['worktree', 'add', '--detach', projectPath('reviewer'), CANDIDATE])
+    expect(commands.mock.calls.some(([, args]) => args.includes('--force'))).toBe(false)
+  })
+
+  it('holds the original role maintenance operation when permission file close is unknown', async () => {
+    value.state = 'failed'; value.baseOid = BASE; value.candidateOid = CANDIDATE
+    value.candidateBranch = `pion/${ID.slice(0, 8)}/candidate`
+    value.worktrees.reviewer = projectPath('reviewer')
+    registered(projectPath('reviewer'), 'reviewer')
+    refs.set(value.candidateBranch, CANDIDATE)
+    fs.writeFile.mockRejectedValueOnce(new Error('write close unknown'))
+    let settled = false
+    void manager.recreateRoleFromReceipt(ID, 'reviewer', 0).then(() => { settled = true }, () => { settled = true })
+    await vi.waitFor(() => expect(fs.writeFile).toHaveBeenCalled())
+    await Promise.resolve(); await Promise.resolve()
+    expect(settled).toBe(false)
+    expect((manager as unknown as { operations: Set<string> }).operations.has(ID)).toBe(true)
+    await expect(manager.cleanup(ID)).rejects.toThrow(/权限文件写入收口未知/)
+  })
+
+  it.each(['stale', 'wrong-state', 'missing-role', 'candidate-moved', 'ignored-dirty', 'unique-detached', 'stdio-unknown'] as const)('preserves failed role worktrees when receipt gate rejects %s', async (failure) => {
+    value.state = 'failed'; value.baseOid = BASE; value.candidateOid = CANDIDATE
+    value.candidateBranch = `pion/${ID.slice(0, 8)}/candidate`
+    value.worktrees.tester = projectPath('tester')
+    registered(projectPath('tester'), 'tester', failure === 'unique-detached' ? 'd'.repeat(40) : BASE)
+    refs.set(value.candidateBranch, failure === 'candidate-moved' ? REQUEST_HEAD : CANDIDATE)
+    if (failure === 'stdio-unknown') {
+      const runner = (manager as unknown as { runner: { assertWorktreeDeletionIdle?: (cwd: string) => void } }).runner
+      runner.assertWorktreeDeletionIdle = () => { throw new Error('worker stdio close unknown') }
+    }
+    if (failure === 'wrong-state') value.state = 'completed'
+    if (failure === 'missing-role') delete value.worktrees.tester
+    if (failure === 'ignored-dirty') dirty.set(projectPath('tester'), '!! ignored\0')
+    await expect(manager.recreateRoleFromReceipt(ID, 'tester', failure === 'stale' ? 99 : 0)).rejects.toThrow()
+    expect(records.some(record => record.path === projectPath('tester'))).toBe(true)
+    expect(commands.mock.calls.some(([, args]) => args[0] === 'checkout' || (args[0] === 'worktree' && ['add', 'remove'].includes(args[1])))).toBe(false)
+  })
+
   it.each(['read-error', 'malformed', 'invalid-entry'] as const)('preserves storage and blocks writes after %s', async (failure) => {
     if (failure === 'read-error') fs.readFile.mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }))
     else fs.readFile.mockResolvedValueOnce(failure === 'malformed' ? '{broken' : JSON.stringify({ version: 1, workflows: [null] }))
@@ -163,7 +213,7 @@ describe('workflow worktree destinations and conservative cleanup', () => {
     await expect(manager.load()).resolves.toBeUndefined()
     await expect(manager.flush()).rejects.toThrow(/已保留原文件/)
     await expect(manager.cleanup(ID)).rejects.toThrow(/已保留原文件/)
-    await expect(manager.shutdown()).resolves.toBeUndefined()
+    await expect(manager.shutdown()).rejects.toThrow(/已保留原文件/)
     expect(fs.writeFile).not.toHaveBeenCalled()
     expect(commands).not.toHaveBeenCalled()
   })
@@ -179,7 +229,7 @@ describe('workflow worktree destinations and conservative cleanup', () => {
     fail(new Error(`${operation} failed`))
     await Promise.all([firstRejected, secondRejected])
     await expect(manager.flush()).rejects.toThrow(/存储保存失败/)
-    await expect(manager.shutdown()).resolves.toBeUndefined()
+    await expect(manager.shutdown()).rejects.toThrow(/存储保存失败/)
     expect(fs.mkdir).toHaveBeenCalledTimes(1)
     expect(fs.writeFile).toHaveBeenCalledTimes(1)
     expect(fs.rename).toHaveBeenCalledTimes(operation === 'rename' ? 1 : 0)

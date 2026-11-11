@@ -1,18 +1,26 @@
-import { relative, resolve } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { basename, relative, resolve } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { nativeTaskExtensionSource } from './task-planning'
+import { createNativeTaskReceipts } from './native-task-receipts'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   createAgentSessionFromServices, createAgentSessionRuntime, createAgentSessionServices,
   getAgentDir, resolveModelScopeWithDiagnostics, SessionManager, SettingsManager,
   type CreateAgentSessionRuntimeFactory, type AgentSession, type ModelRuntime
 } from '@earendil-works/pi-coding-agent'
 import { createAskUserTool } from './ask-user'
+import { installPermissionExecutionBoundary } from './permission-runtime'
+import { openPermissionRuntimeChannel } from '../../host/policy-pipe'
+import type { PermissionRuntimeChannel } from '../../shared/desktop-protocol/policy-runtime'
 import { createConversationTiming } from './conversation-timing'
+import { createMessageIdentities } from './message-identities'
 import { createPionNativeExtensions, createPionNativeLoadoutBoundary, createPionNativeMcpCloseBarrier } from './native-extensions'
 import { readCapabilityPreferences } from '../capability-settings'
 import { readCapabilityResources } from '../capability-catalogue'
 import { applyCapabilityMcpRegistrations, capabilityMcpRegistrationItems, loadCapabilityMcpConfiguration } from './capability-mcp'
 import { capabilityResourceSettings, createCapabilityPolicy, immutableCapabilityPreferences } from './capability-policy'
-import { createImageGenerationTool } from './image-generation'
+import { claimBuiltinGeneratedImage, createImageGenerationTool } from './image-generation'
+import { GENERATED_IMAGE_CHUNK_BYTES } from '../../shared/desktop-protocol/policy-runtime'
 import { createComputerUseAgentChannel, createComputerUseTools } from './computer-use'
 import { createComputerUseModelGate, type ComputerUseModelGate } from './computer-use-model-gate'
 import { createMcpStatusObserver, type McpStatusReadSlot } from './mcp-status-observer'
@@ -24,22 +32,42 @@ export function parseRuntimeArgs(args: string[], cwd: string) {
   const extensions: string[] = []
   let sessionPath: string | undefined
   let approved = false
+  let noExtensions = false, noSkills = false
+  let tools: string[] | undefined
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
     if (arg === '--approve' || arg === '--no-approve') { approved = arg === '--approve'; continue }
-    if (arg !== '--mode' && arg !== '--extension' && arg !== '--session') throw new Error(`Unsupported Pion runtime argument: ${arg}`)
+    if (arg === '--no-extensions') { noExtensions = true; continue }
+    if (arg === '--no-skills') { noSkills = true; continue }
+    if (arg !== '--mode' && arg !== '--extension' && arg !== '--session' && arg !== '--tools') throw new Error(`Unsupported Pion runtime argument: ${arg}`)
     const value = args[++index]
     if (!value || value.startsWith('--')) throw new Error(`Missing value for ${arg}`)
     if (arg === '--mode' && value !== 'rpc') throw new Error('Pion runtime only supports RPC')
     if (arg === '--extension') extensions.push(resolve(cwd, value))
     if (arg === '--session') sessionPath = resolve(cwd, value)
+    if (arg === '--tools') {
+      tools = value.split(',')
+      if (!tools.length || new Set(tools).size !== tools.length || tools.some(name => !['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash', 'powershell'].includes(name))) throw new Error('Invalid isolated tool set')
+    }
   }
-  return { extensions, sessionPath, approved }
+  if (tools && (!noExtensions || !noSkills)) throw new Error('Explicit worker tools require isolated resources')
+  return { extensions, sessionPath, approved, ...(noExtensions ? { noExtensions } : {}), ...(noSkills ? { noSkills } : {}), ...(tools ? { tools } : {}) }
 }
 
-export async function createPionRuntime(args: string[], initialCwd = process.cwd()) {
+export async function createPionRuntime(args: string[], initialCwd = process.cwd(), dependencies: { modelRuntime?: ModelRuntime } = {}) {
   const root = resolve(initialCwd)
   const options = parseRuntimeArgs(args, root)
+  const policy = process.env.PION_POLICY_OWNER_REQUIRED === '1' ? await openPermissionRuntimeChannel() : undefined
+  let policyEpoch: object = {}
+  // Select only the exact application-produced module bytes; no user data is
+  // evaluated or used as a factory. The compiled inline implementation owns it.
+  const taskPaths = new Set<string>()
+  if (policy?.publishNativeTasks) {
+    for (const path of options.extensions) {
+      if (basename(path) === 'pion-native-task-extension.ts' && await readFile(path, 'utf8') === nativeTaskExtensionSource()) taskPaths.add(path)
+    }
+  }
+  let previousTasks: ReturnType<typeof createNativeTaskReceipts> | undefined
   const agentDir = getAgentDir()
   const sessionManager = options.sessionPath ? SessionManager.open(options.sessionPath) : SessionManager.create(root)
   if (relative(root, resolve(sessionManager.getCwd())) !== '') throw new Error('会话目录与当前项目不匹配')
@@ -54,6 +82,20 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
     // Each backend belongs to one project. Cross-project switches must go
     // through AgentBridge, which checks the target project's trust first.
     if (relative(root, resolve(cwd)) !== '' || relative(root, resolve(sessionManager.getCwd())) !== '') throw new Error('跨项目会话切换必须由 Pion 工作台发起')
+    const epoch = policyEpoch = {}
+    const assertPolicyEpoch = () => { if (policyEpoch !== epoch) throw new Error('Permission runtime retired') }
+    previousTasks?.retire()
+    await policy?.publishNativeTasks?.(null)
+    const scopedPolicy: PermissionRuntimeChannel | undefined = policy ? {
+      async beginExecution(request) {
+        assertPolicyEpoch()
+        const lease = await policy.beginExecution(request)
+        try { assertPolicyEpoch(); return lease } catch (error) { await policy.endExecution(lease.leaseId); throw error }
+      },
+      endExecution: id => policy.endExecution(id),
+      async getQuestionSettings() { assertPolicyEpoch(); const value = await policy.getQuestionSettings(); assertPolicyEpoch(); return value },
+      retire: () => {}, shutdown: async () => {}
+    } : undefined
     previousComputerUseGate?.retire()
     previousSubagentPublisher?.halt()
     previousCapabilityPolicy?.retire()
@@ -62,13 +104,17 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
     await previousNativeClose?.assertClosed()
     const capabilityFile = process.env.PION_CAPABILITY_SETTINGS_FILE
     const preferences = immutableCapabilityPreferences(await readCapabilityPreferences(capabilityFile))
-    const resources = capabilityFile !== undefined ? await readCapabilityResources({
+    const resources = !options.noExtensions && capabilityFile !== undefined ? await readCapabilityResources({
       cwd, agentDir, projectTrusted: options.approved, preferences
     }) : undefined
     let parent: AgentSession
     let models: ModelRuntime
     let capabilityPolicy: ReturnType<typeof createCapabilityPolicy> | undefined
     const runtimeId = randomUUID()
+    const nativeTasks = taskPaths.size && policy ? createNativeTaskReceipts({ runtimeId, channel: policy,
+      isCurrent: () => policyEpoch === epoch }) : undefined
+    previousTasks = nativeTasks
+    const identities = createMessageIdentities(runtimeId)
     const timing = createConversationTiming(runtimeId)
     const computerUseNonce = process.env.PION_COMPUTER_USE_AGENT_NONCE
     let computerUseGate: ComputerUseModelGate
@@ -91,8 +137,8 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
     // Capture raw and resolved tools together: ResourceLoader.reload may reread
     // settings, but cannot enlarge this runtime's already captured SDK ceiling.
     const rawDefaultTools = settingsManager.getSettings().defaultTools?.slice()
-    const defaultTools = resources ? settingsManager.getDefaultTools()?.slice() : undefined
-    const loadout = createPionNativeLoadoutBoundary(rawDefaultTools)
+    const defaultTools = options.tools ?? (resources ? settingsManager.getDefaultTools()?.slice() : undefined)
+    const loadout = createPionNativeLoadoutBoundary(options.tools ?? rawDefaultTools)
     const mcpStatus = createMcpStatusObserver({ slot: mcpReadSlot,
       createContext: () => parent?.extensionRunner?.createCommandContext() })
     const nativeClose = createPionNativeMcpCloseBarrier()
@@ -107,20 +153,24 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
     previousCapabilityPolicy = capabilityPolicy
     const services = await createAgentSessionServices({
       cwd, agentDir, settingsManager: resources ? capabilityResourceSettings(settingsManager) : settingsManager,
+      ...(dependencies.modelRuntime ? { modelRuntime: dependencies.modelRuntime } : {}),
       modelRuntimeSignal: AbortSignal.timeout(15_000),
       resourceLoaderOptions: {
-        ...(resources ? { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true,
+        ...(options.noExtensions ? { noExtensions: true } : {}),
+        ...(options.noSkills ? { noSkills: true, noPromptTemplates: true, noThemes: true } : {}),        ...(resources ? { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true,
           additionalSkillPaths: resources.skillPaths, additionalPromptTemplatePaths: resources.promptPaths,
           additionalThemePaths: resources.themePaths, extensionsOverride: capabilityPolicy!.extensionsOverride,
           skillsOverride: capabilityPolicy!.skillsOverride } : {}),
         // Filter resource entry points before their factories run. Mandatory host
         // safety/history extensions remain loaded even when their tool is off.
-        additionalExtensionPaths: [...options.extensions, ...(resources?.extensionPaths ?? [])],
-        extensionFactories: [...createPionNativeExtensions(mcpStatus, mcp ? {
+        additionalExtensionPaths: [...options.extensions.filter(path => !taskPaths.has(path)), ...(resources?.extensionPaths ?? [])],
+        extensionFactories: [...(options.noExtensions ? [] : createPionNativeExtensions(mcpStatus, mcp ? {
           loadConfig: () => mcp.config,
           registrations: (entries) => applyCapabilityMcpRegistrations(entries, preferences, cwd), closeBarrier: nativeClose
-        } : undefined), loadout.capture, { name: 'pion-subagents', factory: subagents.extension }, loadout.declarations, mcpStatus.extension,
-          ...(capabilityPolicy ? [capabilityPolicy.extension] : []), { name: 'pion-conversation-timing', factory: timing.extension }]
+        } : undefined)), loadout.capture, ...(options.noExtensions ? [] : [{ name: 'pion-subagents', factory: subagents.extension }]), loadout.declarations, mcpStatus.extension,
+          ...(capabilityPolicy ? [capabilityPolicy.extension] : []), { name: 'pion-message-identities', factory: identities.extension },
+          { name: 'pion-conversation-timing', factory: timing.extension },
+          ...(nativeTasks ? [{ name: 'pion-owned-task-planning', factory: nativeTasks.extension }] : [])]
       }
     })
     // Only the resource loader keeps the read-only resource-list facade. Model,
@@ -161,17 +211,30 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
     const fresh = sessionManager.buildSessionContext().messages.length === 0
     const preferred = scope.scopedModels.find(({ model }) => model.provider === settingsManager.getDefaultProvider() && model.id === settingsManager.getDefaultModel())
     const selected = fresh ? preferred ?? scope.scopedModels[0] : undefined
-    const customTools = [createAskUserTool(), subagents.tool, createImageGenerationTool({
+    const customTools = options.noExtensions ? [] : [createAskUserTool(scopedPolicy ? () => scopedPolicy.getQuestionSettings() : undefined), subagents.tool, createImageGenerationTool({
       cwd,
       // Resolve only this backend's OAuth after the tool's existing permission
       // and input gates; do not expose the raw runtime to SDK/extensions.
-      getAuth: (overrides) => imageModelRuntime.getAuth('openai-codex', overrides)
+      getAuth: (overrides) => imageModelRuntime.getAuth('openai-codex', overrides),
+      ...(policy?.generatedImagesEnabled && policy.publishGeneratedImage ? { onGeneratedImage: async (receipt: object) => {
+        // Consume the original factory identity in this process, before FD3.
+        // No WeakMap key, raw runtime or image bytes enter SDK tool results.
+        const source = claimBuiltinGeneratedImage(receipt)
+        if (!source) throw new Error('Builtin image source unavailable')
+        assertPolicyEpoch()
+        if (source.cwd !== cwd) throw new Error('Builtin image root retired')
+        try {
+          await policy.publishGeneratedImage!({ runtimeId, toolCallId: source.toolCallId, cwd,
+            sha256: createHash('sha256').update(source.bytes).digest('hex'),
+            chunks: Math.ceil(source.bytes.byteLength / GENERATED_IMAGE_CHUNK_BYTES), details: source.details }, source.bytes)
+        } finally { source.bytes.fill(0) }
+      } } : {})
     }), ...computerUse.tools]
     const toolOptions = capabilityPolicy?.initialize(customTools, defaultTools,
       () => services.resourceLoader.getSkills().skills)
     const created = await createAgentSessionFromServices({
       services, sessionManager, sessionStartEvent, ...toolOptions,
-      model: selected?.model,
+      ...(options.tools ? { tools: options.tools } : {}),      model: selected?.model,
       thinkingLevel: selected?.thinkingLevel,
       scopedModels: scope.scopedModels,
       customTools
@@ -180,10 +243,21 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
     // SDK initial subset before RPC session_start can auto-activate MCP helpers.
     if (!capabilityPolicy) loadout.initialize(created.session.getActiveToolNames())
     parent = created.session
+    nativeTasks?.attach(parent)
+    if (scopedPolicy) installPermissionExecutionBoundary(parent, scopedPolicy, { cwd })
     models = services.modelRuntime
+    identities.attach(parent)
     timing.attach(parent)
     computerUse.attach(parent)
     return { ...created, services, diagnostics: [...services.diagnostics, ...scope.diagnostics] }
   }
-  return createAgentSessionRuntime(createRuntime, { cwd: root, agentDir, sessionManager })
+  const runtime = await createAgentSessionRuntime(createRuntime, { cwd: root, agentDir, sessionManager })
+  const dispose = runtime.dispose.bind(runtime)
+  runtime.dispose = async () => {
+    policyEpoch = {}
+    previousTasks?.retire()
+    await dispose()
+    await policy?.shutdown()
+  }
+  return runtime
 }

@@ -7,12 +7,19 @@ import { DEFAULT_QUESTION_SETTINGS, QUESTION_SETTINGS_MAX_BYTES, QUESTION_WAIT_W
 // Shared across SDK replacements; a timed-out disk operation retains its slot.
 let settingsRead: Promise<QuestionSettings> | undefined
 export async function readRuntimeQuestionSettings(): Promise<QuestionSettings> {
+  if (process.env.PION_POLICY_OWNER_REQUIRED === '1') throw new Error('AI 提问设置所属 owner 端口尚未接线')
   const path = process.env.PION_QUESTION_SETTINGS_FILE
   if (!path) return { ...DEFAULT_QUESTION_SETTINGS }
   if (settingsRead) throw new Error('AI 提问设置仍在读取，请稍后再试；未提供答案或授权')
   const pending = (async () => {
+    let file
     try {
-      const file = await open(path, 'r')
+      file = await open(path, 'r')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...DEFAULT_QUESTION_SETTINGS }
+      throw new Error('无法读取 AI 提问设置；未提供答案或授权')
+    }
+    try {
       try {
         const buffer = Buffer.alloc(QUESTION_SETTINGS_MAX_BYTES + 1)
         let length = 0
@@ -24,8 +31,7 @@ export async function readRuntimeQuestionSettings(): Promise<QuestionSettings> {
         if (length > QUESTION_SETTINGS_MAX_BYTES) throw new Error('AI 提问设置文件过大')
         return validateQuestionSettings(JSON.parse(buffer.subarray(0, length).toString('utf8')))
       } finally { await file.close() }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...DEFAULT_QUESTION_SETTINGS }
+    } catch {
       throw new Error('无法读取 AI 提问设置；未提供答案或授权')
     }
   })()

@@ -14,8 +14,100 @@
 
 - renderer 通过 typed IPC 与主进程通信；Git、文件系统和 Agent 后端操作由主进程执行。
 - IPC 改动同时检查 src/shared/ipc.ts、src/shared/pion-api.ts、src/preload/index.ts、src/main/index.ts 和 src/main/ipc/ 中对应的领域注册。注册模块通过显式依赖接线，不创建服务实例或持有会话/窗口生命周期；既有 owner 与主帧校验不得在拆分中丢失。
+- AgentBridge 的 Pion userData、SDK agentDir、同步剪贴板及认证外链通过 `AgentHostServices` 注入，缺宿主时对应操作明确失败，不隐式回退 Electron 或默认配置根。SDK 根在首次实际使用时验证并固定到所属 bridge，构造和普通状态读取不解析路径或初始化认证/信任存储；切根须由宿主创建独立实例，不在活实例中搬迁或切换凭据。窗口绑定使用宿主创建的窄身份/活性接口，保既有主帧与业务归属检查；接口字段仅表达实际宿主事实，不接受 RPC 自注册 owner。Electron 装配在 `main/index.ts` 提供原系统服务，认证 URL 与 operation 校验保持。
+- Git、验证和工作流的事件发布经宿主注入 sink；Electron 适配层绑定实际所属窗口并在发布时检查活性，解绑按 sink 身份执行。Git 改动快照等待期间若 sink 被替换或重新绑定，迟到事件不再发布；事件 sink 本身不授予业务请求或工具执行权限。
+### GPUI 开发纵切
+
+- `./dev.sh --branch` 复用既有分支/工作树选择，按所选工作树的 `native/gpui/` 布局选择原生入口；当前工作树直接 `./dev.sh` 沿相同规则。原生分流在 Electron 安装及缓存处理前交给内部 `scripts/dev-native.mjs` 启动 Linux Wayland 原生窗口和独立 Node 诊断 sidecar；当前仅固定版本握手及关闭，不接纳业务请求、不加载 SDK、Pion 配置或凭据。现有 Electron 入口保持独立。
+- 诊断通道仅继承父进程创建的 stdin/stdout，4 字节大端长度、单帧 ≤4096 字节、有界缓冲和严格 UTF-8；只接纳规范编码的 v1 hello/shutdown，重复字段、提前/未知消息、截断及无效长度均失败，日志不回显负载。它是启动纵切专用协议；独立业务协商、事件与 owner 沿下述 Agent sidecar，原生窗口接线沿后续 UI 阶段。
+- 原生草稿编辑复用 gpui-base 的常驻多行输入状态及其 IME/选区/历史；Enter 仅更新标注未发送的本地预览、Shift+Enter 换行，marked range 存在时拒绝预览。预览不清空草稿、不发 sidecar、不写 SDK 或日志，空白或超过 16 KiB 时保留草稿及旧预览并提示。关闭窗口后该内存草稿不保留。P2 骨架将预览投影到中央，复用 gpui-base SelectableText 与 Root 的选择层；底部编辑 Entity 常驻，外观和面板切换只改变投影。光潮/珍珠/高对比是单窗口内存外观预览，原主题 ID 和配置保持原样；项目/会话入口标注待接入。短窗紧凑显示仍保原编辑实体，曲线装饰静态且有界；无 WebView。该原型布局状态暂限本窗口，业务持久化沿后续门验收。
+- 原生正文样本按实体逐片追加，封闭 Markdown 外链/URI 图片加载，保实测行锚点及手势/布局代际；隐藏/暂停退休 tick，实际回底才恢复跟随。控件复用原生 Select/Popup/Dialog/分栏，IME/停用与迟到焦点各自复核；图片限内置合成 PNG。VT 样本仅固定有界字节回放，OSC 事件丢弃，用户显式选区复制独立，无 PTY/shell/业务执行。开发样本/外观环境选择器仅接纳白名单，未知值拒绝；诊断探针保持无 GUI。
+- P2/G2 本机定向证据见 [记录](gpui-p2-ui-shell.md)，含获准仅窗口截图、Fcitx5 手动反馈与实际 Vulkan/关闭收据。复合 emoji 的临时官方字库只在隔离测试配置使用，系统/产品字体保持原样，正式字库来源与许可继续走发行门。首帧 GPU 快照与持续健康分别表示。
+- 宿主启动握手后保持诊断 child，正常退出须取得 stopped、stdout EOF 和实际进程退出。UI 连接提示仅说明启动握手；崩溃、强制终止、持续健康状态和跨平台路径尚待验收。此无业务诊断进程的失败终止处理不泛化为 Agent 或文件事务释放凭据。
+
+### P3 合成聊天纵切（开发中）
+
+- `PION_NATIVE_DEV_FIXTURE=chat` 显式选择进程内合成 A/B 会话；复用 G1 帧/信封，该页当前无业务 Node 管道或 SDK 连接；独立 headless 只读驱动及内部探针另行接线。合成页仍只消费本地只读信封，连接/请求 ticket 与事件序号独立校验，退休保 pending，ACK/EOF 不授予进程收口状态。
+- Composer 的成功 `LocalPreview` 事件携明确单调 UI 操作编号与已校验文本，接收者另核所属可见视图；相同文本独立提交不按正文去重。仅合成页消费者写本地样本，默认预览保持原样；真实发送、steer、队列、附件、权限和认证入口保持关闭。斜杠暂在本地消费并提示待接线。
+- SDK/live/synthetic 身份及私有 render key 分开；历史 ticket 绑定 exact cwd/path 与连接/选择/backend/分支代际。整份快照验证后提交，保较新 live、完整正文及空 final；绑定拒已有目标冲突，失败保旧显示。此纯显示模型没有工具、权限、任务或计费重放。用户正文纯文本，固定样本 Markdown 封闭链接/URI 图片加载；复制沿所属焦点的明确用户动作。
+- 当前离线构建/回归与原诊断探针记录见 [P3 首轮](gpui-p3-chat-slice.md)。独立 headless 业务只读管道的阶段证据见[记录](gpui-p3-readonly-pipe.md)；新增 GUI 接管、真实 SDK 投影和 G3 安全/阅读门继续独立验收；P2 的既有实机矩阵保原快照范围。
+
+### P3 真实历史工作区（开发中）
+
+- 默认及 `PION_NATIVE_DEV_FIXTURE=readonly` 显示简化只读工作区，由实际会话侧栏和正文组成；调色/诊断、样本页及显式翻页/分组控件仅在显式 draft/content/controls/terminal/chat 开发布局访问。普通工作区首个真实窗口帧由宿主单次启动完整显式配置的本机只读 sidecar，普通界面无“连接”按钮；缺配置仍仅诊断握手并提示。构造、激活和状态读取保持纯元数据，失败/退休无自动重启或切根，开发 fixture 保留手动本地启动。
+- 同一宿主启动及可见意图的 Ready 仅触发一次 status/list；列表成功后选择首条，已有精确选择及缓存保持，已删除/替换的来源先退休。普通行点击直接选择；失败保旧、仅显式重读，不忙循环。缺索引的缓存会话只补 index，保正文和阅读位置。
+- 普通历史正文仅在正向用户 wheel/touch/key 触边时请求前后页；80 物理槽窗口以 40 槽重叠，真实 SDK 行实测锚点在新页保留且来源整页校验成功才提交，按实际布局位移补偿。惯性输入更新锚点；新定位/隐藏/选择退休发布，真实 pending 等回复或实际 Closed。程序定位、render、布局和索引更新均无隐式拉页。
+- 紧凑用户导航按已接纳索引真实 entryId 定位，固定高度、有界附近标记；未知当前保持未知。正常界面隐藏开发分组/翻页条，错误保合法重读入口。每会话 Entity/滚动/缓存独立，只读模式阅读保持进程内；显式交互模式另接 profile 阅读存储，已有同机跨重启定向反馈。阶段验证及 G3 待办见[记录](gpui-p3-history-browser.md)。
+
+### P3 显式交互业务纵切（开发中）
+
+- 内部二进制仅在 `--interactive` 与完整显式业务路径同时存在时启用交互 owner；默认只读八方法保持不变。首帧启动本机服务，选择、项目/worktree、状态和阅读元数据均无隐式 SDK 启动/认证；原生状态仅读所属已运行 backend 的真实查询，无 SDK.open 或超时持久文件回退。
+- `conversation.select` 仅登记单调选择意图，null/null 代表尚未分配的本地会话。显示退休与真实派发事实分开：Send 前 header/信任/实际 backend/client/session 逐次核验，复用已有 Bridge，强制 yolo=false、build/plan 与权限/能力交集；实际调用成功保 accepted，RPC 拒绝保 unknown，不自动重发。进入 scoped 通道后服务端拒绝旁路 legacy 会话变更。
+- 会话/草稿、输入和权限/提问卡片常驻，隐藏仅退显示；迟到成功只收所属发送事实，清稿另核原 revision/全文，原分配事实按同 Entity 采纳，避免跳到其他会话。目录回执守独立 visibility/exact cwd，不因首会话自动选择失效。本地草稿行保稳定 UI key，SDK path/id 由真实收据补齐。
+- runtime 的 `pion-message-identity` 仅发布实际 append 成功、原 SDK message/entry 对象及当前 branch 核验后的显示 metadata；私有克隆映射保原 timing 对象关系。main 另核真实 client/runtime notice、正面状态缓存和完整会话 scope；token仅显示关联，正文/时钟/位置均不用于推测持久身份，不重放执行、计费或模型内容。
+- 交互阅读位置经 `reading.get/set` 保存到显式 userData 的 `pion-native-reading.json`，原子发布前同步核 owner；坏读、未知收尾保源。Agent JSON 仅 `params.position.offset` 允许有界有限带符号/小数，其余身份数字及默认握手继续 canonical safe unsigned integer。队列有界阻塞回压只在 guardian/I/O 线程，UI 读取非阻塞；真实退出、EOF/join 和 profile release 门保持。
+- `NativeAttachmentStore` 仅在 Node 私有内存保存经 no-follow/stamp/尺寸/预算校验的原字节（含 metadata），UI 文件选择后只取得 opaque ID 与有界描述；原生 chip 按实际数组顺序编号，非空正文删图守所属附件/草稿确认，取消保原图/正文。ID 配合连接 owner 与 exact target 校验；`nativeDisplayPayload` 仅在 Node→G1 显示出口剥 `image.data`，SDK/RunStore 原数据保持。未知 FD close 保原 handle 与 closePromise，继续隔离并持 profile marker。
+- 发送在 SDK 启动前拒不存在/异域附件 ID 及文字加图片合并预算超限；logical→actual 附件 scope 仅在真实 invoke 边界提交。所有明确调用前失败返回原 UI target，解除所属槽并保稿/图，分配 SDK 路径本身无 scope 迁移；调用后 accepted 事实独立于显示退休，拒绝保 unknown。内部 abortState 仅走既有 `getNativeConversationState`，无 SDK.open；A→B→A 后 exact existing target 的 Stop 无 prepare。
+- `queue.remove/edit/send` 复用原 SDK IPC/Bridge，以 exact backendId、queueRevision、runId 和 cwd/session 校验；保留的同身份编辑结果可按旧 revision 重取，未来 revision 拒绝。UI 按点击时 token 与空草稿/附件门恢复，拒绝退休或 A→B→A 迟到覆写，取回本身无模型派发。未知取回显式核对原 initialTicket 链、backend/revision/run 与新空稿 token，实际 pending 持槽且无重复调用；跨真实 A/B 现存后台的精确 query/abort/queue controls 源码沿既有 backend 执行，无 activate/open/ensure/spawn。完整矩阵待验。
+- `NativeTextReferenceStore` 私有持文件快照，prepare/release 仅返回 metadata；`references.list` 供显式点击菜单，`ReferencePanel` 按 scope、草稿及 UTF-16 触发范围受控插入。`conversation.send` 至多接纳 32 个 UUID referenceIds，在 SDK 启动前解析并检查正文/引用/图片合并 24 MiB 预算；按 ID 顺序拼接既有 React `[文件参考 @name]` / `<reference-content>` 正文。显式 Send 后 SDK 用户文本可按有界显示穿过 G1，prepare 阶段保持 metadata。
+- `ImagePreview` 常驻 Root clip 外 Dialog，仅读 Node 私有附件快照；PNG 完整 CPU 解码后单次重编码为独立预览，至多 512 px/边、96 KiB、无 metadata，Rust 独立核 CRC 并实际解码。JPEG 预览明确 unsupported，JPEG 发送仍按原字节支持；无 SDK/Photon 加载或新依赖安装。普通附件顺序及 ComputerUse 独立图片门保持。
+- G1 通用显示 text 至多 64 KiB、字段合计 96 KiB、metadata 合计 192K；Live/History 严校 truncation receipt，裁剪保非权威显示。仅真实 preview method 成功 response 有独立 ASCII 豁免，总预算 896K 且低于 1 MiB。两个私有 Store 在 invoke 前同步迁移，失败按精确 Entry 回滚；接受后消费原 IDs 并保 accepted 事实。
+- SDK 用户消息时钟及所属 branch 的真实 turn receipt 沿 history/live 同一视口显示；未知保未知，chrono 仅直接依赖已锁定版本，显示元数据无计费/队列控制用途。
+- 背景事件仅 interactive Node 组合的 host-owned `nativeScopedEvents` opt-in 开放；复用已准入的 forwardedEvent，附所属真实 `_pionLive`，再次核 owner/backend/client/capability epoch。保持 activeKey 与原私有消费者，Electron/默认/只读仍沿原 active-only 行为。
+- 上述冻结范围已完成最新离线集成、定向回归、实际 SDK/faux、集中 GUI 和同根阅读恢复，P3/G3 签收见[记录](gpui-p3-g3-acceptance.md)。图片双击编号引用、JPEG 预览及完整矩阵移交 P4/P7；历史失败与各源码快照证据分层保持。
+- 隔离 SDK/faux 进程完整主链路、本机草稿/聊天/权限/提问/停止及同布局跨重启阅读已有分层记录。附件/队列新增源码已有离线及隔离 SDK/faux 进程证据，附件顺序及 Tab/队列取回已获本机分层定向 GUI 收据，Tab 限输入框专属 action、chooser 仅在原有效意图归还焦点；冻结 G3 已签收；真实模型服务/原认证独立验收，扩展资源图片与复杂几何沿 P4/P7，详见[业务记录](gpui-p3-conversation.md)。
+
+### P4 业务工作台（进行中）
+
+- 权限 policy 局部保存/reset 将原选择/owner guard 传至 Bridge 与 Store，在串行恢复、load/source/执行租约等待后和原子 beforeCommit 复核；普通 typed IPC 传原主帧 guard。退休拒绝保原文件，已 rename 的成功事实保持；真实 pending 与执行租约等待继续持槽。
+
+- `business.request` 仅显式交互组合开放，严格白名单 schema 与八域 registry；默认只读八方法继续拒绝。GPUI Workbench 常驻，toolbar 仅切换投影，保聊天/草稿/阅读；当前可见 tab 的明确 Refresh 才查询，构造/显示/切页无自动请求。
+- 连接 owner、exact target 与捕获原选择 incarnation 的 guard 守请求、异步返回及变更/发布；各 domain 实际 Promise 独占槽与 intent 高水位独立。迟到拒发布仍保实际操作事实，退休拒新操作，真实 pending/shutdown 及既有 profile/进程/stdio 门收口后释放，无超时释放或自动重试。
+- Models 冷态目录仅从已核固定 SDK 1.4.0 与五项 source hash 的 providers 与 models.json metadata 读取，credential-blind、无 SDK 启动/认证；完整目录私有保存，Composer 投影共用 32 KiB 预算，owner/selection snapshot 每页两行遍历 provider/model，G1 无静默截断。现存 runtime 的 model/thinking 动作绑定 capturedBackendId，命令精确值从完整私有 runtime 目录解析；冷态主模型应用明确 unavailable，无自动启动。provider configured unknown 保未知，显示隐藏与 SDK 禁用独立；子代理默认值复用真实 Store；子代理菜单对完整 metadata catalog 与已物化 runtime 做稳定 provider/id tuple 联合去重，保 runtime-only 项，完整私有快照按原 owner/selection 分页，无截断。
+- Capabilities 复用能力、policy、question settings。新增 plan/YOLO 仅读取/控制 captured active backend，经实际 controlLease、externalMutation lane 与 backendId 批准，`plan.set/yolo.set` 必传 `expectedBackendId`，YOLO 启用须 `confirmed:true` 二次确认；mode cache 只采正面 receipt。Root 仅将当前 plan.set 结果同步 Composer，保 Entity/草稿/图片/阅读；后台 mode 控制仍关闭。
+- Tasks 的 cached display、usage、runs/subagent 保各自事实源。新增 strictNativeHistoryReader.taskDisplay 严校完整 branch/sourceRevision/leaf，经原 sessionTasks 仅显示历史分支快照，无 SDK 也可读取；owned factory 仅在实际 append 后以真实 manager/entry/data/branch receipt 经 FD3 发布权威缓存；历史恢复/list/get 保 unknown，start/tree/compact 撤权。投影失败失权而保 SDK 正面结果，真实 publish Promise 仍持槽；历史显示独立标识。选择退休只退所属 source，保其他 reader 请求。
+- Git 受控 status/diff/worktrees 与新增 history scoped stdin/close/source-root 源码接线，禁 lazy fetch、optional locks、external diff、textconv、filter、hook；中央已接 stage/unstage/commit、单文件 discard 与原工作树生命周期，真实 trust/policy/Agent/Verification/Workflow 门守调用；写共享 Bridge lane 与真实策略执行租约，close 未知保持原调用/租约。自身删除预留仅由私有当前 lease/实际后台集合证明。Verification/workflows 沿原 services，start/cancel 独立 lane，原请求仍保实际 pending；最新离线及限定实际 Git 写证据见 P4 记录，完整业务矩阵及新副作用仍逐次准入。
+- Sessions folder/archive/order 复用元数据 Store 的真实 revision；新增实际 rename/forkPoints source 仅取 existing active 或正面缓存后台。选择收据核私有 ConnectionOwner、真实 Native.select incarnation 与可选已接纳 peer viewEpoch；viewEpoch 仅作关联，变更字段 epoch 由 host 核验，拒 mutation 自报 epoch 推导批准。copy/fork/revert/delete/migrate 已沿原 core/ledger/SDK exit/stdio/FS 接线，真实 destination 经 ProjectStore membership/Git registry 准入。private effects 保原 mutation context 至 take，再用新选择 guard 发布；Root 实际空稿/IME/revision 验准采用后 ACK。仅 retained new-draft 授权 null/null，迁移采用 canonical cwd；自有 staged hardlink unlink 引起 ctime 变化后，以 held target FD/inode/nlink、完整 bytes/stamp 核验成功才 unlink 源；原图/正文保私有 journal，partial/unknown 保事实。rename 只识别自身实际 control Promise，invoke 前 guard 失败保未派发。Usage 复用全局 ledger 的真实 period/coverage，项目/模型/日完整分布仅 UI 分页，账本无裁剪。`AppSettings.usageBillingStartDay` 默认1、范围1–31，与原 atomic queue、guard/precommit 和坏读保源共路；interactive 按保存设置默认开启后台采集，只读八方法组合不扫描。
+- 原生认证复用 canonicalProviderAuthService/UI，以原 operation/request 对象绑定全局 State；Root 独立常驻 Auth Entity，target:null 保全局身份，切会话/页签保请求。authState 仅读缓存无 factory；prepareAuth 显式初始化明确 SDK 认证目录，实际点击读取认证 root 须另行授权。原始 authState 留在 host，G1 仅投影 opaque link IDs；providerAuth 从普通 question 通道过滤，专用 receipt resolve。遮罩密钥仅内存暂存、明确提交直接 resolve，日志/正文/普通提问无该载荷。
+- 原生组合入口已注显式异步 OS URL helper，白名单 env、单 URL argv、无 shell/输出捕获，原 operation/link 在 dispatch 前复核；取消请求终止 helper 后仍等原 Promise 和真实 child/全部 stdio。缺端口时 UI/backend 同时关闭 OAuth；helper 收口仅代表系统委派完成。登录/登出/原认证实际操作未授权未执行，秘密与 SDK/服务真实 pending 保原门。
+- ProviderVisibilityStore.setEnabled/SubagentSettingsStore.set 的 optional guard 贯穿 precommit，发布后内存保真实成功事实；部分子代理 fetchfailed 源码保留父级复核。
+- JPEG 预览已接 bytes-only 隔离 worker：显式 executable 沿 Rust owner→Node，`--jpeg-preview-worker` 在 GUI 初始化前分流。8-bit sequential/progressive/multi-scan 使用独立 entropy strict proof；输入 ≤8 MiB、边 ≤4096/16M pixels、≤256 scans、≤128×1024×1024 coefficient visits，RLIMIT/量化/EOI/EXIF 预验后仅返独立 ≤512 边/96 KiB PNG。等待实际 input callbacks/child/全部 stdio/encoder；原图留 host。arithmetic/lossless/hierarchical/non-8-bit、超预算及 decoder 子集限制保持 unsupported，无普适 JPEG 承诺；原 Photon/SDK resize 风险路径维持隔离。离线及项目内 JPEG 选图已有限定收据，完整兼容/恢复目视仍待 G4；原字节发送契约保持。
+- folder/session 混合拖排以真实 IDs/full-members CAS 守来源与保存占位；私有草稿 Store 用 blob/atomic journal、load/bind/save/clear、opaque owner snapshot/metadata 预算分页，loadedTarget 隐藏保存、fresh bind 保当前稿，existing-session Send-clear 后 needsBind。WM 关闭先 flush，再完成 IME、以 exact content/key/revision CAS 冻结，最后等待 actual owner close；metadata IDs 保留至所属消费，退休撤权 epoch 拒绝迟到覆盖。图片/引用 atomic restore；双击编号依 actual IDs/frozen order，按 UTF-16 选区插入。
+- Git hunk/line ApplySelection 已中央接真实 guard/策略执行租约；workflow cleanup 与 failed reviewer/tester receipt-only 重建复用原 core，FD unknown 保原 Promise。子会话只读 Entity/父独立 readonly surface 保原 pending/RPC 排空；限定 `subagent-source-04` qualified 收据已核原 factory/实际 parent/session/SDK append 来源、children/detail、错 parent/backend/旧 revision 拒绝与选择退休保原 batch，原 user 事件观察 assert/driver false 保留，物理 user append 另由 held FD/public SessionManager 核验。原实例正常收尾仅签所属矩阵；TTL 实际过期、GUI 父 inert、完整伪造来源矩阵仍待验，继承 read/bash 未实际执行编码工具，无全工具禁写或非零费用去重实测结论。证据入口见 P4 记录；权限/提问快跳蓝点按 actual scope。
+- 生图原 builtin receipt/SDK FD3 chunks→Bridge claim→private Store→Node list/preview/reference→Root metadata/派生预览已接，原图留私有。远程资源须 Root 当前真实 entry/branch/source 的 typed preview/open 明确点击，Node strict DNS/public-IP pinned、无 auth/cookies/redirect/raw-image 投影，只返 bounded PNG，G1 success-method 白名单特许；每次点击 fresh service，前次实际 shutdown/pending 未收口时拒新请求，无自动重试。
+- Markdown 成熟 AST/highlighter cache 复用解析，原创 owned block/leaf 用实际 StyledText prepaint/paint receipt，history/live 同序新后缀。工具 earliest real IDs/expand gates 取经 actual append/manager identity 核验的 `_pionSdkToolEntry`→LiveToolReceipts。`PION_NATIVE_REDUCED_MOTION` / `PION_NATIVE_FORCED_COLORS` 为显式开发配置，无系统探测承诺；缓存 `gpui_base` 为 Apache-2.0，原创 renderer 无复制其实现，字体/素材许可仍保发行门。
+- Commands 在 generation/SDK/附件准备前消费核心命令，资源命令归 SDK；typed navigation 由实际 Root 按原 target remap、one-shot panel ticket 采用。plan/YOLO、clone SessionEffect、Auth 仅筛选后的显式按钮及 quit flush 复用所属动作，原 pending 核心命令继续 unsupported。runtime 精确参数取完整私有目录，compact/copy/export guard 守实际调用/发布，command 回执保草稿/图片/引用，无 SDK 消息或费用身份。
+- 私有 clipboard 沿 G1 request→ALS 实际 assistant→Root armed UUID/epoch/ticket→GPUI write→typed ACK；UTF-8 SHA 与64 KiB 全文预算拒绝超限，无截断、OS 读取、子进程或 Portal。ACK 仅表示 interface-submitted；closing narrow keeper 仅守原 ACK，physical document close 未知保 unknown，无自动重试。尚无实际系统 clipboard 验证。
+- fork 共用公开 SDK snapshot 与发布 helper：metadata-only/empty branch 经 wx、sync/close、no-replace 发布；SDK snapshot 已含 user 时可 flush，缺 assistant 单独不足以判 lazy。真实 published WeakSet journal 与 ledger Promise 保 parent cache 清理及真实调用；文件 physical success、UI retired、ledger failure 分别保事实。published 后 verify/fsync/全部 close 正面收口保 committed，owner adoption 仍可拒绝；accepted partial/unknown source 阻自动重试。POSIX 文件及目录、Windows 文件 synced/verified 仅限正常软件边界，无断电保证，原 SDK writer/no-replace 边界保持。
+- 八域、Auth 与承接项源码已集成，当前离线/v15b 发布、限定 SDK/faux/Git/流程/会话 ACK/CAS、冷目录/设置与 GUI 收据见 [P4 记录](gpui-p4-business-workbench.md#当前集中证据与失败历史)，G4 与 #5 仍待完整 UI 逐域签收，P5/P6 保原阶段未完成。冷目录 host probe、G1 实际域、compiled fake、合成中断 resume、actual process 与 GUI 各守原证据范围；本机定向 busy FIFO 已验（同 SDK 的 busy desired/applied 分层、release→settled→abort RPC 收口→能力应用→自动一项）；活跃 checkpoint、steer 与外部完成监听器延迟未覆盖，real crash、已绑定 Store write 故障及 OS clipboard 写入继续待验，旧 owner 未观测返回码与旧 preflight 保原状态。旧 metadata GUI、各实际驱动失败、authorized termination 与修后 normal-close 分层保留；修后退出通过仅签退出，A/B/JPEG 目视恢复及完整八页/混合拖排待验，用户暂缓重开 GUI。最新恢复窗口仅五种 Git metadata argv/JPEG，软件 llvmpipe，无 Portal/D-Bus/截图/远程输入；controlledFileChooser proxy 尚缺精确 onlyFileChooser 边界、未启用，产品支持性另评估，项目内 picker 已有实际选图反馈。原认证/登录、真实模型/收费及新业务副作用独立许可。P3/G3 历史签收保持。
+
+### 设置域 sidecar（隔离入口）
+
+- `src/host/profile-sidecar.ts` 是内部独立入口，构建目标 `profile-sidecar.mjs`；显式传 userData，仅接受继承的私有管道。现有原生启动器继续使用诊断 sidecar，Electron IPC 接线保持。此入口仅开放缓存状态及主题/提问设置读写，复用原 Store；不加载 SDK、认证、Agent、工具、项目或任意 IPC 方法。设置域入口仍仅对隔离 profile 验证；Electron 组合入口已接同一 writer 协议，完整产品 GUI 尚待独立验收。
+- 分帧复用 `FrameDecoder`，每帧 ≤16 KiB、单输入块 ≤两帧预算，严格 UTF-8/JSON/重复字段/整数/深度与白名单 schema；双方 offer、selected 和精确 ACK 后才取得 profile writer。每连接递增请求 ID、单请求执行和单写入回调提供背压；设置成功后才发带所属请求 ID 与连接序号的变更事件。拒绝消息自注册 owner、路径参数和 Agent 指令。
+- `ConnectionOwner` 退休后拒绝新操作/迟到发布，已准入 Promise 保持至真实收口；输入结束/关闭/错误或输出关闭/错误均退休连接。提问保存沿 Store 原发布回调复核 owner；不把断连当成已撤回的文件写入。关闭等待操作和全部 Store shutdown，再关闭锁 FD、核目录/标记身份并 unlink，随后 stopped 与输出 finish；父进程仍须另核实际 exit/stdio close。
+- `ProfileWriter` 只约束采用同一协议的宿主：canonical profile、独占 wx/no-follow 标记、FD 与目录身份复查；已有/未知 `.pion-profile-writer.lock` 拒绝，不按 PID/年龄/超时清除。服务或 close 失败保守隔离，保留恢复标记；unlink 结果未知仅报未核验，不冒称已释放或擅自重建标记。这是协作准入，非 OS 沙箱。Electron 入口已纳入同一 lease：whenReady 后、任何领域 load 前 acquire；取得前退出只排空初始化，避免未准入 Store 初始化/关闭写入；已准入时先退休请求，再等 producer、启动/IPC、Store 与账本，最后 release。
+
+### Agent sidecar 与跨进程权限（P1/G1 headless）
+
+- 内部 `agent-sidecar.ts` / `agent-pipe.ts` / `agent-service.ts` 使用显式绝对 userData、SDK agentDir、Node 与 runtime 入口及继承私有管道；协商 ACK 后取得参与式 ProfileWriter，复用原 Store/AgentBridge、Git/Verification/Workflow owner 与所属事件 sink。`agent.ts` 严格白名单覆盖 `control.status`、Agent、会话、权限、项目可信、提问、能力、`git.status`、verification 和 workflow 的已列方法；策略类别仅 `read/write/shell/network/external`，值仅 `allow/ask/deny`，审批仅 `deny/allow-once/allow-session/allow-project`。未知方法与非法参数拒绝，事件按所属活连接发布。只读状态与能力目录读取避开 SDK 启动和认证。原生 launcher 继续使用诊断入口，Agent sidecar 只供显式宿主接线。
+- SDK child 的第四条继承 pipe（FD 3）绑定真实 backend、cwd 与父侧同一 `ToolPermissionStore`，用于 `execution.begin/end` 和 `questions.get`。generated first-party gate 以 input 对象 WeakMap 与 SHA-256 绑定意图；实际 `tool.execute` wrapper 在 SDK 参数校验与钩子后请求父侧批准及租约，重新核对输入、来源、分类、descriptor 与取消状态，父侧同步最终复核 pipe、owner、epoch 和最新策略。deny intent 阻止相关新调用并等待相交旧租约真实 end 或已正面确认的 SDK 进程及全部 stdio 退出；EOF 退休连接；取消、超时或 EOF 后已发租约继续持有至真实收口。Question runtime 沿 pipe 读取同一 `QuestionSettingsStore`，保留真实 pending 和失败边界。
+- 长期授权先暂存，再同步 guard、`renameSync` 与内存提交；局部更新保留未修改类别的继承 deny，失读及未知写收尾保守隔离。ask owner 更新 epoch，旧 pending 拒绝；会话授权按完整类别组合绑定，高风险请求仅单次，YOLO 继续受 deny 与 ComputerUse 独立门约束。
+- Node factory 显式接收绝对 Node、校验 SDK host capability marker，使用 `onHostPipe`、`didNotSpawn` 及 preflight 退休屏障；普通 Agent、Workflow 与 Plugin CLI 已接线。`postinstall` 应用 SDK patch；`beforePack` 依目标 manifest/hash 检查 Node 并接入 `extraResources`。本轮真实依赖保持原样，仅临时副本使用 overlay，生产 Node 尚未 stage；来源、签名许可和 prepackaged 路径保留 P7 发行硬门。
+- P1/G1 headless 核心闭环的隔离验证及边界见 [证据记录](gpui-p1-profile-sidecar-evidence.md)；P2 本机原型矩阵见上述记录；P3–P7、其他 GUI/平台组合及真实 provider 继续各自验收。
+
+### 业务 sidecar 显式只读模式
+
+- 内部入口仅在原路径参数末尾增加 `--read-only` 时启用；模式在 await 前冻结到服务及连接，普通 G1 帧保持兼容。只读 ready 明确 `agentEnabled:false/readOnly:true`；Rust 显式只读构造拒绝普通 ready，无自动降级。
+- pipe 和 service 独立限制 control.status、session.list/state/entries、permission.pending、question.pending 与 session.history.page/index；启动、派发、授权、信任和配置等其余入口在 handler/保存前拒绝。只读 runtime 工厂永拒创建 SDK client，真实运行时和模型保持关闭。profile marker 与 Store 生命周期事务继续沿原 owner，业务只读为请求能力限制，采用显式隔离根。
+- Rust 驱动仅显式绝对路径启动 Node，清宿主 env，只注入所属 SDK root/私有 HOME。退休拒新业务写，保严格握手及关闭控制进度，异常 drain；不自动 kill/restart/删 marker。私有 CloseReceipt 依真实 child 正常退出、stopped、stdout/stderr EOF 与全部 I/O join；timeout、EOF 或 ACK 单项不产生此凭据，未答请求数单列。合成页保持内存回环；普通工作区首帧仅在完整显式路径存在时单次启动相应模式，缺配置保持诊断，隐藏继续 drain。quit hook 只退休，App.run 返回后持强 owner 无期限等待；未知 panic/I/O 保 guardian，诊断关闭失败仍执行业务屏障。源码与离线回归已验证，新增 GUI 继续待验。
+
+- Linux 历史 reader 仅打开固定 SDK root 下的 exact cwd/path/header ID，首次 root dev/ino 固定；从 `/` 逐级 FD 锚定 no-follow，前后路径/FD stamp、真实 close 与 owner 均复核。末轮来源失验或根重绑永久退休；unknown close 保 FD 并阻止 profile marker 成功释放。v3 原字节与真实父链通过公开 SDK inMemory 投影，SDK open/修复/迁移写盘路径保持关闭；opaque 字节/leaf revision 与 UI 选择代际分别关联。
+- 历史页保物理游标及 unsupported 安全身份槽，仅投影 user/assistant 文本、实际 stopReason 与已有消息时钟，保空 final；图片、工具/custom 私有负载、权限、任务及 usage 保持关闭。源/解析/响应预算仅限原生历史读取，超限整次失败保源；长期账本独立。Node schema、服务、Rust 投影与实际 synthetic 进程已有定向证据，GUI 正文/索引消费及 G3 继续待验，细节见[只读记录](gpui-p3-readonly-pipe.md)。
+
 ### SDK 与原生扩展
 
+- AgentBridge 的信任存储、全局信任默认设置、提供商配置、会话桶与只读发现共用注入的 SDK 根；默认认证服务通过 `ProviderAuthService.forAgentDir` 延迟使用该根的 auth.json/models.json/models-store.json，设备 ID 仍仅在 SDK 登录主动请求时创建 global-only 设置并等待 flush。Electron 入口沿原 SDK getAgentDir 解析一次，账本与 bridge 共用该根；仅所属 RPC child 的 env 显式覆盖 PI_CODING_AGENT_DIR，不修改宿主 process.env。runtime-host 继续从其进程环境取根，未新增独立 auth/session 根切换入口；独立 Agent 业务 sidecar 经自己的 schema/owner 装配，诊断 launcher 保持禁用业务；profile marker 约束参与协议的 Pion userData 宿主，SDK 根仍沿 SDK 存储锁与真实子进程生命周期。
 - pi 作为内置运行时，用户凭证仍归用户管理，不得打入安装包或提交。SDK 入口通过 native-extensions.ts 显式注入 CLI 同源 MCP/codemode/tool-search，runtime-host 显式注入 factory，capabilities 复用只读 catalogue 与所属既有 runtime 的已核验元数据，保持 builtin/replaceable 身份；未设置 Pion 能力偏好时不覆写默认工具激活，codemode/tool_search 沿 Pi 原生默认 inactive；显式能力开关可以请求激活，但仍取用户 defaultTools 执行边界与实际扩展入口的交集，MCP 的 codemode/deferred 曝光按原生规则处理；旧插件注册 /mcp 可替换原生 builtin，不能双启或假称原生已活动。能力扫描仅读目录和已核验元数据，不执行 factory、安装包、连接服务器或读取凭据；未做真实 MCP 验证时不得承诺可卸载所有插件，先复核配置兼容性与服务器。ExtensionToolContext 的 executeTool/tools 契约不等于新增工具，不扩大子代理范围。提供商 ID 与 API 类型分开处理，Azure 改名不自动迁移用户认证、模型、设置或会话偏好。OpenAI ChatGPT 登录的设备 UUID 沿 SDK global-only 设置并等待 flush/检查错误，不读取或迁移用户凭据；生图的 openai-codex OAuth 不自动换 provider。
 - 原生 MCP 沿用用户 ~/.pi/agent/mcp.json、项目 .pi/mcp.json 的 canonical mcpServers；项目配置仅在用户信任后生效并受用户全局服务器基线约束，不自动迁移凭据或删除旧插件。启用服务器会在 tool-call 之前后台 spawn stdio/继承完整环境、执行 !command 或触发 HTTP OAuth；工具闸门不是启动门控或 OS 沙箱。禁用曝光不停止连接，服务器 enabled:false 才停止。RPC /mcp 是文字状态/login/logout/reconnect，不宣称支持 GUI custom TUI。
 - MCP 列表仅读取已选后端的私有状态缓存，不新建后端/manager、发 prompt、连接/重连或触发认证、模型调用。SDK 状态适配只接受已核对版本的真正 builtin:mcp 空参数 RPC handler，保留原生启动与命令来源门及真实 command context；旧插件接管时不调用未知同名命令，不把注册/曝光当连接。状态投影有界且只保留服务器名、状态、曝光及连接后登记工具数，不透传原始诊断、地址、命令、配置路径或凭据；私有 widget 在正文/计费/UI 投影前消费，key 不是认证边界。查询超时只停止采集，实际 pending 跨 SDK 替换保持单槽至收口；缓存沿单调时间过期，界面有独立过期门，挂起读取、重复缓存或时钟回拨不能无限保留/复活已过期连接列表。保持 owner/主帧与 cwd/path/backend/选择 generation 隔离，关闭/隐藏时停止页面轮询与订阅，不改变服务器生命周期。
@@ -53,7 +145,7 @@
 - 自动队列以本轮最新输入所属 agent_settled 的正面凭证为基础，等待全部 prompt/steer/abort 实际 RPC Promise、检查点及完成监听器真实 allSettled 后逐项 FIFO。正常回复、工具error、权限/提问timeout、模型failed或abort错误均不建立长期暂停；单项发送只先发送所选项，所属本轮实际收口后可自动发送其余项，不人为新建pause，也不在本轮未真实结束时整批派发。原生任务 pending 或计划是否全部完成不参与队列门控。所有直接/空闲Tab/自动/提升/恢复prompt共用实际RPC pending槽，steer与abort也保真实在途门；收口先后次序均应重新核对所属receipt并尝试下一项，captured cwd/会话/backend/client/run/token/generation fence拒绝旧owner结果唤醒新队列。
 - RPC接受、handled、idle、逻辑stop、超时或停止等待均不证明实际结束；缺失所属 agent_settled 或真实 pending 未知时继续占槽。已调用prompt/steer后的RPC拒绝不证明未送达或底层停止，保所属派发尝试，不能退回队列重发；只有调用前的本地准备失败才保留未发送项。状态读取/本地准备失败显示可见错误且不自动busy loop；可靠的后续实际收口或用户手动新输入可重新尝试准入，这只是未发项的pending admission，不恢复用户长期pause。SDK所暴露实际RPC Promise收口与agent_settled不保证provider底层物理请求或收费停止，保留既有取消/期限的限制。
 - 自动发送、单项发送、Tab及问答均不授予工具权限；权限拒绝/问答取消/空答/否定回答不是授权，deny在执行前继续独立生效。旧账本queuePauses忽略，不恢复过期错误锁，不迁移真实会话或凭据。中断运行记录、真正run.recoveredFromRunId、历史撤销及显式错误run恢复保持，不伪装成未发送队列项；App不显示“发现中断的运行”全局横幅，也不为该隐藏入口自动查询或自动续接。恢复旧queued时按真实派发/启动/工具证据隔离为interrupted，保工具/用量/附件与不同ID的同文消息，不按正文/时间猜接管；未知直接插入保原标记，不因RPC拒绝暴露为排队重发。助手尾部含toolCall或异常内容不冒充正常final，但队列是否继续只按所属实际收口，不再要求正常assistant stop。
-- 内置提问等待独立保存到 userData/pion-questions.json，默认10分钟，可选1–300分钟或不自动超时，只影响下一题；同题选择和自定义输入共享原单调deadline。私有 widget 在正文/计费/UI前消费，核对 captured backend/client/nonce 与真实 pion_ask_user 工具receipt，nonce/标题不是认证边界或OS沙箱；不改变120秒工具确认或普通扩展/认证交互政策，无自动期限仍支持手动取消/中止。
+- 内置提问等待独立保存到 userData/pion-questions.json，默认10分钟，可选1–300分钟或不自动超时，只影响下一题；同题选择和自定义输入共享原单调deadline。配置路径由宿主注入；指定路径后仅读取打开时的 ENOENT 使用默认值，路径解析、读取和关闭失败继续报错。主进程设置读取与成功保存交错时继续等待原操作收口，并在原单调期限内读取最新修订，拒绝迟到旧值；受管 SDK 运行时经私有 pipe 读取同一 owner Store，必需 owner 模式缺端口时拒绝读取；旧无 owner 兼容入口的独立文件读取继续保留实际 pending 与失败边界。私有 widget 在正文/计费/UI前消费，核对 captured backend/client/nonce 与真实 pion_ask_user 工具receipt，nonce/标题不是认证边界或OS沙箱；不改变120秒工具确认或普通扩展/认证交互政策，无自动期限仍支持手动取消/中止。
 - 原生自定义回答仅支持 `question:true`、`method:'select'`、非 global 且含自定义选项的原请求；宿主仅接受单字段 `{customAnswer:string}`，字符串须 trim 后非空且原长 ≤256000，普通扩展、认证或非法混合响应拒绝。沿原提问真实 receipt 投影，私有 prefix/marker 不是认证；转为 SDK 原 `value`，不透传新字段。运行时解码自定义答案，普通选择仍拒未知选项，兼容旧 select→input，并保留8000字符截断及提示。
 - 内置提问可用于普通/计划模式；取消、超时、无 UI 或中止均不得视作默认答案或授权。问答不替代工具权限检查，不触发写入检查点；答案会进入模型上下文和会话历史，不用此工具索取密码或密钥。
 - 排队发送、移除及取回编辑均以真实 `runId + cwd/sessionFile` 经所属活主窗口核验，只操作尚未派发的本地项。index 和正文仅供显示；过期请求保留其他消息，缺身份及 SDK 原生项保留显示并停用相关控制。纯移除与编辑沿现有后端完成，不启动新后端；自动准入失败保留未发送记录及错误，不重发已调用项。卡内仅投影固定 `admission-failed` 代码的中文提示，按真实 runId/cwd/session/backend/client 收据关联；原始诊断留在主进程记录。独立 queueScope 修订统一推送、STATE 与缓存，拒旧身份/旧修订，缺字段清旧错误；实际派发、编辑取回或移除退休所属提示。
@@ -77,12 +169,22 @@
 ### 工具权限
 
 - 项目信任和工具确认是策略层，不是 OS 沙箱，不能宣称任意 shell 命令被限制在项目目录内。单次权限请求（canRemember:false，包括无风险标记的 codemode）界面只提供拒绝/仅这一次，不展示当前会话或项目始终允许；风险标记存在时也不展示长期允许，主进程继续独立拒绝不可记住请求的长期授权，不以隐藏按钮替代执行校验。
+- 权限 Store 显式注入配置目录提供器；提供器失败（包括 ENOENT）保持错误，只有真正权限文件缺失才按既有默认策略初始化。计划/任务扩展生成也使用显式目录，每次核对所属目标文件，不跨 profile 复用模块级就绪标记；生成方式及任务旧扩展清理保持原有边界。
 - 权限局部补丁从当前有效继承规则合并，保留未修改类别；读取、保存、reset 与项目长期批准共用真实策略 owner。普通 worktree 归主项目，工作流角色保专用策略。主进程与生成 gate 共用规范化键及最长前缀语义；普通编码路径对齐锁定 SDK 的 home、file URL、引用和平台规则，图片路径继续按字面文件名处理。非 ENOENT 失读或非法配置保源、拒绝修改并保守 deny，修复配置后重新建立权限 Store。
 
 ### 应用配置与项目列表
 
+- 主题与提问设置的主进程存储显式跟踪读写句柄及临时文件收尾；退出先停止新准入，再等已接纳的真实操作。读取期限只结束调用方等待，真实 close 及清理继续持槽。close、暂存清理或发布结果未知时隔离该存储并保留可用的暂存路径用于排查；发布报错后最终文件状态须重新核验。
 - AppSettings 与 ProjectStore 的配置仅缺失时初始化；读取或校验失败保源并向调用方报告。串行变更使用同目录独占暂存，完整写入、sync、真实 close 后原子替换，发布成功才提交内存，失败保原值；保未知设置字段与历史项目记录。项目列表文件访问采用异步接口，退出关闭准入并等待已接纳读写。此轻量原语独立于长期账本的锁、目录 sync 与来源收据协议。
 - 工作流与验证存储先完整读取校验再接纳，坏文件或读取失败拒绝后续覆盖；工作流保存失败锁存写隔离。取消信号贯穿准备、持久化、验证发现和命令/修复派发，每个副作用前后复查。worker 容量及 cwd 占用持有至原准备/RPC Promise、SDK stop、真实进程 exit 与 stdio close；未知状态保留隔离。历史撤销复用相同退出核心，已启动 writer 的 null/missing handle 拒绝提供退出凭据；历史 idle/owner/queue 独占门仍在调用方。历史停止与重叠的应用 shutdown 共享同 client 的单次停止 Promise，失败或迟到 close 继续沿原隔离。
+
+### 宿主关闭与实际资源收据
+
+- Electron 全部 handle/on 注册经宿主请求 owner 接纳，领域主帧/会话/路径校验仍保留；退休拒新调用与迟到发布。启动各 load 以 allSettled 等真实收口，提前退出不创建新窗口或注册 IPC。后台开关与 producer 先停，已接纳请求再 drain，关闭 Store 与账本后才 release profile；第二遍 quit 不再启动未等待的 flush。
+- 验证与工作流提供共享 shutdown：关闭准备/派发准入，取消并等待原执行、修复、Git 并行分支、worker、持久化与取消收据。关闭期间允许其他 producer 加入既有验证取消，禁止借此创建新运行。普通 flush 仅表示落盘屏障。CommandRunner 的 error 先记账，等原 child/stdio 与已启动的 taskkill child close 后才给本地收据；取消或期限只触发终止请求，未知持续持槽。
+- Agent 永久宿主退出复用历史 writer 的实际 SDK stop/exit/stdio 屏障，共享并保留失败 Promise。未知退出按真实 backend 对象保留，当前新 backend 的确认只退休自身；旧同 cwd 未知项继续隔离，ingress drain 后再次检查。普通工作区 stop 与永久宿主 retirement 分开。
+- RunStore 必须先成功 load 再写，只有 ENOENT 初始化；坏读保源，关闭等待读取/恢复/定时及最终写入。权限、认证、插件、Git、能力和提供商显示等服务拒新准入并等所属实际 Promise/队列/本地 finally；关闭/发布/清理未知继续隔离。确认 close 且尚未开始发布的写失败可清理私有暂存并允许显式新请求；rename 未核验则保暂存和旧内存，原实例拒后续写。ProviderAuth/插件的 SDK 内部请求或远端收费边界仍沿原 API 限制，不以宿主 drain 冒称物理停止。
+- PTY shutdown 等打开准备与自有 onExit 事件，kill 调用不作退出凭据；stdio 与子进程树的范围保持未知，后续终端原生化继续验收。窗口隐藏不停止 shell，普通窗口关闭和最终应用退出的准入不同；macOS 重开、Windows 收尾及完整 GUI 未据 mock 签收。
 
 ### 原生窗口与终端
 
@@ -232,9 +334,12 @@
 
 ### Git 项目与会话身份
 
-- 新分支 worktree 位于已登记主工作树的 `.pion-worktrees/<清洗分支名>/`，冲突加后缀；从关联 worktree 创建仍以请求工作树 HEAD 为起点。路径和归属沿 Git NUL 登记，不用名称猜测；旧外部 worktree 只继续登记，不自动搬迁。创建前有界读取并追加 Git 本地 `info/exclude` 的根锚定规则，保留用户内容/换行，不改项目 `.gitignore`；排除文件拒绝符号链接/非普通文件并复查路径与 FD 身份，Windows 无 no-follow 时不冒称 OS 沙箱。再用 `check-ignore` 确认项目规则未覆盖排除；失败不创建工作树，已有排除追加或空管理目录可能保留。
+- GPUI 提交图的原文本与 Buffer Git helper 共用所属 AsyncLocalStorage 只读 runner；history 固定 argv 与 hash-only stdin 有界准入。CommandRunner 接显式输入时等 write/end 回调及 stdin/child/stdio 真实 close 后收口；shallow 元数据 close 未知保原 handle、隔离和退出槽。最新集中离线与限定实际 Git 证据沿 P4 记录分层，旧 metadata GUI 保持原范围。
+
+- 新分支 worktree 位于已登记主工作树的 `.pion-worktrees/<清洗分支名>/`，冲突加后缀；从关联 worktree 创建仍以请求工作树 HEAD 为起点。路径和归属沿 Git NUL 登记，不用名称猜测；旧外部 worktree 只继续登记，不自动搬迁。创建前有界读取并追加 Git 本地 `info/exclude` 的根锚定规则，保留用户内容/换行，不改项目 `.gitignore`；排除文件拒绝符号链接/非普通文件并复查路径与 FD 身份，Windows 无 no-follow 时不冒称 OS 沙箱。再用 `check-ignore` 确认项目规则未覆盖排除；原生 helper 仅该精确白名单 argv 设置 `GIT_LITERAL_PATHSPECS=0`，其余命令保 literal 门；失败不创建工作树，已有排除追加或空管理目录可能保留。
 - 所有新工作流角色 worktree 使用主项目 `.pion-workflow-worktrees/<UUID>/<role>/`，复用相同目录排除与真实主根检查；工作流 JSON、权限配置仍在原应用数据位置。旧工作流路径与历史保留，不自动搬迁；缺失角色只在项目内新建，仍存在的旧 detached 角色仅在安全检查后原址 checkout。项目内目录与角色精确匹配，不用宽泛前缀准许递归删除；重建/清理使用非 force Git 操作，包含 ignored 的 dirty、未知目录/登记/身份及未被分支或标签保留的 detached 提交均拒绝丢弃，实际操作持槽到收口，部分成功保失败路径/分支与错误，不伪造清理完成。
 - 新分支布局权限继承主项目，不把清洗分支名当成同名项目子目录。旧外部 flat `<parent>/.pion-worktrees/<project>-<branch>` 通过有界 `.git`、`commondir` 与 `gitdir` 回指确认标准主根，不拆连字符或迁移配置；非标准外置/未知元数据不推断归属。主进程与生成权限 gate 共用解析，独立工作流目录保角色专用策略，不放宽 deny 或图片实际 worktree 读取边界。
+- 原生 worktree helper 的 readSuperproject 接纳合法空结果；known-closed failure 仅以 scope-owned WeakMap 原 Error 对象收据关联本次调用，保原错误与局部事实；真正 unknown FD/child 继续持原请求及 quarantine，禁止以合成错误制造关闭凭据。历史时钟按 ISO Z 精确契约校验。
 - GitCommitTree 的界面名称统一为“提交图”，工具栏、面板标题、布局菜单与可访问名称复用同一标签；内部 `gitCommitTree` 标识及布局存储键不变。只读本地分支、远程跟踪分支、提交型标签及当前 HEAD 可达提交，不展示内部检查点 refs、不可达对象或未获取的远程历史。主进程经所属主窗口/主帧 IPC 读取，不启动 Agent、fetch、认证或模型；显式要求 Git 支持 `--no-lazy-fetch`，不支持不降级。每页有界拓扑遍历，固定 tips 经 stdin 传递；游标绑定根/HEAD/分支/全部相关 refs 和浅克隆边界，前后复查，变化要求刷新，不把错误当空仓库。首次打开按需加载，固定 DOM 停靠；隐藏/切项目/API 失效只拒迟到发布，真实读取持槽至收口。Git 快照变更仅标记视图过期，不被动刷新或重置阅读位置；失败保留当前页，支持显式刷新和更早历史，浅克隆不补造缺失祖先。
 
 - 项目头部筛选/排序只改变各 worktree 的会话显示投影，不能切会话、停后端、改磁盘排序、删除或改变子会话身份。运行状态只取实际 running 路径集合；搜索与状态筛选交集，保全量列表供删除/忙碌门。非手动排序禁用会话拖排，返回手动还原原顺序。Token 排序取整份已落盘文件（含旧分支、压缩/分支摘要、独立预热及子代理 toolResult usage）的 SDK 报告 totalTokens，不是当前上下文、实时值或完整远端账单；未知两方向都排后，绝不补零。侧栏 Token 读取只在既有 exact-cwd 列表缓存的后台补齐阶段，最多4个目录批次、每目录至多4个实际读取；基础扫描与统计独立限流。同 cwd 仅一项实际统计和一个最新待补快照，源数组/条目/软硬修订变化或淘汰后拒绝旧补齐，排队过期项不读文件，实际读者未收口不释放目录/容量槽；单项失败保持未知并等待已启动同批读者，未知不补零、不无条件重试。保留文件32MiB/单行1MiB/10万项上限，绑定 SDK header id/cwd 与文件读取前后快照，异常/过界/增长/未知格式均保持未知，不按文字/时间猜测去重，不连接模型或读取凭据。

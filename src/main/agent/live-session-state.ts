@@ -4,6 +4,10 @@ import { collectToolImages } from '../../shared/tool-images'
 import { generatedImageModelInfo, generatedImageSettingsInfo } from '../../shared/image-generation'
 import { plannedSubagentBatch, projectSubagentBatchResult, type SubagentBatch } from '../../shared/subagent-batches'
 import { PION_TURN_TIMING_TYPE, parseTurnTiming, turnTimingFromEntry, type TurnTiming } from '../../shared/conversation-timing'
+import { PION_MESSAGE_IDENTITY_TYPE, parseMessageIdentity } from '../../shared/message-identities'
+
+/** Captured by the owning bridge, never inferred from the custom receipt. */
+export type LiveMessageIdentityScope = { runtimeId: string; cwd: string; sessionId: string; sessionPath: string }
 
 export const LIVE_MAX_ROWS = 256
 export const LIVE_MAX_BYTES = 4 * 1024 * 1024
@@ -24,6 +28,10 @@ type Row = {
   id?: string
   liveMessageId?: string
   entryId?: string
+  entryInputIds?: Set<string>
+  identityScope?: LiveMessageIdentityScope
+  identityRejected?: boolean
+  receiptEntryId?: string
   timingInputId?: string
   timingStartedAt?: number
   timingRejected?: boolean
@@ -90,6 +98,11 @@ export class LiveSessionProjection {
   private previousProofs: { role: string; timestamp?: unknown; fingerprint?: string; timingInputId?: string }[] = []
   private messageRows = new WeakMap<object, string>()
   private eventRows = new WeakMap<object, string>()
+  // Owners survive row eviction and run boundaries. Saturation fails closed instead
+  // of forgetting conflicts and admitting an old source into a new row.
+  private sourceOwners = new Map<string, string | null>()
+  private identitySaturated = false
+  private identityEntryOwners = new Map<string, string>()
 
   /** Clone only the forwarded event; backend accounting consumes the untouched SDK event. */
   annotateEvent<T extends object>(input: T): T {
@@ -147,7 +160,7 @@ export class LiveSessionProjection {
     return { ...this.metadata(cwd, sessionPath), events: JSON.parse(JSON.stringify(events)), ...(this.truncated ? { truncated: true } : {}) }
   }
 
-  record(input: unknown): void {
+  record(input: unknown, identityScope?: LiveMessageIdentityScope): void {
     const event = object(input)
     if (typeof event.parentToolCallId === 'string' && event.parentToolCallId) return
     // Even ignored root lifecycle events advance: an awaited state must not rewind newer events.
@@ -190,6 +203,7 @@ export class LiveSessionProjection {
       if (row.streaming) this.assistant = row
       else this.user = row
       this.bind(event, message, row)
+      this.captureIdentitySource(message, row, identityScope)
       this.add(row)
       return
     }
@@ -225,9 +239,11 @@ export class LiveSessionProjection {
         const matches = source ? this.rows.filter((row) => row.role === 'user' && row.timingInputId === source && !row.timingRejected) : []
         const row = message.role === 'user' && message._pionTurnInputId !== undefined
           ? matches.length === 1 ? matches[0] : undefined
-          : this.knownRow(message) ?? (message.role === 'assistant' ? this.assistant : this.user)
+          : this.knownRow(message) ?? (message._pionEntryInputId !== undefined
+            ? this.identityLifecycleRow(message) : message.role === 'assistant' ? this.assistant : this.user)
         if (!row || row.role !== message.role || row.ended || !this.rows.includes(row)) return
         this.bind(event, message, row)
+        this.captureIdentitySource(message, row, identityScope)
         row.ended = true
         row.fingerprint = contentFingerprint(message)
         const safe = this.message(message, message.role === 'assistant' ? LIVE_MAX_BYTES - STREAM_RESERVE : VALUE_BYTES)
@@ -255,12 +271,21 @@ export class LiveSessionProjection {
         if (!row) {
           if (matches.length || message.toolName !== 'pion_subagents' || message.toolCallId.length > 512) return
           const safe = this.message(message, RESULT_BYTES, true)
-          this.add({ role: 'tool', id: message.toolCallId, toolName: 'pion_subagents', finalResult: true,
+          const toolRow: Row = { role: 'tool', id: message.toolCallId, toolName: 'pion_subagents', finalResult: true,
+            liveMessageId: `${this.backendId}:${++this.rowSequence}`,
             events: [{ type: 'message_end', message: safe }], text: '', thinking: '', textBytes: 0,
-            bytes: ROW_OVERHEAD + encodedBytes(safe) })
+            bytes: ROW_OVERHEAD + encodedBytes(safe) }
+          safe._pionLiveMessageId = toolRow.liveMessageId
+          this.bind(event, message, toolRow)
+          this.captureIdentitySource(message, toolRow, identityScope)
+          this.add(toolRow)
           return
         }
+        this.bind(event, message, row)
+        this.captureIdentitySource(message, row, identityScope)
         const safe = this.message(message, RESULT_BYTES, true, row.toolName, row.batch)
+        safe._pionLiveMessageId = row.liveMessageId
+        if (row.entryId) safe._pionLiveEntryId = row.entryId
         row.batch = object(safe.details).subagentBatch as SubagentBatch | undefined
         this.replace(row, [row.events[0], { type: 'message_end', message: safe }, ...row.events.filter((e) => e.type === 'entry_appended')])
         row.finalResult = true
@@ -274,7 +299,7 @@ export class LiveSessionProjection {
       const batch = toolName === 'pion_subagents' ? plannedSubagentBatch(event.args) : undefined
       const safe = { type: 'tool_execution_start', toolCallId: event.toolCallId.slice(0, 512), toolName,
         args: toolName === 'pion_subagents' ? this.batchArgs(batch) : this.boundedValue(event.args, VALUE_BYTES) } as WireEventInput
-      this.add({ role: 'tool', id: event.toolCallId, toolName, batch, events: [safe], text: '', thinking: '', textBytes: 0, bytes: ROW_OVERHEAD + encodedBytes(safe) })
+      this.add({ role: 'tool', id: event.toolCallId, liveMessageId: `${this.backendId}:${++this.rowSequence}`, toolName, batch, events: [safe], text: '', thinking: '', textBytes: 0, bytes: ROW_OVERHEAD + encodedBytes(safe) })
       return
     }
     if (event.type === 'tool_execution_update' || event.type === 'tool_execution_end') {
@@ -292,6 +317,10 @@ export class LiveSessionProjection {
     if (event.type === 'entry_appended') {
       const entry = object(event.entry); const message = object(entry.message)
       if (entry.type === 'custom') {
+        if (entry.customType === PION_MESSAGE_IDENTITY_TYPE) {
+          this.recordIdentity(entry.data, identityScope)
+          return
+        }
         const record = turnTimingFromEntry(entry)
         if (!record || !timingInputId(record.inputId) || !timingInputId(entry.id)) return
         const candidates = this.rows.filter((row) => row.role === 'user' && row.timingInputId === record.inputId)
@@ -305,7 +334,8 @@ export class LiveSessionProjection {
         if (row.timingStartedAt !== record.startedAt || row.timestamp !== record.startedAt
           || (row.entryId && row.entryId !== record.userEntryId)
           || this.rows.some((candidate) => candidate !== row && candidate.entryId === record.userEntryId)
-          || (this.entryOwners.has(record.userEntryId) && this.entryOwners.get(record.userEntryId) !== row.liveMessageId)) {
+          || (this.entryOwners.has(record.userEntryId) && this.entryOwners.get(record.userEntryId) !== row.liveMessageId)
+          || (this.identityEntryOwners.has(record.userEntryId) && this.identityEntryOwners.get(record.userEntryId) !== row.liveMessageId)) {
           this.rejectTiming(row)
           return
         }
@@ -323,15 +353,21 @@ export class LiveSessionProjection {
       if (!entry.id || entry.id.length > 512) return
       const key = timestampKey(message.timestamp)
       const fingerprint = contentFingerprint(message)
-      const candidates = this.rows.filter((r) => message.role === 'toolResult'
+      const candidates = this.rows.filter((r) => !r.identityRejected && !r.entryInputIds?.size && (message.role === 'toolResult'
         ? r.role === 'tool' && r.id === message.toolCallId
         : r.role === message.role && key !== undefined && key === timestampKey(r.timestamp)
-          && fingerprint !== undefined && fingerprint === r.fingerprint)
+          && fingerprint !== undefined && fingerprint === r.fingerprint))
       // Do not pick the last role or exclude already-associated rows: collisions stay unknown.
       const previousCollision = key !== undefined && fingerprint !== undefined && this.previousProofs.some((proof) =>
         proof.role === message.role && timestampKey(proof.timestamp) === key && proof.fingerprint === fingerprint)
-      const row = this.knownRow(message) ?? (!previousCollision && candidates.length === 1 ? candidates[0] : undefined)
-      if (!row || row.role !== (message.role === 'toolResult' ? 'tool' : message.role)
+      const explicitSource = message._pionEntryInputId !== undefined
+      const sourceOwner = explicitSource && timingInputId(message._pionEntryInputId)
+        ? this.sourceOwners.get(message._pionEntryInputId as string) : undefined
+      const row = explicitSource ? this.rows.find((candidate) => candidate.liveMessageId === sourceOwner)
+        : this.knownRow(message) ?? (!previousCollision && candidates.length === 1 ? candidates[0] : undefined)
+      if (!row || row.identityRejected || row.role !== (message.role === 'toolResult' ? 'tool' : message.role)
+        || ((explicitSource || row.entryInputIds?.size) && row.receiptEntryId !== entry.id)
+        || (this.identityEntryOwners.has(entry.id) && this.identityEntryOwners.get(entry.id) !== row.liveMessageId)
         || (row.entryId && row.entryId !== entry.id)
         || (this.entryOwners.has(entry.id) && this.entryOwners.get(entry.id) !== (row.liveMessageId ?? row.id))) return
       this.bind(event, message, row)
@@ -350,6 +386,98 @@ export class LiveSessionProjection {
         ? { ...e, message: { ...object(e.message), _pionLiveEntryId: row.entryId } } as WireEventInput : e)
       this.replace(row, [...events, attached])
     }
+  }
+
+  private identityLifecycleRow(message: Record<string, unknown>): Row | undefined {
+    const token = timingInputId(message._pionEntryInputId)
+    const owner = token ? this.sourceOwners.get(token) : undefined
+    const candidates = this.rows.filter((row) => row.role === message.role && !row.ended)
+    // A second SDK object may introduce a second token. Only an unambiguous open
+    // lifecycle admits it; never select the nearest/latest equal-role row.
+    return candidates.find((row) => row.liveMessageId === owner)
+      ?? (candidates.length === 1 ? candidates[0] : undefined)
+  }
+
+  private sameIdentityScope(a: LiveMessageIdentityScope | undefined, b: LiveMessageIdentityScope | undefined): boolean {
+    return !!a && !!b && a.runtimeId === b.runtimeId && a.cwd === b.cwd
+      && a.sessionId === b.sessionId && a.sessionPath === b.sessionPath
+  }
+
+  private captureIdentitySource(message: Record<string, unknown>, row: Row, scope?: LiveMessageIdentityScope): void {
+    const token = timingInputId(message._pionEntryInputId)
+    if (!token) {
+      if (message._pionEntryInputId !== undefined) this.rejectIdentity(row)
+      return
+    }
+    const owner = this.sourceOwners.get(token)
+    if (this.sourceOwners.has(token) && owner !== row.liveMessageId) {
+      this.sourceOwners.set(token, null)
+      const previous = this.rows.find((candidate) => candidate.liveMessageId === owner)
+      if (previous) this.rejectIdentity(previous)
+      this.rejectIdentity(row)
+      return
+    }
+    if (this.identitySaturated || (!this.sourceOwners.has(token) && this.sourceOwners.size >= 4096)) {
+      this.identitySaturated = true
+      this.rejectIdentity(row)
+      return
+    }
+    this.sourceOwners.set(token, row.liveMessageId!)
+    const tokens = row.entryInputIds ??= new Set()
+    if ((!tokens.has(token) && tokens.size >= 2)
+      || (row.identityScope && !this.sameIdentityScope(row.identityScope, scope))) {
+      this.rejectIdentity(row)
+      return
+    }
+    tokens.add(token)
+    if (scope && !row.identityScope) row.identityScope = { ...scope }
+  }
+
+  private recordIdentity(data: unknown, scope?: LiveMessageIdentityScope): void {
+    const receipt = parseMessageIdentity(data)
+    if (!receipt || this.identitySaturated || !this.sameIdentityScope(receipt, scope)) return
+    const owner = this.sourceOwners.get(receipt.inputId)
+    if (!owner) return
+    const candidates = this.rows.filter((row) => row.entryInputIds?.has(receipt.inputId))
+    if (candidates.length !== 1) return
+    const row = candidates[0]
+    if (row.identityRejected || owner !== row.liveMessageId || !this.sameIdentityScope(row.identityScope, scope)) return
+    const entryOwner = this.identityEntryOwners.get(receipt.entryId) ?? this.entryOwners.get(receipt.entryId)
+    if (row.role !== (receipt.role === 'toolResult' ? 'tool' : receipt.role)
+      || (row.entryId && row.entryId !== receipt.entryId)
+      || (entryOwner && entryOwner !== row.liveMessageId)
+      || this.rows.some((candidate) => candidate !== row && candidate.entryId === receipt.entryId)) {
+      this.rejectIdentity(row)
+      return
+    }
+    if (!this.identityEntryOwners.has(receipt.entryId) && this.identityEntryOwners.size >= 4096) {
+      this.identitySaturated = true
+      return
+    }
+    this.identityEntryOwners.set(receipt.entryId, row.liveMessageId!)
+    this.entryOwners.set(receipt.entryId, row.liveMessageId!)
+    if (this.entryOwners.size > 64) this.entryOwners.delete(this.entryOwners.keys().next().value!)
+    if (row.receiptEntryId === receipt.entryId) return
+    row.receiptEntryId = receipt.entryId
+    row.entryId = receipt.entryId
+    // A receipt updates display metadata only. Never replay a message, synthesize
+    // entry_appended, or retain custom data in the public message/accounting stream.
+    this.replace(row, row.events.map((event) => event.type === 'message_start' || event.type === 'message_end'
+      ? { ...event, message: { ...object(event.message), _pionLiveEntryId: receipt.entryId } } as WireEventInput : event))
+  }
+
+  private rejectIdentity(row: Row): void {
+    row.identityRejected = true
+    if (!row.receiptEntryId) return
+    if (row.entryId === row.receiptEntryId && !row.timing) row.entryId = undefined
+    row.receiptEntryId = undefined
+    this.replace(row, row.events.filter((event) => event.type !== 'entry_appended' || object(event.entry).type !== 'message')
+      .map((event) => {
+        if ((event.type !== 'message_start' && event.type !== 'message_end') || row.entryId) return event
+        const message = { ...object(event.message) }
+        delete message._pionLiveEntryId
+        return { ...event, message } as WireEventInput
+      }))
   }
 
   private rejectTiming(row: Row): void {

@@ -11,6 +11,9 @@ Pion 是 Electron + React + TypeScript + Vite 的 pi coding agent 桌面应用�
 - [docs/development.md](docs/development.md)：开发、构建与打包。
 - [docs/feature-contracts.md](docs/feature-contracts.md)：详细功能约束。**修改相关功能前必须阅读对应章节**，本文件的概要不替代协议细节。
 - [docs/coding-agent-platform.md](docs/coding-agent-platform.md)：设计参考，实际行为以当前源码为准。
+- [docs/gpui-migration-plan.md](docs/gpui-migration-plan.md)：GPUI 原生前端迁移计划；P0 按用户同意的退出门调整收尾，许可与素材风险保留发行硬门。`native/gpui/` 与统一入口 `./dev.sh --branch`（按所选工作树布局自动分流） 提供 Linux Wayland 原生诊断开发窗口，该窗口的草稿、正文/控件及固定 VT 原型保持诊断模式，局部外观/面板状态仅内存保存，Composer Entity 常驻，Agent/认证/模型/真实 PTY 关闭；P1/G1 独立 Node 闭环及 P2/G2 本机定向矩阵已验收，临时字体前提与平台边界见 P2 记录，业务 UI 沿 P3–P7 推进；P3 合成会话仅进程内 G1 信封回环，预览事件只作 UI 数据，内部 headless 业务只读管道已隔离验证，新增只读 GUI owner/退出屏障已接源码并通过离线构建/回归，历史快照与只读管道已有定向进程证据，GUI 证据限后述本机定向范围；默认 GUI 为简化只读工作区，未配置业务路径时仅诊断握手，样本/诊断工具限显式开发 fixture；普通工作区首帧仅对完整显式隔离路径单次启动本机只读 sidecar，普通界面无连接步骤，缺配置不猜根、失败不自动重启；自动加载、触边分页与紧凑导航已有本机定向收据；历史 GUI 已确认列表及长正文加载，索引重叠修复后本机定向阅读及实例正常退出已获反馈/收据；显式 `--interactive` 与完整隔离路径另启业务意图，选择/元数据不启动 SDK，Send 才复用原 Bridge；隔离 SDK/faux 的流式、权限/提问、实际 append 身份及正常收尾已获进程/本机交互证据，同布局跨重启阅读已确认。原生附件由 `src/host/native-attachments.ts` 私有持原字节，准备阶段 G1 仅传 opaque 收据；队列操作复用原 Bridge，以实际 backend/revision/run 与点击意图守取回。附件 scope 仅在真实调用边界迁移，调用前明确失败保原草稿/图片；未知 FD 收尾持原 handle/Promise 与 profile 隔离。附件/队列已有隔离 SDK/faux 进程及本机定向 GUI 证据；Tab 经输入框专属 action 入队，选图仅在原有效意图归还输入焦点。文件参考由 `NativeTextReferenceStore` 私有持快照，prepare/release 仅 metadata，显式 Send 才解析 ID 并拼接 SDK 正文，有界用户文本可沿 G1 显示；两类 Store 仅在 invoke 前同步迁移，明确失败按原 Entry 回滚，accepted 后消费原 ID。PNG 预览仅私有快照完整解码后独立有界重编码，Rust 另核 CRC/实际解码；P3 冻结时 JPEG 发送原样支持、预览明确 unsupported；P4 隔离 worker 的当前源码范围见工作台记录。引用、PNG 预览、真实时钟/branch 轮末显示与基本未知/跨后台控制已按冻结退出门签收 P3/G3，详见 `docs/gpui-p3-g3-acceptance.md`。仅 interactive Node 组合启用 host-owned `nativeScopedEvents`，背景事件仍核真实 owner/backend/client/capability 来源，Electron/默认/只读保持原行为；失败实例与重验分层保留。JPEG 预览、图片双击编号引用、完整安全/几何/跨后台矩阵及真实模型服务沿 P4/P7 继续验收，字体/素材许可及构件仍保发行门。
+
+- [docs/gpui-p4-business-workbench.md](docs/gpui-p4-business-workbench.md)：P4 八域、全局 Auth 与承接项源码已集成，统一离线验证与限定实际进程/GUI 收据已分层记录，G4 继续待签收，剩余验收见 [固定矩阵](docs/gpui-p4-final-matrix.md)。Node adapters 复用原 Store/services，strict `business.request` 守 owner、原选择 captured guard、domain 实际 pending 与 intent 高水位；默认只读八方法拒绝业务。toolbar 切换保聊天/草稿/阅读，仅当前可见页明确 Refresh 请求；unsupported/unavailable/disabled 保真实状态。权限 policy 保存/reset 守 Store 原子发布时的原选择/主帧 guard，等待执行租约及文件真实收口。混合拖排、生图私有链、受控远程资源及 Markdown/真实 paint 渐显保完整 G4 验收门；当前产物发布与限定 headless 的 Git/流程/会话 effects、模型目录/设置已有分层正面收据；旧失败/未知状态保原范围，本机定向 busy FIFO 已验；子会话限定来源与正常收尾的 qualified 证据见工作台，原驱动失败与完整 UI 验收分层保留；活跃 checkpoint、steer 与外部完成监听器延迟未覆盖，完整 UI 矩阵仍待验。草稿/图片已有限定落盘与修后 normal-close 收据，A/B 与 JPEG 目视恢复待验，用户暂缓重开 GUI；JPEG 为 8-bit progressive/multi-scan 有界 strict 子集，限制见固定矩阵。缓存 `gpui_base` 为 Apache-2.0，原创 renderer 无复制其实现；reduced-motion/forced-colors 沿显式开发配置，无系统探测承诺。源码与完整业务签收分层，G4 待逐域验收；旧 metadata GUI 与设置保存保原快照；后续隔离 SDK/faux 与 Git 写仅签所属进程断言，失败历史保留。原认证/真实模型及收费、新业务副作用分别准入，系统 FileChooser proxy 未启用、项目内 picker 已有选图反馈。
 
 ## 工作与授权
 
@@ -18,22 +21,29 @@ Pion 是 Electron + React + TypeScript + Vite 的 pi coding agent 桌面应用�
 - 未经用户明确许可，不运行类型检查、测试、构建、安装或 GUI 验证；可阅读源码、编写回归测试、检查静态 diff。推送、打标签、发布须另获授权；取消或超时不是同意。
 - 行为修复增加回归测试，汇报区分已检查、未执行和实机验证；构建或 mock 通过不代表类型检查、真机、远端服务或收费兼容性通过。
 - 每次修改后复核本文件；职责、路径或行为约束变化时同步相关文档，不把临时版本号、测试数量写成长期约定。
+- 原生收敛阶段遵循用户指定的统一验证节奏；新增源码、旧快照实证与剩余验收门分层记录，复用已有集中收据，避免按批重复执行；用户暂缓 GUI 时保留其未验门，P4/G4 签收后再勾完成。认证、真实模型与收费、Git 写及工作流副作用分别取得授权。
 - 原生计划按目标继续或调整，不因新消息清空；同目标保留任务 ID，完成后的追加先重开旧任务。仅明确替换目标或用户要求重置时 clear；保留未完成工作，不伪造完成。
 
 ## 架构与安全底线
 
+- AgentBridge 的 Pion userData 与 SDK agentDir 分别由组合入口显式注入；SDK 根首次实际使用后固定到 bridge，认证/信任/会话不跟随宿主环境切根，子进程仅覆盖所属 env，不迁移凭据。同步剪贴板及认证外链也由入口注入，窗口沿宿主身份/活性窄接口；缺服务不回退默认配置根或 Electron。原生异步系统能力接线须另保 owner 与真实 pending，诊断 sidecar 不借此启用 Agent。
+- 设置域 `profile-sidecar.ts` 仅私有管道及显式隔离 profile，复用主题/提问 Store，不加载 SDK；原生启动器仍用诊断入口。连接退休拒新操作/迟到发布，实际 pending 与 Store shutdown 后才释放参与式 profile marker；已有/未知锁不按 PID/年龄清除。Electron 入口已共用 profile 准入及启动/IPC/producer/Store 分阶段关闭；永久 Agent 退出保具体 backend 收据，当前新进程收口不清旧 cwd 未知记录。独立 `agent-sidecar.ts` 复用 AgentBridge/Git/Verification/Workflow，白名单与所属事件守连接 owner；原生窗口仍保持诊断入口。
 - renderer 仅经 typed IPC 访问主进程；Git、文件系统、Agent 后端由主进程执行。IPC 修改联查 `shared/ipc.ts`、`shared/pion-api.ts`、preload、main/index 和领域注册，保留 owner/主帧校验。注册模块仅显式接线，不新建服务或接管生命周期；普通 Agent/Git/应用入口复用 `ipc/owner.ts`，异步返回再次核所属活主帧。
+- 原生认证独立于会话和业务页签，以原 operation/request 对象及全局 owner 绑定；状态仅读缓存，目录准备须显式意图，密钥仅内存遮罩并直接提交专用通道。OAuth 外链沿显式异步 OS owner/pending 端口，原 operation/link 在 dispatch 前复核；缺端口则 UI 与 backend 同时阻断，退休/取消/退出等待实际服务与 helper Promise。
+- 原生冷态模型目录仅读已核 SDK/hash metadata，无凭据或 SDK 启动；公共 library code root 与认证/config root 分离。完整目录私有保存、预算分页，子代理菜单稳定联合完整 catalog 与已物化 runtime 的 provider/id tuple，保 runtime-only 项；runtime 精确动作绑定捕获 backend，冷态主模型应用保 unavailable。原生 mode 控制守 captured active backend、expectedBackendId、实际 lease 与正面 receipt，YOLO 启用保协议二次确认；任务历史快照与 runtime 权威状态分层，变更批准沿私有 owner/真实选择 incarnation，peer epoch 仅作关联。
 - 用户凭证不提交、不打包、不擅自迁移。提供商 ID、API 类型、显示名称分开；显示隐藏不等于 SDK 禁用，不能借此登出、切模型或重建后端。
 - 权限、项目信任、路径检查不是 OS 沙箱。deny 在执行前独立生效；`canRemember:false` 或风险请求不提供长期允许，UI 隐藏按钮不能替代后端校验。问答不是授权，不索取密码/密钥。
 - 计划模式在执行层重施白名单，保留显式工具子集；不因退出模式重新激活被隐藏的写工具。只读、能力扫描和状态查询不得暗中连接、认证、派发 prompt 或调用模型。
-- 权限读取、局部保存/reset及项目批准共用真实策略 owner，未改类别保有效继承 deny；普通编码路径对齐锁定 SDK 语义，图片仍按字面路径。配置非 ENOENT 失读保源并保守拒绝；子代理写权限/检查点与执行同串行槽，只读继续并行。
+- 权限读取、局部保存/reset及项目批准共用真实策略 owner，未改类别保有效继承 deny；普通编码路径对齐锁定 SDK 语义，图片仍按字面路径。配置非 ENOENT 失读保源并保守拒绝；长期批准暂存后同步复核原请求、管道、owner/策略意图再发布。SDK 私有继承 pipe 上的执行租约覆盖原 execute Promise，收紧策略等相关租约真实 end 或 SDK exit/全部 stdio close；EOF/取消保未知槽。提问运行时沿该 pipe 读取同一 Store；子代理写权限/检查点与执行同串行槽，只读继续并行。
 - 应用配置/项目列表经 `atomic-json-file.ts` 串行暂存发布，成功后提交内存，仅 ENOENT 初始化；错误保源，退出等待实际读写。工作流/验证存储坏读拒后续覆盖，worker 准备/RPC/进程/stdio 未收口持续持槽；取消贯穿验证与修复派发。
+- 原生 Git 写与工作树事务共用私有 mutation lane 及真实策略执行租约；自身删除预留仅由当前私有 lease/后台对象集合证明，真实运行、队列及 RPC 门继续生效。FD/child/FS close 未知保持原调用与租约占槽。会话效果保原 mutation context 至 take，采用新选择后发布，Root 实际应用再 ACK；原图和草稿留私有 journal，局部成功保事实。会话迁移在自有 hardlink unlink 后重新核 ctime，以 held target FD/inode/nlink、完整 bytes/stamp 正面核验后才删源，未知持原句柄及 Promise。
 - 所有异步结果核对所属 cwd/路径/backend/client/run/revision/generation，拒绝迟到覆盖。真实 pending 持槽至实际收口；停止等待、取消、超时或逻辑 stop 不证明进程/请求/文件事务已结束，未知状态保守隔离。
+- 原生命令由实际 Root 按原选择与一次性 ticket 采用，原 pending 核心保 unsupported；私有 clipboard 仅有界全文写入及 typed ACK，核实际 assistant、UTF-8 hash、armed owner/epoch/ticket，无系统读取/子进程/Portal，ACK 仅 interface-submitted，关闭未知保槽且无自动重试。fork 共享公开 SDK snapshot 发布 helper，空分支补 metadata-only 发布；实际文件 committed、UI adoption 与 ledger 失败独立保事实，unknown source 阻自动重试，正常 sync/close 边界不扩大为断电保证。
 - 私有 widget 在正文、计费和通用 UI 前消费，仅投影有界白名单并检查真实来源 receipt；key/nonce 不是认证或 OS 边界。快照只恢复显示，不重放工具、权限、任务或计费。
 
 ## Agent 与会话关键规则
 
-- SDK factory 与原生扩展入口共用，保持 builtin/replaceable 身份、RPC/项目信任/用户配置；插件接管不能双启。系统 Node 的运行时入口及共享块须解包，兼顾 Windows 路径。能力目录仅读 catalogue 与所属既有 runtime 收据；原生脚本 descriptor façade 保惰性 getter、接收者、预算及冻结属性兼容；取消继续等原 SDK execute，已返回 usage 仅消费一次、迟到正文省略，SDK sandbox 先返时底层请求及未回报用量保持未知。
+- SDK factory 与原生扩展入口共用，保持 builtin/replaceable 身份、RPC/项目信任/用户配置；插件接管不能双启。普通 Agent/Workflow/插件 CLI 使用组合入口固定的 Node 路径，SDK 补丁预检版本及内容；开发路径显式选择，随包构件经目标 manifest/hash 门。运行时入口、policy-client 及共享块须解包并保导出，兼顾 Windows 路径。能力目录仅读 catalogue 与所属既有 runtime 收据；原生脚本 descriptor façade 保惰性 getter、接收者、预算及冻结属性兼容；取消继续等原 SDK execute，已返回 usage 仅消费一次、迟到正文省略，SDK sandbox 先返时底层请求及未回报用量保持未知。
 - 工具/扩展/MCP/Skill/子代理开关独立保存在 pion-capabilities.json；三种预设只是一次批量写入，不持久化或强制 mode，单项可继续修改。当前会话仅真实空闲/所属轮次与实际 RPC 收口后应用，保会话、精确模型与草稿，优先于下一 FIFO；读目录不执行工厂、安装、连接或认证。开关与信任/权限/计划/SDK 显式工具范围取交集，MCP 在 spawn/!command/OAuth 前覆盖 enabled，未知 close 隔离不自动重启；私有回执核真实命名来源和 runtime epoch，不发 prompt。详见功能约束「工具与能力开关」。
 - Pi 核心斜杠命令由桌面原生拦截，未接入项明确标注，不把 TUI 命令送入 prompt/队列或终端回退；资源命令仍归 SDK。只读命令不启动后端或认证，变更守真实 pending 与会话身份；导出占槽不屏蔽 SDK 事件，未知私有文件收尾仅隔离对应文件能力。详见功能约束的原生斜杠命令章节。
 - 子代理仅继承父级可见内置编码工具、实时权限/检查点，无插件或递归委派。独立工作合并并发批次，分配不重叠文件；未指定子模型省略 `task.model`，使用设置默认，仅用户明确选择才覆盖或传 null 继承父模型。默认模型与思考等级选择即保存至 pion-subagents.json，数值仍显式保存；坏读保源、退出等实际读写，下一批取冻结快照。不猜 ID、静默回退或重复计费。

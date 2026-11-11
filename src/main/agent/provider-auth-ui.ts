@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { shell } from 'electron'
 import type {
   ExtensionUiRequest,
   ExtensionUiResponse,
@@ -20,11 +19,51 @@ interface ProviderAuthUiOptions {
   getCwd: () => string | undefined
   getOperationId: () => string | undefined
   pushState: () => void
+  openExternal: (url: string) => Promise<void>
+  /** Electron defaults to automatic opening; native composition sets false. */
+  autoOpenExternal?: boolean
+  /** Observe only after the original state/request has entered its owner Store. */
+  sourceObserver?: () => void
 }
 
 /** Adapts Pi provider prompts/events to Pion's shared interaction channel. */
 export class ProviderAuthUi {
   private state: ModelProviderAuthState | null = null
+  private readonly emptyReceipt = Object.freeze({})
+
+  private observeSource(): void {
+    // Observers publish metadata only; a subscriber failure must preserve the
+    // original resolver/Promise and PendingRequestStore ownership.
+    try { this.options.sourceObserver?.() } catch { console.error('[pion] provider auth source observer failed') }
+  }
+
+  /** Private in-process receipt. Public clones are display data only. */
+  getSourceReceipt(): object { return this.state ?? this.emptyReceipt }
+  getOperationId(): string | undefined { return this.options.getOperationId() }
+  get autoOpensExternal(): boolean { return this.options.autoOpenExternal !== false }
+
+  getChallengeReceipt(operationId: string): { receipt: object; request: ExtensionUiRequest } | null {
+    if (this.options.getOperationId() !== operationId) return null
+    for (const display of this.options.pendingRequests.getExtensionUiRequests()) {
+      const pending = this.options.pendingRequests.getProviderAuthUi(display.id)
+      if (pending?.operationId === operationId) return { receipt: pending.request, request: pending.request }
+    }
+    return null
+  }
+
+  /** Positive consumption of the exact live request; caller-supplied clones fail. */
+  replySource(operationId: string, receipt: object, response: { value: string }): void {
+    const challenge = this.getChallengeReceipt(operationId)
+    if (!challenge || challenge.receipt !== receipt) throw new Error('认证请求已过期')
+    const request = challenge.request
+    if (request.method !== 'input' && request.method !== 'select') throw new Error('认证回复无效')
+    if (typeof response.value !== 'string' || response.value.length > 256000
+      || (request.method === 'select' && !request.options?.includes(response.value))) throw new Error('认证回复无效')
+    const pending = this.options.pendingRequests.clearProviderAuthUiRequest(request.id)
+    if (!pending || pending.request !== receipt) throw new Error('认证请求已过期')
+    pending.resolve({ value: response.value })
+    this.observeSource()
+  }
 
   constructor(private readonly options: ProviderAuthUiOptions) {}
 
@@ -40,6 +79,7 @@ export class ProviderAuthUi {
   setState(state: ModelProviderAuthState | null): void {
     this.state = state
     this.options.pushState()
+    this.observeSource()
   }
 
   request(
@@ -71,6 +111,7 @@ export class ProviderAuthUi {
         if (settled) return
         settled = true
         resolveResponse(response)
+        this.observeSource()
       }
       const abort = (): void => {
         const pending = this.options.pendingRequests.clearProviderAuthUiRequest(id)
@@ -79,6 +120,7 @@ export class ProviderAuthUi {
         const error = new Error('提供商认证提示已中止')
         error.name = 'AbortError'
         rejectResponse(error)
+        this.observeSource()
       }
       for (const signal of activeSignals) signal.addEventListener('abort', abort, { once: true })
       const removeAbortListener = (): void => {
@@ -95,6 +137,7 @@ export class ProviderAuthUi {
         timeout,
         removeAbortListener
       })
+      this.observeSource()
     })
   }
 
@@ -190,7 +233,7 @@ export class ProviderAuthUi {
         url: url ?? undefined,
         links: url ? [{ url, label: '打开登录页面' }] : base.links
       })
-      if (url) void shell.openExternal(url).catch((error) => {
+      if (url && this.options.autoOpenExternal !== false) void this.options.openExternal(url).catch((error) => {
         console.error('[pion] failed to open provider login URL:', error)
       })
       return
@@ -206,7 +249,7 @@ export class ProviderAuthUi {
         links: url ? [{ url, label: '打开验证页面' }] : base.links,
         userCode: event.userCode.slice(0, 256)
       })
-      if (url) void shell.openExternal(url).catch((error) => {
+      if (url && this.options.autoOpenExternal !== false) void this.options.openExternal(url).catch((error) => {
         console.error('[pion] failed to open provider device URL:', error)
       })
       return
@@ -224,7 +267,7 @@ export class ProviderAuthUi {
     const allowed = this.state?.links?.some((link) => link.url === url)
       || this.state?.url === url
     if (!url || !allowed) throw new Error('认证链接无效或已过期')
-    await shell.openExternal(url)
+    await this.options.openExternal(url)
   }
 
   cancel(operation: ProviderAuthOperation | null): void {

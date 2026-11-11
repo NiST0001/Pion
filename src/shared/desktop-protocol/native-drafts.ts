@@ -1,0 +1,64 @@
+import { parseDesktopJson } from './handshake'
+import { parseNativeConversationParams } from './native-conversation'
+import { validateNativeAttachmentIds } from './native-attachments'
+import { validateNativeTextReferenceIds } from './native-text-references'
+
+/** Stable identity; selectionRevision/view epochs are deliberately absent. */
+export interface NativeDraftKey {
+  cwd: string
+  sessionPath: string | null
+  sessionId: string | null
+  localDraftId: string | null
+}
+export interface NativeDraftParameters {
+  'drafts.load': { key: NativeDraftKey }
+  'drafts.bind': { key: NativeDraftKey }
+  'drafts.save': { key: NativeDraftKey; expectedRevision: number; text: string; attachmentIds: string[]; referenceIds: string[] }
+  'drafts.clear': { key: NativeDraftKey; expectedRevision: number }
+}
+export type NativeDraftMethod = keyof NativeDraftParameters
+export interface NativeDraftWriteReceipt { key: NativeDraftKey; revision: number; present: boolean }
+export interface NativeDraftListPage { drafts: NativeDraftWriteReceipt[]; nextCursor: string | null }
+export type NativeDraftListParams = null | { cursor: string }
+/** Connection-private lookup token, with source snapshot/position held only by host. */
+export function parseNativeDraftListParams(raw: unknown): NativeDraftListParams {
+  const parsed = parseDesktopJson(raw, 192 * 1024)
+  if (!parsed.ok) fail()
+  if (parsed.value === null) return null
+  const p = parsed.value as Record<string, unknown>
+  if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).length !== 1
+    || typeof p.cursor !== 'string' || !/^draft-list-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(p.cursor)) fail()
+  return { cursor: p.cursor }
+}
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+function fail(): never { throw new Error('Invalid native draft parameters') }
+export function validateNativeDraftKey(value: unknown): NativeDraftKey {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) fail()
+  const p = value as Record<string, unknown>
+  if (Object.keys(p).length !== 4 || !['cwd', 'sessionPath', 'sessionId', 'localDraftId'].every(k => Object.hasOwn(p, k))) fail()
+  const target = parseNativeConversationParams('conversation.select', JSON.stringify({ target: {
+    cwd: p.cwd, sessionPath: p.sessionPath, sessionId: p.sessionId, selectionRevision: 1
+  } })).target
+  if (!target.cwd.startsWith('/') || (target.sessionPath !== null && !target.sessionPath.startsWith('/'))) fail()
+  if (target.sessionPath === null ? typeof p.localDraftId !== 'string' || !uuid.test(p.localDraftId) : p.localDraftId !== null) fail()
+  return { cwd: target.cwd, sessionPath: target.sessionPath, sessionId: target.sessionId, localDraftId: p.localDraftId as string | null }
+}
+export function parseNativeDraftParams<M extends NativeDraftMethod>(method: M, raw: unknown): NativeDraftParameters[M] {
+  const parsed = parseDesktopJson(raw, 192 * 1024)
+  const p = parsed.ok ? parsed.value as Record<string, unknown> : undefined
+  const fields = method === 'drafts.load' || method === 'drafts.bind' ? ['key'] : method === 'drafts.clear' ? ['key', 'expectedRevision']
+    : method === 'drafts.save' ? ['key', 'expectedRevision', 'text', 'attachmentIds', 'referenceIds'] : fail()
+  if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).length !== fields.length || !fields.every(k => Object.hasOwn(p, k))) fail()
+  const key = validateNativeDraftKey(p.key)
+  if (method !== 'drafts.load' && method !== 'drafts.bind' && (!Number.isSafeInteger(p.expectedRevision) || (p.expectedRevision as number) < 0)) fail()
+  if (method === 'drafts.save') {
+    if (typeof p.text !== 'string' || p.text.includes('\0') || p.text.length > 12_000) fail()
+    validateNativeAttachmentIds(p.attachmentIds)
+    validateNativeTextReferenceIds(p.referenceIds)
+  }
+  return { ...p, key } as unknown as NativeDraftParameters[M]
+}
+export function nativeDraftKeyId(key: NativeDraftKey): string {
+  const k = validateNativeDraftKey(key)
+  return JSON.stringify([k.cwd, k.sessionPath, k.sessionId, k.localDraftId])
+}

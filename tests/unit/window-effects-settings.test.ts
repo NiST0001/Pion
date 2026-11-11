@@ -2,11 +2,13 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
-import { AppSettings } from '../../src/main/app-settings'
+import { AppSettings as HostIndependentAppSettings } from '../../src/main/app-settings'
 
 const paths = vi.hoisted(() => ({ userData: '', publish: vi.fn<(file: string, value: unknown) => Promise<void>>() }))
-vi.mock('electron', () => ({ app: { getPath: () => paths.userData } }))
 vi.mock('../../src/main/atomic-json-file', () => ({ writeAtomicJson: paths.publish }))
+class AppSettings extends HostIndependentAppSettings {
+  constructor() { super(join(paths.userData, 'pion-settings.json')) }
+}
 let publishJson: typeof import('../../src/main/atomic-json-file').writeAtomicJson
 beforeAll(async () => {
   ;({ writeAtomicJson: publishJson } = await vi.importActual<typeof import('../../src/main/atomic-json-file')>('../../src/main/atomic-json-file'))

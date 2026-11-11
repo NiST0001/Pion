@@ -1,0 +1,58 @@
+import { createHash } from 'node:crypto'
+import { accessSync, constants, createReadStream, statSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
+import type { Duplex } from 'node:stream'
+import { RpcClient, type RpcClientOptions } from '@earendil-works/pi-coding-agent'
+
+export type HostRpcClientOptions = RpcClientOptions & { onHostPipe?: (stream: Duplex) => void }
+export interface AgentRuntimeFactory {
+  cliPath(): string
+  createClient(options: HostRpcClientOptions): RpcClient
+  didNotSpawn?(client: RpcClient): boolean
+}
+export interface NodeAgentRuntimePaths { nodeExecutable: string; cliPath: string; nodeSha256?: string }
+
+function validateFile(path: string, label: string, executable: boolean): void {
+  if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) {
+    throw new Error(`${label} must be an absolute path without NUL`)
+  }
+  if (!statSync(path).isFile()) throw new Error(`${label} must be a regular file`)
+  accessSync(path, executable ? constants.X_OK : constants.R_OK)
+}
+
+/** Paths are selected by the composition root; filesystem access is deferred to start(). */
+export function createNodeAgentRuntime(pathsOrGetter: NodeAgentRuntimePaths | (() => NodeAgentRuntimePaths)): AgentRuntimeFactory {
+  const getPaths = typeof pathsOrGetter === 'function' ? pathsOrGetter : () => pathsOrGetter
+  const unspawned = new WeakSet<RpcClient>()
+  return {
+    didNotSpawn: client => unspawned.has(client),
+    cliPath: () => getPaths().cliPath,
+    createClient(options) {
+      // Resolve and freeze the owner-selected paths for this client, without probing the OS.
+      const { nodeExecutable, cliPath, nodeSha256 } = getPaths()
+      const client = new RpcClient({ ...options, cliPath, nodeExecutable } as RpcClientOptions)
+      const start = client.start.bind(client), stop = client.stop.bind(client)
+      unspawned.add(client)
+      let retired = false
+      client.stop = async () => { retired = true; await stop() }
+      client.start = async () => {
+        if (retired) throw new Error('Agent runtime retired before start')
+        if ((RpcClient as typeof RpcClient & { pionHostVersion?: number }).pionHostVersion !== 1) {
+          throw new Error('SDK RpcClient lacks Pion host capability version 1')
+        }
+        validateFile(nodeExecutable, 'Node executable', true)
+        validateFile(cliPath, 'Agent entry', false)
+        if (nodeSha256 !== undefined) {
+          if (!/^[a-f0-9]{64}$/.test(nodeSha256)) throw new Error('Invalid Node sha256')
+          const hash = createHash('sha256')
+          for await (const chunk of createReadStream(nodeExecutable)) hash.update(chunk)
+          if (hash.digest('hex') !== nodeSha256) throw new Error('Node sha256 mismatch')
+        }
+        if (retired) throw new Error('Agent runtime retired during preflight')
+        unspawned.delete(client)
+        await start()
+      }
+      return client
+    }
+  }
+}

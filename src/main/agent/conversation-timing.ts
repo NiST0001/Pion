@@ -1,5 +1,6 @@
 import type { AgentSession, ExtensionFactory, ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent'
 import { PION_TURN_TIMING_TYPE, parseTurnTiming, turnTimingFromEntry, type TurnTiming } from '../../shared/conversation-timing'
+import { getDisplaySource, rememberDisplaySource } from './message-display-source'
 
 function indexBranch(branch: SessionEntry[]) {
   const entries = new Map<string, SessionEntry | null>()
@@ -117,15 +118,15 @@ export function createConversationTiming(runtimeId: string): { extension: Extens
     const originalDispose = session.dispose
     let observing = true
     const subscriptions = new Set<() => void>()
-    const append: typeof manager.appendMessage = function (message) {
-      if (!observing || !active || message.role !== 'user') return originalAppend.call(manager, message)
+    const append: typeof manager.appendMessage = function (this: typeof manager, message) {
+      if (!observing || !active || message.role !== 'user') return originalAppend.call(this, message)
       let source: Source | undefined
       receipts.delete(message)
       try {
         source = { manager, sessionId: manager.getSessionId(), sessionFile: manager.getSessionFile(), generation }
       } catch { /* Missing source evidence only disables this append's observer. */ }
       // SDK mutates its tree before persistence. A thrown append is never a receipt.
-      const id = originalAppend.call(manager, message)
+      const id = originalAppend.call(this, message)
       try {
         if (source && observing && active && source.generation === generation && session.sessionManager === manager
           && manager.getSessionId() === source.sessionId && manager.getSessionFile() === source.sessionFile) {
@@ -142,9 +143,10 @@ export function createConversationTiming(runtimeId: string): { extension: Extens
       const unsubscribe = originalSubscribe.call(this, (event) => {
         if (!observing || !listening) return
         if ((event.type === 'message_start' || event.type === 'message_end') && event.message.role === 'user') {
-          const inputId = inputIds.get(event.message)
+          const inputId = inputIds.get(getDisplaySource(event.message))
           if (inputId) {
             const message = { ...event.message, _pionTurnInputId: inputId }
+            rememberDisplaySource(message, event.message)
             listener({ ...event, message })
             return
           }
@@ -170,7 +172,7 @@ export function createConversationTiming(runtimeId: string): { extension: Extens
       active = false
       reset()
       for (const unsubscribe of subscriptions) {
-        try { unsubscribe.call(session) } catch { console.warn('[conversation-timing] subscription cleanup failed') }
+        try { unsubscribe.call(this) } catch { console.warn('[conversation-timing] subscription cleanup failed') }
       }
       if (manager.appendMessage === append) manager.appendMessage = originalAppend
       else console.warn('[conversation-timing] append observer retired; outer wrapper retained')

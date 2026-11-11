@@ -190,7 +190,7 @@ function runtime(key: string, cwd: string, path: string) {
   return { backend, client, child, state, stopStarted }
 }
 
-function fixture() {
+async function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'pion-bridge-revert-'))
   roots.push(root)
   // SDK writers and asynchronous sidebar discovery share a fixed fixture root;
@@ -204,6 +204,7 @@ function fixture() {
   backendPool.add(original.backend)
   const runStore = new RunStore(join(root, 'runs.json'))
   stores.push(runStore)
+  await runStore.load()
   const send = vi.fn((_channel: string, ..._args: unknown[]) => undefined)
   const pendingRequests = new PendingRequestStore({
     pushToolPermissionRequests: () => send(IPC_EVENTS.ToolPermissionRequests),
@@ -237,6 +238,8 @@ function fixture() {
     messageRevertInFlight: false, sessionOperationsInFlight: 0,
     sessionSelectionGeneration: 1, historyRevision: 0,
     backendPool, backendKeysBySessionPath, pendingRequests, runStore, createBackend,
+    host: { sdkAgentDirPath: () => agentDir, userDataPath: () => root,
+      writeClipboardText: vi.fn(), openExternal: vi.fn().mockResolvedValue(undefined) },
     sessionDiscovery: new SessionDiscovery(() => agentDir),
     desiredModes: new Map<string, AgentMode>([[original.backend.key, 'build']]),
     sessionManagers: new Map<string, SessionManager>(), sessionManagerSignatures: new Map<string, string>(),
@@ -267,7 +270,16 @@ function fixture() {
     pendingRequests, createBackend, recreated, handlers, frame, sender, event, invoke }
 }
 
-type Fixture = ReturnType<typeof fixture>
+type Fixture = Awaited<ReturnType<typeof fixture>>
+
+function nativeHooks(h: Fixture) {
+  return {
+    source: { cwd: h.cwd, sessionPath: h.request.sessionPath, sessionId: h.request.sessionId, selectionRevision: 1 },
+    assertCurrent: vi.fn(), beforeMutation: vi.fn(), committed: vi.fn<(path?: string) => void>(),
+    realTarget: vi.fn<import('../../src/shared/desktop-protocol/native-p4-sessions').NativeP4SessionCoreHooks['realTarget']>(),
+    completed: vi.fn()
+  }
+}
 
 function operation(h: Fixture, overrides: Partial<RunOperation> = {}): RunOperation {
   return {
@@ -354,7 +366,7 @@ describe('AgentBridge conversation-only message revert', () => {
   })
 
   it('requires the bound main-window owner and rejects subframes at the IPC boundary', async () => {
-    const h = fixture()
+    const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     await expect(h.bridge.revertMessage(h.request, OWNER_ID + 1)).rejects.toThrow('所属主窗口')
     const listener = h.handlers.get(IPC.AgentRevertMessage)!
@@ -379,7 +391,7 @@ describe('AgentBridge conversation-only message revert', () => {
     ['empty session id', { sessionId: '' }], ['oversize entry id', { entryId: 'x'.repeat(201) }],
     ['non-string leaf', { expectedLeafId: 7 }]
   ] satisfies [string, Record<string, unknown> | null][])('rejects malformed IPC data: %s', async (_name, patch) => {
-    const h = fixture()
+    const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     const request = patch === null ? null : { ...h.request, ...patch }
     await expect(h.bridge.revertMessage(request as MessageRevertRequest, OWNER_ID)).rejects.toThrow('参数')
@@ -390,7 +402,7 @@ describe('AgentBridge conversation-only message revert', () => {
 
   it.each(['active path', 'backend path', 'no backend', 'starting', 'error'] as const)(
     'rejects a backend which is not the ready selected session: %s', async (kind) => {
-      const h = fixture()
+      const h = await fixture()
       const before = readFileSync(h.request.sessionPath)
       if (kind === 'active path') h.internals.activeSessionPath = join(h.root, 'other.jsonl')
       else if (kind === 'backend path') h.backend.sessionPath = join(h.root, 'other.jsonl')
@@ -408,7 +420,7 @@ describe('AgentBridge conversation-only message revert', () => {
     ['SDK pending queue', { pendingMessageCount: 1 }], ['session id', { sessionId: 'stale-id' }],
     ['session path', { sessionFile: '/different-session.jsonl' }], ['missing session file', { sessionFile: undefined }]
   ] satisfies [string, Partial<RpcState>][])('revalidates RPC %s before stopping the writer', async (_name, patch) => {
-    const h = fixture()
+    const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     Object.assign(h.state, patch)
     await expect(h.bridge.revertMessage(h.request, OWNER_ID)).rejects.toThrow('会话状态已变化')
@@ -421,7 +433,7 @@ describe('AgentBridge conversation-only message revert', () => {
 
   it.each(['stale leaf', 'null leaf', 'missing entry', 'assistant entry'] as const)(
     'requires an exact expected leaf and a selected-branch user entry: %s', async (kind) => {
-      const h = fixture()
+      const h = await fixture()
       const before = readFileSync(h.request.sessionPath)
       const request = { ...h.request }
       if (kind === 'stale leaf') request.expectedLeafId = h.parentId
@@ -447,7 +459,7 @@ describe('AgentBridge conversation-only message revert', () => {
     ['checkpoint refresh', { checkpointRefreshPromise: Promise.resolve(null) }],
     ['subagents transition', { subagentsModePending: true }]
   ] satisfies [string, Partial<BackendRecord>][])('holds the idle gate for %s', async (_name, patch) => {
-    const h = fixture()
+    const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     Object.assign(h.backend, patch)
     await expect(h.bridge.revertMessage(h.request, OWNER_ID)).rejects.toThrow('清空排队消息')
@@ -459,7 +471,7 @@ describe('AgentBridge conversation-only message revert', () => {
 
   it.each(['stopping', 'provider mutation', 'new session', 'pending backend start'] as const)(
     'rejects a conflicting bridge operation: %s', async (kind) => {
-      const h = fixture()
+      const h = await fixture()
       const before = readFileSync(h.request.sessionPath)
       if (kind === 'stopping') h.internals.stopping = true
       else if (kind === 'provider mutation') h.internals.providerMutationInFlight = true
@@ -476,7 +488,7 @@ describe('AgentBridge conversation-only message revert', () => {
   )
 
   it.each(['permission', 'extension'] as const)('rejects a pending %s interaction for the selected session', async (kind) => {
-    const h = fixture()
+    const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     addPending(h, kind)
     await expect(h.bridge.revertMessage(h.request, OWNER_ID)).rejects.toThrow('清空排队消息')
@@ -487,7 +499,7 @@ describe('AgentBridge conversation-only message revert', () => {
   })
 
   it.each(['queued', 'dispatching', 'running', 'ending'] as const)('consults durable %s runs even when the local queue is empty', async (state) => {
-    const h = fixture()
+    const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     h.runStore.create(operation(h, { state }))
     await expect(h.bridge.revertMessage(h.request, OWNER_ID)).rejects.toThrow('清空排队消息')
@@ -496,7 +508,7 @@ describe('AgentBridge conversation-only message revert', () => {
   })
 
   it('finds an older queued run beyond even the maximum RunStore display page', async () => {
-    const h = fixture()
+    const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     h.runStore.create(operation(h, { id: 'hidden-queue', state: 'queued', createdAt: 1, agentStartedAt: undefined }))
     for (let n = 0; n < 101; n++) h.runStore.create(operation(h, { id: `finished-${n}`, createdAt: 100 + n }))
@@ -509,7 +521,7 @@ describe('AgentBridge conversation-only message revert', () => {
   })
 
   it('commits one marker in the same file, preserves old entries/files/checkpoints/billing, and returns the exact draft', async () => {
-    const h = fixture()
+    const h = await fixture()
     const before = readFileSync(h.request.sessionPath, 'utf8')
     const oldEntries = h.manager.getEntries()
     const workspaceFile = join(h.cwd, 'edited-by-agent.txt')
@@ -566,7 +578,7 @@ describe('AgentBridge conversation-only message revert', () => {
   })
 
   it.each(['SDK stop', 'process exit', 'stdio close'] as const)('does not open or append with the SDK while %s is still pending', async (last) => {
-    const h = fixture()
+    const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     const stopped = holdStop(h)
     const open = vi.spyOn(SessionManager, 'open') // observe the real SDK, do not replace it
@@ -595,7 +607,7 @@ describe('AgentBridge conversation-only message revert', () => {
   })
 
   it('shares the history stop barrier when application shutdown overlaps a pending SDK stop', async () => {
-    const h = fixture()
+    const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     const stopped = holdStop(h)
     const reverted = observe(h.bridge.revertMessage(h.request, OWNER_ID))
@@ -615,7 +627,7 @@ describe('AgentBridge conversation-only message revert', () => {
   })
 
   it('quarantines a running writer with an already-lost handle before opening history', async () => {
-    const h = fixture()
+    const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     h.client.process = null
     const open = vi.spyOn(SessionManager, 'open')
@@ -630,7 +642,7 @@ describe('AgentBridge conversation-only message revert', () => {
   })
 
   it('quarantines a timed-out null-handle writer instead of retrying, deleting, or restarting it', async () => {
-    const h = fixture()
+    const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     const open = vi.spyOn(SessionManager, 'open')
     await timeoutWriter(h)
@@ -661,7 +673,7 @@ describe('AgentBridge conversation-only message revert', () => {
     [IPC.AgentRenameSession, ['renamed after uncertain exit']],
     [IPC.AgentCompact, ['must not compact a quarantined writer']]
   ] satisfies [string, string[]][])('does not reuse a quarantined writer through %s either', async (channel, args) => {
-    const h = fixture()
+    const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     await timeoutWriter(h)
     await expect(h.invoke(channel, ...args)).rejects.toThrow(/重启 Pion|退出状态/)
@@ -672,7 +684,7 @@ describe('AgentBridge conversation-only message revert', () => {
   })
 
   it('keeps path tombstones across logical stop/start and refuses a cold switch or writer', async () => {
-    const h = fixture()
+    const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     await timeoutWriter(h)
     await h.bridge.stop()
@@ -705,7 +717,7 @@ describe('AgentBridge conversation-only message revert', () => {
   })
 
   it('allows an unrelated session after stop without releasing the quarantined path', async () => {
-    const h = fixture()
+    const h = await fixture()
     const other = transcript(h.root, 'unrelated-project')
     const before = readFileSync(h.request.sessionPath)
     await timeoutWriter(h)
@@ -721,7 +733,7 @@ describe('AgentBridge conversation-only message revert', () => {
   })
 
   it.each(['retained backend', 'logical stop'] as const)('rejects migration of a quarantined source before filesystem changes after %s', async (phase) => {
-    const h = fixture()
+    const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     const targetCwd = join(h.root, 'migration-target')
     const targetDir = h.internals.sessionDirFor(targetCwd)
@@ -745,7 +757,7 @@ describe('AgentBridge conversation-only message revert', () => {
   })
 
   it('rejects migration onto a quarantined destination after its backend record is cleared', async () => {
-    const h = fixture()
+    const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     await timeoutWriter(h)
     await h.bridge.stop()
@@ -766,7 +778,7 @@ describe('AgentBridge conversation-only message revert', () => {
   })
 
   it.each(['state', 'stop'] as const)('does not mutate either session after selection changes during %s', async (phase) => {
-    const h = fixture()
+    const h = await fixture()
     const other = transcript(h.root, 'other-project')
     const before = readFileSync(h.request.sessionPath)
     const otherBefore = readFileSync(other.request.sessionPath)
@@ -794,7 +806,7 @@ describe('AgentBridge conversation-only message revert', () => {
 
   it('detects an away-and-back selection generation and a changed owner during state loading', async () => {
     for (const change of ['generation', 'owner'] as const) {
-      const h = fixture()
+      const h = await fixture()
       const before = readFileSync(h.request.sessionPath)
       const state = deferred(h.state)
       h.client.getState.mockReturnValueOnce(state.promise)
@@ -809,7 +821,7 @@ describe('AgentBridge conversation-only message revert', () => {
   })
 
   it('revalidates the leaf on disk after the old writer exits, not only its earlier RPC snapshot', async () => {
-    const h = fixture()
+    const h = await fixture()
     const stopped = holdStop(h)
     const result = observe(h.bridge.revertMessage(h.request, OWNER_ID))
     await h.stopStarted.promise
@@ -826,7 +838,7 @@ describe('AgentBridge conversation-only message revert', () => {
   })
 
   it.each(['plan', 'build'] as const)('does not advance the expected leaf at real plan-only shutdown in %s mode', async (mode) => {
-    const h = fixture()
+    const h = await fixture()
     const writer = SessionManager.open(h.request.sessionPath)
     const plan = planLifecycle(writer)
     await plan.event('session_start')
@@ -860,7 +872,7 @@ describe('AgentBridge conversation-only message revert', () => {
   })
 
   it('still rejects a stale leaf when plan shutdown legitimately persists newly captured tools', async () => {
-    const h = fixture()
+    const h = await fixture()
     const writer = SessionManager.open(h.request.sessionPath)
     writer.appendCustomEntry('plan-mode-state', { version: 1, enabled: true })
     h.request.expectedLeafId = writer.getLeafId()
@@ -890,7 +902,7 @@ describe('AgentBridge conversation-only message revert', () => {
   })
 
   it('returns a successful draft even when the post-commit renderer refresh fails', async () => {
-    const h = fixture()
+    const h = await fixture()
     const error = new Error('renderer refresh failed after durable commit')
     const warn = vi.spyOn(console, 'warn')
     h.send.mockImplementation((channel) => {
@@ -909,7 +921,7 @@ describe('AgentBridge conversation-only message revert', () => {
 
   it.each(['mode metadata', 'restart notification', 'cold start', 'synchronous restart setup'] as const)(
     'keeps the durable undo result when post-commit %s fails', async (phase) => {
-      const h = fixture()
+      const h = await fixture()
       const error = new Error(`post-commit ${phase} failed`)
       const warn = vi.spyOn(console, 'warn')
       if (phase === 'mode metadata') vi.spyOn(h.internals.desiredModes, 'set').mockImplementationOnce(() => { throw error })
@@ -933,7 +945,7 @@ describe('AgentBridge conversation-only message revert', () => {
   )
 
   it.each(['backend start', 'state read'] as const)('reserves IPC send before its pre-dispatch %s await', async (phase) => {
-    const h = fixture()
+    const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     const start = deferred<void>(undefined)
     const state = deferred(h.state)
@@ -974,7 +986,7 @@ describe('AgentBridge conversation-only message revert', () => {
   })
 
   it('counts overlapping reservations until the last resolves and releases synchronous throws', async () => {
-    const h = fixture()
+    const h = await fixture()
     const first = deferred('first')
     const last = deferred('last')
     const a = h.bridge.withSessionOperation(() => first.promise)
@@ -992,7 +1004,7 @@ describe('AgentBridge conversation-only message revert', () => {
   })
 
   it.each(['state', 'stop'] as const)('rejects new IPC mutations throughout the undo %s barrier', async (phase) => {
-    const h = fixture()
+    const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     const state = deferred(h.state)
     const entered = deferred<void>(undefined)
@@ -1025,8 +1037,139 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(h.internals.sessionOperationsInFlight).toBe(0)
   })
 
+  it.each(['copy', 'fork'] as const)('native %s uses actual child header and retains original selection without SDK activation', async operation => {
+    const h = await fixture(), hooks = nativeHooks(h)
+    const selection = h.internals.sessionSelectionGeneration
+    const lease = h.bridge.captureNativeSessionIntent(hooks.source, OWNER_ID, hooks.assertCurrent)
+    await lease.mutate(operation, { entryId: h.selected, expectedLeafId: h.request.expectedLeafId }, hooks)
+    expect(hooks.committed).toHaveBeenCalledTimes(1)
+    const [actual, text, images] = hooks.realTarget.mock.calls[0]
+    const child = SessionManager.open(actual.sessionPath!)
+    expect(actual).toEqual({ cwd: h.cwd, sessionPath: child.getSessionFile(), sessionId: child.getHeader()!.id })
+    expect(actual.sessionId).not.toBe(h.request.sessionId)
+    expect(h.internals.activeSessionPath).toBe(h.request.sessionPath)
+    expect(h.internals.sessionSelectionGeneration).toBe(selection)
+    expect(hooks.completed).toHaveBeenCalledTimes(1)
+    expect(h.createBackend).not.toHaveBeenCalled()
+    if (operation === 'fork') {
+      // Real SDK branching replaces the writer manager's index with the child
+      // branch before realTarget runs; the selected message stays in the source.
+      expect(child.getEntry(h.selected)).toBeUndefined()
+      expect(SessionManager.open(h.request.sessionPath).getEntry(h.selected)).toMatchObject({
+        type: 'message', message: { role: 'user', content: expect.arrayContaining(h.images) }
+      })
+      expect(text).toBe(h.text); expect(images).toEqual(h.images)
+    } else { expect(text).toBe(''); expect(images).toEqual([]) }
+  })
+
+  it('native fork stops before actual creation when its selection retires during source ledger capture', async () => {
+    const h = await fixture(), hooks = nativeHooks(h)
+    let current = true
+    hooks.assertCurrent.mockImplementation(() => { if (!current) throw new Error('Native selection retired') })
+    Object.assign(h.bridge, { usageLedger: { captureSession: vi.fn(async () => { current = false }) } })
+    const lease = h.bridge.captureNativeSessionIntent(hooks.source, OWNER_ID, hooks.assertCurrent)
+    await expect(lease.mutate('fork', { entryId: h.selected }, hooks)).rejects.toThrow('Native selection retired')
+    expect(hooks.beforeMutation).not.toHaveBeenCalled()
+    expect(hooks.committed).not.toHaveBeenCalled()
+    expect(h.internals.activeSessionPath).toBe(h.request.sessionPath)
+  })
+
+  it('native copy retains actual path/header fact when post-create usage capture fails', async () => {
+    const h = await fixture(), hooks = nativeHooks(h)
+    const captureSession = vi.fn(async () => {})
+    captureSession.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Post-create capture failed'))
+    Object.assign(h.bridge, { usageLedger: { captureSession } })
+    const lease = h.bridge.captureNativeSessionIntent(hooks.source, OWNER_ID, hooks.assertCurrent)
+    await expect(lease.mutate('copy', {}, hooks)).rejects.toThrow()
+    const path = hooks.committed.mock.calls[0][0]!
+    expect(existsSync(path)).toBe(true)
+    expect(hooks.realTarget.mock.calls[0][0].sessionPath).toBe(path)
+    expect(hooks.completed).not.toHaveBeenCalled()
+    expect(h.internals.activeSessionPath).toBe(h.request.sessionPath)
+  })
+
+  it.each(['copy', 'fork'] as const)('native %s closes publication before awaiting its single post-create ledger request', async operation => {
+    const h = await fixture(), hooks = nativeHooks(h)
+    const captured = deferred<void>(undefined), committed = deferred<void>(undefined)
+    const failure = new Error('Held post-create capture failed')
+    hooks.committed.mockImplementation(() => { committed.resolve() })
+    const captureSession = vi.fn(async () => {})
+    captureSession.mockResolvedValueOnce(undefined).mockImplementationOnce(() => captured.promise)
+    Object.assign(h.bridge, { usageLedger: { captureSession } })
+    const lease = h.bridge.captureNativeSessionIntent(hooks.source, OWNER_ID, hooks.assertCurrent)
+    let settled = false
+    const outcome = observe(lease.mutate(operation, { entryId: h.selected }, hooks)).then(result => { settled = true; return result })
+    await committed.promise
+    // Committed is emitted only after sync and actual source/target closes.
+    const path = hooks.committed.mock.calls[0][0]!
+    expect(SessionManager.open(path).getHeader()!.id).not.toBe(h.request.sessionId)
+    const facts = (h.bridge as unknown as { sessionPublicationFacts: Set<import('../../src/main/agent/session-publication').SessionPublicationFact> }).sessionPublicationFacts
+    const [fact] = [...facts]
+    expect(fact).toMatchObject({ published: true, path })
+    expect(fact.source).toBeUndefined(); expect(fact.target).toBeUndefined(); expect(fact.directory).toBeUndefined()
+    expect(fact.usageCapture).toBeInstanceOf(Promise)
+    expect(hooks.realTarget).toHaveBeenCalledTimes(1)
+    expect(settled).toBe(false)
+    expect(h.internals.sessionOperationsInFlight).toBe(1)
+    captured.reject(failure)
+    expect(await outcome).toMatchObject({ ok: false, error: expect.objectContaining({ message: expect.stringContaining('用量归档未完成') }) })
+    expect(facts.has(fact)).toBe(true)
+    expect(h.internals.sessionOperationsInFlight).toBe(0)
+    expect(captureSession).toHaveBeenCalledTimes(2)
+    expect(hooks.completed).not.toHaveBeenCalled()
+    expect(h.internals.activeSessionPath).toBe(h.request.sessionPath)
+    expect(h.createBackend).not.toHaveBeenCalled()
+  })
+
+  it('retired native copy retains committed header facts and waits the original ledger request even when publication rejects adoption', async () => {
+    const h = await fixture(), hooks = nativeHooks(h)
+    const captured = deferred<void>(undefined), committed = deferred<void>(undefined)
+    let current = true, settled = false
+    hooks.assertCurrent.mockImplementation(() => { if (!current) throw new Error('Native selection retired') })
+    hooks.committed.mockImplementation(() => { committed.resolve() })
+    const captureSession = vi.fn(async () => {})
+    captureSession.mockResolvedValueOnce(undefined).mockImplementationOnce(() => { current = false; return captured.promise })
+    Object.assign(h.bridge, { usageLedger: { captureSession } })
+    const lease = h.bridge.captureNativeSessionIntent(hooks.source, OWNER_ID, hooks.assertCurrent)
+    const outcome = observe(lease.mutate('copy', {}, hooks)).then(result => { settled = true; return result })
+    await committed.promise
+    await Promise.resolve()
+    expect(hooks.realTarget).toHaveBeenCalledTimes(1)
+    expect(settled).toBe(false)
+    expect(h.internals.sessionOperationsInFlight).toBe(1)
+    captured.resolve()
+    expect(await outcome).toMatchObject({ ok: false })
+    expect(h.internals.sessionOperationsInFlight).toBe(0)
+    const path = hooks.committed.mock.calls[0][0]!
+    expect(hooks.realTarget.mock.calls[0][0].sessionId).toBe(SessionManager.open(path).getHeader()!.id)
+    expect(captureSession).toHaveBeenCalledTimes(3)
+    expect(hooks.completed).not.toHaveBeenCalled()
+    expect(h.internals.activeSessionPath).toBe(h.request.sessionPath)
+    expect(h.createBackend).not.toHaveBeenCalled()
+  })
+
+  it('native revert waits SDK stop plus actual exit and all stdio close before writer and retains private payload without restart', async () => {
+    const h = await fixture(), hooks = nativeHooks(h), stopped = holdStop(h)
+    const before = readFileSync(h.request.sessionPath)
+    const lease = h.bridge.captureNativeSessionIntent(hooks.source, OWNER_ID, hooks.assertCurrent)
+    const outcome = observe(lease.mutate('revert', { entryId: h.selected, expectedLeafId: h.request.expectedLeafId }, hooks))
+    await h.stopStarted.promise
+    stopped.resolve()
+    h.child.exit(false)
+    await Promise.resolve()
+    expect(hooks.beforeMutation).not.toHaveBeenCalled()
+    expect(readFileSync(h.request.sessionPath)).toEqual(before)
+    h.child.close()
+    expect(await outcome).toMatchObject({ ok: true })
+    expect(hooks.committed).toHaveBeenCalledWith(h.request.sessionPath)
+    expect(hooks.realTarget).toHaveBeenCalledWith({ cwd: h.cwd, sessionPath: h.request.sessionPath,
+      sessionId: h.request.sessionId }, h.text, h.images)
+    expect(hooks.completed).toHaveBeenCalledTimes(1)
+    expect(h.createBackend).not.toHaveBeenCalled()
+  })
+
   it('pages, indexes, and restores task history only from the selected branch, with coherent mode and tool results', async () => {
-    const h = fixture()
+    const h = await fixture()
     const stalePage = await h.bridge.getEntriesPage(undefined, 1, h.request.sessionPath)
     expect(stalePage).toMatchObject({ mode: 'build', taskSnapshot: [{ id: 2, title: 'Abandoned task' }] })
     expect((await h.bridge.getHistoryIndex(h.request.sessionPath))?.landmarks.map((item) => item.entryId))

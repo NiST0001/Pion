@@ -65,6 +65,15 @@ export interface ImageGenerationToolOptions extends CodexImageTransportOptions {
   previewTimeoutMs?: number
   /** Execution-private reference reader, never supplied in tool parameters. */
   readReferences?: typeof readImageReferences
+  /** Trusted runtime composition only; no bytes or receipt enter SDK tool results. */
+  onGeneratedImage?: (receipt: object) => void | Promise<void>
+}
+const generatedImageSources = new WeakMap<object, { toolCallId: string; cwd: string; bytes: Uint8Array; details: GeneratedImageDetails }>()
+/** Factory-minted identity, consumed once. Text, paths and tool names confer no authority. */
+export function claimBuiltinGeneratedImage(receipt: object) {
+  const source = generatedImageSources.get(receipt)
+  generatedImageSources.delete(receipt)
+  return source
 }
 interface ImageGenerationToolDetails { imageGeneration: GeneratedImageDetails }
 const parameters = Type.Object({
@@ -446,6 +455,9 @@ export function createImageGenerationTool(options: ImageGenerationToolOptions) {
         } catch (error) {
           throw new Error(`图片服务已完成，但原图保存未能确认到 ${destination.displayPath}：${safeFileError(error)} 可能已消耗图片额度；禁止自动重新生成或静默更换路径，请先由用户检查。`)
         }
+        // Snapshot before any injected preview decoder can observe the original.
+        const nativeSnapshot = options.onGeneratedImage && !injectedGenerate && files === localFiles
+          && readReferences === readImageReferences ? snapshotGeneratedPngBytes(image.bytes) : undefined
         let preview: AgentToolResult<unknown>['content'][number] | undefined
         let previewBusy = false
         if (!signal.aborted) {
@@ -469,6 +481,13 @@ export function createImageGenerationTool(options: ImageGenerationToolOptions) {
           ...dimensions, previewAvailable: !!preview,
           operation: referencePaths.length ? 'edit' : 'generate', requestedSize, requestedQuality,
           referenceCount: referencePaths.length
+        }
+        if (nativeSnapshot && options.onGeneratedImage) {
+          const receipt = Object.freeze({})
+          generatedImageSources.set(receipt, { toolCallId: _id, cwd, bytes: nativeSnapshot, details: { ...details } })
+          try { await options.onGeneratedImage(receipt) }
+          catch { /* private projection failure never reverses a committed image */ }
+          finally { generatedImageSources.delete(receipt) }
         }
         const previewStatus = preview ? '' : signal.aborted ? ' 缩略图等待已中止，但原图保留。'
           : previewBusy ? ' 缩略图不可用：本进程仍有未结束的解码任务，但原图保存成功。'
