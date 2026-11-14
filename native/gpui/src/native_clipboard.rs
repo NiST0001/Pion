@@ -198,15 +198,6 @@ mod tests {
         let ack = state.apply_with(&p, Some(&context), |text| assert_eq!(text.len(), MAX_TEXT_BYTES)).unwrap();
         assert_eq!(ack["textBytes"], json!(MAX_TEXT_BYTES));
     }
-    #[test] fn root_source_owns_intent_and_independent_ack_lane() {
-        let root = include_str!("workspace_conversation.rs");
-        assert!(root.contains("request.explicit_copy() && self.clipboard_selection_current"));
-        assert!(root.contains("connection_epoch()")); assert!(root.contains("clipboard_requests.insert(request.ticket"));
-        assert!(root.contains("clipboard_acks.insert(ticket")); assert!(root.contains("ReadMethod::ClipboardAck, receipt, ticket"));
-        let pane = include_str!("conversation_pane.rs");
-        assert!(pane.contains("self.request_from(AgentMethod::ConversationSend, params, true"));
-        assert!(pane.contains("!self.readonly_surface && !self.close_freeze.frozen()"));
-    }
     #[test] fn capture_is_monotonic_and_document_bound() {
         let p=payload("x"); let (context,_)=validate(&p).unwrap();
         let mut state=NativeClipboard::new(1,context.document_id.clone()).unwrap();

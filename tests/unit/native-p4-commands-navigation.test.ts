@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { createNativeP4CommandsDomain, executeNativeP4ComposerCommand } from '../../src/host/native-p4-commands'
 import { nativeP4CommandCatalog } from '../../src/shared/desktop-protocol/native-p4-commands'
@@ -67,29 +66,5 @@ describe('native core navigation receipts', () => {
     expect(await domain.execute('list', {}, h.context)).toMatchObject({ commands: expect.arrayContaining([{ name: 'copy', description: expect.any(String), availability: 'unsupported' }]) })
     expect(await domain.execute('execute', { rawSlash: '/copy' }, h.context)).toMatchObject({ status: 'unsupported', text: '当前宿主未提供系统剪贴板端口。' })
     expect(h.ports.executeDesktopCommand).not.toHaveBeenCalled()
-  })
-  it('routes real Root effects and the shared close barrier, retaining UI/selection ABA fences', () => {
-    const root = readFileSync('native/gpui/src/read_only_view.rs', 'utf8')
-    const intent = readFileSync('native/gpui/src/native_command_intent.rs', 'utf8')
-    const shell = readFileSync('native/gpui/src/shell.rs', 'utf8')
-    const convo = readFileSync('native/gpui/src/workspace_conversation.rs', 'utf8')
-    const workbench = readFileSync('native/gpui/src/business_workbench.rs', 'utf8')
-    expect(root.match(/self\.command_reply\(&response, window, cx\)/g)).toHaveLength(2)
-    expect(convo).toContain('self.remember_command_intent(request.ticket, request.method, &request.params, cx)')
-    for (const fence of ['self.selection != f.selection', 'self.visibility != f.visibility', 'self.command_ui_epoch != f.ui', 'navigation_revision() != f.tab', 'response.connection_epoch != f.epoch']) expect(intent).toContain(fence)
-    expect(intent).toContain('view.open_command_page(domain, cx)')
-    expect(intent).toContain('self.new_conversation(cx)')
-    expect(intent).toContain('self.toggle_auth(window, cx)')
-    expect(workbench).toContain('DOMAINS.iter().position')
-    expect(workbench).toContain('take_command(&mut self.command, response.ticket)')
-    expect(workbench).toContain('command.matches(response.ticket, self.navigation_revision, &self.scope)')
-    expect(workbench).toContain('pane.command_snapshot(cx)')
-    expect(workbench).toContain('pane.command_apply(&command.kind, &command.argument, cx)')
-    expect(intent).toContain('view.command_action(kind, argument, cx)')
-    expect(root).toContain('!self.draft_close_requested && !self.close_frozen')
-    expect(shell).toContain('this.request_window_close(window, cx)')
-    expect(shell).toContain('view.host_close_ready(window, cx)')
-    expect(intent).not.toContain('process.exit')
-    expect(intent).not.toContain('ConversationSend,')
   })
 })

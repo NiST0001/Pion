@@ -29,7 +29,9 @@ describe('project store scoped dependencies', () => {
 beforeAll(async () => {
   vi.resetModules()
   ;({ writeAtomicJson: publishJson } = await vi.importActual<typeof import('../../src/main/atomic-json-file')>('../../src/main/atomic-json-file'))
-  vi.doMock('../../src/main/atomic-json-file', () => ({ writeAtomicJson: mocks.publish }))
+  vi.doMock('../../src/main/atomic-json-file', async (importOriginal) => ({
+    ...await importOriginal<typeof import('../../src/main/atomic-json-file')>(), writeAtomicJson: mocks.publish
+  }))
   vi.doMock('node:child_process', async () => {
     const { promisify } = await import('node:util')
     // execFile's real promisify contract returns an object, not just stdout.
@@ -146,12 +148,15 @@ describe('canonical project registration', () => {
   })
 
   it('removes hidden registered aliases only on explicit removal, without removing files', async () => {
-    seed([meta(branch), meta(root), meta(ordinary)])
+    const records = [meta(branch), meta(root), meta(ordinary)]
+    seed(records)
     const store = new ProjectStore(mocks.userData)
+    expect(await store.listGrouped()).toEqual([meta(root), meta(ordinary)])
+    expect(JSON.parse(disk())).toEqual({ projects: records })
     await store.removeCanonical(root)
     expect(await store.listGrouped()).toEqual([meta(ordinary)])
-    expect(JSON.parse(disk()).projects).toEqual([meta(ordinary)])
-    expect(readFileSync(join(mocks.userData, 'projects.json'), 'utf8')).toContain(ordinary)
+    expect(JSON.parse(disk())).toEqual({ projects: [meta(ordinary)] })
+    expect([root, branch, ordinary].every(existsSync)).toBe(true)
     expect(await canonicalProjectCwd(branch)).toBe(root)
     await store.removeCanonical(ordinary)
     expect(await store.listGrouped()).toEqual([])

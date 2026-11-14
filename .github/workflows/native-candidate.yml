@@ -1,0 +1,139 @@
+name: Native candidate quality (manual, release blocked)
+
+on:
+  workflow_dispatch:
+    inputs:
+      authorize_ci_dependencies:
+        description: Allow CI-only dependency downloads/install (never installs Pion)
+        type: boolean
+        default: false
+      run_types:
+        description: Run all existing TypeScript project checks
+        type: boolean
+        default: true
+      run_node_tests:
+        description: Run full domain suite and native Node fixture suite
+        type: boolean
+        default: true
+      run_rust:
+        description: Linux locked Cargo all-target check/test (Windows/macOS unavailable)
+        type: boolean
+        default: true
+      platforms:
+        description: CI host matrix (native GUI/platform acceptance stays separate)
+        type: choice
+        options: [all, linux, windows, macos]
+        default: all
+      candidate_artifact:
+        description: Optional existing same-repository artifact name, with manifest at its root
+        type: string
+        default: ''
+      candidate_run_id:
+        description: Optional explicit workflow run ID owning that artifact
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Record hard boundaries
+        shell: bash
+        run: |
+          echo 'Source quality only. No native artifact supplied means candidate audit skipped.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'G4/G5/G6 UI, licenses/fonts/assets, actual platforms/ABI, auth/cost, import/performance, install/default-client and G7 release remain blocked.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Windows/macOS GPUI Rust target support is unavailable in the current Linux Wayland configuration.' >> "$GITHUB_STEP_SUMMARY"
+
+  source-quality:
+    if: inputs.authorize_ci_dependencies
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.platforms == 'all' && '["ubuntu-latest","windows-latest","macos-latest"]' || inputs.platforms == 'linux' && '["ubuntu-latest"]' || inputs.platforms == 'windows' && '["windows-latest"]' || '["macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: CI dependency materialization only; skip all lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify/apply pinned SDK source patch in disposable CI workspace
+        run: node scripts/apply-sdk-patches.mjs
+      - name: Full TypeScript checks
+        if: inputs.run_types
+        run: npm run typecheck
+      - name: Full domain tests (no GUI/provider invocation intended)
+        if: inputs.run_node_tests
+        run: npm test
+      - name: Native Node fixture and candidate schema 2 checks
+        if: inputs.run_node_tests
+        shell: bash
+        run: node --test tests/native/*.test.mjs
+      - name: Source scope receipt (no candidate or OS probing)
+        run: node scripts/native-webview-audit.mjs
+
+  rust-linux:
+    if: inputs.authorize_ci_dependencies && inputs.run_rust && (inputs.platforms == 'all' || inputs.platforms == 'linux')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Cache locked Cargo inputs and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/gpui/target
+          key: native-linux-${{ runner.arch }}-${{ hashFiles('native/gpui/Cargo.lock', 'native/gpui/Cargo.toml') }}
+      - name: Materialize Linux compiler system dependencies in CI only
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libfontconfig1-dev libfreetype6-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libssl-dev
+      - name: Locked Rust all-target compile checks
+        run: cargo check --locked --all-targets --manifest-path native/gpui/Cargo.toml
+      - name: Locked Rust all-target tests (no GUI launch)
+        run: cargo test --locked --all-targets --manifest-path native/gpui/Cargo.toml
+
+  supplied-candidate:
+    if: inputs.authorize_ci_dependencies && inputs.candidate_artifact != '' && inputs.candidate_run_id != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Download explicitly named existing bytes; no local absolute source guessing
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.candidate_artifact }}
+          run-id: ${{ inputs.candidate_run_id }}
+          github-token: ${{ github.token }}
+          path: supplied-candidate
+      - name: Manifest/hash/allowlist check only (never executes supplied candidate)
+        shell: bash
+        run: node scripts/native-package-cli.mjs --check --candidate "$PWD/supplied-candidate" > native-candidate-check.json
+      - name: Scoped artifact audit (pending dynamic/platform coverage remains explicit)
+        shell: bash
+        run: |
+          node --input-type=module -e 'import {writeFile} from "node:fs/promises"; await writeFile("native-audit-input.json", JSON.stringify({candidate:process.cwd()+"/supplied-candidate"}))'
+          node scripts/native-webview-audit.mjs --config "$PWD/native-audit-input.json" > native-audit-receipt.json
+      - name: Evidence only; no signed G7 attestation
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-candidate-scoped-receipts
+          path: |
+            native-candidate-check.json
+            native-audit-receipt.json

@@ -51,6 +51,13 @@ export function nativeBusinessLane(domain: NativeBusinessDomainName, operation: 
     if (operation === 'cancelAuth') return 'models:auth-cancel'
     if (operation === 'replyAuth') return 'models:auth-reply'
   }
+  if (domain === 'plugins') {
+    if (operation === 'catalog') return 'plugins:catalog'
+    if (operation === 'installed') return 'plugins:installed'
+    if (operation === 'snapshot' || operation === 'operation') return 'plugins:status'
+    if (operation === 'open') return 'plugins:open'
+    return 'plugins:mutation'
+  }
   return domain
 }
 
@@ -82,7 +89,11 @@ export function createNativeBusinessService(deps: NativeBusinessDependencies) {
       owner()
       const entry = registry.get(p.domain)
       if (!entry || !entry.operations.has(p.operation)) throw new Error('Unsupported native business operation')
-      const lane = nativeBusinessLane(p.domain, p.operation, p.target)
+      // Terminal IDs are accepted only after the adapter resolves an actual owned record.
+      const capturedLane = entry.adapter.captureLane?.(p.operation, p.args)
+      if (capturedLane !== undefined && (typeof capturedLane !== 'string' || capturedLane.length > 192
+        || !capturedLane.startsWith(`${p.domain}:`))) throw new Error('Invalid captured business lane')
+      const lane = capturedLane ?? nativeBusinessLane(p.domain, p.operation, p.target)
       if (pending.has(lane)) throw new Error('Native business operation pending')
       if (p.intentRevision <= (highWater.get(lane) ?? 0)) throw new Error('Stale native business intent')
       const captured = p.target ? deps.assertTarget(p.target) : undefined

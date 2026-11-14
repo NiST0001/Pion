@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "purpose": "Upstream source preparation; actual build inputs, modifications and release scope require G7 review.",
+  "sourceDocument": "native/licenses/SOURCE-OFFER.md",
+  "sources": [
+    {
+      "name": "option-ext",
+      "version": "0.2.0",
+      "license": "MPL-2.0",
+      "url": "https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate",
+      "sha256": "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d",
+      "repositoryPath": "native/licenses/sources/option-ext-0.2.0.crate",
+      "candidatePath": "licenses/sources/option-ext-0.2.0.crate",
+      "licensePath": "native/licenses/rust/pkg/option-ext-0.2.0/LICENSE.txt",
+      "sourceDocument": "native/licenses/SOURCE-OFFER.md",
+      "status": "prepared-unmodified-upstream"
+    },
+    {
+      "name": "dwrote",
+      "version": "0.11.5",
+      "license": "MPL-2.0",
+      "url": "https://static.crates.io/crates/dwrote/dwrote-0.11.5.crate",
+      "sha256": "9e1b35532432acc8b19ceed096e35dfa088d3ea037fe4f3c085f1f97f33b4d02",
+      "repositoryPath": "native/licenses/sources/dwrote-0.11.5.crate",
+      "candidatePath": "licenses/sources/dwrote-0.11.5.crate",
+      "licensePath": "native/licenses/rust/pkg/dwrote-0.11.5/LICENSE-MPL-2.0.txt",
+      "sourceDocument": "native/licenses/SOURCE-OFFER.md",
+      "status": "prepared-unmodified-upstream"
+    },
+    {
+      "name": "cbindgen",
+      "version": "0.28.0",
+      "license": "MPL-2.0",
+      "url": "https://static.crates.io/crates/cbindgen/cbindgen-0.28.0.crate",
+      "sha256": "eadd868a2ce9ca38de7eeafdcec9c7065ef89b42b32f0839278d55f35c54d1ff",
+      "repositoryPath": null,
+      "candidatePath": null,
+      "licensePath": "native/licenses/rust/pkg/cbindgen-0.28.0/LICENSE",
+      "sourceDocument": "native/licenses/SOURCE-OFFER.md",
+      "status": "withheld-pending-provenance-review",
+      "reason": "src/bindgen/reserved.rs attributes a keyword list to cppreference; redistribution conditions and fixture provenance require review."
+    }
+  ]
+}

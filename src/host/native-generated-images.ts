@@ -6,7 +6,7 @@ import {
   NATIVE_GENERATED_IMAGE_LIMITS as L, type NativeGeneratedImageMetadata,
   type NativeGeneratedImagePreview, type NativeGeneratedImageReference
 } from '../shared/native-generated-images'
-import { snapshotGeneratedPngBytes } from '../main/agent/generated-png-validation-receipt'
+import { snapshotGeneratedPngBytes } from '../main/agent/generated-image-bytes'
 import { assertGeneratedPngData } from '../main/agent/png-validation'
 import { decodeNativePreviewPng, encodeNativePreviewPng, scaleNativePreview } from './native-attachment-preview-codec'
 
@@ -49,7 +49,7 @@ export class NativeGeneratedImageStore {
     source.assertCurrent()
     const bytes = snapshotGeneratedPngBytes(source.bytes)
     const details = { ...source.details }
-    // Keep cross-boundary verification independent of the builtin's receipt.
+    // Validate the cross-boundary snapshot independently of builtin provenance.
     assertGeneratedPngData(bytes, { width: details.width, height: details.height })
     if (details.provider !== 'openai-codex' || details.mimeType !== 'image/png'
       || details.byteLength !== bytes.byteLength || !isAbsolute(source.cwd)) throw new Error('Invalid generated image source')

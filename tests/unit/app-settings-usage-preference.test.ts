@@ -7,7 +7,9 @@ import { AppSettings } from '../../src/main/app-settings'
 const mocks = vi.hoisted(() => ({
   publish: vi.fn<typeof import('../../src/main/atomic-json-file').writeAtomicJson>()
 }))
-vi.mock('../../src/main/atomic-json-file', () => ({ writeAtomicJson: mocks.publish }))
+vi.mock('../../src/main/atomic-json-file', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/main/atomic-json-file')>(), writeAtomicJson: mocks.publish
+}))
 let publishJson: typeof import('../../src/main/atomic-json-file').writeAtomicJson
 let directory: string
 let file: string
@@ -137,7 +139,7 @@ describe('persistent usage preferences', () => {
     expect(await readdir(directory)).toEqual(['pion-settings.json'])
   })
 
-  it('commits successful publication despite subsequent owner retirement and shutdown waits for the original promise', async () => {
+  it('retains successful publication and rejects retired adoption while shutdown waits for the original promise', async () => {
     const store = new AppSettings(file)
     const published = deferred()
     const release = deferred()
@@ -149,6 +151,7 @@ describe('persistent usage preferences', () => {
       await release.promise
     })
     const pending = store.setUsageBillingStartDay(25, () => { if (!current) throw new Error('retired') })
+    const rejected = expect(pending).rejects.toThrow('retired')
     await published.promise
     let drained = false
     const closing = store.shutdown().then(() => { drained = true })
@@ -157,7 +160,7 @@ describe('persistent usage preferences', () => {
     expect(drained).toBe(false)
     await expect(store.setUsageBillingStartDay(2)).rejects.toThrow('closed')
     release.resolve()
-    await Promise.all([pending, closing])
+    await Promise.all([rejected, closing])
     expect(store.usageBillingStartDay).toBe(25)
     expect(drained).toBe(true)
   })

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "scope": "Static source selection for native/gpui, not an artifact receipt or complete license inventory",
+  "release": "blocked",
+  "assetSource": {"registered": "()", "entries": [], "fallback": "none"},
+  "bundledFonts": [],
+  "runtimeFonts": "Host system font database; inherited FONTCONFIG configuration may select additional host files. No redistribution selected.",
+  "shaders": {
+    "package": "gpui-pre-wgpu 0.3.10",
+    "origin": "gpui-pre source snapshot zed@08cbb88a152c3751a43e853425a70e9f631a5918; crates.io published package",
+    "license": "Apache-2.0; shaders.wgsl includes Microsoft Terminal MIT adaptation",
+    "notices": ["native/licenses/rust/gpui-pre-0.3.10/LICENSE-APACHE", "native/licenses/assets/microsoft-terminal-MIT.txt"],
+    "files": [
+      {"path":"src/shaders.wgsl","sha256":"bf22f0bd45bdc2da6fc88e5c678e03549941d270d6d85f5a2d1044f875f75729"},
+      {"path":"src/shaders_storage.wgsl","sha256":"5e7935445569ec610b2f7ab520c6d2b3ad8613248fc4465072e8dfae941017ca"},
+      {"path":"src/shaders_subpixel.wgsl","sha256":"d48e5dbb6dd3b278bf34e748c01d6c60bf30e400cacc074c576e0e6b0869d59b"},
+      {"path":"src/shaders_webgl.wgsl","sha256":"d0e1f65206d720604371f2936fb1c64d9e58def4f7ec39a70b9edc3640f27b3d"}
+    ],
+    "distribution": "Rust include_str concatenation, actual target binary pending G7; no Pion source modification observed"
+  },
+  "excludedFromSelectedSourceGraph": ["gpui-kit-assets 0.8.1 and its default/all SVG bundle, including 12 P0 unresolved icons and the four Segoe-derived titlebar paths", "P0 temporary Noto Color Emoji font", "repository Electron icon/logo resources as native package inputs"],
+  "unresolvedActiveInputs": [],
+  "ownedProceduralInput": {"source":"native/gpui/src/controls_lab.rs:control_fixture_pixels/control_fixture_image","license":"MIT (project)","description":"Original deterministic 16x12 RGB formula encoded in memory; no external artwork bytes."},
+  "blockedHistoricalInput": {"path":"native/gpui/fixtures/controls-synthetic.png","sha256":"b3bd4b344a10dc351ac42574129686d80bd013b0a0077a6aa52d1345f55531fe","status":"no active compile reference; retained historical file, no new rights granted; rejected by candidate digest policy"},
+  "otherInputs": [{"path":"native/gpui/fixtures/terminal-replay.vt","sha256":"b1da45f153189098b2626daab5e09bf4bbc00f27ba8d4beb07e237d28bb3f833","origin":"Pion repository synthetic VT fixture","license":"MIT (project)","notice":"LICENSE","distribution":"compile-time include in diagnostic terminal; actual binary pending"}],
+  "limitations": ["No actual candidate or compiled binary inspected", "Candidate license gate now rejects standalone assets/fonts and the historical PNG digest; compiled and source archives still require actual G7 evidence", "Upstream shader source and Microsoft original license lineage require final review", "Complete transitive, OS, Node and platform license notices remain independent release gates"]
+}

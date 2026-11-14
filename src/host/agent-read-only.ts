@@ -2,7 +2,7 @@ import type { AgentMethod } from '../shared/desktop-protocol/agent'
 import type { AgentRuntimeFactory } from './agent-runtime'
 
 export const AGENT_READ_ONLY_METHODS = Object.freeze([
-  'control.status', 'session.list', 'session.state', 'session.entries', 'session.history.page', 'session.history.index',
+  'display.read', 'display.collections', 'control.status', 'session.list', 'session.state', 'session.entries', 'session.history.page', 'session.history.index',
   'permission.pending', 'question.pending'
 ] as const satisfies readonly AgentMethod[])
 

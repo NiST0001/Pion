@@ -28,6 +28,7 @@ export interface NativeP4SessionCoreHooks {
   committed(createdPath?: string): void
   realTarget(target: Omit<NativeConversationTarget, 'selectionRevision'>, text: string, images: ImageContent[]): void
   completed(): void
+  warning?(message: string): void
   /** Deletion creates a local draft, with no allocated SDK identity. */
   newDraft?(cwd: string): void
 }
@@ -73,6 +74,7 @@ export interface NativeP4SessionMutationReceipt {
   displayCurrent: boolean
   /** Durable file mutation succeeded; follow-up metadata/FD completion is isolated. */
   partial?: true
+  warning?: string
   effect?: NativeP4SessionEffect
 }
 export function isNativeP4SessionMutation(operation: string): operation is NativeP4SessionMutation {

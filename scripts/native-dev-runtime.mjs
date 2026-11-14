@@ -3,6 +3,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 
 const keys = ['CARGO_HOME', 'RUSTUP_HOME', 'CARGO_TARGET_DIR']
 const catalogKeys = ['catalogCodingRoot', 'catalogAiRoot']
+const systemKeys = ['nodePtyRoot', 'notificationExecutable']
 
 /** Explicit development paths only; library roots never derive from profile/auth roots. */
 export function nativeRuntimeConfig(root) {
@@ -11,7 +12,7 @@ export function nativeRuntimeConfig(root) {
   try { local = JSON.parse(readFileSync(path, 'utf8')) } catch (error) {
     if (error.code !== 'ENOENT') throw new Error(`Invalid native development cache configuration: ${path}`, { cause: error })
   }
-  if (!local || typeof local !== 'object' || Array.isArray(local) || Object.keys(local).some(key => !keys.includes(key) && !catalogKeys.includes(key))) {
+  if (!local || typeof local !== 'object' || Array.isArray(local) || Object.keys(local).some(key => !keys.includes(key) && !catalogKeys.includes(key) && !systemKeys.includes(key))) {
     throw new Error(`Invalid native development cache configuration: ${path}`)
   }
   for (const [key, value] of Object.entries(local)) {
@@ -35,9 +36,47 @@ export function nativeCatalogArguments(config) {
   return ['--catalog-coding-root', values[0], '--catalog-ai-root', values[1]]
 }
 
+/** Pure optional system-helper argv; no probe, addon require or ABI preparation. */
+export function nativeSystemArguments(config) {
+  return systemKeys.flatMap((key, index) => {
+    const value = config[key]
+    if (value === undefined) return []
+    if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\0')) throw new Error(`${key} must be an absolute path`)
+    return [index === 0 ? '--node-pty-root' : '--notification-executable', value]
+  })
+}
+
+/** Explicit workspace CLI only; helper configuration never enables business by itself. */
+export function nativeWorkspaceArguments(args, config = {}) {
+  const paths = new Set(['--read-only-entry', '--read-only-user-data', '--read-only-sdk-agent-dir', '--read-only-runtime-entry', '--read-only-cwd'])
+  const required = [...paths].slice(0, 4)
+  const values = new Map()
+  let interactive = false, probe = false, binary
+  for (let index = 0; index < args.length; index++) {
+    const flag = args[index]
+    if (flag === '--interactive' && !interactive) interactive = true
+    else if (flag === '--probe-only' && !probe) probe = true
+    else if ((paths.has(flag) || flag === '--binary') && !values.has(flag)) {
+      const value = args[++index]
+      if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\0')) throw new Error('Explicit absolute workspace path required')
+      values.set(flag, value)
+      if (flag === '--binary') binary = value
+    } else throw new Error('Unsupported or duplicate native launch argument')
+  }
+  const configured = [...paths].some(flag => values.has(flag))
+  if ((configured || interactive) && !required.every(flag => values.has(flag))) throw new Error('Complete isolated workspace paths required')
+  if (probe && (configured || interactive)) throw new Error('Diagnostic probe excludes business paths')
+  return { binary, probe, argv: [
+    ...(interactive ? ['--interactive'] : []),
+    ...[...values].filter(([key]) => paths.has(key)).flat(),
+    ...(interactive ? nativeSystemArguments(config) : []), ...(probe ? ['--probe-only'] : [])
+  ] }
+}
+
 /** Local development cache locations only; no downloads or global configuration changes. */
 export function nativeBuildRuntime(root, inherited = process.env, config = nativeRuntimeConfig(root)) {
   nativeCatalogArguments(config)
+  nativeSystemArguments(config)
   const local = Object.fromEntries(keys.filter(key => Object.hasOwn(config, key)).map(key => [key, config[key]]))
   const env = { ...local, ...inherited, RUSTUP_AUTO_INSTALL: '0', CARGO_NET_OFFLINE: 'true' }
   for (const key of keys) {

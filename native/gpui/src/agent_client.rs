@@ -11,6 +11,8 @@ pub struct ReadOnlyPaths {
     pub catalog_coding_root:Option<PathBuf>,pub catalog_ai_root:Option<PathBuf>,
     pub preview_executable:Option<PathBuf>,
     pub external_opener:Option<PathBuf>,
+    pub node_pty_root:Option<PathBuf>,
+    pub notification_executable:Option<PathBuf>,
 }
 impl ReadOnlyPaths {
     /// Pure path-shape validation; filesystem checks occur only in explicit spawn().
@@ -23,6 +25,9 @@ impl ReadOnlyPaths {
         }
         if self.external_opener.as_ref().is_some_and(|path| !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0)) {
             return Err("explicit absolute external opener required");
+        }
+        for path in [&self.node_pty_root,&self.notification_executable].into_iter().flatten() {
+            if !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0) { return Err("explicit absolute system helper path required"); }
         }
         validate_catalog_paths(self.catalog_coding_root.as_ref(),self.catalog_ai_root.as_ref())?;
         Ok(())
@@ -73,7 +78,7 @@ impl ReadOnlyClient {
     }
     fn spawn_mode(paths:ReadOnlyPaths,epoch:u64,mode:AgentMode)->Result<Self,&'static str> {
         paths.validate()?;
-        if mode==AgentMode::ReadOnly && (paths.preview_executable.is_some() || paths.external_opener.is_some()) {return Err("read-only system executable forbidden");}
+        if mode==AgentMode::ReadOnly && (paths.preview_executable.is_some() || paths.external_opener.is_some() || paths.node_pty_root.is_some() || paths.notification_executable.is_some()) {return Err("read-only system executable forbidden");}
         if epoch==0 {return Err("missing connection epoch");}
         let (commands,rx)=mpsc::sync_channel(32);
         let (tx,events)=mpsc::sync_channel(8);
@@ -151,6 +156,8 @@ fn configure_command(command:&mut Command,paths:&ReadOnlyPaths,mode:AgentMode) {
     else {
         if let Some(path)=&paths.preview_executable {command.arg("--preview-executable").arg(path);}
         if let Some(path)=&paths.external_opener {command.arg("--external-opener").arg(path);}
+        if let Some(path)=&paths.node_pty_root {command.arg("--node-pty-root").arg(path);}
+        if let Some(path)=&paths.notification_executable {command.arg("--notification-executable").arg(path);}
     }
 }
 // Only the guardian blocks here, never the UI. Keep the bounded queue and
@@ -332,7 +339,7 @@ mod tests {
         let sdk=root.join("sdk");fs::create_dir(&sdk).unwrap();
         let sentinel="auth must remain unopened by an SDK client";
         fs::write(sdk.join("auth.json"),sentinel).unwrap();
-        let paths=ReadOnlyPaths {node,entry:entry.clone(),runtime_entry:entry,user_data:root.join("profile"),sdk_agent_dir:sdk.clone(),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener:None};
+        let paths=ReadOnlyPaths {node,entry:entry.clone(),runtime_entry:entry,user_data:root.join("profile"),sdk_agent_dir:sdk.clone(),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener:None,node_pty_root:None,notification_executable:None};
         let mut client=ReadOnlyClient::spawn(paths.clone(),19).unwrap();
         let result=(||->Result<(),&'static str>{
             loop {match client.next_timeout(Duration::from_secs(15))? {ClientEvent::Started {..}=>{},ClientEvent::Ready {epoch:19}=>break,_=>return Err("startup")}}
@@ -457,7 +464,7 @@ mod tests {
     #[test]
     fn command_modes_are_explicit_and_share_the_same_path_arguments() {
         let mut paths=ReadOnlyPaths {node:"/fixture/node".into(),entry:"/fixture/entry".into(),user_data:"/fixture/profile".into(),
-            sdk_agent_dir:"/fixture/sdk".into(),runtime_entry:"/fixture/runtime".into(),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener:None};
+            sdk_agent_dir:"/fixture/sdk".into(),runtime_entry:"/fixture/runtime".into(),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener:None,node_pty_root:None,notification_executable:None};
         let mut readonly=Command::new(&paths.node);configure_command(&mut readonly,&paths,AgentMode::ReadOnly);
         let mut interactive=Command::new(&paths.node);configure_command(&mut interactive,&paths,AgentMode::Interactive);
         let mut args:Vec<_>=readonly.get_args().collect();
@@ -479,7 +486,7 @@ mod tests {
     fn catalog_paths_validate_without_io_and_reach_both_sidecar_modes() {
         let mut paths=ReadOnlyPaths {node:"/fixture/node".into(),entry:"/fixture/entry".into(),user_data:"/fixture/profile".into(),
             sdk_agent_dir:"/fixture/auth".into(),runtime_entry:"/fixture/runtime".into(),catalog_coding_root:None,catalog_ai_root:None,
-            preview_executable:None,external_opener:None};
+            preview_executable:None,external_opener:None,node_pty_root:None,notification_executable:None};
         paths.validate().unwrap();
         paths.catalog_coding_root=Some("/missing coding/./root".into());assert!(paths.validate().is_err());
         paths.catalog_ai_root=Some("relative".into());assert!(paths.validate().is_err());
@@ -500,9 +507,25 @@ mod tests {
         assert!(request.allowed(false)); assert!(!request.allowed(true));
     }
     #[test]
+    fn p6_helpers_are_explicit_interactive_arguments_and_rejected_by_readonly_spawn() {
+        let mut paths=ReadOnlyPaths {node:"/fixture/node".into(),entry:"/fixture/entry".into(),user_data:"/fixture/profile".into(),
+            sdk_agent_dir:"/fixture/sdk".into(),runtime_entry:"/fixture/runtime".into(),catalog_coding_root:None,catalog_ai_root:None,
+            preview_executable:None,external_opener:None,node_pty_root:Some("/private pty/./root".into()),
+            notification_executable:Some("/private helper/notify-send".into())};
+        paths.validate().unwrap();
+        let mut command=Command::new(&paths.node);configure_command(&mut command,&paths,AgentMode::Interactive);
+        let args:Vec<_>=command.get_args().collect();
+        assert_eq!(&args[9..],[std::ffi::OsStr::new("--node-pty-root"),std::ffi::OsStr::new("/private pty/./root"),
+            std::ffi::OsStr::new("--notification-executable"),std::ffi::OsStr::new("/private helper/notify-send")]);
+        assert!(ReadOnlyClient::spawn(paths.clone(),21).is_err());
+        paths.node_pty_root=None;assert!(ReadOnlyClient::spawn(paths.clone(),21).is_err());
+        paths.notification_executable=Some("relative".into());assert!(paths.validate().is_err());
+        paths.notification_executable=None;paths.node_pty_root=Some("relative".into());assert!(paths.validate().is_err());
+    }
+    #[test]
     fn path_validation_is_pure_and_requires_every_explicit_root() {
         let mut paths=ReadOnlyPaths {node:"/fixture/node".into(),entry:"/fixture/entry".into(),user_data:"/fixture/profile".into(),
-            sdk_agent_dir:"/fixture/sdk".into(),runtime_entry:"/fixture/runtime".into(),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener:None};
+            sdk_agent_dir:"/fixture/sdk".into(),runtime_entry:"/fixture/runtime".into(),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener:None,node_pty_root:None,notification_executable:None};
         paths.validate().unwrap();
         paths.preview_executable=Some("relative".into()); assert!(paths.validate().is_err());
         paths.preview_executable=None;

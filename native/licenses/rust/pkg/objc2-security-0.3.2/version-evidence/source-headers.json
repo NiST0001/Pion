@@ -1,0 +1,40 @@
+{
+  "archive_sha256": "709fe137109bd1e8b5a99390f77a7d8b2961dafc1a1c5db8f2e60329ad6d895a",
+  "manifest_license_field_original": "license = \"Zlib OR Apache-2.0 OR MIT\"\n",
+  "manifest_authors": [],
+  "source_header_scope": "archive source files .rs/.c/.h/.m/.mm/.cpp/.hpp/.s/.S, first 120 lines; copyright/license/SPDX comment lines with adjoining comment context",
+  "source_files_examined": 86,
+  "headers": [
+    {
+      "member": "objc2-security-0.3.2/src/generated/Authorization.rs",
+      "lines": [
+        {
+          "line": 44,
+          "text": "\n"
+        },
+        {
+          "line": 45,
+          "text": "/// Optional flags passed in to several Authorization APIs.\n"
+        },
+        {
+          "line": 46,
+          "text": "/// See the description of AuthorizationCreate, AuthorizationCopyRights and AuthorizationFree for a description of how they affect those calls.\n"
+        },
+        {
+          "line": 47,
+          "text": "///\n"
+        },
+        {
+          "line": 48,
+          "text": "/// See also [Apple's documentation](https://developer.apple.com/documentation/security/authorizationflags?language=objc)\n"
+        },
+        {
+          "line": 49,
+          "text": "// NS_OPTIONS\n"
+        }
+      ]
+    }
+  ],
+  "notice_statement": "Matching original source header comment excerpts recorded below; full file-level review pending",
+  "copyright_header_scan_result": "copyright text found in recorded source header excerpts"
+}

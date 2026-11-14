@@ -1,21 +1,18 @@
-export const DOCK_PANELS = ['projects', 'chat', 'review', 'terminal', 'browser', 'gitCommitTree'] as const
-const LEGACY_PANELS = ['projects', 'chat', 'review', 'terminal'] as const
-export type DockPanel = typeof DOCK_PANELS[number]
-export const DOCK_LABELS: Record<DockPanel, string> = { projects: '项目', chat: '会话', review: '审查', terminal: '终端', browser: '浏览器', gitCommitTree: '提交图' }
+import { DOCK_PANELS, defaultDockLayout, normalizeDockLayout, leaf, split, clampRatio } from '../../../shared/native-layout-migration'
+import type { DockLayout, DockNode, DockPanel } from '../../../shared/native-layout-migration'
+export { DOCK_PANELS, defaultDockLayout, normalizeDockLayout }
+export type { DockLayout, DockNode, DockPanel }
+export const DOCK_LABELS: Record<DockPanel, string> = { projects: '项目', chat: '会话', review: '审查', terminal: '终端', gitCommitTree: '提交图' }
 export const DOCK_EDGES = ['left', 'right', 'top', 'bottom', 'center'] as const
 export type DockEdge = typeof DOCK_EDGES[number]
 export const DOCK_EDGE_LABELS: Record<DockEdge, string> = { left: '左侧', right: '右侧', top: '上方', bottom: '下方', center: '交换位置' }
-export type DockNode = { type: 'panel'; panel: DockPanel } | {
-  type: 'split'; axis: 'x' | 'y'; ratio: number; first: DockNode; second: DockNode
-}
-export interface DockLayout { version: 2; root: DockNode }
 export interface DockRect { x: number; y: number; width: number; height: number }
 export interface DockDivider { path: string; axis: 'x' | 'y'; ratio: number; rect: DockRect }
-export const DOCK_STORAGE_KEY = 'pion:dock-layout-v2'
+export const DOCK_STORAGE_KEY = 'pion:dock-layout-v3'
 export const DOCK_VISIBILITY_STORAGE_KEY = 'pion:dock-visibility-v1'
 
 export function defaultDockVisibility(): Record<DockPanel, boolean> {
-  return { projects: true, chat: true, review: true, terminal: false, browser: false, gitCommitTree: false }
+  return { projects: true, chat: true, review: true, terminal: false, gitCommitTree: false }
 }
 
 export function readDockVisibility(): Record<DockPanel, boolean> {
@@ -33,64 +30,10 @@ export function readDockVisibility(): Record<DockPanel, boolean> {
 }
 
 const LEGACY_KEY = 'pion:dock-layout-v1'
-const leaf = (panel: DockPanel): DockNode => ({ type: 'panel', panel })
-const split = (axis: 'x' | 'y', ratio: number, first: DockNode, second: DockNode): DockNode => ({ type: 'split', axis, ratio, first, second })
-const clampRatio = (value: number) => Math.max(0.08, Math.min(0.92, value))
-/** Add optional panels inside the chat leaf so hiding them preserves every old split. */
-function insertChatPanel(node: DockNode, panel: 'browser' | 'gitCommitTree'): DockNode {
-  if (node.type === 'panel') return node.panel === 'chat' ? split(panel === 'browser' ? 'x' : 'y', 0.6, node, leaf(panel)) : node
-  return { ...node, first: insertChatPanel(node.first, panel), second: insertChatPanel(node.second, panel) }
-}
-
-export function defaultDockLayout(): DockLayout {
-  return { version: 2, root: split('x', 0.2, leaf('projects'),
-    split('x', 0.68, split('y', 0.7, split('x', 0.6, split('y', 0.6, leaf('chat'), leaf('gitCommitTree')), leaf('browser')), leaf('terminal')), leaf('review'))) }
-}
-
-export function normalizeDockLayout(value: unknown): DockLayout {
-  const fallback = defaultDockLayout()
-  if (!value || typeof value !== 'object') return fallback
-  const input = value as Record<string, unknown>
-  if (input.version === 2) {
-    const seen = new Set<DockPanel>()
-    const parse = (raw: unknown, depth: number): DockNode | null => {
-      // A full binary tree with six unique leaves has at most five split levels.
-      if (!raw || typeof raw !== 'object' || depth > DOCK_PANELS.length - 1) return null
-      const node = raw as Record<string, unknown>
-      if (node.type === 'panel' && DOCK_PANELS.includes(node.panel as DockPanel) && !seen.has(node.panel as DockPanel)) {
-        seen.add(node.panel as DockPanel)
-        return leaf(node.panel as DockPanel)
-      }
-      if (node.type !== 'split' || !['x', 'y'].includes(node.axis as string) || typeof node.ratio !== 'number' || !Number.isFinite(node.ratio)) return null
-      const first = parse(node.first, depth + 1)
-      const second = parse(node.second, depth + 1)
-      return first && second ? split(node.axis as 'x' | 'y', clampRatio(node.ratio), first, second) : null
-    }
-    let root = parse(input.root, 0)
-    if (!root || !LEGACY_PANELS.every((panel) => seen.has(panel))) return fallback
-    if (!seen.has('browser')) root = insertChatPanel(root, 'browser')
-    if (!seen.has('gitCommitTree')) root = insertChatPanel(root, 'gitCommitTree')
-    return { version: 2, root }
-  }
-  // Migrate the old four-slot cache without silently losing the user's order.
-  if (input.version !== undefined && input.version !== 1) return fallback
-  const slots = input.slots as Record<string, unknown> | undefined
-  const names = ['left', 'center', 'right', 'bottom']
-  if (!slots || typeof slots !== 'object' || !LEGACY_PANELS.every((panel) => names.includes(slots[panel] as string)) || new Set(LEGACY_PANELS.map((panel) => slots[panel])).size !== LEGACY_PANELS.length) return fallback
-  const at = (slot: string) => leaf(LEGACY_PANELS.find((panel) => slots[panel] === slot)!)
-  const size = (key: string, otherwise: number) => {
-    const value = input[key]
-    return typeof value === 'number' && Number.isFinite(value) ? Math.max(160, Math.min(900, value)) : otherwise
-  }
-  const left = Math.min(0.4, size('left', 240) / 1280)
-  const right = Math.min(0.4, size('right', 420) / 1280)
-  return { version: 2, root: insertChatPanel(insertChatPanel(split('y', clampRatio(1 - Math.min(0.7, size('bottom', 260) / 800)),
-    split('x', left, at('left'), split('x', clampRatio(1 - right / (1 - left)), at('center'), at('right'))), at('bottom')), 'browser'), 'gitCommitTree') }
-}
 
 export function readDockLayout(): DockLayout {
   try {
-    const value = localStorage.getItem(DOCK_STORAGE_KEY) ?? localStorage.getItem(LEGACY_KEY)
+    const value = localStorage.getItem(DOCK_STORAGE_KEY) ?? localStorage.getItem('pion:dock-layout-v2') ?? localStorage.getItem(LEGACY_KEY)
     return normalizeDockLayout(JSON.parse(value ?? 'null'))
   } catch { return defaultDockLayout() }
 }
@@ -101,7 +44,7 @@ export function moveDockPanel(layout: DockLayout, panel: DockPanel, target: Dock
     const swap = (node: DockNode): DockNode => node.type === 'panel'
       ? leaf(node.panel === panel ? target : node.panel === target ? panel : node.panel)
       : { ...node, first: swap(node.first), second: swap(node.second) }
-    return { version: 2, root: swap(layout.root) }
+    return { version: 3, root: swap(layout.root) }
   }
   const remove = (node: DockNode): DockNode | null => {
     if (node.type === 'panel') return node.panel === panel ? null : node
@@ -116,7 +59,7 @@ export function moveDockPanel(layout: DockLayout, panel: DockPanel, target: Dock
     }
     return { ...node, first: insert(node.first), second: insert(node.second) }
   }
-  return { version: 2, root: insert(remove(layout.root)!) }
+  return { version: 3, root: insert(remove(layout.root)!) }
 }
 
 export function resizeDockSplit(layout: DockLayout, path: string, ratio: number): DockLayout {
@@ -130,7 +73,7 @@ export function resizeDockSplit(layout: DockLayout, path: string, ratio: number)
     return next === node[child] ? node : { ...node, [child]: next }
   }
   const root = visit(layout.root, 0)
-  return root === layout.root ? layout : { version: 2, root }
+  return root === layout.root ? layout : { version: 3, root }
 }
 
 /** Project a split tree to rectangles. React renders panels in a fixed sibling

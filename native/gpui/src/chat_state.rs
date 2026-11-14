@@ -237,7 +237,10 @@ impl ChatState {
             if old.role != entry.role { return Err("entry role conflict"); }
             if old.final_body && !entry.final_body { return Ok(false); }
             if entry.truncated && old.text.len() >= entry.text.len() {
-                entry.text = old.text.clone(); entry.truncated = old.truncated;
+                entry.text = old.text.clone();
+                // A retained streaming draft still lacks the clipped final's
+                // completion evidence. Keep it eligible for complete history.
+                entry.truncated = old.truncated || !old.final_body;
             }
         }
         let existing = self.entries.iter().find(|old| old.id == entry.id);
@@ -453,13 +456,35 @@ mod tests {
     }
     #[test]
     fn complete_history_can_fill_explicitly_clipped_live_body() {
+        for complete in ["complete", ""] {
+            let mut state = ChatState::new(scope(1)).unwrap();
+            let mut clipped = entry("a", "partial", true); clipped.truncated = true;
+            state.apply_live(&scope(1), 1, clipped).unwrap();
+            let key = state.render_key(&EntryId::Sdk("a".into()));
+            let read = state.begin_history().unwrap();
+            state.finish_history(&read, Ok(HistoryWindow { entries: vec![entry("a", complete, true)], has_newer: false })).unwrap();
+            assert_eq!(state.entries()[0].text, complete);
+            assert!(!state.entries()[0].truncated);
+            assert_eq!(state.render_key(&EntryId::Sdk("a".into())), key);
+        }
+    }
+    #[test]
+    fn retained_draft_keeps_final_loss_through_delta_until_complete_history_or_empty_final() {
         let mut state = ChatState::new(scope(1)).unwrap();
-        let mut clipped = entry("a", "partial", true); clipped.truncated = true;
-        state.apply_live(&scope(1), 1, clipped).unwrap();
+        state.apply_live(&scope(1), 1, entry("a", "streamed draft", false)).unwrap();
+        let key = state.render_key(&EntryId::Sdk("a".into()));
+        let mut clipped = entry("a", "prefix", false); clipped.truncated = true;
+        state.apply_live(&scope(1), 2, clipped).unwrap();
+        assert!(state.entries()[0].truncated);
+        let mut delta = entry("a", "streamed draft suffix", true); delta.truncated = true;
+        state.apply_live(&scope(1), 3, delta).unwrap();
         let read = state.begin_history().unwrap();
-        state.finish_history(&read, Ok(HistoryWindow { entries: vec![entry("a", "complete", true)], has_newer: false })).unwrap();
-        assert_eq!(state.entries()[0].text, "complete");
+        state.finish_history(&read, Ok(HistoryWindow { entries: vec![entry("a", "complete final body", true)], has_newer: false })).unwrap();
+        assert_eq!(state.entries()[0].text, "complete final body");
         assert!(!state.entries()[0].truncated);
+        assert_eq!(state.render_key(&EntryId::Sdk("a".into())), key);
+        state.apply_live(&scope(1), 4, entry("a", "", true)).unwrap();
+        assert!(state.entries()[0].text.is_empty());
     }
     #[test]
     fn retained_live_uses_ordered_shared_anchors_and_conflicts_are_atomic() {

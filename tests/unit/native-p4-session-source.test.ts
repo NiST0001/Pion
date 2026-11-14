@@ -110,6 +110,26 @@ describe('exact native session source leases', () => {
     await expect(h.source.shutdown()).rejects.toThrow('preserve profile isolation')
   })
 
+  it('keeps an accepted copy and its effect when ledger collection reports a warning', async () => {
+    const h = await harness()
+    h.captureNativeSessionIntent.mockImplementation((_target, _owner, guard) => ({
+      forkPoints: async () => ({ leafId: null, points: [] }),
+      rename: async () => {},
+      mutate: async (_operation, _args, hooks) => {
+        guard(); hooks.beforeMutation(); hooks.committed()
+        hooks.realTarget({ cwd: target.cwd, sessionPath: '/sessions/child.jsonl', sessionId: 'child' }, '', [])
+        hooks.warning?.('会话副本已创建，用量归档未完成')
+        hooks.completed()
+      }
+    }))
+    const result = await h.source.capture('copy', args, h.context, () => {}).invoke()
+    expect(result).toMatchObject({ phase: 'accepted', warning: '会话副本已创建，用量归档未完成',
+      effect: { adoptedTarget: { sessionPath: '/sessions/child.jsonl' } } })
+    expect(result.partial).toBeUndefined()
+    expect(h.source.availableMutations!(h.context, () => {})).toContain('copy')
+    await expect(h.source.shutdown()).resolves.toBeUndefined()
+  })
+
   it('advertises actual leases, reads actual fork IDs and never prepares an SDK', async () => {
     const h = await harness()
     expect(h.source.mutations).toEqual(['rename', 'copy', 'fork', 'revert', 'delete'])

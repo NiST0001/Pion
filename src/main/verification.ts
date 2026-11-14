@@ -1,7 +1,7 @@
 import type { HostEventSink } from '../host/event-sink'
-import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { access, readFile } from 'node:fs/promises'
 import { constants as fsConstants } from 'node:fs'
-import { delimiter, dirname, join, resolve } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { IPC_EVENTS } from '../shared/ipc'
 import type {
@@ -17,6 +17,7 @@ import type {
   VerificationStepResult
 } from '../shared/operations'
 import { CommandRunner } from './command-runner'
+import { writeAtomicJson } from './atomic-json-file'
 
 interface VerificationFile {
   version: 1
@@ -140,63 +141,49 @@ function normalizeRun(value: unknown): VerificationRun | null {
   }
 }
 
+class VerificationStorageWriteError extends Error {
+  readonly closeUnknown?: true
+
+  constructor(cause: unknown) {
+    super(`验证存储保存失败，已保留现场：${cause instanceof Error ? cause.message : String(cause)}`, { cause })
+    if ((cause as { closeUnknown?: boolean } | null)?.closeUnknown === true) this.closeUnknown = true
+  }
+}
+
+function settledFailure(error: unknown): unknown {
+  // Current command receipts supersede a prior bounded stop's unknown flag.
+  if (!(error instanceof VerificationStorageWriteError) && (error as { closeUnknown?: boolean } | null)?.closeUnknown === true) {
+    return Object.assign(new Error(error instanceof Error ? error.message : String(error)), { cause: error })
+  }
+  return error
+}
+
+export class VerificationCommandExitError extends Error {
+  readonly closeUnknown = true
+  constructor() { super('验证命令实际收尾尚未确认') }
+}
+
 export class VerificationService {
   private readonly runner: CommandRunner
   private readonly runs = new Map<string, VerificationRun>()
   private readonly policies = new Map<string, VerificationPolicy>()
   private readonly activeByCwd = new Map<string, string>()
   private readonly executions = new Map<string, { cwd: string; controller: AbortController; settled: Promise<void> }>()
+  private readonly executionResults = new Map<string, Promise<void>>()
   private readonly cancellations = new Map<string, Promise<VerificationRun>>()
-  private pendingStarts = 0
-  private closing = false
+  private readonly pendingStarts = new Map<string, Set<Promise<void>>>()
+  private readonly unconfirmedCommandRuns = new Map<string, string>()
+  private closed = false
   private shutdownPromise?: Promise<void>
-  private readonly pending = new Set<Promise<unknown>>()
-
-  private admit<T>(operation: () => Promise<T>): Promise<T> {
-    if (this.closing) return Promise.reject(new Error('验证服务正在关闭'))
-    let resolve!: (value: T | PromiseLike<T>) => void
-    let reject!: (error: unknown) => void
-    const pending = new Promise<T>((yes, no) => { resolve = yes; reject = no })
-    this.pending.add(pending)
-    void pending.then(() => this.pending.delete(pending), () => this.pending.delete(pending))
-    try { resolve(operation()) } catch (error) { reject(error) }
-    return pending
-  }
-
-  private assertOpen(): void { if (this.closing) throw new Error('验证服务正在关闭') }
-
-  shutdown(): Promise<void> {
-    if (this.shutdownPromise) return this.shutdownPromise
-    this.closing = true
-    this.sink = null
-    if (this.writeTimer) { clearTimeout(this.writeTimer); this.writeTimer = null }
-    // Publish before any cancellation callback can synchronously re-enter.
-    this.shutdownPromise = Promise.resolve().then(async () => {
-      this.loading ??= this.loadStorage()
-      const cancellations = [...this.executions.keys()].map(id => this.cancelAdmitted(id))
-      const results = await Promise.allSettled(cancellations)
-      while (this.pending.size) await Promise.allSettled([...this.pending])
-      await this.loading
-      await Promise.allSettled([...this.executions.values()].map(execution => execution.settled))
-      await Promise.allSettled([...this.cancellations.values()])
-      await this.flushAdmitted()
-      const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
-      if (failed) throw failed.reason
-      if (this.commandExitUnconfirmed) throw new Error('验证命令实际收尾尚未确认')
-    })
-    for (const execution of this.executions.values()) execution.controller.abort()
-    return this.shutdownPromise
-  }
-  private commandExitUnconfirmed = false
   private mutationGuard?: () => void
 
   setMutationGuard(guard: () => void): void { this.mutationGuard = guard }
 
-  assertWorktreeDeletionIdle(_cwd: string): void {
-    // Deliberately conservative across all projects, including cancelled runs
-    // whose command/repair promise has not actually settled.
-    if (this.commandExitUnconfirmed || this.pendingStarts || this.executions.size || this.activeByCwd.size
-      || [...this.runs.values()].some((run) => run.state === 'queued' || run.state === 'running')) {
+  assertWorktreeDeletionIdle(cwd: string): void {
+    const root = resolve(cwd)
+    if ([...this.unconfirmedCommandRuns.values()].includes(root) || this.pendingStarts.get(root)?.size
+      || [...this.executions.values()].some((execution) => execution.cwd === root) || this.activeByCwd.has(root)
+      || [...this.runs.values()].some((run) => run.cwd === root && (run.state === 'queued' || run.state === 'running'))) {
       throw new Error('验证操作尚未结束，不能删除工作树')
     }
   }
@@ -216,7 +203,7 @@ export class VerificationService {
   }
 
   bind(sink: HostEventSink): void {
-    if (this.closing) return
+    if (this.closed) return
     this.sink = sink
   }
 
@@ -231,8 +218,14 @@ export class VerificationService {
   }
 
   load(): Promise<void> {
-    if (this.closing) return Promise.reject(new Error('验证服务正在关闭'))
-    return this.loading ??= this.admit(() => this.loadStorage())
+    if (this.loading) return this.loading
+    const loading = this.loadStorage()
+    this.loading = loading
+    void loading.catch(() => {
+      // Reads were accepted before the recovery save; retain that in-memory state.
+      if (this.loading === loading) this.loading = Promise.resolve()
+    })
+    return loading
   }
 
   private async loadStorage(): Promise<void> {
@@ -263,17 +256,10 @@ export class VerificationService {
       console.error('[pion] verification storage unavailable:', this.storageError)
       return
     }
-    try { await this.persist() } catch {
-      this.storageError = new Error('验证存储保存失败，已停止后续写入并保留现场')
-      console.error('[pion] verification storage unavailable:', this.storageError)
-    }
+    await this.persist()
   }
 
-  discover(cwd: string, force = false): Promise<VerificationPlan> {
-    return this.admit(() => this.discoverAdmitted(cwd, force))
-  }
-
-  private async discoverAdmitted(cwd: string, force: boolean): Promise<VerificationPlan> {
+  async discover(cwd: string, force = false): Promise<VerificationPlan> {
     const root = resolve(cwd)
     const cached = this.planCache.get(root)
     if (!force && cached && Date.now() - cached.discoveredAt < 30_000) return structuredClone(cached)
@@ -373,19 +359,18 @@ export class VerificationService {
     return structuredClone(this.policies.get(root) ?? normalizePolicy(root, DEFAULT_POLICY))
   }
 
-  setPolicy(cwd: string, updates: Partial<Omit<VerificationPolicy, 'cwd'>>): Promise<VerificationPolicy> {
-    return this.admit(() => this.setPolicyAdmitted(cwd, updates))
-  }
-
-  private async setPolicyAdmitted(cwd: string, updates: Partial<Omit<VerificationPolicy, 'cwd'>>): Promise<VerificationPolicy> {
-    await (this.loading ??= this.loadStorage())
-    this.assertOpen()
+  async setPolicy(cwd: string, updates: Partial<Omit<VerificationPolicy, 'cwd'>>): Promise<VerificationPolicy> {
+    if (this.loading) await this.loading
+    if (this.closed) throw new Error('验证服务已关闭')
     if (this.storageError) throw this.storageError
     const root = resolve(cwd)
-    const policy = normalizePolicy(root, { ...this.getPolicy(root), ...updates })
-    this.policies.set(root, policy)
-    await this.flushAdmitted()
-    return structuredClone(policy)
+    const patch = structuredClone(updates)
+    return this.queueWrite(async () => {
+      const policy = normalizePolicy(root, { ...this.getPolicy(root), ...patch })
+      await this.save(new Map(this.policies).set(root, policy))
+      this.policies.set(root, policy)
+      return structuredClone(policy)
+    })
   }
 
   listRuns(cwd?: string, sessionPath?: string): VerificationRun[] {
@@ -399,32 +384,37 @@ export class VerificationService {
       .map(cloneRun)
   }
 
-  start(cwd: string, options: StartVerificationOptions = {}, signal?: AbortSignal): Promise<VerificationRun> {
-    return this.admit(() => this.startAdmitted(cwd, options, signal))
-  }
-
-  private async startAdmitted(cwd: string, options: StartVerificationOptions, signal?: AbortSignal): Promise<VerificationRun> {
-    this.assertOpen()
+  async start(cwd: string, options: StartVerificationOptions = {}, signal?: AbortSignal): Promise<VerificationRun> {
     throwIfAborted(signal)
     this.mutationGuard?.()
     throwIfAborted(signal)
-    if (this.commandExitUnconfirmed) throw new Error('验证命令实际收尾尚未确认')
-    this.pendingStarts += 1
+    if (this.closed) throw new Error('验证服务已关闭')
+    const root = resolve(cwd)
+    if ([...this.unconfirmedCommandRuns.values()].includes(root)) throw new VerificationCommandExitError()
+    let finish!: () => void
+    const settled = new Promise<void>((done) => { finish = done })
+    const starts = this.pendingStarts.get(root) ?? new Set<Promise<void>>()
+    starts.add(settled)
+    this.pendingStarts.set(root, starts)
     try {
-      await (this.loading ??= this.loadStorage())
-      this.assertOpen()
+      if (this.loading) await this.loading
       throwIfAborted(signal)
+      if (this.closed) throw new Error('验证服务已关闭')
       if (this.storageError) throw this.storageError
       this.mutationGuard?.()
-      return await this.startReserved(cwd, options, signal)
-    } finally { this.pendingStarts -= 1 }
+      return await this.startReserved(root, options, signal)
+    } finally {
+      starts.delete(settled)
+      if (!starts.size) this.pendingStarts.delete(root)
+      finish()
+    }
   }
 
   private async startReserved(cwd: string, options: StartVerificationOptions, signal?: AbortSignal): Promise<VerificationRun> {
     const root = resolve(cwd)
     let ownedRun: VerificationRun | undefined
     const onAbort = (): void => {
-      if (ownedRun) void this.cancelAdmitted(ownedRun.id).catch((error) => {
+      if (ownedRun) void this.cancel(ownedRun.id).catch((error) => {
         console.error('[pion] verification cancellation failed:', error)
       })
     }
@@ -438,8 +428,9 @@ export class VerificationService {
       }
       if ([...this.executions.values()].some((execution) => execution.cwd === root)) throw new Error('此前验证尚未实际结束')
       const plan = await this.discover(root, true)
-      this.assertOpen()
       throwIfAborted(signal)
+      if (this.closed) throw new Error('验证服务已关闭')
+      if ([...this.unconfirmedCommandRuns.values()].includes(root)) throw new VerificationCommandExitError()
       this.mutationGuard?.()
       throwIfAborted(signal)
       const concurrentId = this.activeByCwd.get(root)
@@ -477,6 +468,8 @@ export class VerificationService {
       this.activeByCwd.set(root, run.id)
       const controller = new AbortController()
       const settled = Promise.resolve().then(() => this.execute(run.id, controller.signal)).catch(async (error: unknown) => {
+        // Preserve the first save failure; a successful second save would hide it.
+        if (error instanceof VerificationStorageWriteError) throw error
         if (run.state !== 'cancelled' && !signal?.aborted) {
           run.state = 'infrastructure-error'
           run.error = error instanceof Error ? error.message : String(error)
@@ -491,7 +484,7 @@ export class VerificationService {
           run.revision += 1
           this.changed(run)
         }
-        await this.flushAdmitted()
+        await this.flush()
       }).finally(async () => {
         try {
           const cancellation = this.cancellations.get(run.id)
@@ -503,6 +496,7 @@ export class VerificationService {
         }
       })
       this.executions.set(run.id, { cwd: root, controller, settled })
+      this.executionResults.set(run.id, settled)
       void settled.catch((error) => { console.error('[pion] verification cleanup failed:', error) })
       this.trimRuns()
       this.changed(run)
@@ -517,8 +511,41 @@ export class VerificationService {
 
   /** Main-process barrier; terminal snapshots alone do not settle execution. */
   async waitForRun(runId: string): Promise<void> {
-    await this.executions.get(runId)?.settled
-    if (this.commandExitUnconfirmed) throw new Error('验证命令实际收尾尚未确认')
+    // Keep the original result after the active slot is released: a polling
+    // workflow must still receive the first save failure after settlement.
+    const [result] = await Promise.allSettled([this.executionResults.get(runId) ?? this.executions.get(runId)?.settled])
+    if (this.unconfirmedCommandRuns.has(runId)) throw new VerificationCommandExitError()
+    if (result.status === 'rejected') throw settledFailure(result.reason)
+  }
+
+  /** Close admission and retain all starts, commands, repairs and saves until settlement. */
+  shutdown(): Promise<void> {
+    if (this.shutdownPromise) return this.shutdownPromise
+    this.closed = true
+    this.sink = null
+    this.shutdownPromise = this.shutdownReserved()
+    return this.shutdownPromise
+  }
+
+  private async shutdownReserved(): Promise<void> {
+    // Revoke existing commands now, while unrelated discovery/start promises
+    // remain joined. Closing admission prevents those discoveries from dispatching.
+    const results = await Promise.allSettled([
+      ...[...this.executions.keys()].map((id) => this.cancel(id)),
+      ...[...this.pendingStarts.values()].flatMap((starts) => [...starts])
+    ])
+    const executions = [...this.executions.entries()]
+    results.push(...await Promise.allSettled([
+      ...executions.map(([id]) => this.cancel(id)),
+      ...executions.map(([, execution]) => execution.settled),
+      ...this.cancellations.values()
+    ]))
+    // Even a rejected cancellation/save leaves the other real operations joined.
+    const [saved] = await Promise.allSettled([this.flush()])
+    if (this.unconfirmedCommandRuns.size) throw new VerificationCommandExitError()
+    const failed = results.find((result) => result.status === 'rejected')
+    if (failed?.status === 'rejected') throw settledFailure(failed.reason)
+    if (saved.status === 'rejected') throw settledFailure(saved.reason)
   }
 
   async rerun(runId: string): Promise<VerificationRun> {
@@ -532,20 +559,7 @@ export class VerificationService {
     })
   }
 
-  cancel(runId: string): Promise<VerificationRun> {
-    if (this.closing) {
-      // Other producers may join cancellation of already-owned work during global drain.
-      const pending = this.cancellations.get(runId)
-      if (pending) return pending
-      if (this.executions.has(runId)) return this.cancelAdmitted(runId)
-      const run = this.runs.get(runId)
-      if (run && run.state !== 'queued' && run.state !== 'running') return Promise.resolve(cloneRun(run))
-      return Promise.reject(new Error('验证服务正在关闭'))
-    }
-    return this.admit(() => this.cancelAdmitted(runId))
-  }
-
-  private async cancelAdmitted(runId: string): Promise<VerificationRun> {
+  async cancel(runId: string): Promise<VerificationRun> {
     const pending = this.cancellations.get(runId)
     if (pending) return pending
     const run = this.runs.get(runId)
@@ -557,12 +571,12 @@ export class VerificationService {
     this.executions.get(runId)?.controller.abort()
     const current = run.currentStepId
     const cancellation = Promise.resolve().then(async () => {
-      if (current) await this.runner.cancel(`${run.id}:${current}`)
-      await this.flushAdmitted()
+      const results = await Promise.allSettled([
+        Promise.resolve().then(() => current ? this.runner.cancel(`${run.id}:${current}`) : false),
+        Promise.resolve().then(() => this.flush())
+      ])
+      for (const result of results) if (result.status === 'rejected') throw result.reason
       return cloneRun(run)
-    }).catch((error: unknown) => {
-      this.commandExitUnconfirmed = true
-      throw error
     }).finally(() => { this.cancellations.delete(runId) })
     this.cancellations.set(runId, cancellation)
     // Keep activeByCwd/executions until the command, persistence and repair
@@ -571,13 +585,8 @@ export class VerificationService {
     return cancellation
   }
 
-  handleAgentRunCompleted(run: RunOperation): Promise<void> {
-    if (this.closing) return Promise.resolve()
-    return this.admit(() => this.handleAgentRunCompletedAdmitted(run))
-  }
-
-  private async handleAgentRunCompletedAdmitted(run: RunOperation): Promise<void> {
-    if (this.closing) return
+  async handleAgentRunCompleted(run: RunOperation): Promise<void> {
+    if (this.closed) return
     const repair = this.autoRepairAgentAttempts.get(run.id)
     this.autoRepairAgentAttempts.delete(run.id)
     const policy = this.getPolicy(run.cwd)
@@ -598,8 +607,8 @@ export class VerificationService {
   private async execute(runId: string, signal?: AbortSignal): Promise<void> {
     const run = this.runs.get(runId)
     if (!run) return
-    const cancelled = (): boolean => this.closing || signal?.aborted === true || run.state === 'cancelled'
-    if (cancelled()) { await this.flushAdmitted(); return }
+    const cancelled = (): boolean => this.closed || signal?.aborted === true || run.state === 'cancelled'
+    if (cancelled()) { await this.flush(); return }
     if (run.state !== 'queued') return
     run.state = 'running'
     run.startedAt = Date.now()
@@ -634,11 +643,14 @@ export class VerificationService {
         if (sink?.isAlive() && this.sink === sink) sink.send(LOG_CHANNEL, update)
       }).catch((error: unknown) => {
         // A custom runner rejection is not evidence of child-process close.
-        this.commandExitUnconfirmed = true
+        this.unconfirmedCommandRuns.set(run.id, run.cwd)
         throw error
       })
-      // Custom runners may return on error without the local child/stdio close receipt.
-      if (result.spawnError && result.closeReceipt?.boundary !== 'child-and-stdio-closed') this.commandExitUnconfirmed = true
+      // Native close receipts and the main runner's explicit confirmation share the same boundary.
+      const closeConfirmed = result.closeConfirmed === true || result.closeReceipt?.boundary === 'child-and-stdio-closed'
+      if ((result.spawnError || result.closeConfirmed === false) && !closeConfirmed && !result.spawnNotExecuted) {
+        this.unconfirmedCommandRuns.set(run.id, run.cwd)
+      }
       step.finishedAt = Date.now()
       step.durationMs = result.durationMs
       step.exitCode = result.exitCode
@@ -648,9 +660,10 @@ export class VerificationService {
         run.state = 'cancelled'
         break
       }
-      if (result.spawnError || result.timedOut) {
+      if (result.spawnError || result.timedOut || result.closeConfirmed === false && !closeConfirmed && !result.spawnNotExecuted) {
         step.state = 'infrastructure-error'
-        step.error = result.spawnError ?? `超过 ${Math.round(step.timeoutMs / 1000)} 秒超时`
+        step.error = result.spawnError ?? (result.timedOut
+          ? `超过 ${Math.round(step.timeoutMs / 1000)} 秒超时` : '验证命令实际收尾尚未确认')
         run.state = 'infrastructure-error'
         run.error = step.error
         break
@@ -672,7 +685,7 @@ export class VerificationService {
     if (run.state === 'failed') run.repairPrompt = this.buildRepairPrompt(run)
     run.revision += 1
     this.changed(run)
-    await this.flushAdmitted()
+    await this.flush()
     if (cancelled()) return
 
     const policy = this.getPolicy(run.cwd)
@@ -721,48 +734,57 @@ export class VerificationService {
     const sorted = [...this.runs.values()].sort((left, right) => left.createdAt - right.createdAt)
     while (sorted.length > MAX_RUNS) {
       const victim = sorted.shift()
-      if (victim && victim.state !== 'running' && victim.state !== 'queued' && !this.executions.has(victim.id)) this.runs.delete(victim.id)
+      if (victim && victim.state !== 'running' && victim.state !== 'queued'
+        && !this.executions.has(victim.id) && !this.unconfirmedCommandRuns.has(victim.id)) {
+        this.runs.delete(victim.id)
+        this.executionResults.delete(victim.id)
+      }
     }
   }
 
   private scheduleWrite(): void {
-    if (this.closing || this.writeTimer) return
+    if (this.closed || this.writeTimer) return
     this.writeTimer = setTimeout(() => {
       this.writeTimer = null
-      void this.flush().catch(error => console.error('[pion] verification write failed:', error))
+      void this.flush().catch((error) => {
+        console.error('[pion] verification storage unavailable:', error)
+      })
     }, 250)
   }
 
   flush(): Promise<void> {
-    return this.admit(() => this.flushAdmitted())
-  }
 
-  private flushAdmitted(): Promise<void> {
-    if (this.writeTimer) {
-      clearTimeout(this.writeTimer)
-      this.writeTimer = null
-    }
     return this.loading ? this.loading.then(() => this.persist()) : this.persist()
   }
 
   private persist(): Promise<void> {
-    if (this.storageError) return Promise.reject(this.storageError)
-    const target = this.filePath
-    const temp = `${target}.${randomUUID()}.tmp`
+    return this.queueWrite(() => this.save())
+  }
+
+  private save(policies = this.policies): Promise<void> {
     const payload: VerificationFile = {
       version: 1,
-      policies: Object.fromEntries(this.policies),
+      policies: Object.fromEntries(policies),
       runs: [...this.runs.values()].sort((left, right) => left.createdAt - right.createdAt)
     }
-    const serialized = `${JSON.stringify(payload, null, 2)}\n`
-    const write = this.writeQueue.then(async () => {
+    return writeAtomicJson(this.filePath, payload)
+  }
+
+  private queueWrite<T>(save: () => Promise<T>): Promise<T> {
+    if (this.writeTimer) {
+      clearTimeout(this.writeTimer)
+      this.writeTimer = null
+    }
+    if (this.storageError) return Promise.reject(this.storageError)
+    const write = this.writeQueue.then(() => {
       if (this.storageError) throw this.storageError
-      await mkdir(dirname(target), { recursive: true })
-      await writeFile(temp, serialized, 'utf8')
-      await rename(temp, target)
+      return save()
+    }).catch((error: unknown) => {
+      const failure = error instanceof VerificationStorageWriteError ? error : new VerificationStorageWriteError(error)
+      if (failure.closeUnknown) this.storageError = failure
+      throw failure
     })
-    this.writeQueue = write.catch((error) => {
-      this.storageError ??= new Error('验证存储写入或关闭未核验，保留原文件和暂存文件', { cause: error })
+    this.writeQueue = write.then(() => undefined, (error) => {
       console.error('[pion] failed to persist verification state:', error)
     })
     return write

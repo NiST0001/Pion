@@ -154,13 +154,21 @@ it('stops before waiting for an admitted session producer and rejects its late r
   const started = new Promise<void>(resolve => { entered = resolve })
   const pending = new Promise<void>(resolve => { finish = resolve })
   const create = vi.spyOn(AgentBridge.prototype, 'newSession').mockImplementation(() => { entered(); return pending })
-  const stop = vi.spyOn(AgentBridge.prototype, 'stop').mockImplementation(async () => { finish() })
+  const originalStop = AgentBridge.prototype.stop
+  const stop = vi.spyOn(AgentBridge.prototype, 'stop').mockImplementation(async function (this: AgentBridge) {
+    const stopping = originalStop.call(this)
+    finish()
+    await stopping
+  })
   const service = await openAgentService({ userData: join(root, 'profile'), sdkAgentDir: join(root, 'sdk'),
     nodeExecutable: join(root, 'node'), runtimeEntry: join(root, 'entry') }, () => {})
   try {
     const request = service.request({ kind: 'request', id: 1, method: 'session.new', params: null })
     const rejected = expect(request).rejects.toThrow()
     await started
+    service.retire()
+    await expect(service.request({ kind: 'request', id: 2, method: 'session.new', params: null })).rejects.toThrow()
+    expect(create).toHaveBeenCalledOnce()
     await service.shutdown()
     await rejected
     expect(stop).toHaveBeenCalledOnce()
@@ -215,16 +223,27 @@ it.each(['send', 'queue'] as const)('preserves resolved %s acceptance during own
   }
 })
 
-it('retains the profile marker if backend stop is unverified', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'pion-agent-unknown-')); roots.push(root)
-  const stop = vi.spyOn(AgentBridge.prototype, 'stop').mockRejectedValue(new Error('unknown stop'))
+it.each([true, false])('retains the profile marker only for explicitly unknown backend stop: closeUnknown=%s', async closeUnknown => {
+  const root = await mkdtemp(join(tmpdir(), 'pion-agent-stop-error-')); roots.push(root)
+  const error = new Error('backend stop failure')
+  if (closeUnknown) Object.assign(error, { closeUnknown: true })
+  const stop = vi.spyOn(AgentBridge.prototype, 'stop').mockRejectedValue(error)
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
   const paths = { userData: join(root, 'profile'), sdkAgentDir: join(root, 'sdk'), nodeExecutable: join(root, 'node'), runtimeEntry: join(root, 'entry') }
   const service = await openAgentService(paths, () => {})
   try {
-    await expect(service.shutdown()).rejects.toThrow()
-    expect(await lstat(join(paths.userData, '.pion-profile-writer.lock'))).toBeTruthy()
-    await expect(openAgentService(paths, () => {})).rejects.toThrow()
-  } finally { stop.mockRestore() }
+    if (closeUnknown) {
+      await expect(service.shutdown()).rejects.toThrow()
+      expect(await lstat(join(paths.userData, '.pion-profile-writer.lock'))).toBeTruthy()
+      await expect(openAgentService(paths, () => {})).rejects.toThrow()
+      expect(warning).not.toHaveBeenCalled()
+    } else {
+      await expect(service.shutdown()).resolves.toBeUndefined()
+      await expect(lstat(join(paths.userData, '.pion-profile-writer.lock'))).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(warning).toHaveBeenCalledWith('[pion] shared service shutdown completed with an error:', error)
+    }
+    expect(stop).toHaveBeenCalledOnce()
+  } finally { stop.mockRestore(); warning.mockRestore() }
 })
 
 it('routes domain calls and fences all domain event sinks on retirement', async () => {
@@ -313,13 +332,26 @@ it('drains domain producers before store shutdown and retains the marker on unkn
     expect(store).toHaveBeenCalledOnce()
   } finally { release(); await service.shutdown().catch(() => {}); workflow.mockRestore(); store.mockRestore() }
 
-  const failure = vi.spyOn(VerificationService.prototype, 'shutdown').mockRejectedValue(new Error('unknown producer'))
+  const failure = vi.spyOn(VerificationService.prototype, 'shutdown').mockRejectedValue(Object.assign(new Error('unknown producer'), { closeUnknown: true }))
   const second = await openAgentService({ userData: join(root, 'second'), sdkAgentDir: join(root, 'sdk'),
     nodeExecutable: join(root, 'node'), runtimeEntry: join(root, 'entry') }, () => {})
   try {
     await expect(second.shutdown()).rejects.toThrow()
     expect(await lstat(join(root, 'second', '.pion-profile-writer.lock'))).toBeTruthy()
   } finally { failure.mockRestore() }
+})
+
+it('releases a drained profile after a settled shared-service save failure', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pion-agent-settled-close-')); roots.push(root)
+  const failure = vi.spyOn(VerificationService.prototype, 'shutdown').mockRejectedValue(new Error('settled save failure'))
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const service = await openAgentService({ userData: join(root, 'profile'), sdkAgentDir: join(root, 'sdk'),
+    nodeExecutable: join(root, 'node'), runtimeEntry: join(root, 'entry') }, () => {})
+  try {
+    await expect(service.shutdown()).resolves.toBeUndefined()
+    await expect(lstat(join(root, 'profile', '.pion-profile-writer.lock'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(warning).toHaveBeenCalled()
+  } finally { await service.shutdown().catch(() => {}); failure.mockRestore(); warning.mockRestore() }
 })
 
 it('accepts only the bounded domain method schemas', () => {

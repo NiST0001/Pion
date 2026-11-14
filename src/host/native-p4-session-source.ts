@@ -142,6 +142,7 @@ export function createNativeP4SessionSource(ports: NativeP4SessionSourceDependen
           used = true
           if (pending || unknown) return Promise.reject(new Error('Native session source pending or unknown'))
           let invoked = false, committed = false, completed = false
+          let warning: string | undefined
           let createdPath: string | null = null
           let publication: Readonly<SessionPublishedEvidence> | undefined
           let journalIndex = -1
@@ -212,7 +213,8 @@ export function createNativeP4SessionSource(ports: NativeP4SessionSourceDependen
                         target: Object.freeze({ cwd, sessionPath: null, sessionId: null }), text: '', images: Object.freeze([]) })
                       effects.set(effect.effectId, { effect, guard: lease.guard, ready: false, taking: false, selectionEpoch, selectionIntent })
                     },
-                    completed() { completed = true; if (effect) effects.get(effect.effectId)!.ready = true }
+                    completed() { completed = true; if (effect) effects.get(effect.effectId)!.ready = true },
+                    warning(message) { warning = message }
                   })
                 }
               })
@@ -224,6 +226,7 @@ export function createNativeP4SessionSource(ports: NativeP4SessionSourceDependen
               ...(retained.kind ? { kind: retained.kind } : {}) }
             return { phase: committed ? 'accepted' : invoked ? 'unknown' : 'pre-mutation-rejected',
               ...(committed && !completed ? { partial: true as const } : {}),
+              ...(warning ? { warning } : {}),
               ...(projection ? { effect: projection } : {}) }
           }).then(outcome => {
             if (outcome.phase === 'unknown' || (committed && !completed)) unknown = true

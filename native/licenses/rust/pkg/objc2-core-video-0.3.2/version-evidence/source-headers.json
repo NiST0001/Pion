@@ -1,0 +1,10 @@
+{
+  "archive_sha256": "d425caf1df73233f29fd8a5c3e5edbc30d2d4307870f802d18f00d83dc5141a6",
+  "manifest_license_field_original": "license = \"Zlib OR Apache-2.0 OR MIT\"\n",
+  "manifest_authors": [],
+  "source_header_scope": "archive source files .rs/.c/.h/.m/.mm/.cpp/.hpp/.s/.S, first 120 lines; copyright/license/SPDX comment lines with adjoining comment context",
+  "source_files_examined": 21,
+  "headers": [],
+  "notice_statement": "No matching source header copyright/license/SPDX comment found in scanned scope",
+  "copyright_header_scan_result": "upstream notice absent in scanned source-header scope; other files and deeper notices remain unreviewed"
+}

@@ -1,0 +1,13 @@
+{
+  "archive_sha256": "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b",
+  "manifest_license_field_original": "license = \"MIT\"\n",
+  "manifest_authors": [
+    "ticki <ticki@users.noreply.github.com>",
+    "Tom Almeida <tom@tommoa.me>"
+  ],
+  "source_header_scope": "archive source files .rs/.c/.h/.m/.mm/.cpp/.hpp/.s/.S, first 120 lines; copyright/license/SPDX comment lines with adjoining comment context",
+  "source_files_examined": 9,
+  "headers": [],
+  "notice_statement": "No matching source header copyright/license/SPDX comment found in scanned scope",
+  "copyright_header_scan_result": "upstream notice absent in scanned source-header scope; other files and deeper notices remain unreviewed"
+}

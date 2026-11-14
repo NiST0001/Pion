@@ -2,7 +2,7 @@ import { constants } from 'node:fs'
 import { lstat, mkdir, open, realpath, unlink, type FileHandle } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { directoryChain, checkDirectories } from '../main/usage-ledger-store'
+import { directoryProof, checkDirectories } from '../main/usage-ledger-store'
 import { describeProfilePaths } from './profile-paths'
 
 type Stamp = { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }
@@ -17,7 +17,7 @@ export class ProfileWriter {
     readonly userData: string,
     readonly lockPath: string,
     private readonly original: string,
-    private readonly directories: Awaited<ReturnType<typeof directoryChain>>,
+    private readonly directories: Awaited<ReturnType<typeof directoryProof>>,
     private readonly handle: FileHandle,
     private readonly stamp: Stamp
   ) {}
@@ -27,7 +27,7 @@ export class ProfileWriter {
     const original = resolve(userData)
     await mkdir(original, { recursive: true, mode: 0o700 })
     const root = await realpath(original)
-    const directories = await directoryChain(root)
+    const directories = await directoryProof(root)
     const path = join(root, '.pion-profile-writer.lock')
     // Existing/unknown markers, including links, are never read, stolen or removed.
     const handle = await open(path, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)

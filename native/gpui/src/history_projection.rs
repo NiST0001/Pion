@@ -257,6 +257,17 @@ pub(crate) fn display_clipped(value: &Value) -> std::result::Result<bool, ()> {
     Ok(true)
 }
 
+/// Main's display-loss marker names independent fields. Auxiliary tool/detail
+/// loss leaves complete text (including an empty final) authoritative.
+pub(crate) fn live_field_clipped(value: &Value, field: &str) -> bool {
+    value["_pionLiveTruncatedFields"].as_array().is_some_and(|fields|
+        fields.iter().any(|value| value.as_str() == Some(field)))
+}
+pub(crate) fn display_field_clipped(value: &Value, field: &str) -> std::result::Result<bool, ()> {
+    Ok(display_clipped(value)? && value["_pionDisplayTruncation"]["fields"].as_array().unwrap()
+        .iter().any(|value| value.as_str() == Some(field)))
+}
+
 /// `expected_before=None` means the implicit latest window; only legacy sources
 /// may omit its metadata suffix. Explicit cursors require every physical slot.
 /// Freeze `expected_limit` (1..=200) from the request alongside its cursor.
@@ -346,25 +357,24 @@ pub fn project_history(
         };
         // Usage remains opaque. User SDK clocks enter a separate display table;
         // entry.timestamp and assistant clocks never provide a user/turn clock.
-        extra_fields(message, &["role", "content", "timestamp", "stopReason", "errorMessage", "api", "provider", "model", "usage", "_pionTurnTiming", "_pionDisplayTruncation"], "message", Some(index), &mut notices);
+        extra_fields(message, &["role", "content", "timestamp", "stopReason", "errorMessage", "api", "provider", "model", "usage", "_pionTurnTiming", "_pionDisplayTruncation", "_pionLiveTruncatedFields"], "message", Some(index), &mut notices);
         let final_body = if role == Role::User { true } else {
             match message["stopReason"].as_str() {
                 Some("stop" | "length" | "toolUse" | "error" | "aborted") => true,
                 _ => { notice(&mut notices, Some(index), Unsupported::Finality); false }
             }
         };
-        let mut truncated = display_clipped(message).map_err(|_| ProjectionError::InvalidDisplayReceipt)?;
-        // This existing live-wire marker is not a history completion receipt.
-        // Any supplied marker conservatively prevents authoritative shortening.
-        if message.get("_pionLiveTruncatedFields").is_some() { truncated = true; }
+        let mut truncated = display_field_clipped(message, "content").map_err(|_| ProjectionError::InvalidDisplayReceipt)?
+            || live_field_clipped(message, "text");
         let text = match message.get("content") {
             Some(Value::String(text)) => text.clone(),
             Some(Value::Array(parts)) => {
                 let mut text = String::new();
                 let mut text_blocks = 0usize;
                 for part in parts {
-                    truncated |= display_clipped(part).map_err(|_| ProjectionError::InvalidDisplayReceipt)?;
+                    let part_clipped = display_clipped(part).map_err(|_| ProjectionError::InvalidDisplayReceipt)?;
                     if part["type"].as_str() == Some("text") {
+                        truncated |= part_clipped;
                         if let Some(body) = part["text"].as_str() {
                             extra_fields(part, &["type", "text", "textSignature", "_pionDisplayTruncation"], "text block", Some(index), &mut notices);
                             text.push_str(body); text_blocks += 1;
@@ -519,6 +529,26 @@ mod tests {
             assert_eq!(time.turn.as_ref().unwrap().as_ref().unwrap().finished_at, 3000.);
             assert!(!result.notices.iter().any(|n| matches!(n.unsupported, Unsupported::Fields { .. })));
         }
+    }
+    #[test]
+    fn main_display_loss_marks_text_only_and_preserves_actual_empty_finals() {
+        for fields in [json!(["text", "error", "diff", "outputText", "subagentBatch"]),
+            json!(["thinking"]), json!(["error", "diff", "outputText", "subagentBatch"]), json!([])] {
+            let value = response(json!([{"type":"message","id":"assistant","message":{
+                "role":"assistant","stopReason":"stop","content":[],"_pionLiveTruncatedFields":fields}}]));
+            let projected = project(&value).unwrap();
+            let entry = &projected.window.entries[0];
+            assert!(entry.text.is_empty()); assert!(entry.final_body);
+            assert_eq!(entry.truncated, fields.as_array().unwrap().iter().any(|field| field.as_str() == Some("text")));
+            assert!(!projected.notices.iter().any(|notice| matches!(notice.unsupported, Unsupported::Fields { .. })));
+        }
+        let value = response(json!([{"type":"message","id":"assistant","message":{
+            "role":"assistant","stopReason":"stop","content":[{"type":"text","text":"complete"},
+                {"type":"thinking","thinking":"prefix","_pionDisplayTruncation":clip("thinking")}],
+            "_pionLiveTruncatedFields":["thinking"]}}]));
+        let projected = project(&value).unwrap();
+        assert_eq!(projected.window.entries[0].text, "complete");
+        assert!(!projected.window.entries[0].truncated);
     }
     #[test]
     fn malformed_display_receipts_reject_the_whole_page() {

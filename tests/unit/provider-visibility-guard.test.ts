@@ -70,7 +70,9 @@ it('cleans a closed staging file on precommit retirement and permits an explicit
     })
   })
   const revision = store.getRevision()
-  await expect(store.setEnabled('openai', false, () => { if (!current) throw new Error('retired owner') })).rejects.toThrow('retired owner')
+  await expect(store.setEnabled('openai', false, () => { if (!current) throw new Error('retired owner') })).rejects.toMatchObject({
+    message: 'JSON publication retired before commit', cause: new Error('retired owner')
+  })
   expect(await readFile(path, 'utf8')).toBe(source)
   expect(store.disabledProviderIds).toEqual([])
   expect(store.getRevision()).toBe(revision)
@@ -81,13 +83,13 @@ it('cleans a closed staging file on precommit retirement and permits an explicit
   await store.shutdown()
 })
 
-it('commits the real memory and revision when an owner retires after successful rename', async () => {
+it('retains committed memory and revision while rejecting retired adoption after successful rename', async () => {
   const store = new ProviderVisibilityStore(path)
   await store.load()
   const revision = store.getRevision()
   let current = true
   mocks.rename.mockImplementationOnce(async (...args) => { await fs.rename(...args); current = false })
-  await expect(store.setEnabled('openai', false, () => { if (!current) throw new Error('retired owner') })).resolves.toBeUndefined()
+  await expect(store.setEnabled('openai', false, () => { if (!current) throw new Error('retired owner') })).rejects.toThrow('retired owner')
   expect(current).toBe(false)
   expect(store.disabledProviderIds).toEqual(['openai'])
   expect(store.getRevision()).toBe(revision + 1)

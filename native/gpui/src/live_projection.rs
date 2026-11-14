@@ -71,7 +71,9 @@ impl LiveToolReceipts {
         validate_display_receipts(entry)?;
         // Clipped result bodies wait for history; an incomplete prefix never
         // becomes a purported complete tool-result receipt.
-        if display_clipped(&entry["message"])? || entry["message"]["content"].as_array().is_some_and(|parts|
+        if display_clipped(&entry["message"])?
+            || crate::history_projection::live_field_clipped(&entry["message"], "outputText")
+            || entry["message"]["content"].as_array().is_some_and(|parts|
             parts.iter().any(|part| display_clipped(part).unwrap_or(true))) { return Ok(()); }
         if let Some(old) = self.entries.iter().find(|old| old["id"].as_str() == Some(id)) {
             return if old == entry { Ok(()) } else { Err(LiveError::IdentityConflict) };
@@ -117,7 +119,7 @@ enum RowKey { Message(String), Tool(String), Persisted(String) }
 #[derive(Clone)]
 struct Row {
     identity: LiveIdentity, entry_input_id: Option<String>, role: Role, text: String, thinking: String,
-    thinking_id: Option<EntryId>, final_body: bool, truncated: bool,
+    thinking_id: Option<EntryId>, final_body: bool, text_truncated: bool, thinking_truncated: bool,
     time: MessageTime,
 }
 #[derive(Clone)]
@@ -154,27 +156,38 @@ fn validate_display_receipts(value: &Value) -> Result<()> {
     }
     Ok(())
 }
-fn body(message: &Value) -> Result<(String, String, bool)> {
+fn body(message: &Value) -> Result<(String, String, bool, bool)> {
+    use crate::history_projection::{display_field_clipped, live_field_clipped};
     let mut text = String::new(); let mut thinking = String::new();
-    let mut clipped = display_clipped(message)? || message.get("_pionLiveTruncatedFields").is_some();
+    let mut text_clipped = display_field_clipped(message, "content").map_err(|_| LiveError::InvalidEvent)?
+        || live_field_clipped(message, "text");
+    let mut thinking_clipped = live_field_clipped(message, "thinking");
     match message.get("content") {
         Some(Value::String(s)) => text.push_str(s),
         Some(Value::Array(parts)) if parts.len() <= 2048 => for part in parts {
-            clipped |= display_clipped(part)?;
+            let clipped = display_clipped(part)?;
             match part["type"].as_str() {
-                Some("text") => if let Some(s) = part["text"].as_str() { text.push_str(s); } else { clipped = true; },
-                Some("thinking") => if let Some(s) = part["thinking"].as_str() { thinking.push_str(s); } else { clipped = true; },
+                Some("text") => {
+                    text_clipped |= clipped;
+                    if let Some(s) = part["text"].as_str() { text.push_str(s); } else { text_clipped = true; }
+                },
+                Some("thinking") => {
+                    thinking_clipped |= clipped;
+                    if let Some(s) = part["thinking"].as_str().or_else(|| part["text"].as_str()) {
+                        thinking.push_str(s);
+                    } else { thinking_clipped = true; }
+                },
                 // Images, URLs, signatures, arguments and details stay opaque.
                 Some("image" | "toolCall") => {},
-                _ => clipped = true,
+                _ => { text_clipped = true; thinking_clipped = true; },
             }
             if text.len() > TEXT_LIMIT || thinking.len() > TEXT_LIMIT { return Err(LiveError::Budget); }
         },
         None => {},
-        _ => clipped = true,
+        _ => { text_clipped = true; thinking_clipped = true; },
     }
     if text.len() > TEXT_LIMIT || thinking.len() > TEXT_LIMIT { return Err(LiveError::Budget); }
-    Ok((text, thinking, clipped))
+    Ok((text, thinking, text_clipped, thinking_clipped))
 }
 impl LiveProjection {
     /// `backend_id` is the real LiveSessionProjection UUID, separate from the
@@ -256,9 +269,9 @@ impl LiveProjection {
         // Reconcile against the pre-replay body, within this same verified source
         // and revision transaction, before publishing either projection.
         for (key, old) in &self.rows {
-            if let Some(row) = staged.rows.get_mut(key).filter(|row| row.truncated) {
-                if old.text.len() > row.text.len() { row.text.clone_from(&old.text); }
-                if old.thinking.len() > row.thinking.len() { row.thinking.clone_from(&old.thinking); }
+            if let Some(row) = staged.rows.get_mut(key).filter(|row| row.text_truncated || row.thinking_truncated) {
+                if row.text_truncated && old.text.len() > row.text.len() { row.text.clone_from(&old.text); }
+                if row.thinking_truncated && old.thinking.len() > row.thinking.len() { row.thinking.clone_from(&old.thinking); }
                 row.final_body |= old.final_body;
                 staged.emit(&mut chat, key, &mut out)?;
             }
@@ -278,7 +291,7 @@ impl LiveProjection {
             live_message_id: match key { RowKey::Message(id) => Some(id.clone()), _ => None },
             sdk_entry_id: None, tool_call_id: match key { RowKey::Tool(id) => Some(id.clone()), _ => None } },
             entry_input_id: None, role, text: String::new(), thinking: String::new(), thinking_id: None,
-            final_body: false, truncated: false, time: MessageTime::default() });
+            final_body: false, text_truncated: false, thinking_truncated: false, time: MessageTime::default() });
         Ok(())
     }
     fn emit(&mut self, display: &mut ChatState, key: &RowKey, out: &mut LiveOutcome) -> Result<()> {
@@ -287,9 +300,9 @@ impl LiveProjection {
         let row = self.rows.get(key).ok_or(LiveError::InvalidEvent)?;
         let mut entries = Vec::new();
         if let Some(id) = &row.thinking_id { entries.push(Entry { id: id.clone(), role: Role::Thinking,
-            text: row.thinking.clone(), final_body: row.final_body, truncated: row.truncated }); }
+            text: row.thinking.clone(), final_body: row.final_body, truncated: row.thinking_truncated }); }
         entries.push(Entry { id: row.identity.display_id.clone(), role: row.role, text: row.text.clone(),
-            final_body: row.final_body, truncated: row.truncated });
+            final_body: row.final_body, truncated: row.text_truncated });
         for entry in entries {
             self.display_revision = self.display_revision.checked_add(1).ok_or(LiveError::Budget)?;
             display.apply_live(&self.scope, self.display_revision, entry).map_err(LiveError::Display)?;
@@ -399,22 +412,27 @@ impl LiveProjection {
                 if let Some(sdk) = identity(&message["_pionLiveEntryId"]) { self.bind(display, &key, sdk)?; }
                 let ended = event["type"].as_str() == Some("message_end");
                 if !ended && self.rows[&key].final_body { *current = Some(key); return Ok(()); }
-                let (mut text, mut thinking, clipped) = body(message)?;
-                let clipped = clipped || event_clipped;
+                let (mut text, mut thinking, text_clipped, thinking_clipped) = body(message)?;
+                let mut text_clipped = text_clipped || event_clipped;
+                let thinking_clipped = thinking_clipped || event_clipped;
                 // Errors are plain inert text, never duplicated from agent_end.
                 if ended && message["stopReason"].as_str() == Some("error") {
                     if let Some(error) = message["errorMessage"].as_str() {
+                        text_clipped |= crate::history_projection::live_field_clipped(message, "error")
+                            || crate::history_projection::display_field_clipped(message, "errorMessage").map_err(|_| LiveError::InvalidEvent)?;
                         if !text.is_empty() { text.push('\n'); } text.push_str(error);
                     }
                 }
                 if text.len() > TEXT_LIMIT { return Err(LiveError::Budget); }
                 let row = self.rows.get_mut(&key).unwrap();
-                if clipped {
-                    if row.text.len() > text.len() { text.clone_from(&row.text); }
-                    if row.thinking.len() > thinking.len() { thinking.clone_from(&row.thinking); }
+                // Snapshot starts rebuild their own deltas first; reconcile the
+                // old row after replay to avoid appending a prefix twice.
+                if !snapshot || ended {
+                    if text_clipped && row.text.len() > text.len() { text.clone_from(&row.text); }
+                    if thinking_clipped && row.thinking.len() > thinking.len() { thinking.clone_from(&row.thinking); }
                 }
                 row.text = text; row.thinking = thinking; row.final_body = ended || role == Role::User;
-                row.truncated = clipped;
+                row.text_truncated = text_clipped; row.thinking_truncated = thinking_clipped;
                 if role == Role::User { row.time.merge(MessageTime::from_message(message)); }
                 *current = Some(key.clone()); self.emit(display, &key, out)?;
             },
@@ -425,23 +443,26 @@ impl LiveProjection {
                 let Some(row) = self.rows.get_mut(&key) else { out.unsupported += 1; return Ok(()); };
                 if row.role != Role::Assistant || row.final_body { return Ok(()); }
                 let sub = &event["assistantMessageEvent"];
-                let clipped = display_clipped(sub)? | display_clipped(&sub["error"])? | event_clipped;
+                let clipped = display_clipped(sub)? | display_clipped(&sub["error"])? | event_clipped
+                    | crate::history_projection::live_field_clipped(&sub["error"], "error");
                 match sub["type"].as_str() {
                     Some("text_delta" | "thinking_delta") => {
                         let delta = sub["delta"].as_str().ok_or(LiveError::InvalidEvent)?;
                         let target = if sub["type"].as_str() == Some("text_delta") { &mut row.text } else { &mut row.thinking };
                         if target.len().saturating_add(delta.len()) > TEXT_LIMIT { return Err(LiveError::Budget); }
                         target.push_str(delta);
+                        if sub["type"].as_str() == Some("text_delta") { row.text_truncated |= clipped; }
+                        else { row.thinking_truncated |= clipped; }
                     },
                     Some("error") => {
                         if let Some(error) = sub["error"]["errorMessage"].as_str() {
                             if error.len() > TEXT_LIMIT { return Err(LiveError::Budget); }
                             if !clipped || error.len() >= row.text.len() { row.text = error.to_owned(); }
                         }
+                        row.text_truncated |= clipped;
                     },
                     _ => { out.unsupported += 1; return Ok(()); },
                 }
-                row.truncated |= clipped;
                 self.emit(display, &key, out)?;
             },
             Some("entry_appended") => {
@@ -465,10 +486,12 @@ impl LiveProjection {
                     // association to an earlier unbound live row.
                     self.create(&key, role)?;
                     self.bind(display, &key, sdk)?;
-                    let (text, thinking, clipped) = body(message)?;
+                    let (text, thinking, text_clipped, thinking_clipped) = body(message)?;
                     let row = self.rows.get_mut(&key).unwrap();
                     row.text = text; row.thinking = thinking;
-                    row.truncated = clipped || event_clipped || display_clipped(entry)?;
+                    let inherited = event_clipped || display_clipped(entry)?;
+                    row.text_truncated = text_clipped || inherited;
+                    row.thinking_truncated = thinking_clipped || inherited;
                     row.final_body = role == Role::User || matches!(message["stopReason"].as_str(), Some("stop" | "length" | "toolUse" | "error" | "aborted"));
                     self.emit(display, &key, out)?;
                 } else { out.unsupported += 1; }
@@ -487,11 +510,11 @@ impl LiveProjection {
                 let ended = event["type"].as_str() == Some("tool_execution_end");
                 if self.rows[&key].final_body && !ended { return Ok(()); }
                 let result = if ended { &event["result"] } else { &event["partialResult"] };
-                let (text, _, clipped) = body(result)?;
+                let (text, _, clipped, _) = body(result)?;
                 let row = self.rows.get_mut(&key).unwrap();
                 let clipped = clipped || event_clipped;
                 if !clipped || text.len() >= row.text.len() { row.text = text; }
-                row.final_body = ended; row.truncated = clipped;
+                row.final_body = ended; row.text_truncated = clipped;
                 self.emit(display, &key, out)?;
             },
             _ => out.unsupported += 1,
@@ -582,6 +605,69 @@ mod tests {
         accept(&mut p, &mut chat, 2, json!({"type":"message_update","_pionLiveMessageId":"a","assistantMessageEvent":{"type":"text_delta","delta":"prefix","_pionDisplayTruncation":clip("delta")}})).unwrap();
         assert_eq!(chat.entries()[0].text, "prefix");
         assert!(chat.entries()[0].truncated);
+    }
+    #[test]
+    fn main_loss_markers_protect_only_the_named_body_field_and_keep_empty_finals() {
+        for fields in [json!(["text"]), json!(["thinking"]), json!(["error", "diff", "outputText", "subagentBatch"]), json!([])] {
+            let (mut p, mut chat) = setup();
+            accept(&mut p, &mut chat, 1, json!({"type":"message_start","message":{"role":"assistant",
+                "_pionLiveMessageId":"a","content":[{"type":"text","text":"draft"},{"type":"thinking","thinking":"reasoning"}]}})).unwrap();
+            accept(&mut p, &mut chat, 2, json!({"type":"message_end","message":{"role":"assistant",
+                "_pionLiveMessageId":"a","stopReason":"stop","content":[],"_pionLiveTruncatedFields":fields}})).unwrap();
+            for (role, name, old) in [(Role::Assistant, "text", "draft"), (Role::Thinking, "thinking", "reasoning")] {
+                let entry = chat.entries().iter().find(|entry| entry.role == role).unwrap();
+                let clipped = fields.as_array().unwrap().iter().any(|field| field.as_str() == Some(name));
+                assert_eq!(entry.text, if clipped { old } else { "" });
+                assert_eq!(entry.truncated, clipped);
+                assert!(entry.final_body);
+            }
+            accept(&mut p, &mut chat, 3, json!({"type":"message_end","message":{"role":"assistant",
+                "_pionLiveMessageId":"a","content":[]}})).unwrap();
+            assert!(chat.entries().iter().all(|entry| entry.text.is_empty() && !entry.truncated));
+        }
+    }
+    #[test]
+    fn main_auxiliary_error_marker_without_an_error_body_keeps_empty_final_authoritative() {
+        let (mut p, mut chat) = setup();
+        accept(&mut p, &mut chat, 1, json!({"type":"message_start","message":{"role":"assistant",
+            "_pionLiveMessageId":"a","content":[{"type":"text","text":"draft"}]}})).unwrap();
+        accept(&mut p, &mut chat, 2, json!({"type":"message_end","message":{"role":"assistant",
+            "_pionLiveMessageId":"a","stopReason":"error","content":[],
+            "_pionLiveTruncatedFields":["thinking","error","diff","outputText","subagentBatch"]}})).unwrap();
+        assert!(chat.entries()[0].text.is_empty());
+        assert!(chat.entries()[0].final_body); assert!(!chat.entries()[0].truncated);
+    }
+    #[test]
+    fn main_clipped_snapshot_rebuilds_deltas_once_and_clears_complete_empty_thinking() {
+        let (mut p, mut chat) = setup();
+        accept(&mut p, &mut chat, 1, json!({"type":"message_start","message":{"role":"assistant",
+            "_pionLiveMessageId":"a","content":[{"type":"text","text":"complete draft"},{"type":"thinking","thinking":"old thinking"}]}})).unwrap();
+        let info = json!({"sessionFile":"/sdk/a.jsonl","liveState":{"backendId":"actual-backend","revision":2,
+            "cwd":"/work","sessionPath":"/sdk/a.jsonl","events":[
+                {"type":"message_start","message":{"role":"assistant","_pionLiveMessageId":"a","content":[],"_pionLiveTruncatedFields":["text"]}},
+                {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"prefix"}}
+            ]}});
+        p.accept_session_state(&chat.scope().clone(), &mut chat, &info).unwrap();
+        let body = chat.entries().iter().find(|entry| entry.role == Role::Assistant).unwrap();
+        assert_eq!(body.text, "complete draft"); assert!(body.truncated);
+        let thinking = chat.entries().iter().find(|entry| entry.role == Role::Thinking).unwrap();
+        assert!(thinking.text.is_empty()); assert!(!thinking.truncated);
+        accept(&mut p, &mut chat, 3, json!({"type":"message_update","_pionLiveMessageId":"a",
+            "assistantMessageEvent":{"type":"text_delta","delta":" suffix"}})).unwrap();
+        let body = chat.entries().iter().find(|entry| entry.role == Role::Assistant).unwrap();
+        assert_eq!(body.text, "complete draft suffix"); assert!(body.truncated);
+    }
+    #[test]
+    fn native_thinking_clip_leaves_actual_empty_text_final_authoritative() {
+        let (mut p, mut chat) = setup();
+        accept(&mut p, &mut chat, 1, json!({"type":"message_start","message":{"role":"assistant",
+            "_pionLiveMessageId":"a","content":[{"type":"text","text":"draft"},{"type":"thinking","thinking":"complete reasoning"}]}})).unwrap();
+        accept(&mut p, &mut chat, 2, json!({"type":"message_end","message":{"role":"assistant",
+            "_pionLiveMessageId":"a","content":[{"type":"thinking","thinking":"prefix","_pionDisplayTruncation":clip("thinking")}]}})).unwrap();
+        let body = chat.entries().iter().find(|entry| entry.role == Role::Assistant).unwrap();
+        assert!(body.text.is_empty()); assert!(!body.truncated);
+        let thinking = chat.entries().iter().find(|entry| entry.role == Role::Thinking).unwrap();
+        assert_eq!(thinking.text, "complete reasoning"); assert!(thinking.truncated);
     }
     #[test]
     fn malformed_display_receipts_fail_atomically() {

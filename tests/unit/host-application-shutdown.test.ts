@@ -11,7 +11,8 @@ const fixture = vi.hoisted(() => {
     ready: deferred(), acquire: deferred(), acquireEntered: deferred(), load: deferred(), loadEntered: deferred(),
     producer: deferred(), producerEntered: deferred(), store: deferred(), storeEntered: deferred(),
     ledger: deferred(), ledgerEntered: deferred(), quitCalled: deferred(), secondQuit: deferred(),
-    verificationLoadError: false,
+    heldDomain: null as 'verification' | 'workflows' | null,
+    domainLoad: deferred(), domainLoadEntered: deferred(),
     events: new Map<string, (...args: any[]) => void>(), calls: [] as string[]
   }
   const { events, calls } = state
@@ -46,6 +47,7 @@ const fixture = vi.hoisted(() => {
       configureCapabilitySettings() {}
       configureQuestionSettings() {}
       configureUsageLedger() {}
+      configureToolReceiptArchive() {}
       configureComputerUseAgent() {}
       revokeComputerUseAgent() { calls.push(`${name}.revokeComputerUseAgent`) }
       setMutationGuard() {}
@@ -56,7 +58,10 @@ const fixture = vi.hoisted(() => {
       load() {
         calls.push(`${name}.load`)
         if (name === 'appSettings') { state.loadEntered.resolve(); return state.load.promise }
-        if (name === 'verification' && state.verificationLoadError) return Promise.reject(new Error('mock load failure'))
+        if (name === state.heldDomain) {
+          state.domainLoadEntered.resolve()
+          return state.domainLoad.promise.then(() => { throw new Error(`settled ${name} load failure`) })
+        }
         return Promise.resolve()
       }
       loadToolPermissions() { calls.push(`${name}.loadToolPermissions`); return Promise.resolve() }
@@ -79,8 +84,9 @@ const fixture = vi.hoisted(() => {
   }
   function reset() {
     for (const key of ['ready', 'acquire', 'acquireEntered', 'load', 'loadEntered', 'producer', 'producerEntered',
-      'store', 'storeEntered', 'ledger', 'ledgerEntered', 'quitCalled', 'secondQuit'] as const) state[key] = deferred()
-    state.verificationLoadError = false
+      'store', 'storeEntered', 'ledger', 'ledgerEntered', 'quitCalled', 'secondQuit',
+      'domainLoad', 'domainLoadEntered'] as const) state[key] = deferred()
+    state.heldDomain = null
     events.clear()
     calls.length = 0
   }
@@ -94,6 +100,7 @@ vi.mock('electron', () => ({
 vi.mock('@earendil-works/pi-coding-agent', () => ({ getAgentDir: () => '/isolated-mock-sdk' }))
 vi.mock('../../src/host/profile-writer', () => ({ ProfileWriter: { acquire: fixture.acquireProfile } }))
 vi.mock('../../src/main/agent/agent-bridge', () => ({ AgentBridge: fixture.service('bridge') }))
+vi.mock('../../src/main/agent/tool-receipt-archive', () => ({ SqliteToolReceiptArchive: class { close() {} } }))
 vi.mock('../../src/main/app-settings', () => ({ AppSettings: fixture.service('appSettings') }))
 vi.mock('../../src/main/run-store', () => ({ RunStore: fixture.service('runStore') }))
 vi.mock('../../src/main/usage-ledger', () => ({ UsageLedger: fixture.service('usageLedger') }))
@@ -157,6 +164,7 @@ function expectNoWindowOrIpc() {
 it('retires before ready without acquiring or starting profile services', async () => {
   await import('../../src/main/index')
   beginQuit()
+  await settleMicrotasks()
   const { calls } = fixture.state
   expect(calls).toContain('bridge.retire')
   expect(calls.indexOf('bridge.revokeComputerUseAgent')).toBeGreaterThanOrEqual(0)
@@ -225,34 +233,44 @@ it('drains producers, admitted loading, stores and ledger before releasing the l
   expectNoWindowOrIpc()
 })
 
-it('settles failed startup admission and retains the lease through shutdown', async () => {
+it.each(['verification', 'workflows'] as const)('retires during held %s load and drains its settled failure before lease release', async domain => {
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
   const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
   try {
-    fixture.state.verificationLoadError = true
+    fixture.state.heldDomain = domain
     await import('../../src/main/index')
     fixture.state.ready.resolve()
     await fixture.state.acquireEntered.promise
     fixture.state.acquire.resolve()
     await fixture.state.loadEntered.promise
+    await fixture.state.domainLoadEntered.promise
     fixture.state.load.resolve()
-    await fixture.state.quitCalled.promise
-    expect(consoleError).toHaveBeenCalled()
-    expect(fixture.release).not.toHaveBeenCalled()
+    await settleMicrotasks()
+    expectNoWindowOrIpc()
+    expect(fixture.app.quit).not.toHaveBeenCalled()
     beginQuit()
     await fixture.state.producerEntered.promise
     expect(fixture.state.calls).toContain('workflows.shutdown')
     fixture.state.producer.resolve()
+    await settleMicrotasks()
+    expect(fixture.state.calls).not.toContain('appSettings.shutdown')
+    expect(fixture.release).not.toHaveBeenCalled()
+    expect(fixture.app.quit).not.toHaveBeenCalled()
+    fixture.state.domainLoad.resolve()
     await fixture.state.storeEntered.promise
+    expect(warning).toHaveBeenCalledWith(expect.objectContaining({ message: `settled ${domain} load failure` }))
+    expect(consoleError).not.toHaveBeenCalled()
     expect(fixture.release).not.toHaveBeenCalled()
     fixture.state.store.resolve()
     await fixture.state.ledgerEntered.promise
     expect(fixture.release).not.toHaveBeenCalled()
     fixture.state.ledger.resolve()
-    await fixture.state.secondQuit.promise
+    await fixture.state.quitCalled.promise
     expect(fixture.release).toHaveBeenCalledOnce()
     expect(fixture.state.calls.lastIndexOf('app.quit')).toBeGreaterThan(fixture.state.calls.indexOf('lease.release'))
     expectNoWindowOrIpc()
   } finally {
+    warning.mockRestore()
     consoleError.mockRestore()
   }
 })

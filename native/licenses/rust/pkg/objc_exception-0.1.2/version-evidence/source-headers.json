@@ -1,0 +1,12 @@
+{
+  "archive_sha256": "ad970fb455818ad6cba4c122ad012fae53ae8b4795f86378bce65e4f6bab2ca4",
+  "manifest_license_field_original": "license = \"MIT\"\n",
+  "manifest_authors": [
+    "Steven Sheldon"
+  ],
+  "source_header_scope": "archive source files .rs/.c/.h/.m/.mm/.cpp/.hpp/.s/.S, first 120 lines; copyright/license/SPDX comment lines with adjoining comment context",
+  "source_files_examined": 3,
+  "headers": [],
+  "notice_statement": "No matching source header copyright/license/SPDX comment found in scanned scope",
+  "copyright_header_scan_result": "upstream notice absent in scanned source-header scope; other files and deeper notices remain unreviewed"
+}

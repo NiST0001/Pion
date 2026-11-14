@@ -21,7 +21,10 @@ vi.mock('node:fs/promises', () => fs)
 const root = join(parse(process.cwd()).root, 'pion-profile-fixture')
 const otherRoot = join(parse(process.cwd()).root, 'pion-other-profile-fixture')
 
-beforeEach(() => { for (const mock of Object.values(fs)) mock.mockClear() })
+beforeEach(() => {
+  for (const mock of Object.values(fs)) mock.mockClear()
+  fs.open.mockReset().mockImplementation((..._args: unknown[]) => Promise.reject(Object.assign(new Error('missing'), { code: 'ENOENT' })))
+})
 
 describe('profile settings assembly', () => {
   it('creates independent actual stores without implicit filesystem access', () => {
@@ -49,11 +52,12 @@ describe('profile settings assembly', () => {
     const rejects: ((error: Error) => void)[] = []
     fs.open.mockImplementation(() => new Promise<never>((_, reject) => { rejects.push(reject) }))
     const reads = [first.questionSettings.get(), first.questionSettings.get(), second.questionSettings.get()]
+    // Each store admits its actual read through its own serial queue.
+    await Promise.resolve()
     expect(fs.open).toHaveBeenCalledTimes(2)
     for (const reject of rejects) reject(Object.assign(new Error('missing'), { code: 'ENOENT' }))
     await Promise.all(reads)
-    fs.open.mockReset()
-    fs.open.mockImplementation((..._args: unknown[]) => Promise.reject(Object.assign(new Error('missing'), { code: 'ENOENT' })))
+    await Promise.all([first.questionSettings.shutdown(), second.questionSettings.shutdown()])
   })
 
   it('captures each profile path once and resolves store getters only on use', async () => {
@@ -62,25 +66,27 @@ describe('profile settings assembly', () => {
     for (const mock of Object.values(fs)) expect(mock).not.toHaveBeenCalled()
 
     // Interleave two profiles and repeat the lazy getters after creating both.
-    for (const stores of [first, second, first, second]) {
+    for (const [stores, profile, initial] of [
+      [first, root, true], [second, otherRoot, true],
+      [first, root, false], [second, otherRoot, false]
+    ] as const) {
+      const readStart = fs.readFile.mock.calls.length
+      const openStart = fs.open.mock.calls.length
       await stores.appSettings.load()
       await stores.themeSettings.get()
       await stores.subagentSettings.get()
       await stores.questionSettings.get()
       await stores.sessionOrganization.get()
+      // App settings load once; the other stores read on each explicit get.
+      expect(fs.readFile.mock.calls.slice(readStart).map(([path]) => path)).toEqual([
+        ...(initial ? [join(profile, 'pion-settings.json')] : []),
+        join(profile, 'pion-theme.json'), join(profile, 'pion-subagents.json'),
+        join(profile, 'pion-session-organization.json')
+      ])
+      expect(fs.open.mock.calls.slice(openStart).map(([path]) => path)).toEqual([
+        join(profile, 'pion-questions.json')
+      ])
     }
-    expect(fs.readFile.mock.calls.map(([path]) => path)).toEqual([
-      join(root, 'pion-settings.json'), join(root, 'pion-subagents.json'), join(root, 'pion-session-organization.json'),
-      join(otherRoot, 'pion-settings.json'), join(otherRoot, 'pion-subagents.json'), join(otherRoot, 'pion-session-organization.json'),
-      join(root, 'pion-subagents.json'), join(root, 'pion-session-organization.json'),
-      join(otherRoot, 'pion-subagents.json'), join(otherRoot, 'pion-session-organization.json')
-    ])
-    expect(fs.open.mock.calls.map(([path]) => path)).toEqual([
-      join(root, 'pion-theme.json'), join(root, 'pion-questions.json'),
-      join(otherRoot, 'pion-theme.json'), join(otherRoot, 'pion-questions.json'),
-      join(root, 'pion-theme.json'), join(root, 'pion-questions.json'),
-      join(otherRoot, 'pion-theme.json'), join(otherRoot, 'pion-questions.json')
-    ])
     for (const mock of [fs.mkdir, fs.rename, fs.unlink, fs.writeFile]) expect(mock).not.toHaveBeenCalled()
   })
 })

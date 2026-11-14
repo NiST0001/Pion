@@ -15,7 +15,7 @@ it('runs the real workflow SDK worker, preserves its explicit tool subset and cl
   const store = new ToolPermissionStore(() => profile)
   try {
     await Promise.all([mkdir(project), mkdir(sdk), mkdir(profile), mkdir(policy)])
-    await symlink('/node_modules', join(root, 'node_modules'), 'dir')
+    await symlink(await realpath(resolve('node_modules')), join(root, 'node_modules'), 'dir')
     await writeFile(join(project, 'fixture.txt'), 'P1 fixture input\n')
     await writeFile(join(sdk, 'auth.json'), '{"pion-sentinel":{"type":"api_key","key":"synthetic-fixture-only"}}\n')
     await writeFile(join(sdk, 'settings.json'), JSON.stringify({ defaultProvider: 'pion-p1-fixture', defaultModel: 'pion-p1-fixture',

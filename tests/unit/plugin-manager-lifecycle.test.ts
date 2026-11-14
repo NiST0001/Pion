@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { resolve } from 'node:path'
+import { resolve, win32 } from 'node:path'
 import type { SettingsManager } from '@earendil-works/pi-coding-agent'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -35,6 +35,7 @@ function deferred<T>() {
 const root = resolve('fixture-agent')
 const settings = (extra: Record<string, unknown> = {}) => ({
   getPackages: () => [],
+  getGlobalSettings: () => ({ packages: typeof extra.getPackages === 'function' ? extra.getPackages() : [] }),
   getNpmCommand: () => undefined,
   flush: async () => undefined,
   drainErrors: () => [],
@@ -43,6 +44,7 @@ const settings = (extra: Record<string, unknown> = {}) => ({
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
   vi.clearAllMocks()
 })
 
@@ -80,7 +82,12 @@ describe('PluginManager lifecycle', () => {
     const started = deferred<AbortSignal>()
     vi.stubGlobal('fetch', vi.fn((_url: string, options: { signal: AbortSignal }) => {
       started.resolve(options.signal)
-      return Promise.resolve({ ok: true, text: () => body.promise })
+      return Promise.resolve(new Response(new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(new TextEncoder().encode(await body.promise))
+          controller.close()
+        }
+      })))
     }))
     const manager = new PluginManager()
     const catalog = manager.getCatalog()
@@ -103,7 +110,7 @@ describe('PluginManager lifecycle', () => {
     const flush = deferred<void>()
     const started = deferred<void>()
     const flushing = deferred<void>()
-    const failure = new Error('sdk failure')
+    const failure = new Error('sdk failure token=npm_private https://private.example/repo')
     mocks.install.mockImplementation(() => { started.resolve(); return sdk.promise })
     const manager = new PluginManager({
       getAgentDir: () => root,
@@ -111,7 +118,7 @@ describe('PluginManager lifecycle', () => {
       createSettingsManager: () => settings({ flush: () => { flushing.resolve(); return flush.promise } })
     })
     const install = manager.install('npm:fixture')
-    const rejected = expect(install).rejects.toBe(failure)
+    const rejected = expect(install).rejects.toMatchObject({ message: '插件操作失败', cause: failure })
     await started.promise
     const shutdown = manager.shutdown()
     let done = false
@@ -123,6 +130,139 @@ describe('PluginManager lifecycle', () => {
     await rejected
     await shutdown
     expect(done).toBe(true)
+  })
+
+  it('shares installed reads and serializes mutation until the original SDK and flush settle', async () => {
+    const sdk = deferred<void>()
+    const started = deferred<void>()
+    const read = vi.fn(() => ['npm:fixture'])
+    mocks.install.mockImplementationOnce(() => { started.resolve(); return sdk.promise })
+    const manager = new PluginManager({
+      getAgentDir: () => root,
+      createSettingsManager: () => settings({ getPackages: read }),
+      findExecutable: name => name === 'bun' ? '/fixture/bun' : null
+    })
+    const first = manager.install('npm:fixture')
+    await started.promise
+    const second = manager.uninstall('npm:fixture')
+    const installed = manager.getInstalled()
+    expect(manager.getInstalled()).toBe(installed)
+    expect(read).not.toHaveBeenCalled()
+    expect(mocks.remove).not.toHaveBeenCalled()
+    mocks.remove.mockResolvedValueOnce(true)
+    sdk.resolve()
+    await first
+    await second
+    expect(await installed).toEqual(['npm:fixture'])
+    expect(read).toHaveBeenCalledOnce()
+    await manager.shutdown()
+  })
+
+  it.each(['npm', 'bun', 'none'])('rejects bad settings before %s lookup, dispatch or SDK construction', async command => {
+    const cause = new Error('https://private.example/repo token=npm_private')
+    const findExecutable = vi.fn((name: string) => name === command ? `/fixture/${name}` : null)
+    const createPackageManager = vi.fn()
+    const beforeDispatch = vi.fn()
+    const getNpmCommand = vi.fn()
+    const manager = new PluginManager({
+      getAgentDir: () => root,
+      createSettingsManager: () => settings({
+        getNpmCommand,
+        drainErrors: () => [{ scope: 'global', path: '/private/settings.json', error: cause }]
+      }),
+      createPackageManager,
+      findExecutable,
+      nodeExecutable: () => process.execPath
+    })
+    await expect(manager.install('npm:fixture', beforeDispatch)).rejects.toMatchObject({
+      message: '插件用户级配置读取失败', cause
+    })
+    expect(beforeDispatch.mock.calls).toEqual([['admit']])
+    expect(getNpmCommand).not.toHaveBeenCalled()
+    expect(findExecutable).not.toHaveBeenCalled()
+    expect(createPackageManager).not.toHaveBeenCalled()
+    expect(mocks.execFile).not.toHaveBeenCalled()
+    await manager.shutdown()
+  })
+
+  it('keeps captured home and agent roots distinct while fixing the CLI Node on its first use', async () => {
+    const home = resolve('fixture-home')
+    const getHome = vi.fn(() => home)
+    const getRoot = vi.fn(() => root)
+    const getNode = vi.fn(() => process.execPath)
+    const createSettingsManager = vi.fn(() => settings())
+    mocks.execFile.mockImplementation((_command, _args, _options, callback) => {
+      const child = new EventEmitter()
+      queueMicrotask(() => { callback(null, 'token=npm_private', 'https://private.example/repo'); child.emit('close', 0, null) })
+      return child
+    })
+    const manager = new PluginManager({
+      homeDir: getHome, getAgentDir: getRoot, nodeExecutable: getNode,
+      createSettingsManager, findExecutable: () => '/fixture/npm'
+    })
+    await manager.getInstalled()
+    getHome.mockReturnValue(resolve('drift-home'))
+    getRoot.mockReturnValue(resolve('drift-agent'))
+    vi.stubEnv('HOME', resolve('ambient-home'))
+    vi.stubEnv('USERPROFILE', resolve('ambient-profile'))
+    vi.stubEnv('HOMEDRIVE', 'Z:')
+    vi.stubEnv('HOMEPATH', '\\ambient')
+    const source = 'https://private.example/repo'
+    expect(await manager.install(source)).toEqual({ source, output: '插件命令已完成，请刷新实际已安装列表。' })
+    getNode.mockReturnValue(resolve('drift-node'))
+    await manager.uninstall(source)
+    expect(getHome).toHaveBeenCalledOnce()
+    expect(getRoot).toHaveBeenCalledOnce()
+    expect(getNode).toHaveBeenCalledOnce()
+    expect(createSettingsManager.mock.calls).toEqual([[home, root], [home, root], [home, root]])
+    for (const [node, args, options] of mocks.execFile.mock.calls) {
+      expect(node).toBe(process.execPath)
+      expect(args[2]).toBe(source)
+      expect(options.cwd).toBe(home)
+      expect(options.env.HOME).toBe(home)
+      expect(options.env.PI_CODING_AGENT_DIR).toBe(root)
+      if (process.platform === 'win32') {
+        const drive = win32.parse(home).root.replace(/[\\/]$/, '')
+        expect(options.env.USERPROFILE).toBe(home)
+        expect(options.env.HOMEDRIVE).toBe(drive)
+        expect(options.env.HOMEPATH).toBe(home.slice(drive.length))
+      }
+    }
+    await manager.shutdown()
+  })
+
+  it.each(['callback', 'throw'])('keeps %s CLI errors private without returning package logs', async mode => {
+    const cause = new Error('https://user:secret@private.example/repo token=npm_private')
+    mocks.execFile.mockImplementation((_command, _args, _options, callback) => {
+      if (mode === 'throw') throw cause
+      const child = new EventEmitter()
+      queueMicrotask(() => { callback(cause, 'stdout token=npm_private', 'stderr https://private.example/repo'); child.emit('close', 1, null) })
+      return child
+    })
+    const manager = new PluginManager({
+      getAgentDir: () => root, createSettingsManager: () => settings(),
+      nodeExecutable: () => process.execPath, findExecutable: () => '/fixture/npm'
+    })
+    await expect(manager.install('npm:fixture')).rejects.toMatchObject({ message: '插件操作失败', cause })
+    await manager.shutdown()
+  })
+
+  it.each(['drain', 'flush'])('keeps SDK %s persistence diagnostics private after awaiting flush', async kind => {
+    const cause = new Error('https://private.example/repo token=npm_private')
+    const flush = vi.fn(async () => { if (kind === 'flush') throw cause })
+    const drainErrors = vi.fn().mockReturnValueOnce([]).mockReturnValue([
+      { scope: 'global', path: '/private/settings.json', error: cause }
+    ])
+    const manager = new PluginManager({
+      getAgentDir: () => root,
+      createSettingsManager: () => settings({ flush, drainErrors }),
+      findExecutable: name => name === 'bun' ? '/fixture/bun' : null,
+      createPackageManager: () => ({ installAndPersist: async () => undefined, removeAndPersist: async () => true })
+    })
+    await expect(manager.install('npm:fixture')).rejects.toMatchObject({ message: '无法保存 Pi 插件设置', cause })
+    expect(flush).toHaveBeenCalledOnce()
+    expect(drainErrors).toHaveBeenCalledTimes(kind === 'drain' ? 2 : 1)
+    await manager.shutdown()
   })
 
   it('waits for the original child close after an execFile error callback', async () => {
@@ -142,7 +282,7 @@ describe('PluginManager lifecycle', () => {
       findExecutable: (name) => name === 'npm' ? '/fixture/npm' : null
     })
     const remove = manager.uninstall('npm:fixture')
-    const rejected = expect(remove).rejects.toThrow('spawn failed')
+    const rejected = expect(remove).rejects.toMatchObject({ message: '插件操作失败', cause: expect.objectContaining({ message: 'spawn failed' }) })
     await started.promise
     const shutdown = manager.shutdown()
     let done = false

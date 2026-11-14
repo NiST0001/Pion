@@ -1,0 +1,75 @@
+{
+  "archive_sha256": "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f",
+  "manifest_license_field_original": "license = \"MIT/Apache-2.0\"\n",
+  "manifest_authors": [
+    "Peter Atashian <retep998@gmail.com>"
+  ],
+  "source_header_scope": "archive source files .rs/.c/.h/.m/.mm/.cpp/.hpp/.s/.S, first 120 lines; copyright/license/SPDX comment lines with adjoining comment context",
+  "source_files_examined": 2,
+  "headers": [
+    {
+      "member": "winapi-x86_64-pc-windows-gnu-0.4.0/build.rs",
+      "lines": [
+        {
+          "line": 1,
+          "text": "// Copyright © 2016-2018 winapi-rs developers\n"
+        },
+        {
+          "line": 2,
+          "text": "// Licensed under the Apache License, Version 2.0\n"
+        },
+        {
+          "line": 3,
+          "text": "// <LICENSE-APACHE or http://www.apache.org/licenses/LICENSE-2.0> or the MIT license\n"
+        },
+        {
+          "line": 4,
+          "text": "// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your option.\n"
+        },
+        {
+          "line": 5,
+          "text": "// All files in the project carrying such notice may not be copied, modified, or distributed\n"
+        },
+        {
+          "line": 6,
+          "text": "// except according to those terms.\n"
+        }
+      ]
+    },
+    {
+      "member": "winapi-x86_64-pc-windows-gnu-0.4.0/src/lib.rs",
+      "lines": [
+        {
+          "line": 1,
+          "text": "// Copyright © 2016 winapi-rs developers\n"
+        },
+        {
+          "line": 2,
+          "text": "// Licensed under the Apache License, Version 2.0\n"
+        },
+        {
+          "line": 3,
+          "text": "// <LICENSE-APACHE or http://www.apache.org/licenses/LICENSE-2.0> or the MIT license\n"
+        },
+        {
+          "line": 4,
+          "text": "// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your option.\n"
+        },
+        {
+          "line": 5,
+          "text": "// All files in the project carrying such notice may not be copied, modified, or distributed\n"
+        },
+        {
+          "line": 6,
+          "text": "// except according to those terms.\n"
+        },
+        {
+          "line": 7,
+          "text": "#![no_std]\n"
+        }
+      ]
+    }
+  ],
+  "notice_statement": "Matching original source header comment excerpts recorded below; full file-level review pending",
+  "copyright_header_scan_result": "copyright text found in recorded source header excerpts"
+}

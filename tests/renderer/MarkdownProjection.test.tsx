@@ -7,7 +7,6 @@ import * as gfm from 'remark-gfm'
 import * as highlighter from 'rehype-highlight'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Markdown } from '../../src/renderer/src/features/chat/Markdown'
-import { BrowserNavigationContext } from '../../src/renderer/src/features/browser/BrowserNavigationContext'
 
 const cost = vi.hoisted(() => ({ parse: 0, highlight: 0 }))
 
@@ -128,18 +127,19 @@ describe('Markdown parsing and reveal projection', () => {
     expect(view.container.querySelectorAll('del')).toHaveLength(1)
   })
 
-  it('keeps cached trees upstream of read-only filtering and browser navigation ownership', () => {
-    const navigate = vi.fn()
+  it('keeps cached trees upstream of read-only filtering and explicit external-link activation', () => {
+    // DOM-only API stub: no system browser is invoked.
+    const openExternalLink = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('pion', { openExternalLink })
     const text = '**bold** [link](https://example.test) ![alt](https://example.test/image.png)\n\n<i>raw</i>\n\n[unsafe](javascript:alert)'
-    const frame = (readOnly: boolean) => (
-      <BrowserNavigationContext.Provider value={navigate}>
-        <Markdown text={text} readOnly={readOnly} />
-      </BrowserNavigationContext.Provider>
-    )
+    const frame = (readOnly: boolean) => <Markdown text={text} readOnly={readOnly} />
     const view = render(frame(false))
     expect(cost).toEqual({ parse: 1, highlight: 1 })
-    fireEvent.click(view.getByRole('link', { name: 'link' }))
-    expect(navigate).toHaveBeenCalledExactlyOnceWith('https://example.test')
+    const link = view.getByRole('link', { name: 'link' })
+    fireEvent.mouseDown(link, { button: 1 })
+    expect(openExternalLink).not.toHaveBeenCalled()
+    fireEvent.click(link)
+    expect(openExternalLink).toHaveBeenCalledExactlyOnceWith('https://example.test')
     expect(view.container).toHaveTextContent('<i>raw</i>')
     expect(view.container.querySelectorAll('a')).toHaveLength(1)
     view.rerender(frame(true))
@@ -147,12 +147,18 @@ describe('Markdown parsing and reveal projection', () => {
     expect(view.container.querySelector('a, img, [href], [src]')).toBeNull()
     expect(view.container).not.toHaveTextContent('<i>')
     expect(view.container.querySelector('strong')).toHaveTextContent('bold')
+    const readOnlyLabel = view.getByText('link')
+    fireEvent.click(readOnlyLabel)
+    fireEvent(readOnlyLabel, new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }))
+    fireEvent.keyDown(readOnlyLabel, { key: 'Enter' })
+    expect(openExternalLink).toHaveBeenCalledTimes(1)
     view.rerender(frame(false))
     expect(cost).toEqual({ parse: 1, highlight: 1 })
     expect(view.container.querySelector('img')).toHaveAttribute('src', 'https://example.test/image.png')
     expect(view.container).toHaveTextContent('<i>raw</i>')
+    expect(openExternalLink).toHaveBeenCalledTimes(1)
     fireEvent.click(view.getByRole('link', { name: 'link' }))
-    expect(navigate).toHaveBeenCalledTimes(2)
+    expect(openExternalLink.mock.calls).toEqual([['https://example.test'], ['https://example.test']])
   })
 
   it('reprojects history, static, read-only and reduced-motion modes without caching animation eligibility', () => {

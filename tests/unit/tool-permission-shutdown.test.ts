@@ -12,6 +12,14 @@ const fs = vi.hoisted(() => ({
 
 vi.mock('node:fs/promises', () => ({
   mkdir: async () => undefined,
+  readFile: async (path: string) => {
+    fs.opens++
+    if (!fs.files.has(path)) throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+    await fs.onRead(path)
+    return fs.files.get(path)
+  },
+  writeFile: async (path: string, content: string) => { await fs.onWrite(path); fs.files.set(path, content) },
+  unlink: async (path: string) => { fs.files.delete(path) },
   open: async (path: string, mode: string) => {
     fs.opens++
     if (mode === 'r' && !fs.files.has(path)) throw Object.assign(new Error('missing'), { code: 'ENOENT' })
@@ -22,6 +30,7 @@ vi.mock('node:fs/promises', () => ({
     return {
       readFile: async () => { await fs.onRead(path); return fs.files.get(path) },
       writeFile: async (content: string) => { await fs.onWrite(path); fs.files.set(path, content) },
+      sync: async () => {},
       close: async () => { await fs.onClose(path, mode) }
     }
   },
@@ -94,11 +103,11 @@ describe('tool permission shutdown', () => {
     expect(Object.values(store.getPolicySnapshot('/project').rules)).toEqual(Array(5).fill('deny'))
   })
 
-  it('waits for the real read close even after the data arrives', async () => {
+  it('waits for the actual readFile promise, including its internal close', async () => {
     const store = new ToolPermissionStore(() => root)
     const entered = deferred()
     const release = deferred()
-    fs.onClose = async (_path, mode) => { if (mode === 'r') { entered.resolve(); await release.promise } }
+    fs.onRead = async () => { entered.resolve(); await release.promise }
     const reading = store.getPolicy('/project')
     await entered.promise
     const stopping = store.shutdown()
@@ -132,12 +141,12 @@ describe('tool permission shutdown', () => {
     expect(JSON.parse(fs.files.get(source)!).projects['/project']).toMatchObject({ write: 'ask', network: 'allow' })
   })
 
-  it('waits for admitted extension materialization and its close', async () => {
+  it('waits for admitted extension writeFile materialization', async () => {
     const store = new ToolPermissionStore(() => root)
     const entered = deferred()
     const release = deferred()
-    fs.onClose = async (path, mode) => {
-      if (mode === 'wx' && path.startsWith(extension)) { entered.resolve(); await release.promise }
+    fs.onWrite = async path => {
+      if (path === extension) { entered.resolve(); await release.promise }
     }
     const materializing = store.ensureExtension()
     await entered.promise
@@ -152,7 +161,7 @@ describe('tool permission shutdown', () => {
     expect(fs.files.has(extension)).toBe(true)
   })
 
-  it.each(['write', 'close', 'rename'] as const)('retains source and recovery temp and rejects shutdown after %s failure', async (failure) => {
+  it.each(['write', 'close', 'rename'] as const)('preserves source after settled %s failure and drains shutdown', async (failure) => {
     const store = new ToolPermissionStore(() => root)
     const error = new Error(failure)
     if (failure === 'write') fs.onWrite = async () => { throw error }
@@ -160,18 +169,30 @@ describe('tool permission shutdown', () => {
     if (failure === 'rename') fs.onRename = () => { throw error }
     await expect(store.setPolicy('/project', { write: 'ask' })).rejects.toThrow(failure)
     expect(fs.files.get(source)).toBe(initial)
-    expect([...fs.files.keys()].some((path) => path.startsWith(source + '.') && path.endsWith('.tmp'))).toBe(true)
+    expect([...fs.files.keys()].some(path => path.includes('.pion-tool-permissions.json.tmp-'))).toBe(failure === 'close')
     const stopping = store.shutdown()
-    await expect(stopping).rejects.toThrow('收尾未知')
+    await stopping
     expect(store.shutdown()).toBe(stopping)
   })
 
-  it('keeps close uncertainty sticky for reads, including an ENOENT-shaped close error', async () => {
+  it('holds shutdown and queued operations while the staging FD close is actually pending', async () => {
     const store = new ToolPermissionStore(() => root)
-    fs.onClose = async () => { throw Object.assign(new Error('close'), { code: 'ENOENT' }) }
-    await expect(store.getPolicy('/project')).rejects.toThrow('工具权限配置')
-    await expect(store.setPolicy('/project', null)).rejects.toThrow()
+    const entered = deferred(), release = deferred()
+    fs.onClose = async (_path, mode) => {
+      if (mode === 'wx') { entered.resolve(); await release.promise }
+    }
+    const writing = store.setPolicy('/project', { write: 'ask' })
+    await entered.promise
+    const queued = store.getPolicy('/project')
+    let stopped = false, read = false
+    void queued.then(() => { read = true })
+    const stopping = store.shutdown().then(() => { stopped = true })
+    await Promise.resolve()
+    expect(stopped).toBe(false)
+    expect(read).toBe(false)
     expect(fs.files.get(source)).toBe(initial)
-    await expect(store.shutdown()).rejects.toThrow('收尾未知')
+    await expect(store.beginExecution('/project', ['write'], () => {})).rejects.toThrow('已关闭')
+    release.resolve()
+    await Promise.all([writing, queued, stopping])
   })
 })

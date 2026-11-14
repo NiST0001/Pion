@@ -1,15 +1,17 @@
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useRef, useState, type MutableRefObject, type ReactElement } from 'react'
 import type { PionApi } from '../../../../shared/pion-api'
 import { Download, Loader2, RefreshCw } from 'lucide-react'
 import type { ModelOption, SessionInfo } from '../../../../shared/types'
 import { PageHeading } from './SettingsPageHeading'
 import { SubagentSettings } from './SubagentSettings'
 import { QuestionSettings } from './QuestionSettings'
+import { NativeMigrationSnapshot } from './NativeMigrationSnapshot'
 import { SESSION_PREVIEW_OPTIONS } from '../../utils/sessionPreview'
 import type { SessionPreviewDensity } from '../../utils/sessionPreview'
 
 interface SessionPageProps {
   models?: ModelOption[]
+  providerActionSlot?: MutableRefObject<Promise<void> | null>
   session: Pick<SessionInfo, 'sessionName' | 'autoCompactionEnabled' | 'steeringMode' | 'followUpMode'> | null
   name: string
   nameSaved: boolean
@@ -43,6 +45,7 @@ interface SessionPageProps {
 
 export function SessionPage({
   models = [],
+  providerActionSlot,
   session,
   name,
   nameSaved,
@@ -75,6 +78,7 @@ export function SessionPage({
 }: SessionPageProps): ReactElement {
   return (
     <section key="session" className="settings-page">
+      <NativeMigrationSnapshot />
       <PageHeading
         kicker="SESSION"
         title="会话"
@@ -244,7 +248,7 @@ export function SessionPage({
 
       <UsageCollectionSettings />
       <QuestionSettings />
-      <SubagentSettings models={models} />
+      <SubagentSettings models={models} providerActionSlot={providerActionSlot} />
 
       <div className="settings-section">
         <div className="settings-section-title">通知</div>

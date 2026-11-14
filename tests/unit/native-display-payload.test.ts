@@ -4,7 +4,7 @@ import { nativeDisplayPayload, NATIVE_DISPLAY_FIELD_BYTES, NATIVE_DISPLAY_TEXT_B
 
 const receipt = (fields: string[]) => ({ version: 1, displayOnly: true, truncated: true, fields })
 const serializedBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 'utf8')
-const message = (content: unknown) => ({ role: 'user', content, timestamp: 1712345678901,
+const message = <T>(content: T) => ({ role: 'user', content, timestamp: 1712345678901,
   _pionLiveMessageId: 'actual-live-id', _pionLiveEntryId: 'actual-entry-id',
   usage: { input: 500001, output: 2, totalTokens: 500003 } })
 
@@ -108,6 +108,33 @@ describe('native display-only payload budget', () => {
       const final = { type: 'message_end', message: { ...message(content), role: 'assistant', stopReason: 'stop' } }
       expect(nativeDisplayPayload(final)).toEqual(final)
     }
+  })
+
+  it('preserves main per-field loss markers independently of local G1 clipping', () => {
+    const mainFields = ['thinking', 'error', 'diff', 'outputText', 'subagentBatch']
+    const input = { type: 'message_end', message: { ...message([
+      { type: 'text', text: 'complete text' }, { type: 'thinking', thinking: 's'.repeat(2 * 1024 * 1024) }
+    ]), role: 'assistant', _pionLiveTruncatedFields: mainFields } }
+    const projected = nativeDisplayPayload(input) as typeof input
+    expect(projected.message._pionLiveTruncatedFields).toEqual(mainFields)
+    expect(projected.message.content[0]).toEqual({ type: 'text', text: 'complete text' })
+    expect(projected.message.content[1]).toHaveProperty(NATIVE_DISPLAY_TRUNCATION, receipt(['thinking']))
+    expect(projected.message).not.toHaveProperty(NATIVE_DISPLAY_TRUNCATION)
+    expect(projected.message._pionLiveMessageId).toBe(input.message._pionLiveMessageId)
+    expect(input.message.content[1].thinking).toHaveLength(2 * 1024 * 1024)
+    for (const content of ['', []]) {
+      const final = { type: 'message_end', message: { ...message(content), role: 'assistant',
+        stopReason: 'stop', _pionLiveTruncatedFields: ['error', 'diff', 'outputText', 'subagentBatch'] } }
+      expect(nativeDisplayPayload(final)).toEqual(final)
+    }
+  })
+
+  it('carries main loss markers through state and history without promoting them to G1 receipts', () => {
+    const projectedMessage = { ...message('prefix'), role: 'assistant', _pionLiveTruncatedFields: ['text'] }
+    for (const input of [
+      { liveState: { events: [{ type: 'message_end', message: projectedMessage }] } },
+      { page: { entries: [{ type: 'message', id: 'actual-entry-id', message: projectedMessage }] } }
+    ]) expect(nativeDisplayPayload(input)).toEqual(input)
   })
 
   it('uses Unicode point boundaries and an aggregate UTF-8 budget', () => {

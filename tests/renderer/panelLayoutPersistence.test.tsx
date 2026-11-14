@@ -12,7 +12,7 @@ import { DOCK_PANELS, DOCK_STORAGE_KEY, DOCK_VISIBILITY_STORAGE_KEY, defaultDock
 function useWorkbenchLayout() {
   const panels = usePanelLayout(false)
   const visible = { projects: panels.sidebarOpen, chat: true, review: panels.reviewOpen,
-    terminal: panels.terminalOpen, browser: panels.browserOpen, gitCommitTree: panels.gitCommitTreeOpen }
+    terminal: panels.terminalOpen, gitCommitTree: panels.gitCommitTreeOpen }
   return { panels, visible, dock: useDockLayout(visible) }
 }
 
@@ -22,7 +22,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks() })
 it('restores moved panels, resized splits and every panel visibility after remount', () => {
   const first = renderHook(useWorkbenchLayout)
   const setters = [first.result.current.panels.setSidebarOpen, first.result.current.panels.setReviewOpen,
-    first.result.current.panels.setTerminalOpen, first.result.current.panels.setBrowserOpen,
+    first.result.current.panels.setTerminalOpen,
     first.result.current.panels.setGitCommitTreeOpen]
   act(() => {
     for (const set of setters) set((open) => !open)
@@ -37,21 +37,21 @@ it('restores moved panels, resized splits and every panel visibility after remou
   expect(saved).not.toEqual(beforeResize)
   expect(saved).not.toEqual(defaultDockLayout())
   expect(first.result.current.visible).toEqual({ projects: false, chat: true, review: false,
-    terminal: true, browser: true, gitCommitTree: true })
+    terminal: true, gitCommitTree: true })
   expect(first.result.current.panels.setTerminalOpen).toBe(setters[2])
   first.unmount()
   const restored = renderHook(useWorkbenchLayout)
   expect(restored.result.current.dock.layout).toEqual(saved)
   expect(restored.result.current.visible).toEqual(readDockVisibility())
   expect(restored.result.current.visible).toEqual({ projects: false, chat: true, review: false,
-    terminal: true, browser: true, gitCommitTree: true })
+    terminal: true, gitCommitTree: true })
 })
 
 it('only accepts boolean panel flags and never disables chat', () => {
   localStorage.setItem(DOCK_VISIBILITY_STORAGE_KEY, JSON.stringify({ projects: false, chat: false,
-    review: 'false', terminal: true, browser: 1, gitCommitTree: true, unknown: true }))
+    review: 'false', terminal: true, browser: true, gitCommitTree: true, unknown: true }))
   expect(readDockVisibility()).toEqual({ projects: false, chat: true, review: true,
-    terminal: true, browser: false, gitCommitTree: true })
+    terminal: true, gitCommitTree: true })
   const write = vi.spyOn(Storage.prototype, 'setItem')
   const hook = renderHook(useWorkbenchLayout)
   expect(hook.result.current.visible.chat).toBe(true)
@@ -61,7 +61,7 @@ it('only accepts boolean panel flags and never disables chat', () => {
 it.each([
   ['pion:dock-layout-v1', JSON.stringify({ version: 1,
     slots: { projects: 'right', chat: 'center', review: 'left', terminal: 'bottom' }, left: 280 })],
-  [DOCK_STORAGE_KEY, JSON.stringify({ version: 2, root: { type: 'split', axis: 'x', ratio: 0.31,
+  ['pion:dock-layout-v2', JSON.stringify({ version: 2, root: { type: 'split', axis: 'x', ratio: 0.31,
     first: { type: 'panel', panel: 'projects' }, second: { type: 'split', axis: 'x', ratio: 0.72,
       first: { type: 'panel', panel: 'chat' }, second: { type: 'split', axis: 'y', ratio: 0.41,
         first: { type: 'panel', panel: 'review' }, second: { type: 'panel', panel: 'terminal' } } } } })]
@@ -123,11 +123,11 @@ it('persists explicit visibility reset even when fallback defaults are already d
 
 it('wires restored panels into initial lazy hosts and binds a restored terminal only once a cwd is available', () => {
   const app = readFileSync('src/renderer/src/App.tsx', 'utf8')
-  expect(app).toContain('useState(browserOpen)')
+  expect(app).not.toMatch(/BrowserPanel|BrowserNavigationContext|dock-browser|setBrowserOpen/)
   expect(app).toContain('useState(gitCommitTreeOpen)')
   expect(app).toContain('if (terminalOpen && !terminalCwd && resourceCwd) setTerminalCwd(resourceCwd)')
   expect(app).toContain('dock.reset(); resetPanelVisibility()')
-  expect(app).not.toMatch(/\[(?:terminalOpen|browserOpen|gitCommitTreeOpen),[^\]]+\]\s*=\s*useState\(false\)/)
+  expect(app).not.toMatch(/\[(?:terminalOpen|gitCommitTreeOpen),[^\]]+\]\s*=\s*useState\(false\)/)
 })
 
 it('keeps fixed panel DOM identities when hiding, moving and resetting the layout', () => {
@@ -140,14 +140,13 @@ it('keeps fixed panel DOM identities when hiding, moving and resetting the layou
   const nodes = DOCK_PANELS.map((panel) => screen.getByTestId(panel))
   act(() => {
     current.panels.setTerminalOpen(true)
-    current.panels.setBrowserOpen(true)
     current.panels.setGitCommitTreeOpen(true)
     current.dock.movePanel('chat', 'review', 'bottom')
   })
   const saved = current.dock.layout
-  act(() => current.panels.setBrowserOpen(false))
+  act(() => current.panels.setGitCommitTreeOpen(false))
   expect(current.dock.layout).toBe(saved)
-  expect(measureDockLayout(saved, current.visible).panels.browser).toBeUndefined()
+  expect(measureDockLayout(saved, current.visible).panels.gitCommitTree).toBeUndefined()
   act(() => { current.panels.resetPanelVisibility(); current.dock.reset() })
   DOCK_PANELS.forEach((panel, index) => expect(screen.getByTestId(panel)).toBe(nodes[index]))
 })

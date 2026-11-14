@@ -1,11 +1,15 @@
 # P4 固定收敛矩阵（源码盘点，G4 未签收）
 
+> 当前 main 同步与 narrow 修复已完成源码和非 GUI 集中验证收敛，合并尚未提交。当前 full/types/Rust/Node 构件及限定实际收据见[工作台当前证据](gpui-p4-business-workbench.md#同步后当前源码与非-gui-集中收敛)，旧构件/GUI 及 raw 失败保各自快照。按用户最新决定，P4 实现任务 #5 已完成，G4 留待后续 UI 迭代逐域验收；[同步记录](gpui-main-sync-review.md#9-同步后集中验证与源码收敛)保取舍与验证分层。
+
+P5 浏览器退出、原生商店与外链已交付实现，尚未执行新 types/测试/构建/GUI；本页既有通过计数及构件仅覆盖 P4 冻结快照，详见 [P5 记录](gpui-p5-native-store.md)。
+
 ## 口径
 
 - 固定范围：八业务域、全局认证及既有 P3 承接项，依据 `feature-contracts.md` 与 `gpui-migration-plan.md`。P5 原生商店、P6 PTY/系统剪贴板、P7 复杂几何/发行门保持原阶段；SDK/auth/收费/真实 Git 与工作流试运行继续单独授权。
 - 下列 `source-only` 标记记录原源码盘点状态；当前已增加统一离线和限定实际进程/GUI 证据，具体覆盖以[工作台证据表](gpui-p4-business-workbench.md#当前集中证据与失败历史)为准，逐域完整签收仍待完成。
-- 当前 Node 76 files / 1461 passed、两套 types exit0，Rust all targets 305 passed / 7 ignored；`newprocess/products-v15.json` publicationReady，实际 v15b producer/owner/supervisor0、stdio/FS closed，共享 module 与 source/SDK baseline 正面核对。fullDeps 沿原只读 seal 继承，未重 hash；旧 v14 owner 未观测 return code、旧 v15 preflight 保原范围。精确路径/hash 及 v7–v19 限定业务收据集中见工作台证据表。文档同步仅静态 read/diff，无 types/build/tests/GUI/SDK。
-- 剩余范围继续保留 G4；转入其他阶段须有明确范围决定。接口、mock 和按钮存在仅记录源码事实。
+- 当前完整 coverage 为383 files/8142 tests 全通过，三套 types0、native MJS5 files/13 passed；Rust all-target build0/test0、311 passed/7 ignored，outer owner rc 未捕获。Node 原 compile 成功/builder scanner1、独立 postpublication qualification0 及测试辅助构件分开记账。旧76/1461、Rust305/7、v15b publication/fullDeps seal 与 v7–v19 收据保历史快照；精确路径集中见工作台。本文仅静态 read/diff，无新 types/build/tests/GUI/SDK。
+- 剩余范围保留在独立 G4 验收任务；用户已决定先完结 P4 实现，后续随 UI 迭代联合验收。接口、mock 和按钮存在仅记录源码事实。
 
 ## 中央接线
 
@@ -26,18 +30,20 @@
 ### 2. Capabilities / policy / questions / plan / YOLO — `source-only`
 
 - **源链**：`native-p4-capabilities.ts` → 原 Store/Bridge；`p4_capabilities.rs` → Root 当前 plan receipt → 原 Composer。
-- **门**：actual active backend/control、能力 epoch/信任、YOLO `confirmed:true`；external mutation 与 Send 共 lane；批准绑定 backendId，`plan.set/yolo.set` 必传 `expectedBackendId`。策略 partial/reset 等真实执行租约，原子发布前复核原 owner/选择。
+- **门**：actual active backend/control、能力 epoch/信任、YOLO `confirmed:true`；external mutation 与 Send 共 lane；批准绑定 backendId，`plan.set/yolo.set` 必传 `expectedBackendId`。策略 partial/reset 沿 main 单队列发布，原子发布前复核原 owner/选择；FD3 收据跟踪实际执行收口供退出排空。
 - **新增源码**：`pending_navigation.rs` → `read_only_view.rs` 的权限/提问快跳及蓝点使用 exact cwd/session scope，展开与选择沿原请求，无自动回答/授权。
 - **限定已验**：`busy-fifo-02` 同 SDK busy 保存 `read:false` 保 desired新/applied旧；原 faux Promise causal release→settled→abort RPC 完成后，真实 capability applied receipt 先于自动 FIFO 一次，第二 provider 的 `getCurrentTools(transcript)` 无 read；Root/SDK/四 FD/profile/pending 已真实收口。原 driver 错断言/exit1/publication 保留，详见工作台 qualified 收据。
-- **剩余签收**：活跃 checkpoint、steer 与外部完成监听器延迟未覆盖；完整 desired/available/applied 与 FIFO UI 矩阵、deny/风险/长期批准、自定义问题、跨会话 pending 快跳/蓝点及实际取消收口沿原 G4 范围，局部 case 未扩签 fullQueue/final G4。
+- **当前补充**：checkpoint/steer/listener 三例已核同进程 direct composition 的原 gate 实际 held、release 后 single FIFO 及所属 SDK/owner close；仅 local faux、非纯 G1/GUI，物理 provider 内部完成维持一般未知边界。
+- **剩余签收**：完整 desired/available/applied 与 FIFO UI 矩阵、deny/风险/长期批准、自定义问题、跨会话 pending 快跳/蓝点及实际取消收口沿原 G4 范围，局部 case 未扩签 fullQueue/final G4。
 
 ### 3. Tasks / runs / 子会话 — `source-only`
 
 - **源链**：`task-planning.ts` owned factory → `native-task-receipts.ts` → FD3 `nativeTasks.publish` → policy pipe cache → Bridge → `native-p4-tasks.ts` / `p4_tasks.rs`。历史沿 strict reader `taskDisplay` 单独显示。
 - **门**：实际 factory、manager/entry/data 对象、完整 branch/header/runtime/client receipt；历史恢复/list/get 保 unknown，owned mutation 的实际 append 才提升。start/tree/compact 撤权，`null` 未知、`[]` 权威清空；属于私有软件边界。append 成功后投影失败只失权，保 SDK 成功结果；publish 仍等待真实 Promise。真实 append 抛错保原错误与先前显示，并隔离该实际 session 的后续写入，避免覆盖未知文件事实。
 - **新增源码**：`child_session_view.rs` 常驻只读文字 Entity，`read_only_view.rs` → `ConversationPane.set_readonly_surface` 隐藏并阻断父控制准入，保父草稿/原 pending。
-- **限定已验**：`subagent-source-04` qualified 来源/收尾/会话快照见工作台；Root1/SDK1、内存 child2、faux requests4/费用0，原 factory/实际 parent/session/SDK append source 与真实 toolResult、children/detail、错 parent/backend/旧 revision 拒绝、选择退休保原 batch 已核。物理 user 第5行真实 entry/header 与 public SessionManager 一致；原 user entry_appended 观察 assert/driver false 保留（普通 message_end 持久化未发该事件，仅 custom metadata），未改原 case fullPass。原 nonce/inode 一次 graceful 后 Root0/stopped、SDK143/FD0–3 closed、profileAbsent、truepending[]。
-- **剩余签收**：完整跨 bundle/伪造来源、分支/历史与 live 分层及 runs 窗口；TTL 仅核剩余期限、实际过期未验，GUI 父 inert/readonly surface、无派发/重复计费完整 UI 矩阵待验。子工具继承 read/bash 未实际执行编码工具，无全工具禁写或非零费用去重实测结论；readonly surface 保原 pending/RPC 排空。
+- **当前补充**：`p4-subagent-sourcebound-jvxkwfa8` 核 current main 最佳努力 starting/无 reservation 或 ACK、parent2/child6 faux callbacks、两个 child 实际 read/write bytes、exact root/run/source；startup model0，所属原 SDK143/四 FD/profile/root/outer 收口。prompt gen0→真实 agent_start gen1 被 fixture 误断言恒等，原 case false 保留；后续 stale/foreign 负例未执行。完整负例/TTL 实际过期/GUI inert/非零 usage 去重待原门。
+- **历史限定已验**：`subagent-source-04` qualified 来源/收尾/会话快照见工作台；Root1/SDK1、内存 child2、faux requests4/费用0，原 factory/实际 parent/session/SDK append source 与真实 toolResult、children/detail、错 parent/backend/旧 revision 拒绝、选择退休保原 batch 已核。物理 user 第5行真实 entry/header 与 public SessionManager 一致；原 user entry_appended 观察 assert/driver false 保留（普通 message_end 持久化未发该事件，仅 custom metadata），未改原 case fullPass。原 nonce/inode 一次 graceful 后 Root0/stopped、SDK143/FD0–3 closed、profileAbsent、truepending[]。
+- **剩余签收**：完整跨 bundle/伪造来源、分支/历史与 live 分层及 runs 窗口；TTL 仅核剩余期限、实际过期未验，GUI 父 inert/readonly surface、无派发/重复计费完整 UI 矩阵待验。旧 source04 子工具继承 read/bash 未实际执行编码工具；当前实际 read/write 正面见上述补充，无全工具禁写或非零费用去重实测结论；readonly surface 保原 pending/RPC 排空。
 
 ### 4. Git review / history / stage / unstage / commit — `source-only`
 
@@ -119,11 +125,11 @@
 
 fork 发布由 shared public SDK snapshot 与 helper 共路，parent cache 清理沿真实 published WeakSet journal 与原 ledger Promise；physical success、UI retired、ledger failure 独立保事实。published 后 verify/fsync/全部 close 已正面收口仍记 committed，owner adoption 可独立拒绝；accepted partial/unknown source 阻自动重试。POSIX file+directory 与 Windows file-synced/verified 仅限正常软件边界，无断电保证；原 SDK writer/no-replace 边界保持。
 
-Capabilities `native-p4-capabilities.ts::execute` 的 update/policy.set/reset/question.set 与 captured mode lease 已调用原 Bridge/Store，`p4_capabilities.rs` 已显示 desired/available/applied；本机定向 busy FIFO 已验，活跃 checkpoint、steer 与外部完成监听器延迟未覆盖；完整 FIFO UI/deny/后台/ABA 属原验收门。Tasks owned receipt、Git/Workflows/Sessions 实际服务和 Usage collector 已有中央接线，其完整来源、取消、局部成功、close 与 UI 矩阵继续验收。Auth、私有生图/远程资源、Markdown paint、草稿恢复与混合拖排按上文各自保 G4；现有软件 GPU 收据仅限该实例 llvmpipe。
+Capabilities `native-p4-capabilities.ts::execute` 的 update/policy.set/reset/question.set 与 captured mode lease 已调用原 Bridge/Store，`p4_capabilities.rs` 已显示 desired/available/applied；本机定向 busy FIFO 与当前 direct composition 三 gate 已有限定正面；完整 FIFO UI/deny/后台/ABA 属原验收门。Tasks owned receipt、Git/Workflows/Sessions 实际服务和 Usage collector 已有中央接线，其完整来源、取消、局部成功、close 与 UI 矩阵继续验收。Auth、私有生图/远程资源、Markdown paint、草稿恢复与混合拖排按上文各自保 G4；现有软件 GPU 收据仅限该实例 llvmpipe。
 
 ## 当前剩余门（G4 待签收）
 
-1. **当前收敛与审计**：源码、当前离线与 v15b 发布、v7 Git、v9 Verifier/草稿/流程、v10 workflows、v11–v19 sessions、v19 domains 及 default/fixed 冷目录已有分层收据，详见工作台。工作流 resume 为合成中断，旧09 strict SDK0 失败保原 qualification false；v18 argv harness 与 revert 强制全停断言失败各保原范围。旧 v5/v13 Core partial/未知 marker 保源，无 PID/年龄清除；新正面 Root owner 均真实关闭。busy02 qualified 仅签所属 case；原 assert/driver exit1/publication、busy01 无 SDK 且 observer 保留未 kill/未签 normal stop、source01–03 外部 fixture 失败保审计；source04 独立 qualified 仅签目标来源矩阵及正常收尾，原 assert/driver false 保留，G4/#5 仍未完成。
-2. **八域完整 UI/故障矩阵**：Models 忙态/坏读及真实服务；Capabilities 限定 busy FIFO 已验，活跃 checkpoint、steer 与外部完成监听器延迟未覆盖，完整 FIFO UI、deny/快跳待验；Tasks 完整来源/TTL 实际过期/GUI child readonly；Workflows real crash/完整交互；Sessions 混排/故障/IME/late ACK；Usage 全历史 lineage/period/已绑定坏写；Commands 参数/忙态/export/实际 OS clipboard。v19 的菜单/Store/现存 backend apply、同根重启偏好及会话 take→select→apply→ACK 仅签所属实际断言；Nav G1 metadata 保进程范围，八页 UI 逐域签收继续等待。
+1. **当前收敛与审计**：同步后源码、full/types/Rust/Node 构件与限定 Git、Workflow 维护/正确 partial cleanup、Session effects/active-delete/CAS/重启、目录/设置、三 gate FIFO 和当前子代理正面来源已集中收敛，详见工作台。以下保留旧 v15b、v7–v19/source04 等历史范围。工作流 resume 为合成中断，旧09 strict SDK0 失败保原 qualification false；v18 argv harness 与 revert 强制全停断言失败各保原范围。旧 v5/v13 Core partial/未知 marker 保源，无 PID/年龄清除；新 qualified 实例仅依所属真实 close 收据记账，旧未知实例保留。busy02 qualified 仅签所属 case；原 assert/driver exit1/publication、busy01 无 SDK 且 observer 保留未 kill/未签 normal stop、source01–03 外部 fixture 失败保审计；source04 独立 qualified 仅签目标来源矩阵及正常收尾，原 assert/driver false 保留，G4 仍待后续 UI 联合验收。
+2. **八域完整 UI/故障矩阵**：Models 忙态/坏读及真实服务；Capabilities 限定 busy FIFO 与当前三 gate direct composition 已验，完整 FIFO UI、deny/快跳待验；Tasks 完整来源/TTL 实际过期/GUI child readonly；Workflows real crash/完整交互；Sessions 混排/故障/IME/late ACK；Usage 全历史 lineage/period/已绑定坏写；Commands 参数/忙态/export/实际 OS clipboard。v19 的菜单/Store/现存 backend apply、同根重启偏好及会话 take→select→apply→ACK 仅签所属实际断言；Nav G1 metadata 保进程范围，八页 UI 逐域签收继续等待。
 3. **P3 承接与真实窗口**：跨重启草稿/A-B/JPEG 目视恢复、双击引用/IME、Markdown paint/reveal、资源/生图私有回执及完整窗口矩阵待验。修后 restore-display 已 normal-close，用户点错直接退出，恢复目视检查尚缺；用户暂缓重开，保留 UI/G4 待验。项目内 picker 已 Ready/选 PNG-JPEG；受控 OS FileChooser proxy 尚缺精确 onlyFileChooser 边界，未启用，产品支持性另评估。
 4. **独立准入**：原认证、登录/真实模型与收费、远程资源网络、真实项目 Git 与工作流副作用各自许可；最新恢复窗口仅五种 Git metadata argv/JPEG、软件 llvmpipe，无 Portal/D-Bus/截图/远程输入。既有失败/authorized termination 与 normal-close 分层保留，P4 固定范围保持，新增转期须明确决定。

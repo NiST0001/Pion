@@ -1,12 +1,11 @@
-import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import type { Components } from 'react-markdown'
 import type { Parser, Plugin } from 'unified'
 import remarkGfm from 'remark-gfm'
 import rehypeHighlight from 'rehype-highlight'
 import { Check, Copy } from 'lucide-react'
-import { BROWSER_BLANK_URL, isAllowedBrowserUrl } from '../../../../shared/browser'
-import { BrowserNavigationContext } from '../browser/BrowserNavigationContext'
+import { isAllowedExternalLink } from '../../../../shared/external-link'
 import {
   assignLineRevealDelay,
   SCREEN_TEXT_REVEAL_CHARACTER_CLASS,
@@ -338,33 +337,56 @@ function hasLineRevealClass(className: unknown): boolean {
   return Array.isArray(className) && className.includes(SCREEN_TEXT_REVEAL_LINE_CLASS)
 }
 
-function BrowserMarkdownLink({ href, children }: {
+function ExternalMarkdownLink({ href, children }: {
   href?: string
   children?: React.ReactNode
 }): React.ReactElement {
-  const navigate = useContext(BrowserNavigationContext)
-  if (!isAllowedBrowserUrl(href) || href === BROWSER_BLANK_URL) return <span>{children}</span>
-
+  const [error, setError] = useState('')
+  const owner = useRef<object | null>(null)
+  useLayoutEffect(() => {
+    owner.current = {}
+    setError('')
+    return () => { owner.current = null }
+  }, [href])
+  if (!isAllowedExternalLink(href)) return <span>{children}</span>
+  const unavailable = typeof window.pion?.openExternalLink !== 'function'
+  const activate = async (): Promise<void> => {
+    const captured = owner.current
+    if (!captured) return
+    if (typeof window.pion?.openExternalLink !== 'function') {
+      setError('系统浏览器服务不可用，可复制链接后手动打开')
+      return
+    }
+    setError('')
+    try {
+      await window.pion.openExternalLink(href)
+    } catch {
+      if (owner.current === captured) setError('系统浏览器打开失败，可复制链接后手动打开')
+    }
+  }
   return (
-    <a
-      href={href}
-      onClick={(event) => {
-        event.preventDefault()
-        if (event.button === 0) navigate?.(href)
-      }}
-      onAuxClick={(event) => {
-        event.preventDefault()
-        if (event.button === 1) navigate?.(href)
-      }}
-    >
-      {children}
-    </a>
+    <>
+      <a
+        href={href}
+        onClick={(event) => {
+          event.preventDefault()
+          if (event.button === 0) void activate()
+        }}
+        onAuxClick={(event) => {
+          event.preventDefault()
+          if (event.button === 1) void activate()
+        }}
+      >
+        {children}
+      </a>
+      {(error || unavailable) && <span role="status">{error || '系统浏览器服务不可用，可复制链接后手动打开'}</span>}
+    </>
   )
 }
 
 const MARKDOWN_COMPONENTS: Components = {
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
-  a: BrowserMarkdownLink,
+  a: ExternalMarkdownLink,
   // Waterfall line wrappers carry a marker class; attach their one fixed
   // delay at commit time via a ref callback. List items are marked directly
   // (so their bullet fades too); every other element renders untouched.

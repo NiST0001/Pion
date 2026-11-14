@@ -78,7 +78,6 @@ function mockApi() {
     copySession: vi.fn<PionApi['copySession']>(),
     switchSession: vi.fn<PionApi['switchSession']>(),
     compactNow: vi.fn<PionApi['compactNow']>().mockResolvedValue(undefined),
-    exportSessionHtml: vi.fn<PionApi['exportSessionHtml']>().mockResolvedValue('/wrong-legacy-export.html'),
     stopAgent: vi.fn<PionApi['stopAgent']>().mockResolvedValue(undefined),
     openTerminal: vi.fn<PionApi['openTerminal']>(),
     writeTerminal: vi.fn<PionApi['writeTerminal']>().mockResolvedValue(undefined)
@@ -524,7 +523,6 @@ describe('authoritative copy, statistics, export and bundled Pi metadata', () =>
     const h = harness()
     await execute(h, text)
     expect(h.api.exportSessionForCommand).toHaveBeenCalledExactlyOnceWith(target, path)
-    expect(h.api.exportSessionHtml).not.toHaveBeenCalled()
     expect(h.result.current.dialog?.text).toContain('已导出：/project/A/session.html')
     expect(h.result.current.dialog?.text).toContain('HTML 包含整棵会话树；JSONL 仅导出当前分支')
     expect(h.result.current.dialog?.text).toContain('敏感内容')
@@ -799,7 +797,7 @@ describe('real pending operation slots and late publication fences', () => {
 
 describe('App native command composition source contracts (no GUI)', () => {
   it('connects interception before ordinary send and separates preparation exceptions from all native names', () => {
-    const app = readFileSync('src/renderer/src/App.tsx', 'utf8')
+    const app = readFileSync('src/renderer/src/App.tsx', 'utf8').replace(/\r\n/g, '\n')
     const composer = app.slice(app.indexOf('<Composer\n'), app.indexOf('</div>', app.indexOf('<Composer\n')))
     expect(composer).toContain('commands={composerCommands}')
     expect(composer).toContain('localCommandNames={PREPARATION_SLASH_COMMAND_NAMES}')

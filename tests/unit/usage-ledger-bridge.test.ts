@@ -1,14 +1,14 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgentBridge } from '../../src/main/agent/agent-bridge'
 import type { BackendRecord } from '../../src/main/agent/types'
 import { QUESTION_WAIT_WIDGET_KEY } from '../../src/shared/question-settings'
-import { SUBAGENT_SESSION_ADMISSION_TITLE, SUBAGENT_SESSION_WIDGET_KEY } from '../../src/shared/subagent-sessions'
+import { SUBAGENT_SESSION_WIDGET_KEY } from '../../src/shared/subagent-sessions'
 
 const roots: string[] = []
-const transcript = 'isolated ledger bridge fixture\n'
 
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
@@ -24,18 +24,15 @@ function deferred() {
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'pion-usage-bridge-'))
   roots.push(root)
-  const path = join(root, 'source.jsonl')
-  await writeFile(path, transcript)
-  const manager = {
-    getLeafId: vi.fn(() => 'parent'),
-    getSessionFile: vi.fn(() => path),
-    getCwd: vi.fn(() => root),
-    getEntry: vi.fn(() => ({
-      type: 'message', id: 'user', parentId: 'parent',
-      message: { role: 'user', content: [{ type: 'text', text: 'fork here' }] }
-    })),
-    createBranchedSession: vi.fn(() => join(root, 'child.jsonl'))
-  }
+  // Exercise the public SDK snapshot and writer in this private directory only.
+  // Metadata before the user also covers a lazy, metadata-only fork child.
+  const manager = SessionManager.create(root, root)
+  const parent = manager.appendCustomEntry('ledger-fixture', { isolated: true })
+  const user = manager.appendMessage({ role: 'user', timestamp: 1, content: 'fork here' })
+  const path = manager.getSessionFile()!
+  const transcript = await readFile(path, 'utf8')
+  const sourceHeader = structuredClone(manager.getHeader()!)
+  const branch = vi.spyOn(manager, 'createBranchedSession')
   const fields = {
     activeKey: 'selected',
     activeCwd: root,
@@ -51,15 +48,33 @@ async function fixture() {
     resolveListedSession: vi.fn(async (requested: string) => requested),
     stopBackend: vi.fn(async () => undefined),
     openSessionManager: vi.fn(() => manager),
+    activateLogicalSession: vi.fn((_path: string, _cwd: string) => undefined),
     pushSessionInfo: vi.fn(async () => undefined),
     refreshSidebarSessions: vi.fn(async () => undefined)
   }
-  // Bypass constructor services: no real SDK/client, user configuration or credentials.
+  // Bypass constructor services: no runtime/client, user configuration or credentials.
   const bridge = Object.assign(Object.create(AgentBridge.prototype), fields) as AgentBridge
+  fields.activateLogicalSession.mockImplementation(selected => {
+    (bridge as unknown as typeof fields).activeSessionPath = selected
+  })
   const captureSession = vi.fn((_path: string): Promise<void> => Promise.resolve())
   const scheduleSession = vi.fn((_path: string) => undefined)
   bridge.configureUsageLedger({ captureSession, scheduleSession })
-  return { bridge, fields: bridge as unknown as typeof fields, manager, root, path, captureSession, scheduleSession }
+  return { bridge, fields: bridge as unknown as typeof fields, manager, branch, root, path,
+    transcript, sourceHeader, parent, user, captureSession, scheduleSession }
+}
+
+async function expectPublishedChild(h: Awaited<ReturnType<typeof fixture>>) {
+  const child = h.manager.getSessionFile()!
+  const header = h.manager.getHeader()!
+  expect(child).not.toBe(h.path)
+  expect(header).toMatchObject({ cwd: h.root, parentSession: h.path })
+  expect(header.id).not.toBe(h.sourceHeader.id)
+  expect(child.endsWith(`_${header.id}.jsonl`)).toBe(true)
+  const lines = (await readFile(child, 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line))
+  expect(lines).toEqual([header, ...h.manager.getEntries()])
+  expect(h.manager.getEntry(h.parent)).toMatchObject({ type: 'custom', parentId: null })
+  await expect(readFile(h.path, 'utf8')).resolves.toBe(h.transcript)
 }
 
 describe('AgentBridge usage ledger integration', () => {
@@ -75,12 +90,12 @@ describe('AgentBridge usage ledger integration', () => {
     )
     try {
       await vi.waitFor(() => expect(h.captureSession).toHaveBeenCalledExactlyOnceWith(h.path))
-      await expect(readFile(h.path, 'utf8')).resolves.toBe(transcript)
+      await expect(readFile(h.path, 'utf8')).resolves.toBe(h.transcript)
       expect(settled).toBe(false)
       if (rejectCapture) {
         archive.reject(failure)
         expect(await observed).toEqual({ error: failure })
-        await expect(readFile(h.path, 'utf8')).resolves.toBe(transcript)
+        await expect(readFile(h.path, 'utf8')).resolves.toBe(h.transcript)
         expect(h.fields.refreshSidebarSessions).not.toHaveBeenCalled()
       } else {
         archive.resolve()
@@ -108,23 +123,23 @@ describe('AgentBridge usage ledger integration', () => {
     await expect(guarded.createBackend(h.path, h.root, h.path)).rejects.toThrow('归档并删除')
     archive.resolve()
     expect(await deletion).toEqual(expect.objectContaining({ message: '会话已重新启用，未删除' }))
-    await expect(readFile(h.path, 'utf8')).resolves.toBe(transcript)
+    await expect(readFile(h.path, 'utf8')).resolves.toBe(h.transcript)
     expect(() => guarded.assertSessionLoadAllowed(h.path)).not.toThrow()
   })
 
-  it('rejects a waiting clone if its source becomes reserved for deletion', async () => {
+  it('rechecks the deletion slot before SDK clone creation', async () => {
     const h = await fixture()
-    const archive = deferred()
+    const archive = deferred(), listed = deferred()
     h.captureSession.mockReturnValue(archive.promise)
+    h.fields.resolveListedSession.mockImplementationOnce(async requested => { await listed.promise; return requested })
     const copying = h.bridge.copySession(h.path).catch((error: unknown) => error)
-    await vi.waitFor(() => expect(h.captureSession).toHaveBeenCalledTimes(1))
     const deleting = h.bridge.deleteSession(h.path).catch((error: unknown) => error)
-    await vi.waitFor(() => expect(h.captureSession).toHaveBeenCalledTimes(2))
-    archive.resolve()
-    const [copyResult, deleteResult] = await Promise.all([copying, deleting])
-    expect(copyResult).toEqual(expect.objectContaining({ message: '正在归档并删除会话，请稍后重试' }))
-    expect(deleteResult).toEqual({ activeSessionChanged: false })
+    await vi.waitFor(() => expect(h.captureSession).toHaveBeenCalledExactlyOnceWith(h.path))
+    listed.resolve()
+    expect(await copying).toEqual(expect.objectContaining({ message: '正在归档并删除会话，请稍后重试' }))
     expect(h.manager.createBranchedSession).not.toHaveBeenCalled()
+    archive.resolve()
+    expect(await deleting).toEqual({ activeSessionChanged: false })
   })
 
   it('does not clear a newly selected session after a delayed delete capture', async () => {
@@ -149,30 +164,70 @@ describe('AgentBridge usage ledger integration', () => {
     Object.assign(h.bridge, { stopBackends })
     const copy = h.bridge.copySession(h.path).catch((error: unknown) => error)
     await vi.waitFor(() => expect(h.captureSession).toHaveBeenCalledExactlyOnceWith(h.path))
+    // Retire adoption after positive publication closure, while the original
+    // source capture still owns the operation. This keeps the error boundary exact.
+    await vi.waitFor(() => {
+      const { sessionPublicationFacts } = h.bridge as unknown as {
+        sessionPublicationFacts: Set<import('../../src/main/agent/session-publication').SessionPublicationFact>
+      }
+      const [fact] = [...sessionPublicationFacts]
+      expect(fact.evidence?.durability).toBeDefined()
+      expect(fact.source).toBeUndefined()
+      expect(fact.target).toBeUndefined()
+    })
     const generation = h.fields.sessionSelectionGeneration
     const stopping = h.bridge.stop()
     expect(h.bridge.stop()).toBe(stopping)
     expect(stopBackends).toHaveBeenCalledTimes(1)
     expect(h.fields.sessionSelectionGeneration).toBe(generation + 1)
     archive.resolve()
-    expect(await copy).toEqual(expect.objectContaining({ message: '会话已切换，未继续复制或分叉' }))
-    expect(h.manager.createBranchedSession).not.toHaveBeenCalled()
+    expect(await copy).toEqual(expect.objectContaining({ message: expect.stringContaining('未自动切换') }))
+    expect(h.manager.createBranchedSession).toHaveBeenCalledTimes(1)
+    expect(h.fields.activateLogicalSession).not.toHaveBeenCalled()
     stopped.resolve()
     await stopping
   })
 
-  it.each(['copy', 'fork', 'fork-selected'] as const)('does not create a %s when source archival rejects', async (operation) => {
+  it.each(['copy', 'fork', 'fork-selected'] as const)('keeps SDK %s success and reports source archival failure', async operation => {
     const h = await fixture()
-    const failure = new Error('source not archived')
-    h.captureSession.mockRejectedValue(failure)
+    h.captureSession.mockImplementation(async () => {
+      expect(h.branch).toHaveBeenCalledTimes(1)
+      expect(h.manager.getSessionFile()).not.toBe(h.path)
+      throw new Error('source not archived')
+    })
     if (operation === 'fork-selected') h.fields.activeSessionPath = h.path
+    const status = h.fields.status
     const pending = operation === 'copy' ? h.bridge.copySession(h.path)
-      : operation === 'fork' ? h.bridge.forkSession(h.path, 'user') : h.bridge.forkAt('user')
-    await expect(pending).rejects.toBe(failure)
+      : operation === 'fork' ? h.bridge.forkSession(h.path, h.user) : h.bridge.forkAt(h.user)
+    const result = await pending
+    const child = h.manager.getSessionFile()!
+    expect(result).toMatchObject({ cancelled: false, warning: expect.stringContaining(child),
+      ...(operation === 'copy' ? {} : { text: 'fork here' }) })
     expect(h.captureSession).toHaveBeenCalledExactlyOnceWith(h.path)
-    expect(h.manager.createBranchedSession).not.toHaveBeenCalled()
-    await expect(readFile(h.path, 'utf8')).resolves.toBe(transcript)
-    expect(h.fields.pushSessionInfo).not.toHaveBeenCalled()
+    expect(h.fields.activeSessionPath).toBe(child)
+    expect(h.fields.status).toBe(status)
+    await expectPublishedChild(h)
+    if (operation === 'copy') expect(h.manager.getEntry(h.user)).toMatchObject({ parentId: h.parent })
+    else expect(h.manager.getEntry(h.user)).toBeUndefined()
+    expect(h.fields.pushSessionInfo).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([false, true])('captures source and child once, retaining the copy if child archival fails (%s)', async failChild => {
+    const h = await fixture()
+    h.captureSession.mockImplementation(async path => {
+      expect(h.branch).toHaveBeenCalledTimes(1)
+      if (failChild && path !== h.path) throw new Error('child not archived')
+    })
+    const status = h.fields.status
+    const result = await h.bridge.copySession(h.path)
+    const child = h.manager.getSessionFile()!
+    expect(result).toEqual({ cancelled: false,
+      ...(failChild ? { warning: expect.stringContaining(child) } : {}) })
+    expect(h.captureSession.mock.calls).toEqual([[h.path], [child]])
+    expect(h.fields.activeSessionPath).toBe(child)
+    expect(h.fields.status).toBe(status)
+    await expectPublishedChild(h)
+    expect(h.manager.getEntry(h.user)).toMatchObject({ parentId: h.parent })
   })
 
   it('collects root background persistence notices, never nested or private packets', async () => {
@@ -209,7 +264,6 @@ describe('AgentBridge usage ledger integration', () => {
     // Reserved malformed packets are consumed before even message/usage-shaped payloads.
     emit({ ...persistence[0], widgetKey: QUESTION_WAIT_WIDGET_KEY })
     emit({ ...persistence[0], widgetKey: SUBAGENT_SESSION_WIDGET_KEY })
-    emit({ type: 'entry_appended', entry: { type: 'usage' }, title: SUBAGENT_SESSION_ADMISSION_TITLE })
     emit({ type: 'entry_appended', entry: { type: 'message' } })
     expect(h.scheduleSession).not.toHaveBeenCalled()
     expect(trackBackendEvent).toHaveBeenCalledWith(backend,

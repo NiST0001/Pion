@@ -7,6 +7,7 @@ default-run = "pion-native-dev"
 license = "MIT"
 
 [dependencies]
+pion-ui = { path = "../ui", features = ["gpui"] }
 gpui = { package = "gpui-pre", version = "=0.3.10", default-features = false }
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.10", default-features = false, features = ["wayland"] }
 
@@ -32,3 +33,12 @@ libc = "=0.2.191"
 
 [profile.dev]
 debug = 0
+
+# Keep the development UI and scene submission hot paths optimized.
+# Backend/application debug assertions and the normal dev lifecycle remain enabled.
+[profile.dev.package.pion-ui]
+opt-level = 3
+[profile.dev.package.gpui-pre]
+opt-level = 2
+[profile.dev.package.gpui-pre-wgpu]
+opt-level = 2

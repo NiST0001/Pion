@@ -1,0 +1,77 @@
+{
+  "archive_sha256": "0cde0dfb48d25d2b4862161a4d5fcc0e3c24367869ad306b0c9ec0073bfed92d",
+  "manifest_license_field_original": "license = \"Zlib OR Apache-2.0 OR MIT\"\n",
+  "manifest_authors": [],
+  "source_header_scope": "archive source files .rs/.c/.h/.m/.mm/.cpp/.hpp/.s/.S, first 120 lines; copyright/license/SPDX comment lines with adjoining comment context",
+  "source_files_examined": 23,
+  "headers": [
+    {
+      "member": "objc2-core-text-0.3.2/src/generated/CTFont.rs",
+      "lines": [
+        {
+          "line": 46,
+          "text": "\n"
+        },
+        {
+          "line": 48,
+          "text": "    /// kCTFontCopyrightNameKey\n"
+        },
+        {
+          "line": 49,
+          "text": "    ///\n"
+        },
+        {
+          "line": 50,
+          "text": "    /// The name specifier for the copyright name.\n"
+        },
+        {
+          "line": 51,
+          "text": "    ///\n"
+        },
+        {
+          "line": 52,
+          "text": "    /// See also [Apple's documentation](https://developer.apple.com/documentation/coretext/kctfontcopyrightnamekey?language=objc)\n"
+        },
+        {
+          "line": 55,
+          "text": "\n"
+        }
+      ]
+    },
+    {
+      "member": "objc2-core-text-0.3.2/src/generated/CTGlyphInfo.rs",
+      "lines": [
+        {
+          "line": 110,
+          "text": "    ///\n"
+        },
+        {
+          "line": 111,
+          "text": "    ///\n"
+        },
+        {
+          "line": 112,
+          "text": "    /// This function creates an immutable glyph info object for a glyph\n"
+        },
+        {
+          "line": 113,
+          "text": "    /// name such as \"copyright\" and a specified font.\n"
+        },
+        {
+          "line": 114,
+          "text": "    ///\n"
+        },
+        {
+          "line": 115,
+          "text": "    ///\n"
+        },
+        {
+          "line": 116,
+          "text": "    /// Parameter `glyphName`: The name of the glyph.\n"
+        }
+      ]
+    }
+  ],
+  "notice_statement": "Matching original source header comment excerpts recorded below; full file-level review pending",
+  "copyright_header_scan_result": "copyright text found in recorded source header excerpts"
+}

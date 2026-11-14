@@ -1,4 +1,5 @@
-//! Native headless protocol and explicit read-only process transport.
+//! Preserved native protocol, ownership and pure data models.
+//! The current development window renders only a background.
 pub mod agent_wire;
 pub mod native_clipboard;
 pub mod agent_client;
@@ -12,7 +13,17 @@ pub mod conversation_time;
 pub mod theme;
 pub mod p4_auth;
 pub mod jpeg_preview_worker;
-// session_drag.rs is registered by p4_sessions.rs: it uses that UI module's
-// private drag/member types and remains outside this headless library.
 pub mod image_reference;
 pub mod draft_persistence;
+pub mod native_paths;
+pub mod conversation_state;
+pub mod business_wire;
+pub mod p4_tasks;
+pub mod p6_system;
+pub mod terminal_grid;
+pub mod p6_terminal_state;
+pub mod p7_display;
+pub mod p7_dock;
+pub mod p7_display_collections;
+pub mod pending_navigation;
+pub mod native_command_intent;

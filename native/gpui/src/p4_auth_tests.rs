@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 fn transport() -> Transport {
     let mut state = Transport::new(Rc::new(Cell::new(0)));
     state.epoch = 9; state.connected = true; state
@@ -101,7 +102,7 @@ fn opener_pending_allows_read_cancel_and_reply_without_releasing_original_transp
 fn owner_incarnation_retirement_invalidates_every_lane_without_dropping_pending() {
     let mut state = transport();
     let (opener, _) = state.reserve("openAuthUrl", &json!({"operationId":"op","linkId":"link"})).unwrap();
-    state.lane_revisions.clear(); // same action as real set_owner/owner_closed
+    state.owner_closed(9);
     assert!(state.busy("openAuthUrl"));
     assert!(!state.can_dispatch(opener, 9, &envelope("openAuthUrl", opener, json!({"operationId":"op","linkId":"link"}))));
     assert!(state.receive(&response(opener, 9, envelope("openAuthUrl", opener, json!({})))).is_none());
@@ -117,4 +118,21 @@ fn provider_snapshot_keeps_exact_catalogue_and_unknown_availability() {
     assert_eq!(snapshot.providers_availability, "available");
     assert_eq!(snapshot.providers[0].id, "Exact.Provider");
     assert!(snapshot.providers[0].oauth_interactive);
+}
+#[test]
+fn owner_snapshot_and_operation_hold_follow_real_receipts() {
+    let mut state = transport();
+    let (ticket, _) = state.request("login", &json!({"provider":"exact","authType":"oauth"})).unwrap();
+    state.set_owner(10, true);
+    assert!(state.reserve("authState", &json!({})).is_none());
+    state.rejected(ticket);
+    assert!(state.reserve("authState", &json!({})).is_some());
+    let payload = json!({"availability":"available","scope":"global","operationId":"op","actualPending":true,
+        "phase":"active","message":"","challenge":null,"links":[],"openUrlAvailability":"unsupported"});
+    assert!(state.observe(9, payload.clone()).is_none());
+    assert!(state.observe(10, payload).is_some());
+    state.set_owner(11, true);
+    assert!(state.reserve("authState", &json!({})).is_none());
+    state.owner_drained(10);
+    assert!(state.reserve("authState", &json!({})).is_some());
 }

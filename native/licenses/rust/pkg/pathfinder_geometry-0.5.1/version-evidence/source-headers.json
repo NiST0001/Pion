@@ -1,0 +1,418 @@
+{
+  "archive_sha256": "0b7b7e7b4ea703700ce73ebf128e1450eb69c3a8329199ffbfb9b2a0418e5ad3",
+  "manifest_license_field_original": "license = \"MIT/Apache-2.0\"\n",
+  "manifest_authors": [
+    "Patrick Walton <pcwalton@mimiga.net>"
+  ],
+  "source_header_scope": "archive source files .rs/.c/.h/.m/.mm/.cpp/.hpp/.s/.S, first 120 lines; copyright/license/SPDX comment lines with adjoining comment context",
+  "source_files_examined": 9,
+  "headers": [
+    {
+      "member": "pathfinder_geometry-0.5.1/src/angle.rs",
+      "lines": [
+        {
+          "line": 1,
+          "text": "// pathfinder/geometry/src/angle.rs\n"
+        },
+        {
+          "line": 2,
+          "text": "//\n"
+        },
+        {
+          "line": 3,
+          "text": "// Copyright © 2020 The Pathfinder Project Developers.\n"
+        },
+        {
+          "line": 4,
+          "text": "//\n"
+        },
+        {
+          "line": 5,
+          "text": "// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or\n"
+        },
+        {
+          "line": 6,
+          "text": "// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license\n"
+        },
+        {
+          "line": 7,
+          "text": "// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your\n"
+        },
+        {
+          "line": 8,
+          "text": "// option. This file may not be copied, modified, or distributed\n"
+        },
+        {
+          "line": 9,
+          "text": "// except according to those terms.\n"
+        },
+        {
+          "line": 10,
+          "text": "\n"
+        }
+      ]
+    },
+    {
+      "member": "pathfinder_geometry-0.5.1/src/lib.rs",
+      "lines": [
+        {
+          "line": 1,
+          "text": "// pathfinder/geometry/src/lib.rs\n"
+        },
+        {
+          "line": 2,
+          "text": "//\n"
+        },
+        {
+          "line": 3,
+          "text": "// Copyright © 2019 The Pathfinder Project Developers.\n"
+        },
+        {
+          "line": 4,
+          "text": "//\n"
+        },
+        {
+          "line": 5,
+          "text": "// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or\n"
+        },
+        {
+          "line": 6,
+          "text": "// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license\n"
+        },
+        {
+          "line": 7,
+          "text": "// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your\n"
+        },
+        {
+          "line": 8,
+          "text": "// option. This file may not be copied, modified, or distributed\n"
+        },
+        {
+          "line": 9,
+          "text": "// except according to those terms.\n"
+        },
+        {
+          "line": 10,
+          "text": "\n"
+        }
+      ]
+    },
+    {
+      "member": "pathfinder_geometry-0.5.1/src/line_segment.rs",
+      "lines": [
+        {
+          "line": 1,
+          "text": "// pathfinder/geometry/src/basic/line_segment.rs\n"
+        },
+        {
+          "line": 2,
+          "text": "//\n"
+        },
+        {
+          "line": 3,
+          "text": "// Copyright © 2019 The Pathfinder Project Developers.\n"
+        },
+        {
+          "line": 4,
+          "text": "//\n"
+        },
+        {
+          "line": 5,
+          "text": "// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or\n"
+        },
+        {
+          "line": 6,
+          "text": "// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license\n"
+        },
+        {
+          "line": 7,
+          "text": "// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your\n"
+        },
+        {
+          "line": 8,
+          "text": "// option. This file may not be copied, modified, or distributed\n"
+        },
+        {
+          "line": 9,
+          "text": "// except according to those terms.\n"
+        },
+        {
+          "line": 10,
+          "text": "\n"
+        }
+      ]
+    },
+    {
+      "member": "pathfinder_geometry-0.5.1/src/rect.rs",
+      "lines": [
+        {
+          "line": 1,
+          "text": "// pathfinder/geometry/src/basic/rect.rs\n"
+        },
+        {
+          "line": 2,
+          "text": "//\n"
+        },
+        {
+          "line": 3,
+          "text": "// Copyright © 2019 The Pathfinder Project Developers.\n"
+        },
+        {
+          "line": 4,
+          "text": "//\n"
+        },
+        {
+          "line": 5,
+          "text": "// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or\n"
+        },
+        {
+          "line": 6,
+          "text": "// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license\n"
+        },
+        {
+          "line": 7,
+          "text": "// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your\n"
+        },
+        {
+          "line": 8,
+          "text": "// option. This file may not be copied, modified, or distributed\n"
+        },
+        {
+          "line": 9,
+          "text": "// except according to those terms.\n"
+        },
+        {
+          "line": 10,
+          "text": "\n"
+        }
+      ]
+    },
+    {
+      "member": "pathfinder_geometry-0.5.1/src/transform2d.rs",
+      "lines": [
+        {
+          "line": 1,
+          "text": "// pathfinder/geometry/src/basic/transform2d.rs\n"
+        },
+        {
+          "line": 2,
+          "text": "//\n"
+        },
+        {
+          "line": 3,
+          "text": "// Copyright © 2019 The Pathfinder Project Developers.\n"
+        },
+        {
+          "line": 4,
+          "text": "//\n"
+        },
+        {
+          "line": 5,
+          "text": "// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or\n"
+        },
+        {
+          "line": 6,
+          "text": "// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license\n"
+        },
+        {
+          "line": 7,
+          "text": "// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your\n"
+        },
+        {
+          "line": 8,
+          "text": "// option. This file may not be copied, modified, or distributed\n"
+        },
+        {
+          "line": 9,
+          "text": "// except according to those terms.\n"
+        },
+        {
+          "line": 10,
+          "text": "\n"
+        }
+      ]
+    },
+    {
+      "member": "pathfinder_geometry-0.5.1/src/transform3d.rs",
+      "lines": [
+        {
+          "line": 1,
+          "text": "// pathfinder/geometry/src/basic/transform3d.rs\n"
+        },
+        {
+          "line": 2,
+          "text": "//\n"
+        },
+        {
+          "line": 3,
+          "text": "// Copyright © 2019 The Pathfinder Project Developers.\n"
+        },
+        {
+          "line": 4,
+          "text": "//\n"
+        },
+        {
+          "line": 5,
+          "text": "// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or\n"
+        },
+        {
+          "line": 6,
+          "text": "// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license\n"
+        },
+        {
+          "line": 7,
+          "text": "// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your\n"
+        },
+        {
+          "line": 8,
+          "text": "// option. This file may not be copied, modified, or distributed\n"
+        },
+        {
+          "line": 9,
+          "text": "// except according to those terms.\n"
+        },
+        {
+          "line": 10,
+          "text": "\n"
+        }
+      ]
+    },
+    {
+      "member": "pathfinder_geometry-0.5.1/src/unit_vector.rs",
+      "lines": [
+        {
+          "line": 1,
+          "text": "// pathfinder/geometry/src/unit_vector.rs\n"
+        },
+        {
+          "line": 2,
+          "text": "//\n"
+        },
+        {
+          "line": 3,
+          "text": "// Copyright © 2019 The Pathfinder Project Developers.\n"
+        },
+        {
+          "line": 4,
+          "text": "//\n"
+        },
+        {
+          "line": 5,
+          "text": "// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or\n"
+        },
+        {
+          "line": 6,
+          "text": "// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license\n"
+        },
+        {
+          "line": 7,
+          "text": "// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your\n"
+        },
+        {
+          "line": 8,
+          "text": "// option. This file may not be copied, modified, or distributed\n"
+        },
+        {
+          "line": 9,
+          "text": "// except according to those terms.\n"
+        },
+        {
+          "line": 10,
+          "text": "\n"
+        }
+      ]
+    },
+    {
+      "member": "pathfinder_geometry-0.5.1/src/util.rs",
+      "lines": [
+        {
+          "line": 1,
+          "text": "// pathfinder/geometry/src/util.rs\n"
+        },
+        {
+          "line": 2,
+          "text": "//\n"
+        },
+        {
+          "line": 3,
+          "text": "// Copyright © 2019 The Pathfinder Project Developers.\n"
+        },
+        {
+          "line": 4,
+          "text": "//\n"
+        },
+        {
+          "line": 5,
+          "text": "// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or\n"
+        },
+        {
+          "line": 6,
+          "text": "// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license\n"
+        },
+        {
+          "line": 7,
+          "text": "// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your\n"
+        },
+        {
+          "line": 8,
+          "text": "// option. This file may not be copied, modified, or distributed\n"
+        },
+        {
+          "line": 9,
+          "text": "// except according to those terms.\n"
+        },
+        {
+          "line": 10,
+          "text": "\n"
+        }
+      ]
+    },
+    {
+      "member": "pathfinder_geometry-0.5.1/src/vector.rs",
+      "lines": [
+        {
+          "line": 1,
+          "text": "// pathfinder/geometry/src/basic/point.rs\n"
+        },
+        {
+          "line": 2,
+          "text": "//\n"
+        },
+        {
+          "line": 3,
+          "text": "// Copyright © 2019 The Pathfinder Project Developers.\n"
+        },
+        {
+          "line": 4,
+          "text": "//\n"
+        },
+        {
+          "line": 5,
+          "text": "// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or\n"
+        },
+        {
+          "line": 6,
+          "text": "// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license\n"
+        },
+        {
+          "line": 7,
+          "text": "// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your\n"
+        },
+        {
+          "line": 8,
+          "text": "// option. This file may not be copied, modified, or distributed\n"
+        },
+        {
+          "line": 9,
+          "text": "// except according to those terms.\n"
+        },
+        {
+          "line": 10,
+          "text": "\n"
+        }
+      ]
+    }
+  ],
+  "notice_statement": "Matching original source header comment excerpts recorded below; full file-level review pending",
+  "copyright_header_scan_result": "copyright text found in recorded source header excerpts"
+}

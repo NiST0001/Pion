@@ -157,7 +157,8 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
       modelRuntimeSignal: AbortSignal.timeout(15_000),
       resourceLoaderOptions: {
         ...(options.noExtensions ? { noExtensions: true } : {}),
-        ...(options.noSkills ? { noSkills: true, noPromptTemplates: true, noThemes: true } : {}),        ...(resources ? { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true,
+        ...(options.noSkills ? { noSkills: true, noPromptTemplates: true, noThemes: true } : {}),
+        ...(resources ? { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true,
           additionalSkillPaths: resources.skillPaths, additionalPromptTemplatePaths: resources.promptPaths,
           additionalThemePaths: resources.themePaths, extensionsOverride: capabilityPolicy!.extensionsOverride,
           skillsOverride: capabilityPolicy!.skillsOverride } : {}),
@@ -167,7 +168,9 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
         extensionFactories: [...(options.noExtensions ? [] : createPionNativeExtensions(mcpStatus, mcp ? {
           loadConfig: () => mcp.config,
           registrations: (entries) => applyCapabilityMcpRegistrations(entries, preferences, cwd), closeBarrier: nativeClose
-        } : undefined)), loadout.capture, ...(options.noExtensions ? [] : [{ name: 'pion-subagents', factory: subagents.extension }]), loadout.declarations, mcpStatus.extension,
+        } : undefined)), ...(!capabilityPolicy ? [loadout.capture] : []),
+          ...(options.noExtensions ? [] : [{ name: 'pion-subagents', factory: subagents.extension }]),
+          ...(!capabilityPolicy ? [loadout.declarations] : []), mcpStatus.extension,
           ...(capabilityPolicy ? [capabilityPolicy.extension] : []), { name: 'pion-message-identities', factory: identities.extension },
           { name: 'pion-conversation-timing', factory: timing.extension },
           ...(nativeTasks ? [{ name: 'pion-owned-task-planning', factory: nativeTasks.extension }] : [])]
@@ -234,7 +237,8 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
       () => services.resourceLoader.getSkills().skills)
     const created = await createAgentSessionFromServices({
       services, sessionManager, sessionStartEvent, ...toolOptions,
-      ...(options.tools ? { tools: options.tools } : {}),      model: selected?.model,
+      ...(options.tools ? { tools: options.tools } : {}),
+      model: selected?.model,
       thinkingLevel: selected?.thinkingLevel,
       scopedModels: scope.scopedModels,
       customTools

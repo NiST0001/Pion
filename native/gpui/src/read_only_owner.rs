@@ -251,7 +251,7 @@ mod tests {
             let page=json!({"target":target,"before":null,"limit":80,"sourceRevision":null});
             let mut owner=ReadOnlyOwner::new(70+scenario);
             owner.connect(ReadOnlyPaths {node:node.clone(),entry:entry.clone(),runtime_entry:entry.clone(),
-                user_data:case.join("profile"),sdk_agent_dir:sdk.clone(),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener:None}).unwrap();
+                user_data:case.join("profile"),sdk_agent_dir:sdk.clone(),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener:None,node_pty_root:None,notification_executable:None}).unwrap();
             let result=(||->Result<(),&'static str>{
                 wait_ready(&mut owner)?;
                 let status=reply(&mut owner,ReadMethod::Status,Value::Null,1)?;
@@ -317,7 +317,7 @@ mod tests {
         let mut owner=ReadOnlyOwner::new(7);
         assert_eq!(owner.state(),OwnerState::Dormant);assert!(!owner.is_pending());assert!(owner.poll().is_empty());
         let paths=ReadOnlyPaths {node:"relative".into(),entry:"relative".into(),user_data:"relative".into(),
-            sdk_agent_dir:"relative".into(),runtime_entry:"relative".into(),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener:None};
+            sdk_agent_dir:"relative".into(),runtime_entry:"relative".into(),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener:None,node_pty_root:None,notification_executable:None};
         assert!(owner.connect(paths.clone()).is_err());assert_eq!(owner.state(),OwnerState::Failed);
         assert!(owner.connect(paths).is_err());assert!(!owner.is_pending());assert!(owner.finish_blocking().is_err());
     }

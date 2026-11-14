@@ -1,0 +1,12 @@
+{
+  "archive_sha256": "08849bbd4767dfae9457696856ae1c84fe4e0281bbe4a7abff2d0e06fb7981f8",
+  "manifest_license_field_original": "license = \"MIT\"\n",
+  "manifest_authors": [
+    "Mads Marquart <mads@marquart.dk>"
+  ],
+  "source_header_scope": "archive source files .rs/.c/.h/.m/.mm/.cpp/.hpp/.s/.S, first 120 lines; copyright/license/SPDX comment lines with adjoining comment context",
+  "source_files_examined": 95,
+  "headers": [],
+  "notice_statement": "No matching source header copyright/license/SPDX comment found in scanned scope",
+  "copyright_header_scan_result": "upstream notice absent in scanned source-header scope; other files and deeper notices remain unreviewed"
+}

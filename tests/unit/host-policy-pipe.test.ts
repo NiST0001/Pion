@@ -74,7 +74,7 @@ it('keeps full native task receipts on the actual connection and invalidates on 
   await Promise.all([h.store.shutdown(), h.questions.shutdown()])
 })
 
-it('uses the owner question store and holds a real lease across deny until execution ends', async () => {
+it('uses the owner question store, publishes deny independently, and drains the real execution lease', async () => {
   const h = await fixture()
   await h.questions.set({ timeoutMinutes: 23 })
   expect(await h.client.channel.getQuestionSettings()).toEqual({ timeoutMinutes: 23 })
@@ -82,10 +82,15 @@ it('uses the owner question store and holds a real lease across deny until execu
   let saved = false
   const deny = h.store.setPolicy(h.root, { write: 'deny' }).then(() => { saved = true })
   await expect(h.client.channel.beginExecution({ ...h.input, toolCallId: 'next' })).rejects.toThrow()
-  expect(saved).toBe(false)
-  await h.client.channel.endExecution(lease.leaseId)
   await deny
-  expect((await h.store.getPolicy(h.root)).rules.write).toBe('deny')
+  expect(saved).toBe(true)
+  let drained = false
+  const closing = h.store.shutdown().then(() => { drained = true })
+  await tick()
+  expect(drained).toBe(false)
+  await h.client.channel.endExecution(lease.leaseId)
+  await closing
+  expect(h.store.getPolicySnapshot(h.root).rules.write).toBe('deny')
   await h.owner.confirmProcessExit()
   await Promise.all([h.store.shutdown(), h.questions.shutdown()])
 })
@@ -96,13 +101,14 @@ it('keeps the lease after EOF and releases it only after trusted process-exit co
   const closed = once(h.ownerStream, 'close')
   h.clientStream.end()
   await closed
-  let saved = false
-  const deny = h.store.setPolicy(h.root, { write: 'deny' }).then(() => { saved = true })
+  await h.store.setPolicy(h.root, { write: 'deny' })
+  let drained = false
+  const closing = h.store.shutdown().then(() => { drained = true })
   await tick()
-  expect(saved).toBe(false)
+  expect(drained).toBe(false)
   await h.owner.confirmProcessExit()
-  await deny
-  expect(saved).toBe(true)
+  await closing
+  expect(drained).toBe(true)
 })
 
 it('waits for actual authorization on process exit and rejects late approval', async () => {

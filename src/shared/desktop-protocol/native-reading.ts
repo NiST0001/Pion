@@ -6,7 +6,7 @@ export const NATIVE_READING_LIMITS = Object.freeze({
   pathUnits: 4096, entryUnits: 512, offsetPixels: 10_000_000
 })
 export interface NativeReadingTarget { cwd: string; sessionPath: string; selectionRevision: number }
-export interface NativeReadingPosition { entryId: string | null; offset: number; follow: boolean }
+export interface NativeReadingPosition { entryId: string | null; offset: number; follow: boolean; reference?: 'legacy-user-anchor-v1' }
 export interface NativeReadingGetParams { target: NativeReadingTarget }
 export interface NativeReadingSetParams extends NativeReadingGetParams { position: NativeReadingPosition }
 export interface NativeReadingResponse { target: NativeReadingTarget; position: NativeReadingPosition | null }
@@ -28,7 +28,9 @@ const target = (v: unknown): v is NativeReadingTarget =>
   fields(v, ['cwd', 'sessionPath', 'selectionRevision']) && path(v.cwd) && path(v.sessionPath)
   && typeof v.selectionRevision === 'number' && Number.isSafeInteger(v.selectionRevision) && v.selectionRevision > 0
 const position = (v: unknown): v is NativeReadingPosition =>
-  fields(v, ['entryId', 'offset', 'follow']) && typeof v.follow === 'boolean'
+  (fields(v, ['entryId', 'offset', 'follow']) || fields(v, ['entryId', 'offset', 'follow', 'reference']))
+  && typeof v.follow === 'boolean'
+  && (!Object.hasOwn(v, 'reference') || (!v.follow && v.reference === 'legacy-user-anchor-v1'))
   && (text(v.entryId, NATIVE_READING_LIMITS.entryUnits) || (v.follow && v.entryId === null))
   && typeof v.offset === 'number' && Number.isFinite(v.offset) && !Object.is(v.offset, -0)
   && Math.abs(v.offset) <= NATIVE_READING_LIMITS.offsetPixels

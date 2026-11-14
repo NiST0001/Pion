@@ -140,7 +140,7 @@ it('serializes revision checks, rejects stale concurrent presets, and captures a
   expect(listener).toHaveBeenCalledTimes(2)
 })
 
-it('strictly validates fields, IDs, revisions, booleans, prototypes and both size budgets', async () => {
+it('validates JSON fields, IDs, revisions, booleans and both size budgets', async () => {
   const base = DEFAULT_CAPABILITY_PREFERENCES
   for (const value of [
     null, [], { ...base, version: 2 }, { ...base, revision: -1 }, { ...base, revision: 0.5 },
@@ -149,14 +149,20 @@ it('strictly validates fields, IDs, revisions, booleans, prototypes and both siz
     { ...base, defaults: { ...base.defaults, subagent: true } },
     { ...base, overrides: { 'tool:read': 'false' } },
     { ...base, overrides: { 'tool:read\n': true } },
-    { ...base, overrides: { 'tool:constructor': true } },
     { ...base, overrides: { 'mcp:non-opaque': true } },
     { ...base, overrides: JSON.parse('{"__proto__":true}') },
     Object.create(base)
   ]) expect(() => validateCapabilityPreferences(value)).toThrow()
-  const getter = vi.fn(() => 1)
-  expect(() => validateCapabilityPreferences({ ...base, get revision() { return getter() } })).toThrow()
-  expect(getter).not.toHaveBeenCalled()
+  const withPrototype = Object.assign(Object.create({ ignored: true }), base)
+  expect(validateCapabilityPreferences(withPrototype)).toEqual(base)
+  expect(validateCapabilityPreferences({ ...base, [Symbol('ignored')]: true })).toEqual(base)
+  expect(validateCapabilityPreferences({ ...base, get revision() { return 1 } }).revision).toBe(1)
+  for (const id of ['tool:constructor', 'tool:prototype', 'tool:__proto__']) {
+    const parsed = validateCapabilityPreferences({ ...base, overrides: { [id]: false } })
+    expect(parsed.overrides[id]).toBe(false)
+    expect(Object.getPrototypeOf(parsed.overrides)).toBeNull()
+    expect(() => validateCapabilityPreferences({ ...base, overrides: { [id]: 'false' } })).toThrow()
+  }
   expect(() => validateCapabilityPreferences({
     ...base, overrides: Object.fromEntries(Array.from({ length: 4097 }, (_, i) => [`tool:t${i}`, true]))
   })).toThrow()
@@ -184,19 +190,54 @@ it('never defaults over a corrupt, oversized, non-file or unreadable configurati
     expect(await readFile(path, 'utf8')).toBe(content)
     await rm(path)
     await expect(store.update(0, { type: 'preset', preset: 'minimal' }, ITEMS)).rejects.toThrow()
+    expect(await store.get()).toEqual(DEFAULT_CAPABILITY_PREFERENCES)
+    expect((await store.update(0, { type: 'preset', preset: 'minimal' }, ITEMS)).revision).toBe(1)
   }
   const { root, path, store } = await fixture()
   await mkdir(path)
+  await writeFile(join(path, 'marker'), secret)
   await expect(store.get()).rejects.toThrow()
-  const blocker = join(root, 'not-a-directory')
-  await writeFile(blocker, secret)
-  await expect(readCapabilityPreferences(join(blocker, 'settings.json'))).rejects.toThrow('读取失败')
+  await expect(store.update(0, { type: 'preset', preset: 'standard' }, ITEMS)).rejects.toThrow()
+  expect(store.getSnapshot()).toBeUndefined()
+  expect(await readFile(join(path, 'marker'), 'utf8')).toBe(secret)
+  expect(await readdir(root)).toEqual(['pion-capabilities.json'])
   await rm(path, { recursive: true })
   await writeFile(path, JSON.stringify(DEFAULT_CAPABILITY_PREFERENCES).padEnd(256 * 1024, ' '))
   expect(await readCapabilityPreferences(path)).toEqual(DEFAULT_CAPABILITY_PREFERENCES)
 })
 
-it('keeps committed state and recovery evidence after an unknown publication and requires explicit repair', async () => {
+it('preserves an unreadable configuration when opening it fails with EACCES', async () => {
+  const { root, path } = await fixture()
+  const content = JSON.stringify(DEFAULT_CAPABILITY_PREFERENCES)
+  await writeFile(path, content)
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+  const denied = vi.fn()
+  vi.doMock('node:fs/promises', () => ({
+    ...fs,
+    open: async (...args: Parameters<typeof fs.open>) => {
+      if (args[0] === path && args[1] === 'r') {
+        denied()
+        throw Object.assign(new Error('private read failure'), { code: 'EACCES' })
+      }
+      return fs.open(...args)
+    }
+  }))
+  vi.resetModules()
+  const { CapabilitySettingsStore: DeniedStore, readCapabilityPreferences: readDenied } = await import('../../src/main/capability-settings')
+  const store = new DeniedStore(path)
+  const listener = vi.fn()
+  store.onChanged(listener)
+  await expect(readDenied(path)).rejects.toThrow('读取失败')
+  await expect(store.get()).rejects.toThrow('读取失败')
+  await expect(store.update(0, { type: 'preset', preset: 'standard' }, ITEMS)).rejects.toThrow('读取失败')
+  expect(denied).toHaveBeenCalledTimes(2)
+  expect(store.getSnapshot()).toBeUndefined()
+  expect(listener).not.toHaveBeenCalled()
+  expect(await readFile(path, 'utf8')).toBe(content)
+  expect(await readdir(root)).toEqual(['pion-capabilities.json'])
+})
+
+it('keeps the committed revision on write failure, cleans its private temp and allows a later retry', async () => {
   const { root, path, store } = await fixture()
   const before = await store.update(0, { type: 'preset', preset: 'standard' }, ITEMS)
   const original = await readFile(path, 'utf8')
@@ -209,19 +250,25 @@ it('keeps committed state and recovery evidence after an unknown publication and
   await expect(store.update(1, { type: 'preset', preset: 'minimal' }, ITEMS)).rejects.toThrow('保存失败')
   expect(store.getSnapshot()).toEqual(before)
   expect(listener).not.toHaveBeenCalled()
-  const names = await readdir(root)
-  const stages = names.filter(name => name.startsWith('pion-capabilities.json.') && name.endsWith('.tmp'))
-  expect(stages).toHaveLength(1)
-  expect(names.filter(name => !stages.includes(name)).sort()).toEqual(['backup', 'pion-capabilities.json', 'unrelated.tmp'])
+  expect((await readdir(root)).sort()).toEqual(['backup', 'pion-capabilities.json', 'unrelated.tmp'])
   expect(await readFile(backup, 'utf8')).toBe(original)
-  await expect(store.shutdown()).rejects.toThrow('未知')
   await rm(path, { recursive: true })
   await rename(backup, path)
-  await expect(store.update(1, { type: 'preset', preset: 'minimal' }, ITEMS)).rejects.toThrow()
-  const repaired = new CapabilitySettingsStore(path)
-  expect((await repaired.update(1, { type: 'preset', preset: 'minimal' }, ITEMS)).revision).toBe(2)
-  expect(listener).not.toHaveBeenCalled()
-  await repaired.shutdown()
+  expect((await store.update(1, { type: 'preset', preset: 'minimal' }, ITEMS)).revision).toBe(2)
+  expect(listener).toHaveBeenCalledTimes(1)
+})
+
+it('drains admitted reads and writes on shutdown and rejects new work', async () => {
+  const { path, store } = await fixture()
+  const reading = store.get()
+  const updating = store.update(0, { type: 'preset', preset: 'minimal' }, ITEMS)
+  const shutdown = store.shutdown()
+  await expect(store.get()).rejects.toThrow('closed')
+  await expect(store.update(0, { type: 'preset', preset: 'standard' }, ITEMS)).rejects.toThrow('closed')
+  expect(await reading).toEqual(DEFAULT_CAPABILITY_PREFERENCES)
+  expect((await updating).revision).toBe(1)
+  await shutdown
+  expect((await readCapabilityPreferences(path)).revision).toBe(1)
 })
 
 it('rechecks owners before IO and after actual rename without publishing a retired result', async () => {

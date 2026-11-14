@@ -19,6 +19,7 @@ type Internal = {
   git(cwd: string, args: string[]): Promise<string>
   changed(workflow: WorkflowSnapshot): Promise<void>
   prepare(workflow: WorkflowSnapshot): Promise<void>
+  runAgent(workflow: WorkflowSnapshot, role: 'planner', cwd: string, prompt: string): Promise<string>
   recreateDetachedWorktree(workflow: WorkflowSnapshot, role: 'reviewer' | 'tester', oid: string): Promise<string>
 }
 
@@ -172,22 +173,6 @@ describe('workflow worktree destinations and conservative cleanup', () => {
     expect(commands.mock.calls.some(([, args]) => args.includes('--force'))).toBe(false)
   })
 
-  it('holds the original role maintenance operation when permission file close is unknown', async () => {
-    value.state = 'failed'; value.baseOid = BASE; value.candidateOid = CANDIDATE
-    value.candidateBranch = `pion/${ID.slice(0, 8)}/candidate`
-    value.worktrees.reviewer = projectPath('reviewer')
-    registered(projectPath('reviewer'), 'reviewer')
-    refs.set(value.candidateBranch, CANDIDATE)
-    fs.writeFile.mockRejectedValueOnce(new Error('write close unknown'))
-    let settled = false
-    void manager.recreateRoleFromReceipt(ID, 'reviewer', 0).then(() => { settled = true }, () => { settled = true })
-    await vi.waitFor(() => expect(fs.writeFile).toHaveBeenCalled())
-    await Promise.resolve(); await Promise.resolve()
-    expect(settled).toBe(false)
-    expect((manager as unknown as { operations: Set<string> }).operations.has(ID)).toBe(true)
-    await expect(manager.cleanup(ID)).rejects.toThrow(/权限文件写入收口未知/)
-  })
-
   it.each(['stale', 'wrong-state', 'missing-role', 'candidate-moved', 'ignored-dirty', 'unique-detached', 'stdio-unknown'] as const)('preserves failed role worktrees when receipt gate rejects %s', async (failure) => {
     value.state = 'failed'; value.baseOid = BASE; value.candidateOid = CANDIDATE
     value.candidateBranch = `pion/${ID.slice(0, 8)}/candidate`
@@ -218,21 +203,12 @@ describe('workflow worktree destinations and conservative cleanup', () => {
     expect(commands).not.toHaveBeenCalled()
   })
 
-  it.each(['writeFile', 'rename'] as const)('stops queued and shutdown persistence after a %s failure', async (operation) => {
-    let fail!: (error: Error) => void
-    fs[operation].mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { fail = reject }))
-    const first = manager.flush()
-    const second = manager.flush()
-    const firstRejected = expect(first).rejects.toThrow(/存储保存失败/)
-    const secondRejected = expect(second).rejects.toThrow(/存储保存失败/)
-    await vi.waitFor(() => expect(fs[operation]).toHaveBeenCalledTimes(1))
-    fail(new Error(`${operation} failed`))
-    await Promise.all([firstRejected, secondRejected])
+  it.each(['writeFile', 'rename'] as const)('allows explicit persistence retry after a settled %s failure', async (operation) => {
+    fs[operation].mockRejectedValueOnce(new Error(`${operation} failed`))
     await expect(manager.flush()).rejects.toThrow(/存储保存失败/)
-    await expect(manager.shutdown()).rejects.toThrow(/存储保存失败/)
-    expect(fs.mkdir).toHaveBeenCalledTimes(1)
-    expect(fs.writeFile).toHaveBeenCalledTimes(1)
-    expect(fs.rename).toHaveBeenCalledTimes(operation === 'rename' ? 1 : 0)
+    await expect(manager.flush()).resolves.toBeUndefined()
+    expect(fs.writeFile).toHaveBeenCalledTimes(2)
+    expect(fs.rename).toHaveBeenCalledTimes(operation === 'rename' ? 2 : 1)
     expect(commands).not.toHaveBeenCalled()
   })
 
@@ -251,6 +227,43 @@ describe('workflow worktree destinations and conservative cleanup', () => {
     expect(commands).not.toHaveBeenCalled()
     expect(value.worktrees.tester).toBe(projectPath('tester'))
     expect(value.cleanupCompletedAt).toBeUndefined()
+  })
+
+  it('releases a live unknown only after its original runner confirms a late close', async () => {
+    let pending = true
+    const runner = (manager as unknown as { runner: {
+      run: ReturnType<typeof vi.fn>
+      assertWorktreeDeletionIdle?: (cwd: string) => void
+    } }).runner
+    runner.run.mockRejectedValueOnce(new Error('stop wait expired'))
+    runner.assertWorktreeDeletionIdle = () => { if (pending) throw new Error('still closing') }
+    value.state = 'planning'
+    await expect(internal.runAgent(value, 'planner', projectPath('planner'), 'plan')).rejects.toThrow('stop wait expired')
+    value.state = 'interrupted'
+    value.interruptedFrom = 'planning'
+    await expect(manager.cleanup(ID)).rejects.toThrow(/退出尚未确认/)
+    expect(value.workers[0].exitConfirmed).toBe(false)
+    expect(commands).not.toHaveBeenCalled()
+    pending = false
+    const cleaned = await manager.cleanup(ID)
+    expect(cleaned.workers[0].exitConfirmed).toBe(true)
+    expect(cleaned.cleanupCompletedAt).toBeTypeOf('number')
+  })
+
+  it('keeps an unconfirmed worker isolated across reload even when its task is cancelled', async () => {
+    value.state = 'interrupted'
+    value.interruptedFrom = 'implementing'
+    value.workers = [{ id: 'cancelled-worker', role: 'implementer', kind: 'agent', status: 'cancelled',
+      exitConfirmed: false, worktreePath: projectPath('implementer'), outputTail: '', outputTruncated: false,
+      permission: { read: true, write: true, shell: false, network: false, external: false, note: 'test' } }]
+    fs.readFile.mockResolvedValueOnce(JSON.stringify({ version: 1, workflows: [value] }))
+    await manager.load()
+    await expect(manager.resume(ID)).rejects.toThrow(/退出尚未确认/)
+    await expect(manager.cleanup(ID)).rejects.toThrow(/退出尚未确认/)
+    expect(() => manager.assertWorktreeDeletionIdle(projectPath('implementer'))).toThrow(/工作流/)
+    expect(() => manager.assertWorktreeDeletionIdle(resolve('/unrelated'))).not.toThrow()
+    expect(commands).not.toHaveBeenCalled()
+    expect(fs.writeFile).not.toHaveBeenCalled()
   })
 
   it('creates every new role under the real primary project while preserving requested cwd/HEAD and metadata', async () => {
@@ -425,7 +438,8 @@ describe('workflow worktree destinations and conservative cleanup', () => {
     const cleaning = manager.cleanup(ID)
     await vi.waitFor(() => expect(commands.mock.calls.some(([, args]) => args[0] === 'worktree' && args[1] === 'remove')).toBe(true))
     await expect(manager.cleanup(ID)).rejects.toThrow(/正在进行/)
-    expect(() => manager.assertWorktreeDeletionIdle(resolve('/unrelated'))).toThrow(/工作流/)
+    expect(() => manager.assertWorktreeDeletionIdle(REQUESTED)).toThrow(/工作流/)
+    expect(() => manager.assertWorktreeDeletionIdle(resolve('/unrelated'))).not.toThrow()
     finish()
     expect((await cleaning).cleanupCompletedAt).toBeTypeOf('number')
   })

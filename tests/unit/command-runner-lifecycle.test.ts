@@ -47,7 +47,7 @@ describe('CommandRunner lifecycle', () => {
     await expect(run).resolves.toMatchObject({ exitCode: 0, closeReceipt })
   })
 
-  it('retains spawn errors until child close and preserves argv, env and output', async () => {
+  it('preserves argv, env and output while leaving unproven closure without a receipt', async () => {
     Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
     const child = new FakeChild()
     mocks.spawn.mockReturnValue(child)
@@ -67,7 +67,9 @@ describe('CommandRunner lifecycle', () => {
     expect(runner.isRunning('one')).toBe(true)
     await expect(runner.run('one', spec, () => {})).rejects.toThrow()
     child.emit('close', -2, null)
-    await expect(run).resolves.toMatchObject({ spawnError: 'spawn failed', closeReceipt })
+    const result = await run
+    expect(result).toMatchObject({ spawnError: 'spawn failed', closeConfirmed: false })
+    expect(result.closeReceipt).toBeUndefined()
     expect(chunks).toEqual([{ stream: 'stdout', text: 'ok' }])
     expect(runner.isRunning('one')).toBe(false)
   })
@@ -89,8 +91,9 @@ describe('CommandRunner lifecycle', () => {
     expect(process.kill).toHaveBeenCalledTimes(2)
     expect(done).toBe(false)
     expect(runner.isRunning('one')).toBe(true)
+    child.emit('exit', null, 'SIGKILL')
     child.emit('close', null, 'SIGKILL')
-    await expect(run).resolves.toMatchObject({ cancelled: true, closeReceipt })
+    await expect(run).resolves.toMatchObject({ cancelled: true, closeConfirmed: true, closeReceipt })
     await expect(a).resolves.toBe(true)
     await expect(b).resolves.toBe(true)
     await expect(runner.cancel('one')).resolves.toBe(false)
@@ -108,12 +111,13 @@ describe('CommandRunner lifecycle', () => {
     await vi.advanceTimersByTimeAsync(2000)
     expect(process.kill).toHaveBeenCalledTimes(1)
     expect(runner.isRunning('one')).toBe(true)
+    child.emit('exit', 0, null)
     child.emit('close', 0, null)
-    await run
+    await expect(run).resolves.toMatchObject({ closeConfirmed: true, closeReceipt })
     await cancel
   })
 
-  it('tracks both Windows taskkill children even after their error and the original close', async () => {
+  it('joins Windows helpers serially and preserves an unproven helper close', async () => {
     Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
     const child = new FakeChild()
     const first = new FakeChild()
@@ -128,15 +132,21 @@ describe('CommandRunner lifecycle', () => {
     expect(mocks.spawn).toHaveBeenNthCalledWith(2, 'taskkill', ['/PID', '4321', '/T'], { shell: false, stdio: 'ignore' })
     first.emit('error', new Error('taskkill error'))
     await vi.advanceTimersByTimeAsync(2000)
-    expect(mocks.spawn).toHaveBeenNthCalledWith(3, 'taskkill', ['/PID', '4321', '/T', '/F'], { shell: false, stdio: 'ignore' })
-    second.emit('error', new Error('taskkill error'))
-    child.emit('close', null, 'SIGTERM')
+    expect(mocks.spawn).toHaveBeenCalledTimes(2)
     first.emit('close', 1, null)
+    await tick()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(mocks.spawn).toHaveBeenNthCalledWith(3, 'taskkill', ['/PID', '4321', '/T', '/F'], { shell: false, stdio: 'ignore' })
+    child.emit('exit', null, 'SIGTERM')
+    child.emit('close', null, 'SIGTERM')
     await tick()
     expect(done).toBe(false)
     expect(runner.isRunning('one')).toBe(true)
-    second.emit('close', 1, null)
-    await expect(run).resolves.toMatchObject({ cancelled: true, closeReceipt })
+    second.emit('exit', 0, null)
+    second.emit('close', 0, null)
+    const result = await run
+    expect(result).toMatchObject({ cancelled: true, closeConfirmed: false })
+    expect(result.closeReceipt).toBeUndefined()
     await expect(cancel).resolves.toBe(true)
   })
 
@@ -151,8 +161,37 @@ describe('CommandRunner lifecycle', () => {
     await tick()
     expect(process.kill).toHaveBeenCalledWith(-4321, 'SIGTERM')
     expect(runner.isRunning('one')).toBe(true)
+    child.emit('exit', null, 'SIGTERM')
     child.emit('close', null, 'SIGTERM')
-    await expect(run).resolves.toMatchObject({ spawnError: failure === 'stream' ? 'fd failed' : 'consumer failed', closeReceipt })
+    await expect(run).resolves.toMatchObject({ spawnError: failure === 'stream' ? 'fd failed' : 'consumer failed', closeConfirmed: true, closeReceipt })
+  })
+
+  it.each(['write', 'end', 'close'] as const)('joins native stdin %s before publishing either close receipt', async (last) => {
+    let finishWrite!: () => void
+    let finishEnd!: () => void
+    const stdin = Object.assign(new EventEmitter(), {
+      write: vi.fn((_input: Buffer, callback: () => void) => { finishWrite = callback }),
+      end: vi.fn((callback: () => void) => { finishEnd = callback })
+    })
+    const child = Object.assign(new FakeChild(), { stdin })
+    mocks.spawn.mockReturnValue(child)
+    const input = Buffer.from('deadbeef\n')
+    const runner = new CommandRunner()
+    const run = runner.run('stdin', { ...spec, input }, () => {})
+    let done = false
+    void run.then(() => { done = true })
+    expect(mocks.spawn).toHaveBeenCalledWith('tool', spec.args, expect.objectContaining({ stdio: ['pipe', 'pipe', 'pipe'] }))
+    expect(stdin.write).toHaveBeenCalledWith(input, expect.any(Function))
+    child.emit('exit', 0, null)
+    child.emit('close', 0, null)
+    const receipts = { write: () => finishWrite(), end: () => finishEnd(), close: () => { stdin.emit('close') } }
+    for (const receipt of ['write', 'end', 'close'] as const) if (receipt !== last) receipts[receipt]()
+    await tick()
+    expect(done).toBe(false)
+    expect(runner.isRunning('stdin')).toBe(true)
+    receipts[last]()
+    await expect(run).resolves.toMatchObject({ exitCode: 0, closeConfirmed: true, closeReceipt })
+    expect(runner.isRunning('stdin')).toBe(false)
   })
 
   it('keeps the timeout pending after termination requests until close', async () => {
@@ -164,7 +203,8 @@ describe('CommandRunner lifecycle', () => {
     await vi.advanceTimersByTimeAsync(12_000)
     expect(runner.isRunning('one')).toBe(true)
     expect(process.kill).toHaveBeenCalledTimes(2)
+    child.emit('exit', null, 'SIGKILL')
     child.emit('close', null, 'SIGKILL')
-    await expect(run).resolves.toMatchObject({ timedOut: true, closeReceipt })
+    await expect(run).resolves.toMatchObject({ timedOut: true, closeConfirmed: true, closeReceipt })
   })
 })

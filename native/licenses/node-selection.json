@@ -1,0 +1,3018 @@
+{
+  "schema_version": 1,
+  "scope": "source-input inventory; no candidate built or selected; not an SBOM",
+  "project_package_sha256": "39847c7838ce03bdadf6b2676317ba6bef0936bf6be530de0ce1f24ca0217a61",
+  "lock_sha256": "eb2daeb7489fc14d711b04fa8d08de9e5da7d97db617fbed4048ec9811629207",
+  "lockfile_version": 3,
+  "selection_policy": "All non-dev lock entries are possible source inputs; renderer, optional and unused packages remain unclassified. Candidate membership and full notices require G7 artifact review.",
+  "node_runtime": {
+    "selection": "unknown",
+    "version": "unknown",
+    "expression": "unknown",
+    "source_license": "/usr/share/licenses/nodejs/LICENSE",
+    "source_relationship": "pacman ownership metadata identifies nodejs 26.13.1-1 for the local system license; candidate identity and version unknown",
+    "local_package_metadata": "pacman -Qo /usr/share/licenses/nodejs/LICENSE: nodejs 26.13.1-1; no runtime executed",
+    "third_party_notice_status": "local system license contains third-party texts; match to selected runtime unknown"
+  },
+  "pty": {
+    "package": "node-pty",
+    "version": "1.1.0",
+    "expression": "MIT",
+    "selection": "optional candidate; unavailable or selected per explicit plan",
+    "winpty_expression": "MIT",
+    "winpty_selection": "conditional on supplied Windows files and execution path",
+    "conpty_redistributable_expression": "MIT",
+    "conpty_redistributable_status": "Microsoft release nupkg identifies MIT and Microsoft copyright; four x64/arm64 local binary hashes match nupkg members in both third_party and prebuilds. Other files and candidate closure require separate review.",
+    "conpty_release": "https://github.com/microsoft/terminal/releases/tag/v1.23.12811.0",
+    "conpty_archive": "https://github.com/microsoft/terminal/releases/download/v1.23.12811.0/Microsoft.Windows.Console.ConPTY.1.23.251008001.nupkg",
+    "conpty_archive_sha256": "f7e142a99f5dfee573ace98676b3c7c2fcdb870bc90b238086a4d80a36fcf099",
+    "conpty_binary_sha256": {
+      "x64/conpty.dll": "7c7430632052ff703540b68371ec43821820aa1335d8e11dfbcd9ff00e9daaed",
+      "x64/OpenConsole.exe": "d1fe7faa62f9e955e2ac2371f95d7e5513df4d496255097158f979c94782c5fc",
+      "arm64/conpty.dll": "b6cca5f1081111f59e5255eec043d924ebd11a86d09986c0d121b680540b3380",
+      "arm64/OpenConsole.exe": "b7763ba27e80d5e84f9e60d1368ec2ddb25dfd10283336c0c9f3f252d35cb2f8"
+    }
+  },
+  "better_sqlite3": {
+    "selection": "absent from current lock and project node_modules",
+    "expression": "unknown",
+    "note": "node:sqlite is imported directly; selected Node SQLite notices belong to actual Node license"
+  },
+  "sdk_source_evidence": {
+    "packages": ["pi-agent-core", "pi-ai", "pi-codemode", "pi-coding-agent", "pi-mcp", "pi-telemetry", "pi-tui"],
+    "scope": "@earendil-works; version 1.4.0",
+    "tag": "https://github.com/earendil-works/pi/tree/v1.4.0",
+    "commit": "4a080252f06caf63a525d7873c5d94d3c23887e0",
+    "evidence": "npm version metadata lacks gitHead; seven downloaded tarballs matched npm sha512 integrity; their package metadata matched local package.json and tag package.json, and declared the same repository and version. This identifies matching source metadata, not a byte-for-byte proof of every built artifact.",
+    "license_status": "tarballs have no package-own license file; pi-mcp includes a separate third-party notice; root license at the matching tag copied below"
+  },
+  "copied_license_sources": [
+    {
+      "source": "https://raw.githubusercontent.com/earendil-works/pi/4a080252f06caf63a525d7873c5d94d3c23887e0/LICENSE",
+      "copy": "native/licenses/node/pi-1.4.0-LICENSE.txt",
+      "sha256": "4f6a1985796db5225e3b1e59972bd47e07a27a0748427cb3d3c8fbf39f9311f0",
+      "copyright_lines": ["Copyright (c) 2025 Mario Zechner"]
+    },
+    {
+      "source": "https://raw.githubusercontent.com/microsoft/terminal/96f13a15deed0f2a0e4fc5e8a66847b51c0e78db/LICENSE",
+      "copy": "native/licenses/node/microsoft-terminal-v1.23.12811.0-LICENSE.txt",
+      "sha256": "ad0cf28f3381ca9bb0bf101d127402d44c17bfa0991e1a00bff7ae6679e9dada",
+      "normalization": "CRLF source converted to LF",
+      "copyright_lines": ["Copyright (c) Microsoft Corporation. All rights reserved."]
+    },
+    {
+      "source": "/usr/share/licenses/nodejs/LICENSE",
+      "copy": "native/licenses/node/node-system-LICENSE.txt",
+      "sha256": "8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c",
+      "copyright_lines": [
+        "Copyright Node.js contributors. All rights reserved.",
+        "The above copyright notice and this permission notice shall be included in",
+        "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER",
+        "Copyright Joyent, Inc. and other Node contributors. All rights reserved.",
+        "The above copyright notice and this permission notice shall be included in",
+        "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER",
+        "Copyright (C) 2012-2022 by various contributors (see AUTHORS)",
+        "The above copyright notice and this permission notice shall be included in",
+        "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER",
+        "Copyright (c) 1998 Massachusetts Institute of Technology",
+        "Copyright (c) 2007 - 2023 Daniel Stenberg with many contributors, see AUTHORS",
+        "The above copyright notice and this permission notice (including the next",
+        "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER",
+        "Copyright 2026 Yagiz Nizipli",
+        "The above copyright notice and this permission notice shall be included in all",
+        "COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER",
+        "Copyright (c) 2019 Intel Corporation. All rights reserved.",
+        "1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.",
+        "2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.",
+        "3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.",
+        "THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.",
+        "Copyright (c) Marco Ippolito and Amaro contributors",
+        "The above copyright notice and this permission notice shall be included in all",
+        "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER",
+        "\"Licensor\" shall mean the copyright owner or entity authorized by",
+        "the copyright owner that is granting the License.",
+        "copyright notice that is included in or attached to the work",
+        "submitted to Licensor for inclusion in the Work by the copyright owner",
+        "the copyright owner. For the purposes of this definition, \"submitted\"",
+        "designated in writing by the copyright owner as \"Not a Contribution.\""
+      ]
+    },
+    {
+      "source": "node_modules/node-pty/LICENSE",
+      "copy": "native/licenses/node/node-pty-1.1.0-LICENSE.txt",
+      "sha256": "a3d60eaf32d2fb09c9d82ef39f14bd6e2c0f3ca7de30daa827486c0d6f8b6e9f",
+      "copyright_lines": [
+        "Copyright (c) 2012-2015, Christopher Jeffrey (https://github.com/chjj/)",
+        "The above copyright notice and this permission notice shall be included in",
+        "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER",
+        "Copyright (c) 2016, Daniel Imms (http://www.growingwiththeweb.com)",
+        "The above copyright notice and this permission notice shall be included in all",
+        "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER",
+        "Copyright (c) 2018 - present Microsoft Corporation",
+        "The above copyright notice and this permission notice shall be included in all",
+        "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER"
+      ]
+    },
+    {
+      "source": "node_modules/node-pty/deps/winpty/LICENSE",
+      "copy": "native/licenses/node/winpty-LICENSE.txt",
+      "sha256": "c39e428064b4f3e4fe81a975bf0fd3b845922b431bc4d9a7ffc8bfb091981836",
+      "copyright_lines": [
+        "Copyright (c) 2011-2016 Ryan Prichard",
+        "The above copyright notice and this permission notice shall be included in",
+        "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER"
+      ]
+    },
+    {
+      "source": "node_modules/node-addon-api/LICENSE.md",
+      "copy": "native/licenses/node/node-addon-api-7.1.1-LICENSE.txt",
+      "sha256": "89024017b88a9f2b763f79b941a4f2db3b4428edfcacdc0b23866b2da633ad0c",
+      "copyright_lines": [
+        "Copyright (c) 2017 [Node.js API collaborators](https://github.com/nodejs/node-addon-api#collaborators)",
+        "The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.",
+        "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE."
+      ]
+    },
+    {
+      "source": "node_modules/quickjs-wasi/LICENSE",
+      "copy": "native/licenses/node/quickjs-wasi-3.6.2-LICENSE.txt",
+      "sha256": "f7735da3b2531ddf451937117343cfadb853fd8054b499e7a70695dc57ffd184",
+      "copyright_lines": [
+        "Copyright (c) 2026 Vercel, Inc.",
+        "The above copyright notice and this permission notice shall be included in",
+        "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER"
+      ]
+    },
+    {
+      "source": "node_modules/@silvia-odwyer/photon-node/LICENSE.md",
+      "copy": "native/licenses/node/photon-node-0.3.4-LICENSE.txt",
+      "sha256": "c984c291167af70cc5fb7c7f4cec9b4560565110b766a718b3e12aba650327a7",
+      "copyright_lines": [
+        "\"Licensor\" shall mean the copyright owner or entity authorized by",
+        "the copyright owner that is granting the License.",
+        "copyright notice that is included in or attached to the work",
+        "submitted to Licensor for inclusion in the Work by the copyright owner",
+        "the copyright owner. For the purposes of this definition, \"submitted\"",
+        "designated in writing by the copyright owner as \"Not a Contribution.\"",
+        "2. Grant of Copyright License. Subject to the terms and conditions of",
+        "copyright license to reproduce, prepare Derivative Works of,",
+        "that You distribute, all copyright, patent, trademark, and",
+        "You may add Your own copyright statement to Your modifications and",
+        "same \"printed page\" as the copyright notice for easier",
+        "Copyright 2023, Silvia O'Dwyer"
+      ]
+    },
+    {
+      "source": "node_modules/@earendil-works/pi-mcp/LICENSES/modelcontextprotocol-typescript-sdk.txt",
+      "copy": "native/licenses/node/pi-mcp-modelcontextprotocol-notice.txt",
+      "sha256": "5e13dbbc1d120fc2a03cecde7c91424ae2d7de11b63d58ded2f4431e261ee50d",
+      "copyright_lines": [
+        "Copyright (c) 2024 Anthropic, PBC",
+        "The above copyright notice and this permission notice shall be included in all",
+        "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER"
+      ]
+    }
+  ],
+  "production_lock_inputs": [
+    {
+      "lock_path": "node_modules/@anthropic-ai/sdk",
+      "version": "0.129.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@anthropic-ai/sdk/-/sdk-0.129.0.tgz",
+      "integrity": "sha512-MH7LB20kNpGLUpPTe2OG5XvL/KhX8HUO9XyBaFjgFk6TLS4Xjt0VPIuMKywe7POKKPslX+QxSlVok9e+8kG5Nw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@anthropic-ai/sdk/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@aws-sdk/client-bedrock-runtime",
+      "version": "3.1127.0",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/client-bedrock-runtime/-/client-bedrock-runtime-3.1127.0.tgz",
+      "integrity": "sha512-IDl/lrPb90aH+pZFHGNDmgH9nAUQj5PlZH1sJ3w7RikctyjHSnY3oNjZhrLoaBoQn/rNK0zsP6OHEqEhj2tdLA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@aws-sdk/client-bedrock-runtime/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@aws-sdk/core",
+      "version": "3.978.5",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/core/-/core-3.978.5.tgz",
+      "integrity": "sha512-ruI0AWqcrfL20XDS6SwZIJFPOBZ6N0ADa9nLzWlBhxk1aoUjbUX3JkTR9vEmk7o35XpAHi68ahZ4T6RE2U9XyA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@aws-sdk/core/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@aws-sdk/credential-provider-env",
+      "version": "3.972.76",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/credential-provider-env/-/credential-provider-env-3.972.76.tgz",
+      "integrity": "sha512-YxmL1Ar7bV9ZkJvtv+lj+MF6le76NnZnbmgySyZuxpZaCv0/1lZ3KxKy6RIj1h9ui2hWnVjZxbmTMeO0y/NrQA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@aws-sdk/credential-provider-env/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@aws-sdk/credential-provider-http",
+      "version": "3.972.78",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/credential-provider-http/-/credential-provider-http-3.972.78.tgz",
+      "integrity": "sha512-3VHknDRngoebsaqyT1iR75b5cBT2zfEtODK6yYmYltljkK1HEAQLs2FEd1IpWqAeOYdMGaG9wikngWLTufY7RA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/@aws-sdk/credential-provider-ini",
+      "version": "3.973.21",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/credential-provider-ini/-/credential-provider-ini-3.973.21.tgz",
+      "integrity": "sha512-aLx9hbCX6mGAyv4ZZd8UagJ4RASHVJw6BFDSIyuKmLkqNL6H47EjBPK6qaJ4B5TDV6mc+vMa0SJFYyo4mkvVQg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@aws-sdk/credential-provider-ini/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@aws-sdk/credential-provider-login",
+      "version": "3.972.83",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/credential-provider-login/-/credential-provider-login-3.972.83.tgz",
+      "integrity": "sha512-9bJU6FjRacF4FK/QHf8Dyxhur7B1grRj8C1Yh4IkpoFW2exQflPdCv0VrbemLW9ZctLNle+AE7TETs9KNvuLYg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/@aws-sdk/credential-provider-node",
+      "version": "3.972.88",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/credential-provider-node/-/credential-provider-node-3.972.88.tgz",
+      "integrity": "sha512-AG0KID5qhQPzrFkh5b0Cws1Amytvzo0L0Xj6hMgJXEwD6ZXAqninDhSNAWJiN5zU4YVVZnuidnqwPwYJ04IamA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@aws-sdk/credential-provider-node/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@aws-sdk/credential-provider-process",
+      "version": "3.972.76",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/credential-provider-process/-/credential-provider-process-3.972.76.tgz",
+      "integrity": "sha512-pdhKFTXv1zPYhh92MTlp0jVbLWvUEV9v+rziuEkoskGGQ2iJskxHTO38nA8UAbT/N4IM3n8OZJ9rIY5IBO15/A==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@aws-sdk/credential-provider-process/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@aws-sdk/credential-provider-sso",
+      "version": "3.973.20",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/credential-provider-sso/-/credential-provider-sso-3.973.20.tgz",
+      "integrity": "sha512-DlxrAB3MnjNLx/da7b89W+3DyJQYso/q7Ns15MsST2IV2nkAYQOYTUCaffNSjgrpMP99Dm2mV2jxzcbyF94ZfA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@aws-sdk/credential-provider-sso/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@aws-sdk/credential-provider-sso/node_modules/@aws-sdk/token-providers",
+      "version": "3.1155.0",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/token-providers/-/token-providers-3.1155.0.tgz",
+      "integrity": "sha512-iIcQnYLhWuq9qOLQbIWFrxF3PF0svVeZvHnUS4DUnO4zUFmFHIyGyjqrntXG+e/5PUgfavV0pYfDIKHxTzN2LA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@aws-sdk/credential-provider-sso/node_modules/@aws-sdk/token-providers/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@aws-sdk/credential-provider-web-identity",
+      "version": "3.972.82",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/credential-provider-web-identity/-/credential-provider-web-identity-3.972.82.tgz",
+      "integrity": "sha512-LUo46IqPTJ4xKBsrLuoaxiv/D2GTBCcFDMD1y3jKIqPR/p7Rw14RJFZ0iRWftqZtyLPQX9JMGnSi3mBu4y/pNA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@aws-sdk/credential-provider-web-identity/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@aws-sdk/eventstream-handler-node",
+      "version": "3.972.38",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/eventstream-handler-node/-/eventstream-handler-node-3.972.38.tgz",
+      "integrity": "sha512-K7vPKNstDlavHFZgbmcFdJOFIyowsevjddycRziRBbtXH/D9z+i9juCnH17liwSX9T8fJiDQzlEYkRtxkR+1vA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@aws-sdk/eventstream-handler-node/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@aws-sdk/middleware-eventstream",
+      "version": "3.972.33",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/middleware-eventstream/-/middleware-eventstream-3.972.33.tgz",
+      "integrity": "sha512-8QUt39D/dk5tdV7rLvIfMMI/ilQff4zth7mkMKpVOLM+M5AQ9W3nPxFVuHQANevmVWi4T5MlxqfKV4Q2drYeBA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@aws-sdk/middleware-eventstream/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@aws-sdk/middleware-websocket",
+      "version": "3.972.58",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/middleware-websocket/-/middleware-websocket-3.972.58.tgz",
+      "integrity": "sha512-/BvocdloKozx/zFr4benH+9J1ywB/2dYFHPWNUdo0CBCe00gTm0HPflOq8MH6cuCTbnywSrscGq0/LheN59teQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@aws-sdk/middleware-websocket/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@aws-sdk/nested-clients",
+      "version": "3.997.50",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/nested-clients/-/nested-clients-3.997.50.tgz",
+      "integrity": "sha512-nKb8qu4QsnpZTq/6JIXc72mzuzfh7BK4sUQkpQznPec2z4W7Ob2xYkcM4i5e1yGTBnbJVeFv/0sf3jcz85hclA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/@aws-sdk/signature-v4-multi-region",
+      "version": "3.996.49",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/signature-v4-multi-region/-/signature-v4-multi-region-3.996.49.tgz",
+      "integrity": "sha512-nvuAZNRrRRVCiARRKsYlQ0VnXiEQiq7vXPH+UA+LSo+kN3Djl9eo/V2r0udkw85PnsNshmv2Em1clld5M3j67w==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@aws-sdk/signature-v4-multi-region/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@aws-sdk/token-providers",
+      "version": "3.1127.0",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/token-providers/-/token-providers-3.1127.0.tgz",
+      "integrity": "sha512-Dv2TMWBshJ+tF6ahs2Sy5bh4Iabsd4GAQqVvE9XZmYmnoaVbpS2QKIKE/HRacc7bTtbjEEvP+laGzHvHlf1CiQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@aws-sdk/token-providers/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@aws-sdk/types",
+      "version": "3.975.0",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/types/-/types-3.975.0.tgz",
+      "integrity": "sha512-WQlhs6juByzWOzj5fwxOx0mPJaEqMcG/sDpl3Id61B3XhKE63xY+0QWcnG+sWR/sCfprmreyUo1lM7IKZmHMzw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@aws-sdk/types/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@aws-sdk/xml-builder",
+      "version": "3.972.41",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/xml-builder/-/xml-builder-3.972.41.tgz",
+      "integrity": "sha512-ctjVSyCMegrWfXlx6VqzSBFI6UqmQ5ZlnfMhdLIiWmhoH8UAQxSCP5N3OpG7X3k4LnS7ou74C4mt20+bfTW2aQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@aws-sdk/xml-builder/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@aws/lambda-invoke-store",
+      "version": "0.3.0",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@aws/lambda-invoke-store/-/lambda-invoke-store-0.3.0.tgz",
+      "integrity": "sha512-sl4Bm6yiMNYrZKkqqDFWN0UfnWhlS8ivKxrYl+6t0gCLrqr8y3B2IqZZbFRkfaVVp7C/baApyh71P+LeE1A2sQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@aws/lambda-invoke-store/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@babel/runtime",
+      "version": "7.29.7",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@babel/runtime/-/runtime-7.29.7.tgz",
+      "integrity": "sha512-Nq8OhGWiZIZGV6hLHoyAKLLcJihP/xFeBMGJoUrxTX2psI8dCifzLhZISFb+VWS3wFMRDmCGw5R+dOySCqPLhw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@babel/runtime/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@earendil-works/pi-agent-core",
+      "version": "1.4.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-agent-core/-/pi-agent-core-1.4.0.tgz",
+      "integrity": "sha512-PoKY84SKUwnt7S5QBZaGUqfNO1kjP3KHpHUA9QpFTj4cOjaVWMYIcBPJ6FDRCdE8Zen9OSECQUd0uUfVgtSmgA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/@earendil-works/pi-agent-core/node_modules/typebox",
+      "version": "1.3.27",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/typebox/-/typebox-1.3.27.tgz",
+      "integrity": "sha512-zu+jc1pcy4UiNThxikUr36f0Rybk9PEeCg/NE6adeWr/SKsdNO4EzZHYRDlv2YCVAfj3Odq3dESSo/jNyoBXzA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/@earendil-works/pi-ai",
+      "version": "1.4.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.4.0.tgz",
+      "integrity": "sha512-hQM/C4+1w8rHYACzDDf+0vQMnEnpzIop1tptIERVgR3ZeT/hHSzBNG8PaWPgxWQjqSeKCyBZSyp8uTT6eKK1pQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/@earendil-works/pi-ai/node_modules/agent-base",
+      "version": "9.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/agent-base/-/agent-base-9.0.0.tgz",
+      "integrity": "sha512-TQf59BsZnytt8GdJKLPfUZ54g/iaUL2OWDSFCCvMOhsHduDQxO8xC4PNeyIkVcA5KwL2phPSv0douC0fgWzmnA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@earendil-works/pi-ai/node_modules/agent-base/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@earendil-works/pi-ai/node_modules/http-proxy-agent",
+      "version": "9.1.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/http-proxy-agent/-/http-proxy-agent-9.1.0.tgz",
+      "integrity": "sha512-2NxoveTT58mjYT4n3RPTEfCZGLMbidoO8XEieXfpSYxu+PQJ1qpx4ypwH6N+uF9twBPIvRRgvkvW5HUTYWENig==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@earendil-works/pi-ai/node_modules/http-proxy-agent/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@earendil-works/pi-ai/node_modules/https-proxy-agent",
+      "version": "9.1.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/https-proxy-agent/-/https-proxy-agent-9.1.0.tgz",
+      "integrity": "sha512-ag87y7cJJ9/3+GxFr8Oy4O5faDsGRGnBGsJj/YjOSsSx/5eadKLYTMPlzuR6obgoCDDm0abAAZitXXQkMOPSpA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@earendil-works/pi-ai/node_modules/https-proxy-agent/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@earendil-works/pi-ai/node_modules/typebox",
+      "version": "1.3.27",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/typebox/-/typebox-1.3.27.tgz",
+      "integrity": "sha512-zu+jc1pcy4UiNThxikUr36f0Rybk9PEeCg/NE6adeWr/SKsdNO4EzZHYRDlv2YCVAfj3Odq3dESSo/jNyoBXzA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/@earendil-works/pi-codemode",
+      "version": "1.4.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-codemode/-/pi-codemode-1.4.0.tgz",
+      "integrity": "sha512-23CNAXpS9DuLzPMyYuvrXVVio46x4YhffCgCqaWmF7F5H8PooqjrQvX4ucF6M0BhUd+x2tV6r1J0dv8cCME4Cg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/@earendil-works/pi-coding-agent",
+      "version": "1.4.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.4.0.tgz",
+      "integrity": "sha512-Z41LpZ3yYHSC/UUps6Mr39UMFPwH8elhJBG9DY1P7kuzsE5qSK/6eMj2EHzO5evJRQWLbKSqUMw+4nCNtIyiQg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/@earendil-works/pi-coding-agent/node_modules/highlight.js",
+      "version": "10.7.3",
+      "declared_expression": "BSD-3-Clause",
+      "resolved": "https://registry.npmjs.org/highlight.js/-/highlight.js-10.7.3.tgz",
+      "integrity": "sha512-tzcUFauisWKNHaRkN4Wjl/ZA07gENAjFl3J/c480dprkGTg5EQstgaNFqBfUqCq54kZRIEcreTsAgF/m2quD7A==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@earendil-works/pi-coding-agent/node_modules/highlight.js/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@earendil-works/pi-coding-agent/node_modules/typebox",
+      "version": "1.3.27",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/typebox/-/typebox-1.3.27.tgz",
+      "integrity": "sha512-zu+jc1pcy4UiNThxikUr36f0Rybk9PEeCg/NE6adeWr/SKsdNO4EzZHYRDlv2YCVAfj3Odq3dESSo/jNyoBXzA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/@earendil-works/pi-mcp",
+      "version": "1.4.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-mcp/-/pi-mcp-1.4.0.tgz",
+      "integrity": "sha512-92aZmmGsUpHHknYuKXZHRINQfahntw5hU9If0I0ZM49GojOaFHpkl5/GF3/aatqpt7v7GjZbBfpfSygGKW+pnw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/@earendil-works/pi-telemetry",
+      "version": "1.4.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-telemetry/-/pi-telemetry-1.4.0.tgz",
+      "integrity": "sha512-MLIfowwUYIY65jSjMX82paZOrX/NTvLk6D08h+3Jq42a99RzUOewzuCR0zOlPul3D6UBfddat76VT6LvsHEs1w==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/@earendil-works/pi-tui",
+      "version": "1.4.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-tui/-/pi-tui-1.4.0.tgz",
+      "integrity": "sha512-4obPOjgOD7g4mGSlngIvxyujC1UPdmyI9zdVthbr8GufacFEX+Ce0+scPgHg++k2xj5+QjESM2d5TxvIuzCVmg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/@google/genai",
+      "version": "2.21.0",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@google/genai/-/genai-2.21.0.tgz",
+      "integrity": "sha512-+PDtco2/Z0ONdzCGekCoCT+O1VJS9xJQNN4XzQpXG/t3El/SWWMkCWlFRO1KmivOHPa4Q0VjUYu1HBKCZ/v33Q==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@google/genai/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@protobufjs/aspromise",
+      "version": "1.1.2",
+      "declared_expression": "BSD-3-Clause",
+      "resolved": "https://registry.npmjs.org/@protobufjs/aspromise/-/aspromise-1.1.2.tgz",
+      "integrity": "sha512-j+gKExEuLmKwvz3OgROXtrJ2UG2x8Ch2YZUxahh+s1F2HZ+wAceUNLkvy6zKCPVRkU++ZWQrdxsUeQXmcg4uoQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@protobufjs/aspromise/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@protobufjs/base64",
+      "version": "1.1.2",
+      "declared_expression": "BSD-3-Clause",
+      "resolved": "https://registry.npmjs.org/@protobufjs/base64/-/base64-1.1.2.tgz",
+      "integrity": "sha512-AZkcAA5vnN/v4PDqKyMR5lx7hZttPDgClv83E//FMNhR2TMcLUhfRUBHCmSl0oi9zMgDDqRUJkSxO3wm85+XLg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@protobufjs/base64/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@protobufjs/codegen",
+      "version": "2.0.5",
+      "declared_expression": "BSD-3-Clause",
+      "resolved": "https://registry.npmjs.org/@protobufjs/codegen/-/codegen-2.0.5.tgz",
+      "integrity": "sha512-zgXFLzW3Ap33e6d0Wlj4MGIm6Ce8O89n/apUaGNB/jx+hw+ruWEp7EwGUshdLKVRCxZW12fp9r40E1mQrf/34g==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@protobufjs/codegen/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@protobufjs/eventemitter",
+      "version": "1.1.1",
+      "declared_expression": "BSD-3-Clause",
+      "resolved": "https://registry.npmjs.org/@protobufjs/eventemitter/-/eventemitter-1.1.1.tgz",
+      "integrity": "sha512-vW1GmwMZNnL+gMRaovlh9yZX74kc+TTU3FObkkurpMaRtBfLP3ldjS9KQWlwZgraRE0+dheEEoAxdzcJQ8eXZg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@protobufjs/eventemitter/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@protobufjs/fetch",
+      "version": "1.1.1",
+      "declared_expression": "BSD-3-Clause",
+      "resolved": "https://registry.npmjs.org/@protobufjs/fetch/-/fetch-1.1.1.tgz",
+      "integrity": "sha512-GpptLrs57adMSuHi3VNj0mAF8dwh36LMaYF6XyJ6JMWlVsc+t42tm1HSEDmOs3A8fC9yyeisgLhsTVQokOZ0zw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@protobufjs/fetch/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@protobufjs/float",
+      "version": "1.0.2",
+      "declared_expression": "BSD-3-Clause",
+      "resolved": "https://registry.npmjs.org/@protobufjs/float/-/float-1.0.2.tgz",
+      "integrity": "sha512-Ddb+kVXlXst9d+R9PfTIxh1EdNkgoRe5tOX6t01f1lYWOvJnSPDBlG241QLzcyPdoNTsblLUdujGSE4RzrTZGQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@protobufjs/float/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@protobufjs/path",
+      "version": "1.1.2",
+      "declared_expression": "BSD-3-Clause",
+      "resolved": "https://registry.npmjs.org/@protobufjs/path/-/path-1.1.2.tgz",
+      "integrity": "sha512-6JOcJ5Tm08dOHAbdR3GrvP+yUUfkjG5ePsHYczMFLq3ZmMkAD98cDgcT2iA1lJ9NVwFd4tH/iSSoe44YWkltEA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@protobufjs/path/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@protobufjs/pool",
+      "version": "1.1.0",
+      "declared_expression": "BSD-3-Clause",
+      "resolved": "https://registry.npmjs.org/@protobufjs/pool/-/pool-1.1.0.tgz",
+      "integrity": "sha512-0kELaGSIDBKvcgS4zkjz1PeddatrjYcmMWOlAuAPwAeccUrPHdUqo/J6LiymHHEiJT5NrF1UVwxY14f+fy4WQw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@protobufjs/pool/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@protobufjs/utf8",
+      "version": "1.1.2",
+      "declared_expression": "BSD-3-Clause",
+      "resolved": "https://registry.npmjs.org/@protobufjs/utf8/-/utf8-1.1.2.tgz",
+      "integrity": "sha512-b1UQwcEZ4yCnMCD8DAL1VlbvBJE9/IX4FTIp7BG1xYpf29SLazLSrqUkj4w7Y5y7cCVP6E5tcqqcI0xemPkHug==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@protobufjs/utf8/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@silvia-odwyer/photon-node",
+      "version": "0.3.4",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@silvia-odwyer/photon-node/-/photon-node-0.3.4.tgz",
+      "integrity": "sha512-bnly4BKB3KDTFxrUIcgCLbaeVVS8lrAkri1pEzskpmxu9MdfGQTy8b8EgcD83ywD3RPMsIulY8xJH5Awa+t9fA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@silvia-odwyer/photon-node/LICENSE.md"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@smithy/core",
+      "version": "3.36.2",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@smithy/core/-/core-3.36.2.tgz",
+      "integrity": "sha512-oRw0rB9QSUiCZfEs23G5F4Af+b2rQt1lItIICWu5IejFNd+uPM8SWqiKLMpQ6bX1Q7slsLbjuoE2niErFtkVPQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@smithy/core/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@smithy/credential-provider-imds",
+      "version": "4.5.2",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@smithy/credential-provider-imds/-/credential-provider-imds-4.5.2.tgz",
+      "integrity": "sha512-A9uSdn72ozbRUSit0eib0TW7nXuNPlaeM0zcGkJ+nE6tFcSDbnmtwoxbTCFBukVQcszDAyvsd7+rTduPTXpygg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@smithy/credential-provider-imds/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@smithy/fetch-http-handler",
+      "version": "5.8.0",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@smithy/fetch-http-handler/-/fetch-http-handler-5.8.0.tgz",
+      "integrity": "sha512-ycSJu3tFAQ4v04CBB0agqFMVsSQ1iG3yw+SpgxRqKfaURpQD4CZ8Wn0zPMmSnOuTpTh65Vz+EA0rMrw089wvkA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@smithy/fetch-http-handler/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@smithy/node-http-handler",
+      "version": "4.12.1",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@smithy/node-http-handler/-/node-http-handler-4.12.1.tgz",
+      "integrity": "sha512-ThMkboGeONWXAelq9FvGsuJC4rOi+qyC4/zhUF58xYpxUg5sQKx2VXZYJmtNjr4dSuBJ1HeJXETQILCz3wOHvw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@smithy/node-http-handler/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@smithy/signature-v4",
+      "version": "5.7.4",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@smithy/signature-v4/-/signature-v4-5.7.4.tgz",
+      "integrity": "sha512-tHy0K0VtqNd5Y7Y41h0a0Lhh0L1GzC08dTWg0F7vRJWFtTENg7IZikf3wQkanYIRdb7ngoIPMTmqgUi401fEeQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@smithy/signature-v4/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@smithy/types",
+      "version": "4.19.0",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/@smithy/types/-/types-4.19.0.tgz",
+      "integrity": "sha512-r7jh49VJxGerfAcTQA6gXcKc+98zOp/tqRwzYjgOE+iSQsP6cEU1hq2QzbuipmP68QtYdY9wKEhiCQZIzHgZ4Q==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@smithy/types/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@stablelib/base64",
+      "version": "1.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@stablelib/base64/-/base64-1.0.1.tgz",
+      "integrity": "sha512-1bnPQqSxSuc3Ii6MhBysoWCg58j97aUjuCSZrGSmDxNqtytIi0k8utUenAwTZN4V5mXXYGsVUI9zeBqy+jBOSQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@stablelib/base64/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@types/debug",
+      "version": "4.1.13",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@types/debug/-/debug-4.1.13.tgz",
+      "integrity": "sha512-KSVgmQmzMwPlmtljOomayoR89W4FynCAi3E8PPs7vmDVPe84hT+vGPKkJfThkmXs0x0jAaa9U8uW8bbfyS2fWw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@types/debug/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@types/estree",
+      "version": "1.0.9",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@types/estree/-/estree-1.0.9.tgz",
+      "integrity": "sha512-GhdPgy1el4/ImP05X05Uw4cw2/M93BCUmnEvWZNStlCzEKME4Fkk+YpoA5OiHNQmoS7Cafb8Xa3Pya8m1Qrzeg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@types/estree/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@types/estree-jsx",
+      "version": "1.0.5",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@types/estree-jsx/-/estree-jsx-1.0.5.tgz",
+      "integrity": "sha512-52CcUVNFyfb1A2ALocQw/Dd1BQFNmSdkuC3BkZ6iqhdMfQz7JWOFRuJFloOzjk+6WijU56m9oKXFAXc7o3Towg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@types/estree-jsx/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@types/hast",
+      "version": "3.0.5",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@types/hast/-/hast-3.0.5.tgz",
+      "integrity": "sha512-rp/ezSWaD1m44dPKICGhiskI13nVr7qTloFwDa/IYkhhf5nzwP+zIQcIJh3WIFSBOy/H1PzB40jPjMDksN4F+g==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@types/hast/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@types/mdast",
+      "version": "4.0.4",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@types/mdast/-/mdast-4.0.4.tgz",
+      "integrity": "sha512-kGaNbPh1k7AFzgpud/gMdvIm5xuECykRR+JnWKQno9TAXVa6WIVCGTPvYGekIDL4uwCZQSYbUxNBSb1aUo79oA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@types/mdast/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@types/ms",
+      "version": "2.1.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@types/ms/-/ms-2.1.0.tgz",
+      "integrity": "sha512-GsCCIZDE/p3i96vtEqx+7dBUGXrc7zeSK3wwPHIaRThS+9OhWIXRqzs4d6k1SVU8g91DrNRWxWUGhp5KXQb2VA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@types/ms/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@types/node",
+      "version": "24.13.3",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@types/node/-/node-24.13.3.tgz",
+      "integrity": "sha512-Dh8vAsV36ig5wa9OX4pXvMc9D3Veibfw2wix0CUwYODLD8nkj9UsLjASr49nPg+2eKzxhBV+v7L8pXvT4e639Q==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@types/node/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@types/react",
+      "version": "19.2.18",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@types/react/-/react-19.2.18.tgz",
+      "integrity": "sha512-AnzbBERsrLKtk2XSfTbYRLjQPdy116Sty4q+T+Bp3IC4l6jNBvreVPAHmpq9qhXQM7CXZPjLVmGMw9sy+hxQ3w==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@types/react/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@types/retry",
+      "version": "0.12.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@types/retry/-/retry-0.12.0.tgz",
+      "integrity": "sha512-wWKOClTTiizcZhXnPY4wikVAwmdYHp8q6DmC+EJUzAMsycb7HB32Kh9RN4+0gExjmPmZSAQjgURXIGATPegAvA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@types/retry/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@types/unist",
+      "version": "3.0.3",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@types/unist/-/unist-3.0.3.tgz",
+      "integrity": "sha512-ko/gIFJRv177XgZsZcBwnqJN5x/Gien8qNOn0D5bQU/zAzVf9Zt3BlcUiLqhV9y4ARk0GbT3tnUiPNgnTXzc/Q==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@types/unist/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@ungap/structured-clone",
+      "version": "1.4.0",
+      "declared_expression": "ISC",
+      "resolved": "https://registry.npmjs.org/@ungap/structured-clone/-/structured-clone-1.4.0.tgz",
+      "integrity": "sha512-1mEZtMKPM09vDmQt5y7YvmN2+DFTP7Tg0EWXdic8/C6VRnpb33e4ghisCIE3WZjsE2N8mf+QV1Zqh7ZFYLWInQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@ungap/structured-clone/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@xterm/addon-fit",
+      "version": "0.11.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@xterm/addon-fit/-/addon-fit-0.11.0.tgz",
+      "integrity": "sha512-jYcgT6xtVYhnhgxh3QgYDnnNMYTcf8ElbxxFzX0IZo+vabQqSPAjC3c1wJrKB5E19VwQei89QCiZZP86DCPF7g==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@xterm/addon-fit/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/@xterm/xterm",
+      "version": "6.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@xterm/xterm/-/xterm-6.0.0.tgz",
+      "integrity": "sha512-TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKarSDkUM0ZNiSRXFpjxEsvc/Zgc5kq5omJ+V0a8/kIM2WD3sMOYg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/@xterm/xterm/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/agent-base",
+      "version": "7.1.4",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/agent-base/-/agent-base-7.1.4.tgz",
+      "integrity": "sha512-MnA+YT8fwfJPgBx3m60MNqakm30XOkyIoH1y6huTQvC0PwZG7ki8NacLBcrPbNoo8vEZy7Jpuk7+jMO+CUovTQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/agent-base/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/bail",
+      "version": "2.0.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/bail/-/bail-2.0.2.tgz",
+      "integrity": "sha512-0xO6mYd7JB2YesxDKplafRpsiOzPt9V02ddPCLbY1xYGPOX24NTyN50qnUxgCPcSoYMhKpAuBTjQoRZCAkUDRw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/balanced-match",
+      "version": "4.0.4",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/balanced-match/-/balanced-match-4.0.4.tgz",
+      "integrity": "sha512-BLrgEcRTwX2o6gGxGOCNyMvGSp35YofuYzw9h1IMTRmKqttAZZVU67bdb9Pr2vUHA8+j3i2tJfjO6C6+4myGTA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/balanced-match/LICENSE.md"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/base64-js",
+      "version": "1.5.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/base64-js/-/base64-js-1.5.1.tgz",
+      "integrity": "sha512-AKpaYlHn8t4SVbOHCy+b5+KKgvR4vrsD8vbvrbiQJps7fKDTkjkDry6ji0rUJjC0kzbNePLwzxq8iypo41qeWA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/base64-js/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/bignumber.js",
+      "version": "9.3.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/bignumber.js/-/bignumber.js-9.3.1.tgz",
+      "integrity": "sha512-Ko0uX15oIUS7wJ3Rb30Fs6SkVbLmPBAKdlm7q9+ak9bbIeFf0MwuBsQV6z7+X768/cHsfg+WlysDWJcmthjsjQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/bignumber.js/LICENCE.md"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/bowser",
+      "version": "2.14.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/bowser/-/bowser-2.14.1.tgz",
+      "integrity": "sha512-tzPjzCxygAKWFOJP011oxFHs57HzIhOEracIgAePE4pqB3LikALKnSzUyU4MGs9/iCEUuHlAJTjTc5M+u7YEGg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/bowser/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/brace-expansion",
+      "version": "5.0.12",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-5.0.12.tgz",
+      "integrity": "sha512-YovQ3rzhaLMIrDjNDMkNS01tea93qhEhG5xy8f6+R0l+dw3Ki+5sCoIoI942iuLZTHWogWktgwVDhU09iNEimQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/brace-expansion/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/buffer-equal-constant-time",
+      "version": "1.0.1",
+      "declared_expression": "BSD-3-Clause",
+      "resolved": "https://registry.npmjs.org/buffer-equal-constant-time/-/buffer-equal-constant-time-1.0.1.tgz",
+      "integrity": "sha512-zRpUiDwd/xk6ADqPMATG8vc9VPrkck7T07OIx0gnjmJAnHnTVXNQG3vfvWNuiZIkwu9KrKdA1iJKfsfTVxE6NA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/buffer-equal-constant-time/LICENSE.txt"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/ccount",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/ccount/-/ccount-2.0.1.tgz",
+      "integrity": "sha512-eyrF0jiFpY+3drT6383f1qhkbGsLSifNAjA61IUjZjmLCWjItY6LB9ft9YhoDgwfmclB2zhu51Lc7+95b8NRAg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/chalk",
+      "version": "6.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/chalk/-/chalk-6.0.0.tgz",
+      "integrity": "sha512-2uNTXIuTTxk7ciZgAU1BQcgnchcG0xXnrs6jzkQfj9SsRa9M2s5zE8WT96hS6KmG4MzWHSrvH43DF1m4XRkrFg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/character-entities",
+      "version": "2.0.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/character-entities/-/character-entities-2.0.2.tgz",
+      "integrity": "sha512-shx7oQ0Awen/BRIdkjkvz54PnEEI/EjwXDSIZp86/KKdbafHh1Df/RYGBhn4hbe2+uKC9FnT5UCEdyPz3ai9hQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/character-entities-html4",
+      "version": "2.1.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/character-entities-html4/-/character-entities-html4-2.1.0.tgz",
+      "integrity": "sha512-1v7fgQRj6hnSwFpq1Eu0ynr/CDEw0rXo2B61qXrLNdHZmPKgb7fqS1a2JwF0rISo9q77jDI8VMEHoApn8qDoZA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/character-entities-legacy",
+      "version": "3.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/character-entities-legacy/-/character-entities-legacy-3.0.0.tgz",
+      "integrity": "sha512-RpPp0asT/6ufRm//AJVwpViZbGM/MkjQFxJccQRHmISF/22NBtsHqAWmL+/pmkPWoIUJdWyeVleTl1wydHATVQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/character-reference-invalid",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/character-reference-invalid/-/character-reference-invalid-2.0.1.tgz",
+      "integrity": "sha512-iBZ4F4wRbyORVsu0jPV7gXkOsGYjGHPmAyv+HiHG8gi5PtC9KI2j1+v8/tlibRvjoWX027ypmG/n0HtO5t7unw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/comma-separated-tokens",
+      "version": "2.0.3",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/comma-separated-tokens/-/comma-separated-tokens-2.0.3.tgz",
+      "integrity": "sha512-Fu4hJdvzeylCfQPp9SGWidpzrMs7tTrlu6Vb8XGaRGck8QSNZJJp538Wrb60Lax4fPwR64ViY468OIUTbRlGZg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/cross-spawn",
+      "version": "7.0.6",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.0.6.tgz",
+      "integrity": "sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/cross-spawn/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/csstype",
+      "version": "3.2.3",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/csstype/-/csstype-3.2.3.tgz",
+      "integrity": "sha512-z1HGKcYy2xA8AGQfwrn0PAy+PB7X/GSj3UVJW9qKyn43xWa+gl5nXmU4qqLMRzWVLFC8KusUX8T/0kCiOYpAIQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/csstype/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/data-uri-to-buffer",
+      "version": "4.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/data-uri-to-buffer/-/data-uri-to-buffer-4.0.1.tgz",
+      "integrity": "sha512-0R9ikRb668HB7QDxT1vkpuUBtqc53YyAwMwGeUFKRojY/NWKvdZ+9UYtRfGmhqNbRkTSVpMbmyhXipFFv2cb/A==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/debug",
+      "version": "4.4.3",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/debug/-/debug-4.4.3.tgz",
+      "integrity": "sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/debug/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/decode-named-character-reference",
+      "version": "1.3.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/decode-named-character-reference/-/decode-named-character-reference-1.3.0.tgz",
+      "integrity": "sha512-GtpQYB283KrPp6nRw50q3U9/VfOutZOe103qlN7BPP6Ad27xYnOIWv4lPzo8HCAL+mMZofJ9KEy30fq6MfaK6Q==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/dequal",
+      "version": "2.0.3",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/dequal/-/dequal-2.0.3.tgz",
+      "integrity": "sha512-0je+qPKHEMohvfRTCEo3CrPG6cAzAYgmzKyxRiYSSDkS6eGJdyVJm7WaYA5ECaAD9wLB2T4EEeymA5aFVcYXCA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/devlop",
+      "version": "1.1.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/devlop/-/devlop-1.1.0.tgz",
+      "integrity": "sha512-RWmIqhcFf1lRYBvNmr7qTNuyCt/7/ns2jbpp1+PalgE/rDQcBT0fioSMUpJ93irlUhC5hrg4cYqe6U+0ImW0rA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/diff",
+      "version": "8.0.4",
+      "declared_expression": "BSD-3-Clause",
+      "resolved": "https://registry.npmjs.org/diff/-/diff-8.0.4.tgz",
+      "integrity": "sha512-DPi0FmjiSU5EvQV0++GFDOJ9ASQUVFh5kD+OzOnYdi7n3Wpm9hWWGfB/O2blfHcMVTL5WkQXSnRiK9makhrcnw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/diff/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/ecdsa-sig-formatter",
+      "version": "1.0.11",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/ecdsa-sig-formatter/-/ecdsa-sig-formatter-1.0.11.tgz",
+      "integrity": "sha512-nagl3RYrbNv6kQkeJIpt6NJZy8twLB/2vtz6yN9Z4vRKHN4/QZJIEbqohALSgwKdnksuY3k5Addp5lg8sVoVcQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/ecdsa-sig-formatter/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/escape-string-regexp",
+      "version": "5.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/escape-string-regexp/-/escape-string-regexp-5.0.0.tgz",
+      "integrity": "sha512-/veY75JbMK4j1yjvuUxuVsiS/hr/4iHs9FTT6cgTexxdE0Ly/glccBAkloH/DofkjRbZU3bnoj38mOmhkZ0lHw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/estree-util-is-identifier-name",
+      "version": "3.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/estree-util-is-identifier-name/-/estree-util-is-identifier-name-3.0.0.tgz",
+      "integrity": "sha512-hFtqIDZTIUZ9BXLb8y4pYGyk6+wekIivNVTcmvk8NoOh+VeRn5y6cEHzbURrWbfp1fIqdVipilzj+lfaadNZmg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/extend",
+      "version": "3.0.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/extend/-/extend-3.0.2.tgz",
+      "integrity": "sha512-fjquC59cD7CyW6urNXK0FBufkZcoiGG80wTuPujX590cB5Ttln20E2UB4S/WARVqhXffZl2LNgS+gQdPIIim/g==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/extend/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/fast-sha256",
+      "version": "1.3.0",
+      "declared_expression": "Unlicense",
+      "resolved": "https://registry.npmjs.org/fast-sha256/-/fast-sha256-1.3.0.tgz",
+      "integrity": "sha512-n11RGP/lrWEFI/bWdygLxhI+pVeo1ZYIVwvvPkW7azl/rOy+F3HYRZ2K5zeE9mmkhQppyv9sQFx0JM9UabnpPQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/fast-sha256/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/fetch-blob",
+      "version": "3.2.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/fetch-blob/-/fetch-blob-3.2.0.tgz",
+      "integrity": "sha512-7yAQpD2UMJzLi1Dqv7qFYnPbaPx7ZfFK6PiIxQ4PfkGPyNyl2Ugx+a/umUonmKqjhM4DnfbMvdX6otXq83soQQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/fetch-blob/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/formdata-polyfill",
+      "version": "4.0.10",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/formdata-polyfill/-/formdata-polyfill-4.0.10.tgz",
+      "integrity": "sha512-buewHzMvYL29jdeQTVILecSaZKnt/RJWjoZCF5OW60Z67/GmSLBkOFM7qh1PI3zFNtJbaZL5eQu1vLfazOwj4g==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/formdata-polyfill/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/gaxios",
+      "version": "7.3.1",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/gaxios/-/gaxios-7.3.1.tgz",
+      "integrity": "sha512-kB3rzJV7d9juLZh8/56QTXCwQfxyhdOMdyYk1HdQKFtF8TJTDTZQJtixWIwXdE9Jji91mC41DUNpjleo4L4eAQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/gaxios/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/gcp-metadata",
+      "version": "8.1.2",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/gcp-metadata/-/gcp-metadata-8.1.2.tgz",
+      "integrity": "sha512-zV/5HKTfCeKWnxG0Dmrw51hEWFGfcF2xiXqcA3+J90WDuP0SvoiSO5ORvcBsifmx/FoIjgQN3oNOGaQ5PhLFkg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/gcp-metadata/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/get-east-asian-width",
+      "version": "1.6.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/get-east-asian-width/-/get-east-asian-width-1.6.0.tgz",
+      "integrity": "sha512-QRbvDIbx6YklUe6RxeTeleMR0yv3cYH6PsPZHcnVn7xv7zO1BHN8r0XETu8n6Ye3Q+ahtSarc3WgtNWmehIBfA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/google-auth-library",
+      "version": "10.9.1",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/google-auth-library/-/google-auth-library-10.9.1.tgz",
+      "integrity": "sha512-i1ydyHrqcIxXkWh/uBmVkzCvIuq5yiK2ATndIe5XxKholrG/MTYP9xGYka4sQhrbIAgGjL2B6NOE7rFaiF3fXw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/google-auth-library/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/google-logging-utils",
+      "version": "1.1.3",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/google-logging-utils/-/google-logging-utils-1.1.3.tgz",
+      "integrity": "sha512-eAmLkjDjAFCVXg7A1unxHsLf961m6y17QFqXqAXGj/gVkKFrEICfStRfwUlGNfeCEjNRa32JEWOUTlYXPyyKvA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/google-logging-utils/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/graceful-fs",
+      "version": "4.2.11",
+      "declared_expression": "ISC",
+      "resolved": "https://registry.npmjs.org/graceful-fs/-/graceful-fs-4.2.11.tgz",
+      "integrity": "sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/graceful-fs/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/grok-mermaid",
+      "version": "0.2.3",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/grok-mermaid/-/grok-mermaid-0.2.3.tgz",
+      "integrity": "sha512-/4KopAbsjvuRP9MdPtlDjOHUmUVEohOX73JNcsWpzAtFxh+bq5+Dhb6gzvRieLDwIPQIR3/vy8V1NNTuz4Zsmg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/grok-mermaid/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/hast-util-is-element",
+      "version": "3.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/hast-util-is-element/-/hast-util-is-element-3.0.0.tgz",
+      "integrity": "sha512-Val9mnv2IWpLbNPqc/pUem+a7Ipj2aHacCwgNfTiK0vJKl0LF+4Ba4+v1oPHFpf3bLYmreq0/l3Gud9S5OH42g==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/hast-util-to-jsx-runtime",
+      "version": "2.3.6",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/hast-util-to-jsx-runtime/-/hast-util-to-jsx-runtime-2.3.6.tgz",
+      "integrity": "sha512-zl6s8LwNyo1P9uw+XJGvZtdFF1GdAkOg8ujOw+4Pyb76874fLps4ueHXDhXWdk6YHQ6OgUtinliG7RsYvCbbBg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/hast-util-to-text",
+      "version": "4.0.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/hast-util-to-text/-/hast-util-to-text-4.0.2.tgz",
+      "integrity": "sha512-KK6y/BN8lbaq654j7JgBydev7wuNMcID54lkRav1P0CaE1e47P72AWWPiGKXTJU271ooYzcvTAn/Zt0REnvc7A==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/hast-util-whitespace",
+      "version": "3.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/hast-util-whitespace/-/hast-util-whitespace-3.0.0.tgz",
+      "integrity": "sha512-88JUN06ipLwsnv+dVn+OIYOvAuvBMy/Qoi6O7mQHxdPXpjy+Cd6xRkWwux7DKO+4sYILtLBRIKgsdpS2gQc7qw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/highlight.js",
+      "version": "11.12.0",
+      "declared_expression": "BSD-3-Clause",
+      "resolved": "https://registry.npmjs.org/highlight.js/-/highlight.js-11.12.0.tgz",
+      "integrity": "sha512-nbfWpyRMcMrPMmDwJB+dhX/eiaPKtc2RB+0QZskqJ3WjRA/FDS0e9hZrx8EC/lbEv8gXy98FcDbNa/dspAaJMg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/highlight.js/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/hosted-git-info",
+      "version": "9.0.3",
+      "declared_expression": "ISC",
+      "resolved": "https://registry.npmjs.org/hosted-git-info/-/hosted-git-info-9.0.3.tgz",
+      "integrity": "sha512-Hc+ghLoSt6QaYZUv0WBiIvmMDZuZZ7oaDvdH8MbfOO4lOsxdXLEvuC6ePoGs9H1X9oCLyq6+NVN0MKqD+ydxyg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/hosted-git-info/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/hosted-git-info/node_modules/lru-cache",
+      "version": "11.5.2",
+      "declared_expression": "BlueOak-1.0.0",
+      "resolved": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.5.2.tgz",
+      "integrity": "sha512-4pfM1Ff0x50o0tQwb5ucw/RzNyD0/YJME6IVcStalZuMWxdt3sR3huStTtxz4PUmvZfRguvDejasvQ2kifR11g==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/hosted-git-info/node_modules/lru-cache/LICENSE.md"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/html-url-attributes",
+      "version": "3.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/html-url-attributes/-/html-url-attributes-3.0.1.tgz",
+      "integrity": "sha512-ol6UPyBWqsrO6EJySPz2O7ZSr856WDrEzM5zMqp+FJJLGMW35cLYmmZnl0vztAZxRUoNZJFTCohfjuIJ8I4QBQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/https-proxy-agent",
+      "version": "7.0.6",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/https-proxy-agent/-/https-proxy-agent-7.0.6.tgz",
+      "integrity": "sha512-vK9P5/iUfdl95AI+JVyUuIcVtd4ofvtrOr3HNtM2yxC9bnMbEdp3x01OhQNnjb8IJYi38VlTE3mBXwcfvywuSw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/https-proxy-agent/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/ignore",
+      "version": "7.0.8",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/ignore/-/ignore-7.0.8.tgz",
+      "integrity": "sha512-YYNsSlXBjMk92SKnkwvB5LOVSa6OznlFUGcsvrFgNJbJCd0M1XKeFVRc8ZByeCqz32FivYNHJVooLmdqrmvp/Q==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/inline-style-parser",
+      "version": "0.2.7",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/inline-style-parser/-/inline-style-parser-0.2.7.tgz",
+      "integrity": "sha512-Nb2ctOyNR8DqQoR0OwRG95uNWIC0C1lCgf5Naz5H6Ji72KZ8OcFZLz2P5sNgwlyoJ8Yif11oMuYs5pBQa86csA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/inline-style-parser/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/is-alphabetical",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/is-alphabetical/-/is-alphabetical-2.0.1.tgz",
+      "integrity": "sha512-FWyyY60MeTNyeSRpkM2Iry0G9hpr7/9kD40mD/cGQEuilcZYS4okz8SN2Q6rLCJ8gbCt6fN+rC+6tMGS99LaxQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/is-alphanumerical",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/is-alphanumerical/-/is-alphanumerical-2.0.1.tgz",
+      "integrity": "sha512-hmbYhX/9MUMF5uh7tOXyK/n0ZvWpad5caBA17GsC6vyuCqaWliRG5K1qS9inmUhEMaOBIW7/whAnSwveW/LtZw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/is-decimal",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/is-decimal/-/is-decimal-2.0.1.tgz",
+      "integrity": "sha512-AAB9hiomQs5DXWcRB1rqsxGUstbRroFOPPVAomNk/3XHR5JyEZChOyTWe2oayKnsSsr/kcGqF+z6yuH6HHpN0A==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/is-hexadecimal",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/is-hexadecimal/-/is-hexadecimal-2.0.1.tgz",
+      "integrity": "sha512-DgZQp241c8oO6cA1SbTEWiXeoxV42vlcJxgH+B3hi1AiqqKruZR3ZGF8In3fj4+/y/7rHvlOZLZtgJ/4ttYGZg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/is-plain-obj",
+      "version": "4.1.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/is-plain-obj/-/is-plain-obj-4.1.0.tgz",
+      "integrity": "sha512-+Pgi+vMuUNkJyExiMBt5IlFoMyKnr5zhJ4Uspz58WOhBF5QoIZkFyNHIbBAtHwzVAgk5RtndVNsDRN61/mmDqg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/isexe",
+      "version": "2.0.0",
+      "declared_expression": "ISC",
+      "resolved": "https://registry.npmjs.org/isexe/-/isexe-2.0.0.tgz",
+      "integrity": "sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/isexe/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/jiti",
+      "version": "2.7.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/jiti/-/jiti-2.7.0.tgz",
+      "integrity": "sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/jiti/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/json-bigint",
+      "version": "1.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/json-bigint/-/json-bigint-1.0.0.tgz",
+      "integrity": "sha512-SiPv/8VpZuWbvLSMtTDU8hEfrZWg/mH/nV/b4o0CYbSxu1UIQPLdwKOCIyLQX+VIPO5vrLX3i8qtqFyhdPSUSQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/json-bigint/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/json-schema-to-ts",
+      "version": "3.1.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/json-schema-to-ts/-/json-schema-to-ts-3.1.1.tgz",
+      "integrity": "sha512-+DWg8jCJG2TEnpy7kOm/7/AxaYoaRbjVB4LFZLySZlWn8exGs3A4OLJR966cVvU26N7X9TWxl+Jsw7dzAqKT6g==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/json-schema-to-ts/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/jwa",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/jwa/-/jwa-2.0.1.tgz",
+      "integrity": "sha512-hRF04fqJIP8Abbkq5NKGN0Bbr3JxlQ+qhZufXVr0DvujKy93ZCbXZMHDL4EOtodSbCWxOqR8MS1tXA5hwqCXDg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/jwa/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/jws",
+      "version": "4.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/jws/-/jws-4.0.1.tgz",
+      "integrity": "sha512-EKI/M/yqPncGUUh44xz0PxSidXFr/+r0pA70+gIYhjv+et7yxM+s29Y+VGDkovRofQem0fs7Uvf4+YmAdyRduA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/jws/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/long",
+      "version": "5.3.2",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/long/-/long-5.3.2.tgz",
+      "integrity": "sha512-mNAgZ1GmyNhD7AuqnTG3/VQ26o760+ZYBPKjPvugO8+nLbYfX6TVpJPseBvopbdY+qpZ/lKUnmEc1LeZYS3QAA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/long/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/longest-streak",
+      "version": "3.1.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/longest-streak/-/longest-streak-3.1.0.tgz",
+      "integrity": "sha512-9Ri+o0JYgehTaVBBDoMqIl8GXtbWg711O3srftcHhZ0dqnETqLaoIK0x17fUw9rFSlK/0NlsKe0Ahhyl5pXE2g==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/lowlight",
+      "version": "3.3.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/lowlight/-/lowlight-3.3.0.tgz",
+      "integrity": "sha512-0JNhgFoPvP6U6lE/UdVsSq99tn6DhjjpAj5MxG49ewd2mOBVtwWYIT8ClyABhq198aXXODMU6Ox8DrGy/CpTZQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/lowlight/node_modules/highlight.js",
+      "version": "11.11.2",
+      "declared_expression": "BSD-3-Clause",
+      "resolved": "https://registry.npmjs.org/highlight.js/-/highlight.js-11.11.2.tgz",
+      "integrity": "sha512-oaXMACAU0kzOMXBjWpNcX+vlwSBCIAiZ9BHa7gA15NOTtT2L/l8OSZDuqS2XppOhZBPJ7hm4o8ep2kyuip2uEQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/lowlight/node_modules/highlight.js/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/lucide-react",
+      "version": "1.34.0",
+      "declared_expression": "ISC",
+      "resolved": "https://registry.npmjs.org/lucide-react/-/lucide-react-1.34.0.tgz",
+      "integrity": "sha512-vnjGJNI7Htk5+oWW8gXGuaLgwgAb0T6/iZbBrp9JCfRFwdNWZ0YTm3eyxjOLgwN6r8iyAf3UA70zNmBRBNv7yg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/lucide-react/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/markdown-table",
+      "version": "3.0.4",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/markdown-table/-/markdown-table-3.0.4.tgz",
+      "integrity": "sha512-wiYz4+JrLyb/DqW2hkFJxP7Vd7JuTDm77fvbM8VfEQdmSMqcImWeeRbHwZjBjIFki/VaMK2BhFi7oUUZeM5bqw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/marked",
+      "version": "18.0.11",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/marked/-/marked-18.0.11.tgz",
+      "integrity": "sha512-HnslJfsZkRPBDJRHvVtAaWlZHEpSu7u8LgQuJCELjRKuWR+hpq4A7sLq3p8HaI9ypVoXDXxV34CsQJEe1+J5Aw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/marked/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/marked-cjk-friendly",
+      "version": "0.1.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/marked-cjk-friendly/-/marked-cjk-friendly-0.1.2.tgz",
+      "integrity": "sha512-GUj8HjiEbur9yhgUo52FBgKizggF1QtT6gVdrYdWW6ZB4lVVjgS3EyyXPyfyRD0V4ghGRPlO7MO80rgSWbm0eA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/marked-cjk-friendly/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/mdast-util-find-and-replace",
+      "version": "3.0.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/mdast-util-find-and-replace/-/mdast-util-find-and-replace-3.0.2.tgz",
+      "integrity": "sha512-Tmd1Vg/m3Xz43afeNxDIhWRtFZgM2VLyaf4vSTYwudTyeuTneoL3qtWMA5jeLyz/O1vDJmmV4QuScFCA2tBPwg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/mdast-util-from-markdown",
+      "version": "2.0.3",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/mdast-util-from-markdown/-/mdast-util-from-markdown-2.0.3.tgz",
+      "integrity": "sha512-W4mAWTvSlKvf8L6J+VN9yLSqQ9AOAAvHuoDAmPkz4dHf553m5gVj2ejadHJhoJmcmxEnOv6Pa8XJhpxE93kb8Q==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/mdast-util-gfm",
+      "version": "3.1.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/mdast-util-gfm/-/mdast-util-gfm-3.1.0.tgz",
+      "integrity": "sha512-0ulfdQOM3ysHhCJ1p06l0b0VKlhU0wuQs3thxZQagjcjPrlFRqY215uZGHHJan9GEAXd9MbfPjFJz+qMkVR6zQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/mdast-util-gfm-autolink-literal",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/mdast-util-gfm-autolink-literal/-/mdast-util-gfm-autolink-literal-2.0.1.tgz",
+      "integrity": "sha512-5HVP2MKaP6L+G6YaxPNjuL0BPrq9orG3TsrZ9YXbA3vDw/ACI4MEsnoDpn6ZNm7GnZgtAcONJyPhOP8tNJQavQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/mdast-util-gfm-footnote",
+      "version": "2.1.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/mdast-util-gfm-footnote/-/mdast-util-gfm-footnote-2.1.0.tgz",
+      "integrity": "sha512-sqpDWlsHn7Ac9GNZQMeUzPQSMzR6Wv0WKRNvQRg0KqHh02fpTz69Qc1QSseNX29bhz1ROIyNyxExfawVKTm1GQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/mdast-util-gfm-strikethrough",
+      "version": "2.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/mdast-util-gfm-strikethrough/-/mdast-util-gfm-strikethrough-2.0.0.tgz",
+      "integrity": "sha512-mKKb915TF+OC5ptj5bJ7WFRPdYtuHv0yTRxK2tJvi+BDqbkiG7h7u/9SI89nRAYcmap2xHQL9D+QG/6wSrTtXg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/mdast-util-gfm-table",
+      "version": "2.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/mdast-util-gfm-table/-/mdast-util-gfm-table-2.0.0.tgz",
+      "integrity": "sha512-78UEvebzz/rJIxLvE7ZtDd/vIQ0RHv+3Mh5DR96p7cS7HsBhYIICDBCu8csTNWNO6tBWfqXPWekRuj2FNOGOZg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/mdast-util-gfm-task-list-item",
+      "version": "2.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/mdast-util-gfm-task-list-item/-/mdast-util-gfm-task-list-item-2.0.0.tgz",
+      "integrity": "sha512-IrtvNvjxC1o06taBAVJznEnkiHxLFTzgonUdy8hzFVeDun0uTjxxrRGVaNFqkU1wJR3RBPEfsxmU6jDWPofrTQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/mdast-util-mdx-expression",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/mdast-util-mdx-expression/-/mdast-util-mdx-expression-2.0.1.tgz",
+      "integrity": "sha512-J6f+9hUp+ldTZqKRSg7Vw5V6MqjATc+3E4gf3CFNcuZNWD8XdyI6zQ8GqH7f8169MM6P7hMBRDVGnn7oHB9kXQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/mdast-util-mdx-jsx",
+      "version": "3.2.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/mdast-util-mdx-jsx/-/mdast-util-mdx-jsx-3.2.0.tgz",
+      "integrity": "sha512-lj/z8v0r6ZtsN/cGNNtemmmfoLAFZnjMbNyLzBafjzikOM+glrjNHPlf6lQDOTccj9n5b0PPihEBbhneMyGs1Q==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/mdast-util-mdxjs-esm",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/mdast-util-mdxjs-esm/-/mdast-util-mdxjs-esm-2.0.1.tgz",
+      "integrity": "sha512-EcmOpxsZ96CvlP03NghtH1EsLtr0n9Tm4lPUJUBccV9RwUOneqSycg19n5HGzCf+10LozMRSObtVr3ee1WoHtg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/mdast-util-phrasing",
+      "version": "4.1.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/mdast-util-phrasing/-/mdast-util-phrasing-4.1.0.tgz",
+      "integrity": "sha512-TqICwyvJJpBwvGAMZjj4J2n0X8QWp21b9l0o7eXyVJ25YNWYbJDVIyD1bZXE6WtV6RmKJVYmQAKWa0zWOABz2w==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/mdast-util-to-hast",
+      "version": "13.2.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/mdast-util-to-hast/-/mdast-util-to-hast-13.2.1.tgz",
+      "integrity": "sha512-cctsq2wp5vTsLIcaymblUriiTcZd0CwWtCbLvrOzYCDZoWyMNV8sZ7krj09FSnsiJi3WVsHLM4k6Dq/yaPyCXA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/mdast-util-to-markdown",
+      "version": "2.1.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/mdast-util-to-markdown/-/mdast-util-to-markdown-2.1.2.tgz",
+      "integrity": "sha512-xj68wMTvGXVOKonmog6LwyJKrYXZPvlwabaryTjLh9LuvovB/KAH+kvi8Gjj+7rJjsFi23nkUxRQv1KqSroMqA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/mdast-util-to-string",
+      "version": "4.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/mdast-util-to-string/-/mdast-util-to-string-4.0.0.tgz",
+      "integrity": "sha512-0H44vDimn51F0YwvxSJSm0eCDOJTRlmN0R1yBh4HLj9wiV1Dn0QoXGbvFAWj2hSItVTlCmBF1hqKlIyUBVFLPg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark",
+      "version": "4.0.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark/-/micromark-4.0.2.tgz",
+      "integrity": "sha512-zpe98Q6kvavpCr1NPVSCMebCKfD7CA2NqZ+rykeNhONIJBpc1tFKt9hucLGwha3jNTNI8lHpctWJWoimVF4PfA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-core-commonmark",
+      "version": "2.0.3",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-core-commonmark/-/micromark-core-commonmark-2.0.3.tgz",
+      "integrity": "sha512-RDBrHEMSxVFLg6xvnXmb1Ayr2WzLAWjeSATAoxwKYJV94TeNavgoIdA0a9ytzDSVzBy2YKFK+emCPOEibLeCrg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-extension-gfm",
+      "version": "3.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-extension-gfm/-/micromark-extension-gfm-3.0.0.tgz",
+      "integrity": "sha512-vsKArQsicm7t0z2GugkCKtZehqUm31oeGBV/KVSorWSy8ZlNAv7ytjFhvaryUiCUJYqs+NoE6AFhpQvBTM6Q4w==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-extension-gfm-autolink-literal",
+      "version": "2.1.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-extension-gfm-autolink-literal/-/micromark-extension-gfm-autolink-literal-2.1.0.tgz",
+      "integrity": "sha512-oOg7knzhicgQ3t4QCjCWgTmfNhvQbDDnJeVu9v81r7NltNCVmhPy1fJRX27pISafdjL+SVc4d3l48Gb6pbRypw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-extension-gfm-footnote",
+      "version": "2.1.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-extension-gfm-footnote/-/micromark-extension-gfm-footnote-2.1.0.tgz",
+      "integrity": "sha512-/yPhxI1ntnDNsiHtzLKYnE3vf9JZ6cAisqVDauhp4CEHxlb4uoOTxOCJ+9s51bIB8U1N1FJ1RXOKTIlD5B/gqw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-extension-gfm-strikethrough",
+      "version": "2.1.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-extension-gfm-strikethrough/-/micromark-extension-gfm-strikethrough-2.1.0.tgz",
+      "integrity": "sha512-ADVjpOOkjz1hhkZLlBiYA9cR2Anf8F4HqZUO6e5eDcPQd0Txw5fxLzzxnEkSkfnD0wziSGiv7sYhk/ktvbf1uw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-extension-gfm-table",
+      "version": "2.1.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-extension-gfm-table/-/micromark-extension-gfm-table-2.1.1.tgz",
+      "integrity": "sha512-t2OU/dXXioARrC6yWfJ4hqB7rct14e8f7m0cbI5hUmDyyIlwv5vEtooptH8INkbLzOatzKuVbQmAYcbWoyz6Dg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-extension-gfm-tagfilter",
+      "version": "2.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-extension-gfm-tagfilter/-/micromark-extension-gfm-tagfilter-2.0.0.tgz",
+      "integrity": "sha512-xHlTOmuCSotIA8TW1mDIM6X2O1SiX5P9IuDtqGonFhEK0qgRI4yeC6vMxEV2dgyr2TiD+2PQ10o+cOhdVAcwfg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-extension-gfm-task-list-item",
+      "version": "2.1.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-extension-gfm-task-list-item/-/micromark-extension-gfm-task-list-item-2.1.0.tgz",
+      "integrity": "sha512-qIBZhqxqI6fjLDYFTBIa4eivDMnP+OZqsNwmQ3xNLE4Cxwc+zfQEfbs6tzAo2Hjq+bh6q5F+Z8/cksrLFYWQQw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-factory-destination",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-factory-destination/-/micromark-factory-destination-2.0.1.tgz",
+      "integrity": "sha512-Xe6rDdJlkmbFRExpTOmRj9N3MaWmbAgdpSrBQvCFqhezUn4AHqJHbaEnfbVYYiexVSs//tqOdY/DxhjdCiJnIA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-factory-label",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-factory-label/-/micromark-factory-label-2.0.1.tgz",
+      "integrity": "sha512-VFMekyQExqIW7xIChcXn4ok29YE3rnuyveW3wZQWWqF4Nv9Wk5rgJ99KzPvHjkmPXF93FXIbBp6YdW3t71/7Vg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-factory-space",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-factory-space/-/micromark-factory-space-2.0.1.tgz",
+      "integrity": "sha512-zRkxjtBxxLd2Sc0d+fbnEunsTj46SWXgXciZmHq0kDYGnck/ZSGj9/wULTV95uoeYiK5hRXP2mJ98Uo4cq/LQg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-factory-title",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-factory-title/-/micromark-factory-title-2.0.1.tgz",
+      "integrity": "sha512-5bZ+3CjhAd9eChYTHsjy6TGxpOFSKgKKJPJxr293jTbfry2KDoWkhBb6TcPVB4NmzaPhMs1Frm9AZH7OD4Cjzw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-factory-whitespace",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-factory-whitespace/-/micromark-factory-whitespace-2.0.1.tgz",
+      "integrity": "sha512-Ob0nuZ3PKt/n0hORHyvoD9uZhr+Za8sFoP+OnMcnWK5lngSzALgQYKMr9RJVOWLqQYuyn6ulqGWSXdwf6F80lQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-util-character",
+      "version": "2.1.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-util-character/-/micromark-util-character-2.1.1.tgz",
+      "integrity": "sha512-wv8tdUTJ3thSFFFJKtpYKOYiGP2+v96Hvk4Tu8KpCAsTMs6yi+nVmGh1syvSCsaxz45J6Jbw+9DD6g97+NV67Q==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-util-chunked",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-util-chunked/-/micromark-util-chunked-2.0.1.tgz",
+      "integrity": "sha512-QUNFEOPELfmvv+4xiNg2sRYeS/P84pTW0TCgP5zc9FpXetHY0ab7SxKyAQCNCc1eK0459uoLI1y5oO5Vc1dbhA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-util-classify-character",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-util-classify-character/-/micromark-util-classify-character-2.0.1.tgz",
+      "integrity": "sha512-K0kHzM6afW/MbeWYWLjoHQv1sgg2Q9EccHEDzSkxiP/EaagNzCm7T/WMKZ3rjMbvIpvBiZgwR3dKMygtA4mG1Q==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-util-combine-extensions",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-util-combine-extensions/-/micromark-util-combine-extensions-2.0.1.tgz",
+      "integrity": "sha512-OnAnH8Ujmy59JcyZw8JSbK9cGpdVY44NKgSM7E9Eh7DiLS2E9RNQf0dONaGDzEG9yjEl5hcqeIsj4hfRkLH/Bg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-util-decode-numeric-character-reference",
+      "version": "2.0.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-util-decode-numeric-character-reference/-/micromark-util-decode-numeric-character-reference-2.0.2.tgz",
+      "integrity": "sha512-ccUbYk6CwVdkmCQMyr64dXz42EfHGkPQlBj5p7YVGzq8I7CtjXZJrubAYezf7Rp+bjPseiROqe7G6foFd+lEuw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-util-decode-string",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-util-decode-string/-/micromark-util-decode-string-2.0.1.tgz",
+      "integrity": "sha512-nDV/77Fj6eH1ynwscYTOsbK7rR//Uj0bZXBwJZRfaLEJ1iGBR6kIfNmlNqaqJf649EP0F3NWNdeJi03elllNUQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-util-encode",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-util-encode/-/micromark-util-encode-2.0.1.tgz",
+      "integrity": "sha512-c3cVx2y4KqUnwopcO9b/SCdo2O67LwJJ/UyqGfbigahfegL9myoEFoDYZgkT7f36T0bLrM9hZTAaAyH+PCAXjw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-util-html-tag-name",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-util-html-tag-name/-/micromark-util-html-tag-name-2.0.1.tgz",
+      "integrity": "sha512-2cNEiYDhCWKI+Gs9T0Tiysk136SnR13hhO8yW6BGNyhOC4qYFnwF1nKfD3HFAIXA5c45RrIG1ub11GiXeYd1xA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-util-normalize-identifier",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-util-normalize-identifier/-/micromark-util-normalize-identifier-2.0.1.tgz",
+      "integrity": "sha512-sxPqmo70LyARJs0w2UclACPUUEqltCkJ6PhKdMIDuJ3gSf/Q+/GIe3WKl0Ijb/GyH9lOpUkRAO2wp0GVkLvS9Q==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-util-resolve-all",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-util-resolve-all/-/micromark-util-resolve-all-2.0.1.tgz",
+      "integrity": "sha512-VdQyxFWFT2/FGJgwQnJYbe1jjQoNTS4RjglmSjTUlpUMa95Htx9NHeYW4rGDJzbjvCsl9eLjMQwGeElsqmzcHg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-util-sanitize-uri",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-util-sanitize-uri/-/micromark-util-sanitize-uri-2.0.1.tgz",
+      "integrity": "sha512-9N9IomZ/YuGGZZmQec1MbgxtlgougxTodVwDzzEouPKo3qFWvymFHWcnDi2vzV1ff6kas9ucW+o3yzJK9YB1AQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-util-subtokenize",
+      "version": "2.1.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-util-subtokenize/-/micromark-util-subtokenize-2.1.0.tgz",
+      "integrity": "sha512-XQLu552iSctvnEcgXw6+Sx75GflAPNED1qx7eBJ+wydBb2KCbRZe+NwvIEEMM83uml1+2WSXpBAcp9IUCgCYWA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-util-symbol",
+      "version": "2.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-util-symbol/-/micromark-util-symbol-2.0.1.tgz",
+      "integrity": "sha512-vs5t8Apaud9N28kgCrRUdEed4UJ+wWNvicHLPxCa9ENlYuAY31M0ETy5y1vA33YoNPDFTghEbnh6efaE8h4x0Q==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/micromark-util-types",
+      "version": "2.0.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/micromark-util-types/-/micromark-util-types-2.0.2.tgz",
+      "integrity": "sha512-Yw0ECSpJoViF1qTU4DC6NwtC4aWGt1EkzaQB8KPPyCRR8z9TWeV0HbEFGTO+ZY1wB22zmxnJqhPyTpOVCpeHTA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/minimatch",
+      "version": "10.2.6",
+      "declared_expression": "BlueOak-1.0.0",
+      "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-10.2.6.tgz",
+      "integrity": "sha512-vpLQEs+VLCr1nU0BXS07maYoFwlDAH0gngQuuttxIwutDFEMHq2blX+8vpgxDdK3J1PwjCJiep77OitTZ4Ll1A==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/minimatch/LICENSE.md"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/ms",
+      "version": "2.1.3",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz",
+      "integrity": "sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/node-addon-api",
+      "version": "7.1.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/node-addon-api/-/node-addon-api-7.1.1.tgz",
+      "integrity": "sha512-5m3bsyrjFWE1xf7nz7YXdN4udnVtXK6/Yfgn5qnahL6bCkf2yKt4k3nuTKAtT4r3IG8JNR2ncsIMdZuAzJjHQQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/node-addon-api/LICENSE.md"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/node-domexception",
+      "version": "1.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/node-domexception/-/node-domexception-1.0.0.tgz",
+      "integrity": "sha512-/jKZoMpw0F8GRwl4/eLROPA3cfcXtLApP0QzLmUT/HuPCZWyB7IY9ZrMeKw2O/nFIqPQB3PVM9aYm0F312AXDQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/node-domexception/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/node-fetch",
+      "version": "3.3.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/node-fetch/-/node-fetch-3.3.2.tgz",
+      "integrity": "sha512-dRB78srN/l6gqWulah9SrxeYnxeddIG30+GOqK/9OlLVyLg3HPnr6SqOWTWOXKRwC2eGYCkZ59NNuSgvSrpgOA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/node-fetch/LICENSE.md"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/node-pty",
+      "version": "1.1.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/node-pty/-/node-pty-1.1.0.tgz",
+      "integrity": "sha512-20JqtutY6JPXTUnL0ij1uad7Qe1baT46lyolh2sSENDd4sTzKZ4nmAFkeAARDKwmlLjPx6XKRlwRUxwjOy+lUg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/node-pty/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/openai",
+      "version": "7.19.0",
+      "declared_expression": "Apache-2.0",
+      "resolved": "https://registry.npmjs.org/openai/-/openai-7.19.0.tgz",
+      "integrity": "sha512-MX2s3u2L5racTO0CC/SWpCOasJQBCJrqLKXK+l82cAhdeF8mPMBEe/gxMm0ZFa2xpKpOFLRjxv5afYEZbBXmbQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/openai/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/p-retry",
+      "version": "4.6.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/p-retry/-/p-retry-4.6.2.tgz",
+      "integrity": "sha512-312Id396EbJdvRONlngUx0NydfrIQ5lsYu0znKVUzVvArzEIt08V1qhtyESbGVd1FGX7UKtiFp5uwKZdM8wIuQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/parse-entities",
+      "version": "4.0.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/parse-entities/-/parse-entities-4.0.2.tgz",
+      "integrity": "sha512-GG2AQYWoLgL877gQIKeRPGO1xF9+eG1ujIb5soS5gPvLQ1y2o8FL90w2QWNdf9I361Mpp7726c+lj3U0qK1uGw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/parse-entities/node_modules/@types/unist",
+      "version": "2.0.11",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/@types/unist/-/unist-2.0.11.tgz",
+      "integrity": "sha512-CmBKiL6NNo/OqgmMn95Fk9Whlp2mtvIv+KNpQKN2F4SjvrEesubTRWGYSg+BnWZOnlCaSTU1sMpsBOzgbYhnsA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/parse-entities/node_modules/@types/unist/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/partial-json",
+      "version": "0.1.7",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/partial-json/-/partial-json-0.1.7.tgz",
+      "integrity": "sha512-Njv/59hHaokb/hRUjce3Hdv12wd60MtM9Z5Olmn+nehe0QDAsRtRbJPvJ0Z91TusF0SuZRIvnM+S4l6EIP8leA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/partial-json/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/path-key",
+      "version": "3.1.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/path-key/-/path-key-3.1.1.tgz",
+      "integrity": "sha512-ojmeN0qd+y0jszEtoY48r0Peq5dwMEkIlCOu6Q5f41lfkswXuKtYrhgoTpLnyIcHm24Uhqx+5Tqm2InSwLhE6Q==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/proper-lockfile",
+      "version": "4.1.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/proper-lockfile/-/proper-lockfile-4.1.2.tgz",
+      "integrity": "sha512-TjNPblN4BwAWMXU8s9AEz4JmQxnD1NNL7bNOY/AKUzyamc379FWASUhc/K1pL2noVb+XmZKLL68cjzLsiOAMaA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/proper-lockfile/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/proper-lockfile/node_modules/retry",
+      "version": "0.12.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/retry/-/retry-0.12.0.tgz",
+      "integrity": "sha512-9LkiTwjUh6rT555DtE9rTX+BKByPfrMzEAtnlEtdEwr3Nkffwiihqe2bWADg+OQRjt9gl6ICdmB/ZFDCGAtSow==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/property-information",
+      "version": "7.2.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/property-information/-/property-information-7.2.0.tgz",
+      "integrity": "sha512-IAtzIB6sUiWaJYrX9smp3V46pBGbBeLFRGdh25kg1334VcBlD8HzhPeNIWQH9zhGmo2itIe25EHt9dQP7G5hmg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/protobufjs",
+      "version": "7.6.6",
+      "declared_expression": "BSD-3-Clause",
+      "resolved": "https://registry.npmjs.org/protobufjs/-/protobufjs-7.6.6.tgz",
+      "integrity": "sha512-dYDWdjSl5RNb7SgPxGQcRU+GtvP7s2fpkrY0r432PcOIaZ0/rBcxEZnQN67iJhFuQiVw754JDoPruPCNdGsbjg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/protobufjs/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/proxy-agent-negotiate",
+      "version": "1.1.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/proxy-agent-negotiate/-/proxy-agent-negotiate-1.1.0.tgz",
+      "integrity": "sha512-N8IBcM3UgCVzz2L2Lqv8DVntDnnC8/hiV4nEDUPkqq72TPUgYWjQc+bdZlBPZK9LzPAvOY//gAt0S0DApoOXWQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/quickjs-wasi",
+      "version": "3.6.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/quickjs-wasi/-/quickjs-wasi-3.6.2.tgz",
+      "integrity": "sha512-FCqGtGOrMgzUiIrMNMA2YnsOxCNwo31dzqXvclXUC6xeT35NJLKXQJsvbeCTjvoFAwZgEAPg8U6+KAPDGXn8Mg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/quickjs-wasi/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/react",
+      "version": "19.2.8",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/react/-/react-19.2.8.tgz",
+      "integrity": "sha512-PWaYA1L/q9u2u7xYQi+Y3L3Yfnie7XyLeaJICV1MGD6LprsBxcAqGjYyr0eY3p+QdsA+x/Irkt4Qif8D63+Sbw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/react/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/react-dom",
+      "version": "19.2.8",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/react-dom/-/react-dom-19.2.8.tgz",
+      "integrity": "sha512-rVprimfGBG3DR+Tq0IQG2DT5PxKth1WIGDmj5yPmlzr4YBe7uyE+Du4oVqTDXZSHGGGXRtTJEGSSePyQCMBglQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/react-dom/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/react-markdown",
+      "version": "10.1.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/react-markdown/-/react-markdown-10.1.0.tgz",
+      "integrity": "sha512-qKxVopLT/TyA6BX3Ue5NwabOsAzm0Q7kAPwq6L+wWDwisYs7R8vZ0nRXqq6rkueboxpkjvLGU9fWifiX/ZZFxQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/rehype-highlight",
+      "version": "7.0.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/rehype-highlight/-/rehype-highlight-7.0.2.tgz",
+      "integrity": "sha512-k158pK7wdC2qL3M5NcZROZ2tR/l7zOzjxXd5VGdcfIyoijjQqpHd3JKtYSBDpDZ38UI2WJWuFAtkMDxmx5kstA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/remark-gfm",
+      "version": "4.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/remark-gfm/-/remark-gfm-4.0.1.tgz",
+      "integrity": "sha512-1quofZ2RQ9EWdeN34S79+KExV1764+wCUGop5CPL1WGdD0ocPpu91lzPGbwWMECpEpd42kJGQwzRfyov9j4yNg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/remark-parse",
+      "version": "11.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/remark-parse/-/remark-parse-11.0.0.tgz",
+      "integrity": "sha512-FCxlKLNGknS5ba/1lmpYijMUzX2esxW5xQqjWxw2eHFfS2MSdaHVINFmhjo+qN1WhZhNimq0dZATN9pH0IDrpA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/remark-rehype",
+      "version": "11.1.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/remark-rehype/-/remark-rehype-11.1.2.tgz",
+      "integrity": "sha512-Dh7l57ianaEoIpzbp0PC9UKAdCSVklD8E5Rpw7ETfbTl3FqcOOgq5q2LVDhgGCkaBv7p24JXikPdvhhmHvKMsw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/remark-stringify",
+      "version": "11.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/remark-stringify/-/remark-stringify-11.0.0.tgz",
+      "integrity": "sha512-1OSmLd3awB/t8qdoEOMazZkNsfVTeY4fTsgzcQFdXNq8ToTN4ZGwrMnlda4K6smTFKD+GRV6O48i6Z4iKgPPpw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/retry",
+      "version": "0.13.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/retry/-/retry-0.13.1.tgz",
+      "integrity": "sha512-XQBQ3I8W1Cge0Seh+6gjj03LbmRFWuoszgK9ooCpwYIrhhoO80pfq4cUkU5DkknwfOfFteRwlZ56PYOGYyFWdg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/safe-buffer",
+      "version": "5.2.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/safe-buffer/-/safe-buffer-5.2.1.tgz",
+      "integrity": "sha512-rp3So07KcdmmKbGvgaNxQSJr7bGVSVk5S9Eq1F+ppbRo70+YeaDxkw5Dd8NPN+GD6bjnYm2VuPuCXmpuYvmCXQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/safe-buffer/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/scheduler",
+      "version": "0.27.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/scheduler/-/scheduler-0.27.0.tgz",
+      "integrity": "sha512-eNv+WrVbKu1f3vbYJT/xtiF5syA5HPIMtf9IgY/nKg0sWqzAUEvqY/xm7OcZc/qafLx/iO9FgOmeSAp4v5ti/Q==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/scheduler/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/semver",
+      "version": "7.8.5",
+      "declared_expression": "ISC",
+      "resolved": "https://registry.npmjs.org/semver/-/semver-7.8.5.tgz",
+      "integrity": "sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/semver/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/shebang-command",
+      "version": "2.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/shebang-command/-/shebang-command-2.0.0.tgz",
+      "integrity": "sha512-kHxr2zZpYtdmrN1qDjrrX/Z1rR1kG8Dx+gkpK1G4eXmvXswmcE1hTWBWYUzlraYw1/yZp6YuDY77YtvbN0dmDA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/shebang-regex",
+      "version": "3.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/shebang-regex/-/shebang-regex-3.0.0.tgz",
+      "integrity": "sha512-7++dFhtcx3353uBaq8DDR4NuxBetBzC7ZQOhmTQInHEd6bSrXdiEyzCvG07Z44UYdLShWUyXt5M/yhz8ekcb1A==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/signal-exit",
+      "version": "3.0.7",
+      "declared_expression": "ISC",
+      "resolved": "https://registry.npmjs.org/signal-exit/-/signal-exit-3.0.7.tgz",
+      "integrity": "sha512-wnD2ZE+l+SPC/uoS0vXeE9L1+0wuaMqKlfz9AMUo38JsyLSBWSFcHR1Rri62LZc12vLr1gb3jl7iwQhgwpAbGQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/signal-exit/LICENSE.txt"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/space-separated-tokens",
+      "version": "2.0.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/space-separated-tokens/-/space-separated-tokens-2.0.2.tgz",
+      "integrity": "sha512-PEGlAwrG8yXGXRjW32fGbg66JAlOAwbObuqVoJpv/mRgoWDQfgH1wDPvtzWyUSNAXBGSk8h755YDbbcEy3SH2Q==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/standardwebhooks",
+      "version": "1.1.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/standardwebhooks/-/standardwebhooks-1.1.1.tgz",
+      "integrity": "sha512-bCbX9ZEyFkWPsRz7Bl3NuQUJohmwGSev/yhr7vhaGPlc4AfIrspIRa6cPTBuI1ItmrTDJ4d/S2hCsfe4+vQGnQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/stringify-entities",
+      "version": "4.0.4",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/stringify-entities/-/stringify-entities-4.0.4.tgz",
+      "integrity": "sha512-IwfBptatlO+QCJUo19AqvrPNqlVMpW9YEL2LIVY+Rpv2qsjCGxaDLNRgeGsQWJhfItebuJhsGSLjaBbNSQ+ieg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/style-to-js",
+      "version": "1.1.21",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/style-to-js/-/style-to-js-1.1.21.tgz",
+      "integrity": "sha512-RjQetxJrrUJLQPHbLku6U/ocGtzyjbJMP9lCNK7Ag0CNh690nSH8woqWH9u16nMjYBAok+i7JO1NP2pOy8IsPQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/style-to-js/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/style-to-object",
+      "version": "1.0.14",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/style-to-object/-/style-to-object-1.0.14.tgz",
+      "integrity": "sha512-LIN7rULI0jBscWQYaSswptyderlarFkjQ+t79nzty8tcIAceVomEVlLzH5VP4Cmsv6MtKhs7qaAiwlcp+Mgaxw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/style-to-object/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/trim-lines",
+      "version": "3.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/trim-lines/-/trim-lines-3.0.1.tgz",
+      "integrity": "sha512-kRj8B+YHZCc9kQYdWfJB2/oUl9rA99qbowYYBtr4ui4mZyAQ2JpvVBd/6U2YloATfqBhBTSMhTpgBHtU0Mf3Rg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/trough",
+      "version": "2.2.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/trough/-/trough-2.2.0.tgz",
+      "integrity": "sha512-tmMpK00BjZiUyVyvrBK7knerNgmgvcV/KLVyuma/SC+TQN167GrMRciANTz09+k3zW8L8t60jWO1GpfkZdjTaw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/ts-algebra",
+      "version": "2.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/ts-algebra/-/ts-algebra-2.0.0.tgz",
+      "integrity": "sha512-FPAhNPFMrkwz76P7cdjdmiShwMynZYN6SgOujD1urY4oNm80Ou9oMdmbR45LotcKOXoy7wSmHkRFE6Mxbrhefw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/ts-algebra/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/tslib",
+      "version": "2.8.1",
+      "declared_expression": "0BSD",
+      "resolved": "https://registry.npmjs.org/tslib/-/tslib-2.8.1.tgz",
+      "integrity": "sha512-oJFu94HQb+KVduSUQL7wnpmqnfmLsOA/nAh6b6EH0wCEoK0/mPeXU6c3wKDV83MkOuHPRHtSXKKU99IBazS/2w==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/tslib/LICENSE.txt"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/typebox",
+      "version": "1.3.7",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/typebox/-/typebox-1.3.7.tgz",
+      "integrity": "sha512-meKuifc33Pccx0O6PdIzYMq3Og8zvP4TIi/a+Bw3AEMZMxOD0+RHGQvpglEe6Zdy3wZ8nqn/j95h8LUZLk/6Hg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/undici",
+      "version": "8.10.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/undici/-/undici-8.10.2.tgz",
+      "integrity": "sha512-/y4/bH9YNU5hi9NIrpOuvGXFcxrj3CMrV+/AYpowAYTpHn8gX/XPFjNy766FPoYY0miQhdW977JFWKGNhBdwyQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/undici/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/undici-types",
+      "version": "7.18.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/undici-types/-/undici-types-7.18.2.tgz",
+      "integrity": "sha512-AsuCzffGHJybSaRrmr5eHr81mwJU3kjw6M+uprWvCXiNeN9SOGwQ3Jn8jb8m3Z6izVgknn1R0FTCEAP2QrLY/w==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/undici-types/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/unified",
+      "version": "11.0.5",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/unified/-/unified-11.0.5.tgz",
+      "integrity": "sha512-xKvGhPWw3k84Qjh8bI3ZeJjqnyadK+GEFtazSfZv/rKeTkTjOJho6mFqh2SM96iIcZokxiOpg78GazTSg8+KHA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/unist-util-find-after",
+      "version": "5.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/unist-util-find-after/-/unist-util-find-after-5.0.0.tgz",
+      "integrity": "sha512-amQa0Ep2m6hE2g72AugUItjbuM8X8cGQnFoHk0pGfrFeT9GZhzN5SW8nRsiGKK7Aif4CrACPENkA6P/Lw6fHGQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/unist-util-is",
+      "version": "6.0.1",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/unist-util-is/-/unist-util-is-6.0.1.tgz",
+      "integrity": "sha512-LsiILbtBETkDz8I9p1dQ0uyRUWuaQzd/cuEeS1hoRSyW5E5XGmTzlwY1OrNzzakGowI9Dr/I8HVaw4hTtnxy8g==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/unist-util-position",
+      "version": "5.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/unist-util-position/-/unist-util-position-5.0.0.tgz",
+      "integrity": "sha512-fucsC7HjXvkB5R3kTCO7kUjRdrS0BJt3M/FPxmHMBOm8JQi2BsHAHFsy27E0EolP8rp0NzXsJ+jNPyDWvOJZPA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/unist-util-stringify-position",
+      "version": "4.0.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/unist-util-stringify-position/-/unist-util-stringify-position-4.0.0.tgz",
+      "integrity": "sha512-0ASV06AAoKCDkS2+xw5RXJywruurpbC4JZSm7nr7MOt1ojAzvyyaO+UxZf18j8FCF6kmzCZKcAgN/yu2gm2XgQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/unist-util-visit",
+      "version": "5.1.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/unist-util-visit/-/unist-util-visit-5.1.0.tgz",
+      "integrity": "sha512-m+vIdyeCOpdr/QeQCu2EzxX/ohgS8KbnPDgFni4dQsfSCtpz8UqDyY5GjRru8PDKuYn7Fq19j1CQ+nJSsGKOzg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/unist-util-visit-parents",
+      "version": "6.0.2",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/unist-util-visit-parents/-/unist-util-visit-parents-6.0.2.tgz",
+      "integrity": "sha512-goh1s1TBrqSqukSc8wrjwWhL0hiJxgA8m4kFxGlQ+8FYQ3C/m11FcTs4YYem7V664AhHVvgoQLk890Ssdsr2IQ==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/vfile",
+      "version": "6.0.3",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/vfile/-/vfile-6.0.3.tgz",
+      "integrity": "sha512-KzIbH/9tXat2u30jf+smMwFCsno4wHVdNmzFyL+T/L3UGqqk6JKfVqOFOZEpZSHADH1k40ab6NUIXZq422ov3Q==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/vfile-message",
+      "version": "4.0.3",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/vfile-message/-/vfile-message-4.0.3.tgz",
+      "integrity": "sha512-QTHzsGd1EhbZs4AsQ20JX1rC3cOlt/IWJruk893DfLRr57lcnOeMaWG4K0JrRta4mIJZKth2Au3mM3u03/JWKw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    },
+    {
+      "lock_path": "node_modules/web-streams-polyfill",
+      "version": "3.3.3",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/web-streams-polyfill/-/web-streams-polyfill-3.3.3.tgz",
+      "integrity": "sha512-d2JWLCivmZYTSIoge9MsgFCZrt571BikcWGYkjC1khllbTeDlGqZ2D8vD8E/lJa8WGWbb7Plm8/XJYV7IJHZZw==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/web-streams-polyfill/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/which",
+      "version": "2.0.2",
+      "declared_expression": "ISC",
+      "resolved": "https://registry.npmjs.org/which/-/which-2.0.2.tgz",
+      "integrity": "sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/which/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/ws",
+      "version": "8.22.0",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/ws/-/ws-8.22.0.tgz",
+      "integrity": "sha512-Ydggc987+RO0AnWtZ/7Wq9FtNvcrL1b/RO0ud9mWjUPgDrsAAwQSF51sm2hm1XofbU/4jkpGEsLFsZZxU+1DOg==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/ws/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/yaml",
+      "version": "2.9.0",
+      "declared_expression": "ISC",
+      "resolved": "https://registry.npmjs.org/yaml/-/yaml-2.9.0.tgz",
+      "integrity": "sha512-2AvhNX3mb8zd6Zy7INTtSpl1F15HW6Wnqj0srWlkKLcpYl/gMIMJiyuGq2KeI2YFxUPjdlB+3Lc10seMLtL4cA==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [
+        "node_modules/yaml/LICENSE"
+      ],
+      "text_status": "present_unreviewed"
+    },
+    {
+      "lock_path": "node_modules/zwitch",
+      "version": "2.0.4",
+      "declared_expression": "MIT",
+      "resolved": "https://registry.npmjs.org/zwitch/-/zwitch-2.0.4.tgz",
+      "integrity": "sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A==",
+      "optional": false,
+      "selection": "unclassified-lock-production-input",
+      "license_or_notice_sources": [],
+      "text_status": "unknown"
+    }
+  ],
+  "remaining": [
+    "Pin actual candidate Node and its matching complete license/notices",
+    "Verify any selected ConPTY files against recorded hashes and independently review remaining Windows files and notices",
+    "Inventory runtime dynamic/native/WASM code and actual candidate production closure",
+    "Review all license texts, notice obligations, build outputs and SBOM at G7"
+  ]
+}

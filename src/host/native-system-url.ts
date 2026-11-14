@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { CommandRunner } from '../main/command-runner'
+import { isAllowedExternalLink } from '../shared/external-link'
 
 /** Local helper request boundary only; browser/Portal/provider lifetime is independent. */
 export class NativeSystemUrlOpener {
@@ -25,10 +26,8 @@ export class NativeSystemUrlOpener {
   openExternal = (value: string, preDispatch: () => void): Promise<void> => {
     this.check(preDispatch)
     if (this.pending.size) throw new Error('External opener operation pending')
-    let url: URL
-    try { url = new URL(value) } catch { throw new Error('External URL invalid') }
-    if (value.length > 8192 || value.includes('\0') || !['https:', 'http:'].includes(url.protocol)
-      || url.username || url.password) throw new Error('External URL invalid')
+    if (!isAllowedExternalLink(value)) throw new Error('External URL invalid')
+    const url = new URL(value)
     const id = randomUUID()
     const work = Promise.resolve().then(async () => {
       this.check(preDispatch)

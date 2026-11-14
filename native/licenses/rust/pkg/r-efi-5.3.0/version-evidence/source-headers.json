@@ -1,0 +1,10 @@
+{
+  "archive_sha256": "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f",
+  "manifest_license_field_original": "license = \"MIT OR Apache-2.0 OR LGPL-2.1-or-later\"\n",
+  "manifest_authors": [],
+  "source_header_scope": "archive source files .rs/.c/.h/.m/.mm/.cpp/.hpp/.s/.S, first 120 lines; copyright/license/SPDX comment lines with adjoining comment context",
+  "source_files_examined": 58,
+  "headers": [],
+  "notice_statement": "No matching source header copyright/license/SPDX comment found in scanned scope",
+  "copyright_header_scan_result": "upstream notice absent in scanned source-header scope; other files and deeper notices remain unreviewed"
+}

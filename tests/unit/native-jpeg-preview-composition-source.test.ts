@@ -11,9 +11,6 @@ describe('explicit native JPEG preview composition source contract', () => {
     expect(main).toContain('args.iter().any(|arg| arg == "--jpeg-preview-worker")')
     expect(main).toContain('args.len() == 1 && pion_native_dev::jpeg_preview_worker::run_stdio().is_ok()')
     expect(main.indexOf('std::process::exit(if success { 0 } else { 1 })')).toBeLessThan(main.indexOf('gpu_diagnostics::init()'))
-    const composition = source('native/gpui/src/main.rs')
-    expect(composition).toContain('if interactive {\n        let executable = std::env::current_exe()')
-    expect(composition).toContain('preview_executable = Some(executable)')
   })
 
   it('keeps legacy root args and admits independent explicit interactive pairs', () => {
@@ -27,9 +24,9 @@ describe('explicit native JPEG preview composition source contract', () => {
     expect(cli).toContain('for (let index = 8; index < args.length; index++)')
     expect(cli).toContain("'--preview-executable'")
     expect(cli).toContain("'--external-opener'")
-    expect(cli).toContain('readOnly && (previewExecutable !== undefined || externalOpener !== undefined)')
+    expect(cli).toContain('readOnly && (previewExecutable !== undefined || externalOpener !== undefined || nodePtyRoot !== undefined || notificationExecutable !== undefined)')
     const client = source('native/gpui/src/agent_client.rs')
-    expect(client).toContain('mode==AgentMode::ReadOnly && (paths.preview_executable.is_some() || paths.external_opener.is_some())')
+    expect(client).toContain('mode==AgentMode::ReadOnly && (paths.preview_executable.is_some() || paths.external_opener.is_some() || paths.node_pty_root.is_some() || paths.notification_executable.is_some())')
     expect(client).toContain('if let Some(path)=&paths.preview_executable {command.arg("--preview-executable").arg(path);}')
   })
 

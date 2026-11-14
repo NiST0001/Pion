@@ -3906,10 +3906,18 @@ dependencies = [
  "image",
  "libc",
  "log",
+ "pion-ui",
  "serde",
  "serde_json",
  "zune-core",
  "zune-jpeg",
+]
+
+[[package]]
+name = "pion-ui"
+version = "0.1.0"
+dependencies = [
+ "gpui-pre",
 ]
 
 [[package]]

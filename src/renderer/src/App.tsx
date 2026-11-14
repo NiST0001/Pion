@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { flushSync } from 'react-dom'
-import { Settings, Store, PanelLeft, PanelRight, TerminalSquare, Globe, GitBranch, ChartColumn, RotateCcw, PanelsTopLeft } from 'lucide-react'
+import { Settings, Store, PanelLeft, PanelRight, TerminalSquare, GitBranch, ChartColumn, RotateCcw, PanelsTopLeft } from 'lucide-react'
 import { useAgent } from './hooks/useAgent'
 import { useSlashCommands } from './hooks/useSlashCommands'
 import { DESKTOP_SLASH_COMMAND_NAMES, PREPARATION_SLASH_COMMAND_NAMES } from '../../shared/slash-commands'
@@ -26,8 +26,6 @@ import { useSessionOrganization } from './hooks/useSessionOrganization'
 import { sessionPlacementKey } from '../../shared/session-organization'
 import { deriveWorkingStatus } from './agent/workingStatus'
 import { DEFAULT_SUBAGENTS_ENABLED } from '../../shared/subagents'
-import { BROWSER_BLANK_URL, isAllowedBrowserUrl } from '../../shared/browser'
-import { BrowserNavigationContext } from './features/browser/BrowserNavigationContext'
 import { hasIncompleteTasks } from '../../shared/task-history'
 import type {
   BranchInfo,
@@ -78,7 +76,6 @@ import {
 import { orderFavoriteSessions, readFavoriteSessionPaths, saveFavoriteSessionPaths } from './agent/sessionFavorites'
 
 const TerminalPanel = lazy(() => import('./features/terminal/TerminalPanel').then((module) => ({ default: module.TerminalPanel })))
-const BrowserPanel = lazy(() => import('./features/browser/BrowserPanel').then((module) => ({ default: module.BrowserPanel })))
 const GitCommitTree = lazy(() => import('./features/git-commit-tree/GitCommitTree').then((module) => ({ default: module.GitCommitTree })))
 
 const noChildPaging = async (): Promise<void> => {}
@@ -213,28 +210,16 @@ export function App(): ReactElement {
     setReviewOpen,
     terminalOpen,
     setTerminalOpen,
-    browserOpen,
-    setBrowserOpen,
     gitCommitTreeOpen,
     setGitCommitTreeOpen,
     resetPanelVisibility
   } = usePanelLayout(hasBridge)
   const [terminalCwd, setTerminalCwd] = useState<string>()
-  const [browserMounted, setBrowserMounted] = useState(browserOpen)
   const [gitCommitTreeMounted, setGitCommitTreeMounted] = useState(gitCommitTreeOpen)
   useEffect(() => {
     if (terminalOpen && !terminalCwd && resourceCwd) setTerminalCwd(resourceCwd)
   }, [terminalOpen, terminalCwd, resourceCwd])
-  const browserNavigationIdRef = useRef(0)
-  const [browserNavigation, setBrowserNavigation] = useState<{ id: number; url: string }>()
-  const openBrowserUrl = useCallback((url: string) => {
-    if (!isAllowedBrowserUrl(url) || url === BROWSER_BLANK_URL
-      || browserNavigationIdRef.current >= Number.MAX_SAFE_INTEGER) return
-    setBrowserNavigation({ id: ++browserNavigationIdRef.current, url })
-    setBrowserMounted(true)
-    setBrowserOpen(true)
-  }, [])
-  const dockVisible = { projects: sidebarOpen, chat: true, review: reviewOpen, terminal: terminalOpen, browser: browserOpen, gitCommitTree: gitCommitTreeOpen }
+  const dockVisible = { projects: sidebarOpen, chat: true, review: reviewOpen, terminal: terminalOpen, gitCommitTree: gitCommitTreeOpen }
   const dock = useDockLayout(dockVisible)
   const dockHeader = (panel: DockPanel, onClose?: () => void) => (
     <DockHeader panel={panel} targets={DOCK_PANELS.filter((target) => dockVisible[target])}
@@ -853,7 +838,6 @@ export function App(): ReactElement {
   }
 
   return (
-    <BrowserNavigationContext.Provider value={openBrowserUrl}>
     <div className="app">
       {/* Keep this resource mounted for overlay backplates and scrollable leaf
           popovers. Separate backplates let the floating input/summary and
@@ -887,10 +871,6 @@ export function App(): ReactElement {
           if (terminalOpen && terminalCwd === resourceCwd) setTerminalOpen(false)
           else { setTerminalCwd(resourceCwd); setTerminalOpen(true) }
         }}><TerminalSquare size={13} />终端</button>
-        <button type="button" aria-pressed={browserOpen} onClick={() => {
-          setBrowserMounted(true)
-          setBrowserOpen((open) => !open)
-        }}><Globe size={13} />浏览器</button>
         <button type="button" aria-pressed={gitCommitTreeOpen} disabled={!resourceCwd} onClick={() => {
           setGitCommitTreeMounted(true)
           setGitCommitTreeOpen((open) => !open)
@@ -1015,9 +995,9 @@ export function App(): ReactElement {
 
         <div className="main" {...dock.panelProps('chat')}>
           {dockHeader('chat')}
-          {!viewingChild && state.status.phase === 'error' && (
+          {!viewingChild && (state.status.phase === 'error' || state.status.error) && (
             <div className="banner banner-error">
-              <span>agent 启动失败：{state.status.error}</span>
+              <span>{state.status.phase === 'error' && 'agent 启动失败：'}{state.status.error}</span>
             </div>
           )}
           {(viewingChild ? childSessions.error : state.timelineError) && (
@@ -1274,10 +1254,6 @@ export function App(): ReactElement {
           {dockHeader('terminal', () => setTerminalOpen(false))}
           {terminalCwd && <Suspense fallback={<div className="side-empty">终端加载中…</div>}><TerminalPanel cwd={terminalCwd} visible={terminalOpen} /></Suspense>}
         </div>
-        <div className="dock-browser" {...dock.panelProps('browser')}>
-          {dockHeader('browser', () => setBrowserOpen(false))}
-          {browserMounted && <Suspense fallback={<div className="side-empty">浏览器加载中…</div>}><BrowserPanel visible={browserOpen} navigation={browserNavigation} /></Suspense>}
-        </div>
         <div className="dock-git-commit-tree" {...dock.panelProps('gitCommitTree')}>
           {dockHeader('gitCommitTree', () => setGitCommitTreeOpen(false))}
           {gitCommitTreeMounted && <Suspense fallback={<div className="side-empty">提交图加载中…</div>}><GitCommitTree cwd={resourceCwd} visible={gitCommitTreeOpen} /></Suspense>}
@@ -1474,6 +1450,5 @@ export function App(): ReactElement {
         }}
       />
     </div>
-    </BrowserNavigationContext.Provider>
   )
 }

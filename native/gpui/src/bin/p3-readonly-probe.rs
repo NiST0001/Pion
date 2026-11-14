@@ -8,7 +8,7 @@ fn arguments()->Result<(ReadOnlyPaths,Option<String>),&'static str> {
         || args[4]!="--user-data" || args[6]!="--sdk-agent-dir" || args[8]!="--runtime-entry"
         || (args.len()==12 && args[10]!="--cwd") {return Err("explicit --node/--entry/--user-data/--sdk-agent-dir/--runtime-entry [--cwd] required");}
     let paths=ReadOnlyPaths {node:PathBuf::from(&args[1]),entry:PathBuf::from(&args[3]),user_data:PathBuf::from(&args[5]),
-        sdk_agent_dir:PathBuf::from(&args[7]),runtime_entry:PathBuf::from(&args[9]),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener:None};
+        sdk_agent_dir:PathBuf::from(&args[7]),runtime_entry:PathBuf::from(&args[9]),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener: None, node_pty_root: None, notification_executable: None};
     paths.validate()?;
     let cwd=if args.len()==12 {if !PathBuf::from(&args[11]).is_absolute(){return Err("cwd must be explicit absolute path");}Some(args[11].clone())}else{None};
     Ok((paths,cwd))

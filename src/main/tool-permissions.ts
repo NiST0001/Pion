@@ -1,7 +1,8 @@
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync, renameSync } from 'node:fs'
-import { mkdir, open, rename } from 'node:fs/promises'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
+import { basename, dirname, join, resolve, sep } from 'node:path'
+import { writeAtomicJson } from './atomic-json-file'
 import {
   CODEX_IMAGE_MODEL_OPTIONS, CODEX_IMAGE_QUALITIES, CODEX_IMAGE_REQUEST_ALIAS, IMAGE_GENERATION_TOOL_NAME,
   MAX_IMAGE_REFERENCES, MAX_IMAGE_REFERENCE_PATH_LENGTH, MAX_IMAGE_REFERENCE_PATHS_LENGTH,
@@ -158,7 +159,7 @@ function isDecision(value: unknown): value is ToolPermissionDecision {
 }
 
 /** Also serialized into the gate; keep validation independent of module bindings. */
-function parsePermissionFile(value: unknown): ToolPermissionFile {
+export function parsePermissionFile(value: unknown): ToolPermissionFile {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('工具权限配置格式无效')
   const record = value as Record<string, unknown>
   if (record.version !== 1 || typeof record.projects !== 'object' || record.projects === null || Array.isArray(record.projects)) {
@@ -202,20 +203,9 @@ export class ToolPermissionStore {
   private writeQueue: Promise<void> = Promise.resolve()
   private readonly pending = new Set<Promise<unknown>>()
   private shutdownPromise?: Promise<void>
-  private shutdownError?: Error
   private readonly changed = new Set<() => void>()
   private intentRevision = 0
-  private readonly intents = new Map<symbol, { root: string; categories: ToolPermissionCategory[] }>()
-  private readonly leases = new Map<string, { root: string; categories: ToolPermissionCategory[]; done: Promise<void> }>()
-
-  private overlaps(a: string, b: string): boolean {
-    return a === b || a.startsWith(b.endsWith(sep) ? b : b + sep) || b.startsWith(a.endsWith(sep) ? a : a + sep)
-  }
-
-  private hasIntent(root: string, categories: ToolPermissionCategory[]): boolean {
-    return [...this.intents.values()].some((intent) => this.overlaps(root, intent.root)
-      && categories.some((category) => intent.categories.includes(category)))
-  }
+  private readonly leases = new Map<string, { done: Promise<void> }>()
 
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.writeQueue.then(operation)
@@ -227,17 +217,16 @@ export class ToolPermissionStore {
   beginExecution(cwd: string, categories: ToolPermissionCategory[], assertCurrent: () => void): Promise<{ leaseId: string; release(): void }> {
     return this.admit(async () => {
       if (!Array.isArray(categories) || categories.some((category) => !CATEGORIES.includes(category))) throw new Error('无效的工具权限设置')
-      const root = projectRootOf(cwd)
-      await this.loadAdmitted()
+      await this.getPolicy(cwd)
       assertCurrent()
-      if (this.shutdownPromise || this.loadError || this.shutdownError || this.hasIntent(root, categories)
+      if (this.shutdownPromise || this.loadError
         || categories.some((category) => this.currentPolicy(cwd).rules[category] === 'deny')) {
         throw new Error('工具权限策略已拒绝执行')
       }
       let finish!: () => void
       const done = new Promise<void>((resolveDone) => { finish = resolveDone })
       const leaseId = randomUUID()
-      this.leases.set(leaseId, { root, categories: [...categories], done })
+      this.leases.set(leaseId, { done })
       return { leaseId, release: () => { if (this.leases.delete(leaseId)) finish() } }
     })
   }
@@ -248,10 +237,7 @@ export class ToolPermissionStore {
   /** Current loaded policy only; no loading, backend, auth or model work. */
   getPolicySnapshot(cwd: string): ProjectToolPermissionPolicy {
     if (this.shutdownPromise) return { cwd: resolve(cwd), source: 'default', rules: { ...DENIED_TOOL_PERMISSION_RULES } }
-    const policy = this.currentPolicy(cwd)
-    const root = projectRootOf(cwd)
-    for (const category of CATEGORIES) if (this.hasIntent(root, [category])) policy.rules[category] = 'deny'
-    return policy
+    return this.currentPolicy(cwd)
   }
   private notifyChanged(): void { for (const listener of this.changed) { try { listener() } catch { /* Policy remains authoritative. */ } } }
 
@@ -277,86 +263,50 @@ export class ToolPermissionStore {
       this.shutdownPromise = Promise.allSettled([...this.pending]).then(async () => {
         await this.writeQueue
         await Promise.all([...this.leases.values()].map((lease) => lease.done))
-        if (this.shutdownError) throw this.shutdownError
       })
     }
     return this.shutdownPromise
   }
 
-  private markUncertain(error: unknown, recoveryPath?: string): void {
-    this.shutdownError ??= new Error(`工具权限文件操作收尾未知；请保留原文件与临时文件${recoveryPath ? `：${recoveryPath}` : ''}`, { cause: error })
-  }
-
-  private async readText(path: string): Promise<string> {
-    const file = await open(path, 'r')
-    try {
-      return await file.readFile('utf8')
-    } finally {
-      try { await file.close() } catch (error) { this.markUncertain(error); throw error }
-    }
-  }
-
-  private async writeReplacement(target: string, content: string, beforeCommit?: () => void): Promise<void> {
-    if (this.shutdownError) throw this.shutdownError
-    const temp = `${target}.${randomUUID()}.tmp`
-    try {
-      await mkdir(dirname(target), { recursive: true })
-      const file = await open(temp, 'wx')
-      try { await file.writeFile(content, 'utf8') } finally { await file.close() }
-    } catch (error) {
-      // Keep any partial temp as recovery evidence; close failure may be ambiguous.
-      this.markUncertain(error, temp)
-      throw new Error(`工具权限暂存失败（${temp}）：${String(error)}`, { cause: error })
-    }
-    // A rejected owner check leaves the closed staging file as recovery evidence.
-    try { beforeCommit?.() } catch (error) {
-      throw new Error(`工具权限授权检查失败（${temp}）：${String(error)}`, { cause: error })
-    }
-    try {
-      if (beforeCommit) renameSync(temp, target)
-      else await rename(temp, target)
-    } catch (error) {
-      this.markUncertain(error, temp)
-      throw new Error(`工具权限发布失败（${temp}）：${String(error)}`, { cause: error })
-    }
-  }
-
   load(): Promise<void> {
     if (this.shutdownPromise) return Promise.reject(new Error('工具权限 Store 已关闭'))
-    return this.loadPromise ??= this.admit(() => this.loadFile())
+    if (this.loadPromise) return this.loadPromise
+    if (this.loaded && !this.loadError) return Promise.resolve()
+    // Explicit retries share the same queue as settings and project approvals.
+    return this.loadPromise = this.admit(() => this.enqueue(() => this.loadAdmitted()))
+      .finally(() => { this.loadPromise = undefined })
   }
 
-  private loadAdmitted(): Promise<void> {
-    return this.loadPromise ??= this.loadFile()
+  /** Called only from the policy queue; do not wait on a later queued load. */
+  private async loadAdmitted(): Promise<void> {
+    if (this.loaded && !this.loadError) return
+    let next: ToolPermissionFile
+    try { next = await this.readSource() } catch { return }
+    this.data = next
+    this.loaded = true
+    const recovered = !!this.loadError
+    this.loadError = undefined
+    if (recovered) this.notifyChanged()
   }
 
-  private async loadFile(): Promise<void> {
-    const path = this.filePath
-    try {
-      const parsed = parsePermissionFile(JSON.parse(await this.readText(path)))
-      const normalized: Record<string, ToolPermissionRules> = {}
-      for (const [cwd, rules] of Object.entries(parsed.projects)) normalized[canonicalCwd(cwd)] = rules
-      this.data = { version: 1, projects: normalized }
-    } catch (error) {
-      if (this.shutdownError || (error as NodeJS.ErrnoException)?.code !== 'ENOENT') this.recordLoadError()
-    } finally {
-      this.loaded = true
-    }
-  }
-
-  private recordLoadError(): void {
-    this.loadError = new Error('工具权限配置读取失败或格式无效；原文件已保留，请修复配置后重启')
+  private recordLoadError(error = new Error('工具权限配置读取失败或格式无效；原文件已保留，请修复配置后重新读取权限设置')): void {
+    this.loadError = error
     this.notifyChanged()
   }
 
-  private async checkWritableSource(): Promise<void> {
-    if (this.loadError) throw this.loadError
-    if (this.shutdownError) throw this.shutdownError
-    const path = this.filePath
+  private async readSource(): Promise<ToolPermissionFile> {
+    let path: string
+    try { path = this.filePath } catch (error) {
+      this.recordLoadError(error as Error)
+      throw error
+    }
     try {
-      parsePermissionFile(JSON.parse(await this.readText(path)))
+      const parsed = parsePermissionFile(JSON.parse(await readFile(path, 'utf8')))
+      const projects: Record<string, ToolPermissionRules> = {}
+      for (const [cwd, rules] of Object.entries(parsed.projects)) projects[canonicalCwd(cwd)] = rules
+      return { version: 1, projects }
     } catch (error) {
-      if (!this.shutdownError && (error as NodeJS.ErrnoException)?.code === 'ENOENT') return
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { version: 1, projects: {} }
       this.recordLoadError()
       throw this.loadError
     }
@@ -370,16 +320,16 @@ export class ToolPermissionStore {
     const path = this.extensionPath
     if (this.extensionReady) return path
     const source = toolPermissionExtensionSource()
+    await mkdir(dirname(path), { recursive: true })
     try {
-      if (await this.readText(path) === source) {
+      if (await readFile(path, 'utf8') === source) {
         this.extensionReady = true
         return path
       }
-    } catch (error) {
-      if (this.shutdownError || (error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error
-      // Missing extension is materialized below.
+    } catch {
+      // Materialize the generated extension as in the shared backend.
     }
-    await this.writeReplacement(path, source)
+    await writeFile(path, source, 'utf8')
     this.extensionReady = true
     return path
   }
@@ -391,19 +341,18 @@ export class ToolPermissionStore {
   private async getPolicyAdmitted(cwd: string): Promise<ProjectToolPermissionPolicy> {
     await this.loadAdmitted()
     if (this.loadError) throw this.loadError
-    if (this.shutdownError) throw this.shutdownError
     return this.currentPolicy(cwd)
   }
 
-  private currentPolicy(cwd: string): ProjectToolPermissionPolicy {
+  private currentPolicy(cwd: string, projects = this.data.projects): ProjectToolPermissionPolicy {
     const normalizedCwd = canonicalCwd(cwd)
     const policyRoot = projectRootOf(cwd)
-    const saved = policyRulesFor(this.data.projects, policyRoot, sep)
+    const saved = policyRulesFor(projects, policyRoot, sep)
     return {
       cwd: normalizedCwd,
       source: saved ? 'saved' : 'default',
       // Snapshots can be consulted before load or after a failed settings read.
-      rules: { ...(!this.loaded || this.loadError || this.shutdownError ? DENIED_TOOL_PERMISSION_RULES : saved ?? DEFAULT_TOOL_PERMISSION_RULES) }
+      rules: { ...(!this.loaded || this.loadError ? DENIED_TOOL_PERMISSION_RULES : saved ?? DEFAULT_TOOL_PERMISSION_RULES) }
     }
   }
 
@@ -414,74 +363,55 @@ export class ToolPermissionStore {
     if (copy && Object.entries(copy).some(([category, decision]) => !CATEGORIES.includes(category as ToolPermissionCategory) || !isDecision(decision))) {
       return Promise.reject(new Error('无效的工具权限设置'))
     }
-    const root = projectRootOf(cwd)
-    const restricted = copy === null ? [...CATEGORIES] : CATEGORIES.filter((category) => copy[category] === 'ask' || copy[category] === 'deny')
-    const token = Symbol('policy intent')
-    if (restricted.length) {
-      this.intents.set(token, { root, categories: restricted })
-      this.intentRevision++
-      this.notifyChanged()
-    }
-    const operation = this.admit(() => {
-      assertCurrent()
-      return this.enqueue(async () => {
-        assertCurrent()
-        await this.loadAdmitted()
-        assertCurrent()
-        await this.checkWritableSource()
-        assertCurrent()
-        if (restricted.length) {
-          const related = [...this.leases.values()].filter((lease) => this.overlaps(root, lease.root)
-            && restricted.some((category) => lease.categories.includes(category)))
-          await Promise.all(related.map((lease) => lease.done))
-          assertCurrent()
-        }
-        const projects = { ...this.data.projects }
-        if (copy === null) delete projects[root]
-        else projects[root] = { ...this.currentPolicy(cwd).rules, ...copy }
-        const next: ToolPermissionFile = { version: 1, projects }
-        await this.checkWritableSource()
-        assertCurrent()
-        await this.writeReplacement(this.filePath, `${JSON.stringify(next, null, 2)}\n`, assertCurrent)
-        // Successful synchronous publication is authoritative even if the owner
-        // retires before this continuation resumes. Commit the same fact in memory.
-        this.data = next
-        this.notifyChanged()
-        return this.currentPolicy(cwd)
-      })
-    })
-    return operation.finally(() => {
-      if (this.intents.delete(token)) this.notifyChanged()
-    })
+    // Invalidate captured FD3 approvals without delaying policy publication on execution.
+    if (copy === null || CATEGORIES.some((category) => copy[category] === 'ask' || copy[category] === 'deny')) this.intentRevision++
+    return this.updatePolicy(cwd, (rules) => copy === null ? null : { ...rules, ...copy }, assertCurrent)
   }
 
   allowProjectCategories(cwd: string, categories: ToolPermissionCategory[], assertCurrent: () => void = () => {}): Promise<ProjectToolPermissionPolicy> {
     if (this.shutdownPromise) return Promise.reject(new Error('工具权限 Store 已关闭'))
     if (!Array.isArray(categories) || categories.some((category) => !CATEGORIES.includes(category))) return Promise.reject(new Error('无效的工具权限设置'))
     const requested = [...categories]
-    const root = projectRootOf(cwd)
     const revision = this.intentRevision
     const check = (): void => {
       assertCurrent()
-      if (this.intentRevision !== revision || this.hasIntent(root, requested)
-        || requested.some((category) => this.currentPolicy(cwd).rules[category] === 'deny')) {
-        throw new Error('工具权限授权已过期')
-      }
+      if (this.intentRevision !== revision) throw new Error('工具权限授权已过期')
     }
-    // In particular, do not queue behind a revocation waiting for this execution's lease.
-    if (this.hasIntent(root, requested)) return Promise.reject(new Error('工具权限授权已过期'))
+    return this.updatePolicy(cwd, (rules) => {
+      // A stale approval preserves newly denied categories, including inherited rules.
+      if (requested.some((category) => rules[category] === 'deny')) return undefined
+      const next = { ...rules }
+      for (const category of requested) next[category] = 'allow'
+      return next
+    }, check)
+  }
+
+  private updatePolicy(
+    cwd: string,
+    update: (rules: ToolPermissionRules) => ToolPermissionRules | null | undefined,
+    assertCurrent: () => void
+  ): Promise<ProjectToolPermissionPolicy> {
     return this.admit(() => this.enqueue(async () => {
-      await this.loadAdmitted()
       assertCurrent()
-      if (this.intentRevision !== revision || this.hasIntent(root, requested)) throw new Error('工具权限授权已过期')
-      await this.checkWritableSource()
-      const policy = this.currentPolicy(cwd)
-      if (requested.some((category) => policy.rules[category] === 'deny')) return policy
-      check()
-      const rules = { ...policy.rules }
-      for (const category of requested) rules[category] = 'allow'
-      const next: ToolPermissionFile = { version: 1, projects: { ...this.data.projects, [root]: rules } }
-      await this.writeReplacement(this.filePath, `${JSON.stringify(next, null, 2)}\n`, check)
+      if (this.loadError) throw this.loadError
+      const loading = !this.loaded
+      if (loading) await this.loadAdmitted()
+      if (this.loadError) throw this.loadError
+      assertCurrent()
+      const source = loading ? this.data : await this.readSource()
+      assertCurrent()
+      const rules = update(this.currentPolicy(cwd, source.projects).rules)
+      if (rules === undefined) {
+        this.data = source
+        return this.currentPolicy(cwd)
+      }
+      const projects = { ...source.projects }
+      const owner = projectRootOf(cwd)
+      if (rules === null) delete projects[owner]
+      else projects[owner] = rules
+      const next: ToolPermissionFile = { version: 1, projects }
+      await writeAtomicJson(this.filePath, next, assertCurrent)
+      // Publication is authoritative even if the UI owner retires afterwards.
       this.data = next
       this.notifyChanged()
       return this.currentPolicy(cwd)
@@ -735,8 +665,6 @@ function classify(event, ctx) {
       && !risks.includes("outside-workspace")) risks.push("outside-workspace");
     if (isSensitivePath(canonicalPath) && !risks.includes("sensitive-path")) risks.push("sensitive-path");
   }
-  if (command && DESTRUCTIVE_COMMAND.test(command)) risks.push("destructive-command");
-
   const category = categories.includes("network") ? "network" : categories[0];
   let summary;
   let detail;
@@ -783,6 +711,7 @@ function classify(event, ctx) {
   } else if (command) {
     summary = clip(command.replace(/\s+/g, " ").trim(), 180);
     detail = clip(command);
+    if (DESTRUCTIVE_COMMAND.test(command)) detail += "\n提示：命令含高风险关键词，请确认操作范围与影响。";
   } else if (path) {
     summary = (category === "write" ? "修改 " : "访问 ") + path;
     detail = path;
@@ -846,6 +775,15 @@ async function gate(event, ctx) {
   const decisions = request.policyCategories.map((category) => policy[category] ?? "ask");
   if (decisions.includes("deny")) {
     return { block: true, reason: "Pion 项目权限策略已拒绝此工具调用" };
+  }
+
+  // The factory's model-only SDK roots use Main's explicit capture/control,
+  // exact-model upload and retention approval. Unknown/extension tools retain
+  // this confirmation; Main independently verifies the actual factory/root.
+  if (computerUse) {
+    const tool = getToolInfo(event.toolName);
+    if (tool?.sourceInfo?.source === "sdk" && tool.sourceInfo.path === "<sdk:" + event.toolName + ">"
+      && tool.exposure === "model-only") return undefined;
   }
 
   // models.* has no inner tool_call event. Disclose billing on every outer

@@ -44,8 +44,8 @@ export interface SessionPublicationFact {
   stageClose?: Promise<void>
   directoryClose?: Promise<void>
   child?: SessionManager
-  /** Original post-publication ledger operation; retained even on rejection. */
-  usageCapture?: Promise<void>
+  /** Original post-publication ledger operation; warnings preserve created files. */
+  usageCapture?: Promise<string | undefined>
   path?: string
   temporary?: string
   published?: boolean

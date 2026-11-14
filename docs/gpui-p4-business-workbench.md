@@ -1,8 +1,12 @@
 # P4 业务工作台：源码收敛与分层证据
 
+> main 同步提示：共同后端与 GPUI 运行适配、本轮 narrow 修复已完成源码及非 GUI 集中验证收敛，合并与修复尚未提交。当前完整 coverage、三套 types、Rust、Node 构件与限定实际进程证据见下节；旧收据保各自快照。按用户最新决定，P4 实现任务 #5 已完成，G4 留待后续 UI 迭代联合验收；[同步记录](gpui-main-sync-review.md#9-同步后集中验证与源码收敛)列明范围。
+
+P5 浏览器退出、原生商店与外链已交付实现，尚未执行新 types/测试/构建/GUI；本页既有通过计数及构件仅覆盖 P4 冻结快照，详见 [P5 记录](gpui-p5-native-store.md)。
+
 ## 状态与范围
 
-P4 #5 进行中，G4 待逐域签收。八域、全局 Auth 与 P3 承接项源码已集成，最新统一离线验证与限定实际进程/GUI 收据已记录；用户暂缓重开 GUI，继续其余验收。本页按源码快照区分离线、实际进程、目视反馈及剩余门。完整业务对齐仍沿[迁移计划](gpui-migration-plan.md#p4业务能力与安全对齐)推进；[P3/G3 签收](gpui-p3-g3-acceptance.md)保持原冻结范围与历史证据。
+P4 实现任务 #5 已完成；用户决定先不验收，G4 改为后续一边做 UI 一边逐域验收。八域、全局 Auth 与 P3 承接项源码已集成，最新统一离线验证与限定实际进程/GUI 收据已记录；当前不启动 GUI 验收；现有未验项保留在独立的后续联合验收任务。本页按源码快照区分离线、实际进程、目视反馈及剩余门。完整业务对齐仍沿[迁移计划](gpui-migration-plan.md#p4业务能力与安全对齐)推进；[P3/G3 签收](gpui-p3-g3-acceptance.md)保持原冻结范围与历史证据。
 
 历史 metadata GUI 仅覆盖其原快照。后续已另获隔离 SDK/faux、合成仓库 Git 写及限定 GUI 许可，记录见下节；原认证、真实模型/收费与真实项目写入继续分别准入。配置、目录、mock、进程和用户反馈各保原证据范围。
 
@@ -12,7 +16,7 @@ P4 #5 进行中，G4 待逐域签收。八域、全局 Auth 与 P3 承接项源�
 - `src/shared/desktop-protocol/native-business.ts` 严格解析 `business.request`，Node `src/host/native-business.ts` 注册显式 adapters；组合入口复用原 Store/services。默认只读八方法继续拒绝 business 通道。
 - 请求绑定连接 owner、exact target 与捕获原选择 incarnation 的 guard；各域独立持实际 Promise 和 intent 高水位。请求前、异步返回与最终变更/发布逐次核验；隐藏或迟到拒发布，实际操作事实与显示退休分开，无自动重试。
 - domain pending 到实际 Promise 收口才释放，连接退出退休拒新请求，等待 domain shutdown 及既有服务/进程/stdio/profile 门。超时、逻辑停止和 UI 隐藏均保原生命周期约束。
-- 审查发现 policy.set/reset 的外层检查不足以守文件发布；已将捕获 guard 贯穿 Bridge/ToolPermissionStore，在串行恢复、load/source/执行租约等待后及原子 beforeCommit 复核。rename 成功仍提交真实内存事实。普通 typed IPC 同样传入原主帧 guard；退休/ABA/save/reset 保源及已发布事实有定向回归。
+- policy.set/reset 的捕获 guard 贯穿 Bridge/ToolPermissionStore，沿 main 单队列读源、继承合并及原子 beforeCommit 复核，rename 成功后提交真实内存事实。策略发布独立于已开始执行的完成等待；FD3 收据继续跟踪实际 execute/进程退出以排空宿主。普通 typed IPC 同样传原主帧 guard；旧退休/ABA/save/reset 定向收据保同步前快照范围。
 
 ## 八域账目
 
@@ -33,11 +37,38 @@ P3 移交的 JPEG 预览、图片双击编号引用、受控远程资源、跨�
 
 ## 当前集中证据与失败历史
 
+### 同步后当前源码与非 GUI 集中收敛
+
+以下为已存在收据的静态对账，本次文档工作未运行验证。`N=$HOME/.cache/pion/gpui-migration/node`，`T=N/tmp`；Rust 根为 `$HOME/.cache/pion/gpui-migration/rust`。审计入口 `N/p4-final-audit-20261113/audit-handoff.md`，最新子代理交接另列。每项 qualification 仅签自身 source/artifact/owner；raw false、旧 v15b 及未知实例均保留。
+
+| 当前证据（相对上述根） | 已核事实与限定范围 |
+| --- | --- |
+| `N/p4-canonical-harness-20261113/full-1794562094037929386/` | 383 files / 8142 tests 全通过；coverage producer0、lcov 已输出、extraUnhandled0，实际 wait/stdio 收口，source/SDK/Node/harness 前后相同。freeze 为同目录上级 `freeze-1794561271922235808.json`；内部 suite 数与文件数分开 |
+| `N/p4-offline-supplement-20261113/supplement-1794565038611037088/` | node/web/test 三套 types 各0，native MJS 5 files /13 passed；真实 producer wait/stdio 与完整 freeze 一致，无第二轮 coverage |
+| Rust 根下 `sync-p4-rust-0aza9btu/` | all-targets build0/test0，311 passed /7 ignored，source manifest 前后相同、producer wait/stdio 正面；outer owner rc 原 shell 未捕获，保留缺口 |
+| canonical 前的 offline raw / failure-layers | dual module/Chai、Web Storage、unpatched SDK 与后续 69 mocks 失败各保原 scope；避免将 fixture/运行环境失败泛化为生产故障。private SDK copy 1279 文件、exact patch 两文件，internal deps 1783 只读；仅隔离副本，未改项目 `node_modules`、未安装 |
+| `T/currentbuild-corrected-wv8j48zv/`、`T/p4-postpublication-sltmyxpi/` | 原 compile 成功；raw builder1 为 postcompile regex scanner 误读 Undici JSDoc import 目录。独立 qualification0：17 outputs syntax、325 direct imports、SQLite 临时事务、policy namespace one-claim、sourceExports load；前一 metadata false 保原位。此为限定 Node 产物资格，发行构建与动态依赖完整闭包仍保原门 |
+| `T/p4-queue-delay-derived-build-vsd7_cn3/` | 测试辅助单批11 entries/17 outputs，补服务 sourceExports 仅供 fixtures；196 production inputs 与原构件相同，source/SDK/Node 相同。24 registry sources/39 consumer reachability、namespace identity/policy one-claim/syntax/SQLite 及新 producer/owner/supervisor 均0。与原产物各签自身范围 |
+| `T/after-main-domain-QayDd342/` 的 `receipts/qualified-*`、`new-metadata/` | 精确 models/thinking/visibility、cap desired/applied、mode、private copy NACK、Usage31/false 已有限定正面；同 profile 新 Root 重读31/false→显式 true。defaultcold 42 providers/1599 models 两行分页，readonly 八方法成功且八业务域均拒，SDK/Auth/model0。runtime-only Store save/reopen 为 injected metadata，非 SDK/G1 authority；原 observational guard 未 dispatch、PID 复用等 driver false 各保原 scope；独立 qualified 正面保持单项 |
+| `T/p4-min-real-fdwph2fp/` | 实际 Git status/stage/commit/create-delete worktree qualified，SDK0，所属 Root/children/FD 有真实 close。Session copy 已发布，但 effect.take 被 driver 普通 parser 拒绝、未派发，原 Session false 保留 |
+| `T/after-main-effects-canonical-csx7l4xh/` | 实际 Workflow resume 为人工 seed interrupted 后恢复，非真实 crash；Reviewer callback EIO→failed 保 worker/error/candidate。原 cleanup/recreate 失败及旧 Git/Session owner/marker 未知保原位 |
+| `T/wf-maintenance-ubhd8bmw/`、`T/wf-reviewer-cleanup-aeO9Jq12/` | 新 shell-allow 意图下 resume 清角色 worktrees 并记 cleanupCompletedAt；Reviewer Recreate 零追加 SDK、保原 worker/error/candidate。旧 cancel 误期望 cancelled 的 false 保留。独立 cleanup failed rev28→29、三个 role worktrees 实际 non-force 移除；未 merge candidate branch、warning 保留且无 cleanupCompletedAt，正确记录 partial，未 force 全清；新实例按各 close 收据限定 |
+| `T/p4-session-effects-fresh-34noyej2/` | copy/fork/migrate dedicated take→select→空稿 apply→ACK、重复 ACK 拒，parent/header/full entries/held FD/ledger alias 正面。最后 post-migrate delete 实际 `operation-failed` 保 false；writer 已退休后的 API unavailable 为静态门分析，内部 precise throw 未捕获 |
+| `T/p4-delete-cas-fresh-4l1mpk0x/` | 新 active-backend direct delete qualified：全部 writer FD 先于 unlink 收口→retained null/null 新稿→专用 take/select/load/input ACK→stable UUID/CAS0-rev1，stale CAS/重复 ACK 拒；Root2 重启重读 text/revision、SDK0，两 Root 按实际 close 收据。独立新证据保留上一行失败 |
+| `T/p4-queue-delay-sourcebound-23a90j3r/` | checkpoint/steer/listener 三例实际原 gate held，settled 仍待该 pending，release 后单项 FIFO 恰一次，全部所属 SDK/Bridge/Store/Profile/owner 正面收口。仅同进程 direct composition、local faux；非纯 G1 或 GUI，独立物理 provider 内部完成仍属一般未知边界，无新增无限 G4 项 |
+| `T/p4-subagent-sourcebound-jvxkwfa8/HANDOFF-current-subagent.md` | 当前 main first starting 最佳努力、无 reservation/ACK：真实 parent2/child6 faux callbacks、两 starting/两 completed，两个 child 实际 read/write 独立正确 bytes，exact root/run/source 正面；startup model0。fixture 误将 prompt gen0 与真实 agent_start 后 gen1 断言恒等，原 case false/exit1 保留；stale/foreign 负例、post-completion lease/pending 断言未执行。原 SDK143/四 FD 与 profile/root 收尾正面，外层 `owner-close.json` exit1 保留；source/artifact 不变，仅限定正面来源，未扩签 TTL expiry、GUI 父 inert、完整负例或非零 usage 去重。旧 source04 始终仅签旧快照 |
+
+当前 narrow 生产修复已纳入上述完整 coverage：Bridge child-exit observer 接纳真实3/4 FD，原 stop/exit/stdio 屏障仍各司其职；ToolPermissionStore 注入 provider 的 ENOENT 拒绝并保守 deny 快照，真实配置文件 ENOENT 沿默认值，源修复后可显式恢复。八个 Store 共用 `settleJsonQueue`，普通已收口失败可显式 retry，`closeUnknown:true` 锁存原原因且无 unhandled；actual pending 持续占槽。Capability 发布后 guard 失效仍随 main 清 cache/unknown，后续显式重读，本轮保留该语义。
+
+旧 wrong-guard 引起的 Core Git unknown、缺 owner/control 的 micro-observer、旧 v5/v13 等未知资源维持原 scope，未 kill/清 marker；旧 after-main-effects Git pending/Session 缺 stopped/Root-close 与 outer observer 亦保原未知，PID 缺席或复用均仅作观察；各新 qualified 实例仅由所属真实 close 证明收口，无全局“所有实例已释放”结论。GUI 继续暂停；八域交互、A/B/JPEG 目视恢复、混排/编号/Markdown 真 paint、子会话 inert、后台/几何等沿原固定门。Auth、公网/付费模型、生图、OS clipboard 实写按独立许可及 P5–P7 原阶段推进，G4 留待后续 UI 联合验收。
+
+### 同步前历史收据
+
 缓存根 `$HOME/.cache/pion/gpui-migration/node/tmp/`；下表简称 `final` 为 `p4-g4-final-cgZu6X8o/`，`gui` 为 `p4-g4-final-portal-9fd472ac-6beb-405e-b5e4-b0c42f07c809/`。既有失败日志原位保留，后续通过仅归所属快照与范围。
 
 | 快照/路径 | 已核验事实与限制 |
 | --- | --- |
-| `final/offline-node-corrected-v14-final-433cf8d9-96a1-4e98-8c74-bc047983670a/` | 当前 Node 76 files / 1461 passed，两套 types 均 exit0；launcher 2 files / 6 passed 沿此前未变 scripts 收据。仅覆盖对应源码与断言，本次文档同步未执行验证 |
+| `final/offline-node-corrected-v14-final-433cf8d9-96a1-4e98-8c74-bc047983670a/` | 历史 Node 76 files / 1461 passed，两套 types 均 exit0；launcher 2 files / 6 passed 沿此前未变 scripts 收据。仅覆盖对应源码与断言，本次文档同步未执行验证 |
 | `final/offline-rust-library-final-02bc3c1b-b874-42c2-9e77-427d54eb7f35/` | Rust all targets、305 passed / 7 ignored，source `47c…`、binary `b33e…`；无 actual GUI metadata 实测 |
 | `final/newprocess/products-v15.json` | `publicationReady:true`，SHA256 `0ad2a906caf661421ba66722d7ac08555706ac741540b23ecfb851461156aa3d`；实际产物 `newproducts/acceptance-node-final-v15b/`，producer/owner/supervisor 均0且 stdio/FS closed，baseline 869 与 SDK 1279 前后相同。七入口、十 ESM 的 task/private publication WeakSet 共用 module；源码迁移已修自有 hardlink unlink 的 ctime，held target FD/inode/nlink/完整 bytes/stamp 核后才删源，子代理目录完整联合 catalog 与 runtime-only provider/id tuple；fullDeps 42637 继承原只读 seal 的正面证据，本轮未重 hash |
 | 旧 v14 build owner / v15 preflight | v14 owner 未记录 return code，保持未观测；旧 v15 preflight 仅签自身检查范围，共同 source hash 相同仍独立于构建 exit0。新 v15b 正面收据与旧未知/失败并列保存 |
@@ -117,8 +148,8 @@ P3 移交的 JPEG 预览、图片双击编号引用、受控远程资源、跨�
 ## 后续门
 
 1. 用户暂缓重开 GUI；A/B 草稿与 JPEG 目视恢复、八页完整交互及混合拖排保持 UI/G4 待验，现有 normal-close 收据仅签退出。
-2. 当前源码、v15b 产物发布与限定 headless 业务证据已收敛；本机定向 busy FIFO 已验；活跃 checkpoint、steer 与外部完成监听器延迟未覆盖，完整 UI、child readonly/几何、资源/生图私有链、Markdown paint/焦点及故障矩阵继续保原固定 P4/G4 门，局部 case 未扩签 fullQueue/final G4。旧失败/未知 marker（含 v5/v13 Core partial）保源，沿真实收口证据处理；无按 PID/年龄清除。所有新增正面 Root owner 均有真实 close，范围调整须明确决定。
+2. 当前同步后源码、离线/Node 构件与限定 headless 集中证据已收敛，v15b 保历史快照；本机定向 busy FIFO 与当前 direct composition 的 checkpoint/steer/listener 三 gate 已有限定正面，完整 UI、child readonly/几何、资源/生图私有链、Markdown paint/焦点及故障矩阵继续保原固定 P4/G4 门，局部 case 未扩签 fullQueue/final G4。旧失败/未知 marker（含 v5/v13 Core partial）保源，沿真实收口证据处理；无按 PID/年龄清除。各新 qualified 实例按所属真实 close 记账，旧未知实例保留；范围调整须明确决定。
 3. 原认证/登录、真实模型与收费、网络及新业务副作用逐次准入；保持原 auth，无凭据复制/符号链接或付费回退。限定系统 FileChooser proxy 仍缺精确边界，项目内 picker 可继续按已许可范围验收。
-4. 按[固定矩阵](gpui-p4-final-matrix.md)逐域签收后再更新 G4；当前 P4 保持进行中。
+4. 按[固定矩阵](gpui-p4-final-matrix.md)逐域签收后再更新 G4；P4 实现任务已完成，G4 验收单独跟踪。
 
 本轮无安装、下载、依赖目录修改、commit 或 push。

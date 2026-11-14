@@ -5,6 +5,7 @@ import { parseNativeHistoryParams, type NativeHistoryParameters } from './native
 import { parseNativeWorkspaceParams, type NativeWorkspaceParameters } from './native-workspace'
 import { parseNativeConversationParams, type NativeConversationParameters } from './native-conversation'
 import { parseNativeReadingParams, type NativeReadingParameters } from './native-reading'
+import { parseNativeDisplayReadParams, parseNativeDisplayCollectionsParams, type NativeDisplayReadParams, type NativeDisplayCollectionsParams } from './native-display-settings'
 import { parseNativeDraftParams, parseNativeDraftListParams, type NativeDraftParameters, type NativeDraftListParams } from './native-drafts'
 import { parseNativeRemoteResourceParams, type NativeRemoteResourceParams } from './native-remote-resources'
 import { parseNativeAttachmentParams, type NativeAttachmentParameters } from './native-attachments'
@@ -18,7 +19,7 @@ import { validateQuestionSettings } from '../question-settings'
 import type { StartVerificationOptions } from '../operations'
 import type { CreateWorkflowRequest } from '../workflows'
 
-export const AGENT_METHODS = ['clipboard.ack', 'business.request', 'control.status', 'agent.start', 'agent.stop', 'agent.send', 'agent.abort', 'agent.queue', 'agent.mode.set', 'agent.yolo.set',
+export const AGENT_METHODS = ['display.read', 'display.collections', 'clipboard.ack', 'business.request', 'control.status', 'agent.start', 'agent.stop', 'agent.send', 'agent.abort', 'agent.queue', 'agent.mode.set', 'agent.yolo.set',
   'resources.preview', 'resources.open', 'generated.list', 'generated.preview', 'generated.reference', 'references.list', 'references.prepare', 'references.release', 'attachments.prepare', 'attachments.release', 'attachments.preview', 'queue.remove', 'queue.edit', 'queue.send',
   'project.list', 'project.worktrees', 'conversation.select', 'conversation.send', 'conversation.abort', 'reading.get', 'reading.set', 'drafts.load', 'drafts.bind', 'drafts.save', 'drafts.clear', 'drafts.list',
   'session.state', 'session.list', 'session.switch', 'session.new', 'session.entries', 'session.history.page', 'session.history.index',
@@ -28,6 +29,8 @@ export const AGENT_METHODS = ['clipboard.ack', 'business.request', 'control.stat
   'workflow.list', 'workflow.create', 'workflow.start', 'workflow.cancel'] as const
 export type AgentMethod = typeof AGENT_METHODS[number]
 export interface AgentDomainParameters extends NativeHistoryParameters, NativeWorkspaceParameters, NativeConversationParameters, NativeReadingParameters, NativeAttachmentParameters, NativeReferenceParameters, NativeTextReferenceParameters {
+  'display.read': NativeDisplayReadParams
+  'display.collections': NativeDisplayCollectionsParams
   'clipboard.ack': NativeClipboardAck
   'resources.preview': NativeRemoteResourceParams
   'resources.open': NativeRemoteResourceParams
@@ -156,6 +159,8 @@ export function parseAgentRequest(input: string): AgentRequest {
     case 'project.list': case 'project.worktrees': parseNativeWorkspaceParams(v.method, JSON.stringify(p)); valid = true; break
     case 'conversation.select': case 'conversation.send': case 'conversation.abort':
       parseNativeConversationParams(v.method, JSON.stringify(p)); valid = true; break
+    case 'display.read': parseNativeDisplayReadParams(JSON.stringify(p)); valid = true; break
+    case 'display.collections': parseNativeDisplayCollectionsParams(JSON.stringify(p)); valid = true; break
     case 'reading.get': case 'reading.set': parseNativeReadingParams(v.method, JSON.stringify(p)); valid = true; break
     case 'permission.resolve': valid = fields(p, ['requestId', 'resolution']) && text(p.requestId, 512) && resolution(p.resolution); break
     case 'question.resolve': valid = fields(p, ['requestId', 'response']) && text(p.requestId, 512) && response(p.response); break

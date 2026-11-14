@@ -4,7 +4,15 @@ import { NativeClipboardBroker } from './native-clipboard'
 import { parseNativeClipboardAck } from '../shared/desktop-protocol/native-clipboard'
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import { AgentBridge } from '../main/agent/agent-bridge'
+import { SqliteToolReceiptArchive } from '../main/agent/tool-receipt-archive'
+import { PluginManager } from '../main/plugin-manager'
+import { TerminalService } from '../main/terminal-service'
+import { createNativePtyLoader } from './native-node-pty'
+import { createNativeP6TerminalDomain } from './native-p6-terminal'
+import { NativeNotificationService } from './native-notifications'
+import { createNativeP5PluginsDomain } from './native-p5-plugins'
 import { AppSettings } from '../main/app-settings'
+import { ThemeSettingsStore } from '../main/theme-settings'
 import { CapabilitySettingsStore } from '../main/capability-settings'
 import { ProviderVisibilityStore } from '../main/provider-visibility'
 import { SubagentSettingsStore, subagentSettingsFilePath } from '../main/subagent-settings'
@@ -54,6 +62,7 @@ import { NativeHistoryReader } from './native-history-reader'
 import { createNativeWorkspaceService } from './native-workspace'
 import { createNativeConversationService } from './native-conversation'
 import { NativeReadingStore } from './native-reading-store'
+import { NativeDisplaySettingsStore } from './native-display-settings'
 import { NativeAttachmentStore } from './native-attachments'
 import { NativeReferenceService } from './native-references'
 import { NativeTextReferenceStore, rebindNativeInputScopes } from './native-text-references'
@@ -74,7 +83,7 @@ import { createNodeAgentRuntime } from './agent-runtime'
 import { ProfileWriter } from './profile-writer'
 import { AGENT_READ_ONLY_METHODS, agentReadOnlyMode, createReadOnlyAgentRuntime, isAgentReadOnlyMethod } from './agent-read-only'
 
-export interface AgentServicePaths { userData: string; sdkAgentDir: string; nodeExecutable: string; runtimeEntry: string; readOnly?: boolean; previewExecutable?: string; externalOpener?: string; catalogSdkPaths?: NativeCatalogFixedPaths }
+export interface AgentServicePaths { userData: string; sdkAgentDir: string; nodeExecutable: string; runtimeEntry: string; readOnly?: boolean; previewExecutable?: string; externalOpener?: string; nodePtyRoot?: string; notificationExecutable?: string; catalogSdkPaths?: NativeCatalogFixedPaths }
 export type AgentEventSink = (channel: string, value: unknown) => void
 const eventChannels = new Set<string>([IPC_EVENTS.AgentEvent, IPC_EVENTS.AgentStatus, IPC_EVENTS.AgentRunCheckpoint,
   IPC_EVENTS.AgentRunTelemetry, IPC_EVENTS.AgentState, IPC_EVENTS.AgentSessions, IPC_EVENTS.AgentRunningSessions,
@@ -90,6 +99,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
   const readOnly = agentReadOnlyMode(paths.readOnly)
   paths = Object.freeze({ userData: paths.userData, sdkAgentDir: paths.sdkAgentDir,
     nodeExecutable: paths.nodeExecutable, runtimeEntry: paths.runtimeEntry, readOnly, previewExecutable: paths.previewExecutable, externalOpener: paths.externalOpener,
+    nodePtyRoot: paths.nodePtyRoot, notificationExecutable: paths.notificationExecutable,
     catalogSdkPaths: paths.catalogSdkPaths === undefined ? undefined : describeNativeCatalogSdkPaths(paths.catalogSdkPaths) })
   for (const path of [paths.userData, paths.sdkAgentDir, paths.nodeExecutable, paths.runtimeEntry]) absolute(path)
   if (paths.previewExecutable !== undefined) {
@@ -100,10 +110,21 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
     absolute(paths.externalOpener)
     if (readOnly) throw new Error('Read-only external opener forbidden')
   }
+  for (const path of [paths.nodePtyRoot, paths.notificationExecutable]) {
+    if (path !== undefined) { absolute(path); if (readOnly) throw new Error('Read-only system helper forbidden') }
+  }
   const sdk = describeAgentSdkPaths(paths.sdkAgentDir)
   const writer = await ProfileWriter.acquire(paths.userData)
   const owner = new ConnectionOwner()
   const externalOpener = paths.externalOpener ? new NativeSystemUrlOpener(paths.externalOpener, () => owner.assertCurrent()) : undefined
+  const terminal = readOnly ? undefined : new TerminalService(paths.nodePtyRoot
+    ? createNativePtyLoader({ addonRoot: paths.nodePtyRoot, nodeExecutable: paths.nodeExecutable })
+    : async () => { throw new Error('Native Node ABI PTY runtime unavailable') })
+  terminal?.bindOwner(1, { isDestroyed: () => !owner.isCurrent, send: () => {} })
+  const notifications = readOnly ? undefined : new NativeNotificationService({
+    executable: paths.notificationExecutable, assertCurrent: () => owner.assertCurrent(),
+    assertRequestCurrent: request => bridge.assertNativeNotificationRequest(request)
+  })
   let nativeAuth: NativeP4AuthController | undefined
   let nativeSelectionReceipt: NativeP4SessionSelectionReceipt | null = null
   let nativeViewEpoch: number | undefined
@@ -183,13 +204,38 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
     verification: new VerificationWorkflowRunner(verification),
     projectTrusted: cwd => bridge.getProjectTrust(cwd).decision === 'trusted'
   })
+  terminal?.setMutationGuard(() => bridge.assertWorktreeMutationAvailable())
+  const notificationListeners = [
+    bridge.onSessionCompleted(info => {
+      if (owner.isCurrent && settings.completionNotificationsEnabled && notifications?.snapshot().available) {
+        void notifications.completion(info, () => {
+          owner.assertCurrent()
+          if (!settings.completionNotificationsEnabled) throw new Error('Completion notification disabled')
+        }).catch(() => {})
+      }
+    }),
+    bridge.onToolPermissionRequested((request, context) => {
+      if (owner.isCurrent && notifications?.snapshot().available) void notifications.permission(request, context).catch(() => {})
+    })
+  ]
   workflows.setMutationGuard(() => bridge.assertWorktreeMutationAvailable())
   verification.setMutationGuard(() => bridge.assertWorktreeMutationAvailable())
   bridge.onRunCompleted(run => verification.handleAgentRunCompleted(run))
   verification.setAutoRepairHandler((run, prompt, signal) => bridge.startVerificationRepair(run.sessionPath, run.cwd, prompt, signal))
   bridge.configureCapabilitySettings(capability)
+  const pluginHome = process.env.HOME
+  const plugins = readOnly ? undefined : new PluginManager({
+    getAgentDir: () => sdk.agentDir,
+    nodeExecutable: () => paths.nodeExecutable,
+    homeDir: () => {
+      if (!pluginHome || !isAbsolute(pluginHome) || pluginHome.includes('\0')) throw new Error('Explicit plugin HOME unavailable')
+      return pluginHome
+    }
+  })
   bridge.configureQuestionSettings(questionSettings)
   bridge.configureUsageLedger(ledger)
+  const toolReceiptArchive = readOnly ? undefined : new SqliteToolReceiptArchive()
+  if (toolReceiptArchive) bridge.configureToolReceiptArchive(toolReceiptArchive)
   const frame = { get detached() { return !owner.isCurrent } }
   const surface = {
     isDestroyed: () => !owner.isCurrent,
@@ -227,6 +273,8 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
     attachments.resolve(owner, [id], [conversation.canonicalTarget(target)], guard)[0], undefined, jpegPreview)
   const retainedQueueEdits = new Map<string, QueuedMessageEditResult>()
   const nativeReading = new NativeReadingStore(join(writer.userData, 'pion-native-reading.json'))
+  const nativeTheme = new ThemeSettingsStore(() => join(writer.userData, 'pion-theme.json'))
+  const nativeDisplay = new NativeDisplaySettingsStore(join(writer.userData, 'pion-native-display.json'), undefined, () => nativeTheme.get())
   const draftStore = new NativeDraftStore(writer.userData)
   const workspace = createNativeWorkspaceService({ projects })
   let nativeConversationUsed = false
@@ -345,12 +393,13 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
     owner.assertCurrent()
     verification.assertWorktreeDeletionIdle(cwd)
     workflows.assertWorktreeDeletionIdle(cwd)
-    // Native PTY is explicitly disabled; there is no invented terminal run list.
+    terminal?.assertWorktreeDeletionIdle(cwd)
   }
   const worktreeHelper = createNativeWorktreeHelperScope({ runner: new CommandRunner(), assertCurrent: () => owner.assertCurrent(),
     assertMutationReady: cwd => { bridge.assertNativeGitMutationReady(cwd); assertExternalGitIdle(cwd) },
     withMutation: (cwd, work) => bridge.withNativeGitMutation(cwd, work) })
-  const worktreeLifecycle = createNativeP4WorktreeSource({ bridge, terminal: { kind: 'disabled' }, helperScope: worktreeHelper,
+  const worktreeLifecycle = createNativeP4WorktreeSource({ bridge, terminal: terminal
+    ? { kind: 'enabled', assertIdle: cwd => terminal.assertWorktreeDeletionIdle(cwd) } : { kind: 'disabled' }, helperScope: worktreeHelper,
     assertCurrent: () => owner.assertCurrent(), assertExternalIdle: cwd => assertExternalGitIdle(cwd) })
   const nativeGitSource = createNativeP4GitSource({ git, runner: new CommandRunner(), assertCurrent: () => owner.assertCurrent(),
     assertTrusted: cwd => { if (bridge.getProjectTrust(cwd).decision !== 'trusted') throw new Error('Git project trust required') },
@@ -502,7 +551,20 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
             ...(session.optimistic === undefined ? {} : { temporary: session.optimistic }) }
         })
       } }),
-      usageDomain, commandDomain
+      usageDomain, commandDomain,
+      ...(terminal ? [createNativeP6TerminalDomain({ service: terminal, ownerId: 1,
+        available: !!paths.nodePtyRoot, assertCurrent: () => owner.assertCurrent(),
+        assertCwd: cwd => destinations.capture(cwd, () => {
+          owner.assertCurrent(); bridge.assertWorktreeMutationAvailable()
+        })
+      })] : []),
+      ...(plugins ? [createNativeP5PluginsDomain({
+        manager: plugins, ownerGuard: () => owner.assertCurrent(),
+        getScope: () => plugins.getUserScope(),
+        mutationAvailable: plugins.nativeRuntimeAvailable && !!pluginHome && isAbsolute(pluginHome) && !pluginHome.includes('\0'),
+        opener: externalOpener?.openExternal,
+        resourcesChanged: () => { if (owner.isCurrent) bridge.notifyPluginResourcesChanged() }
+      })] : [])
     ]
   })
   let businessSelectionIncarnation = 0
@@ -527,9 +589,18 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
   let closing: Promise<void> | undefined
   const producers = new Set<Promise<unknown>>()
   const retire = () => {
-    clipboard?.retire(); owner.retire(); catalog.retire(); catalogMetadata = null; for (const resource of remoteOperations) resource.retire(); generatedImages.retire(); drafts.retire(); draftStore.retire(); nativeSelectionReceipt = null; business.retire(); commandSource.retire(); nativeSessionSource.retire(); nativeGitSource.retire(); historyReader?.retire(); nativeReading.retire(); attachmentPreview.retire(); attachments.retire(); textReferences.retire(); references.retire(); queue.retire(); bridge.retire(); bridge.unbind(surface)
-    externalOpener?.retire()
+    clipboard?.retire(); owner.retire(); catalog.retire(); catalogMetadata = null; for (const resource of remoteOperations) resource.retire(); generatedImages.retire(); drafts.retire(); draftStore.retire(); nativeSelectionReceipt = null; business.retire(); commandSource.retire(); nativeSessionSource.retire(); nativeGitSource.retire(); historyReader?.retire(); nativeReading.retire(); nativeDisplay.retire(); attachmentPreview.retire(); attachments.retire(); textReferences.retire(); references.retire(); queue.retire(); bridge.retire(); bridge.unbind(surface)
+    externalOpener?.retire(); notifications?.retire()
+    for (const unsubscribe of notificationListeners) unsubscribe()
     git.unbind(events); verification.unbind(events); workflows.unbind(events)
+  }
+  // Shared services follow main's settled-save-error semantics. Native stores
+  // below keep their own private close receipts and actual operation drains.
+  const settleShared = async (operation: () => unknown): Promise<void> => {
+    try { await operation() } catch (error) {
+      if ((error as { closeUnknown?: boolean } | null)?.closeUnknown === true) throw error
+      console.warn('[pion] shared service shutdown completed with an error:', error)
+    }
   }
   const shutdown = () => closing ??= Promise.resolve().then(async () => {
     retire()
@@ -537,22 +608,25 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
       ledger.stopBackgroundCollection()
       // Stop first: a session operation may await SDK work that requires stop.
       // stop fences selection and waits already-registered backend starts.
-      const stopped = Promise.allSettled([bridge.stop(), business.shutdown(), commandSource.shutdown(), nativeSessionSource.shutdown(), nativeGitSource.shutdown(), worktreeHelper.shutdown(), workflows.shutdown(), verification.shutdown(), git.shutdown(),
+      const stopped = Promise.allSettled([settleShared(() => bridge.stop()), business.shutdown(), commandSource.shutdown(), nativeSessionSource.shutdown(), nativeGitSource.shutdown(), worktreeHelper.shutdown(), settleShared(() => workflows.shutdown()), settleShared(() => verification.shutdown()), git.shutdown(),
+        Promise.resolve().then(() => plugins?.shutdown()),
+        Promise.resolve().then(() => terminal?.shutdown()), Promise.resolve().then(() => notifications?.shutdown()),
         Promise.resolve().then(() => historyReader?.shutdown()), Promise.resolve().then(() => externalOpener?.shutdown()),
         Promise.resolve().then(() => clipboard?.shutdown())])
       while (producers.size) await Promise.allSettled([...producers])
       const stopResults = await stopped
       await owner.drain()
-      const stores = await Promise.allSettled([...Array.from(remoteOperations, resource => resource.shutdown()), generatedImages.shutdown(), drafts.shutdown(), draftStore.shutdown(), queue.drain(), attachmentPreview.shutdown(), attachments.shutdown(), textReferences.shutdown(), references.shutdown(), nativeReading.shutdown(), bridge.shutdownServices(), runStore.shutdown(), settings.shutdown(),
-        catalog.shutdown(), visibility.shutdown(), capability.shutdown(), questionSettings.shutdown(), subagents.shutdown(), organization.shutdown(), projects.shutdown(), ledger.flush()])
+      const stores = await Promise.allSettled([...Array.from(remoteOperations, resource => resource.shutdown()), generatedImages.shutdown(), drafts.shutdown(), draftStore.shutdown(), queue.drain(), attachmentPreview.shutdown(), attachments.shutdown(), textReferences.shutdown(), references.shutdown(), nativeReading.shutdown(), nativeDisplay.shutdown(), settleShared(() => nativeTheme.shutdown()), settleShared(() => bridge.shutdownServices()), settleShared(() => runStore.shutdown()), settleShared(() => settings.shutdown()),
+        catalog.shutdown(), settleShared(() => visibility.shutdown()), settleShared(() => capability.shutdown()), settleShared(() => questionSettings.shutdown()), settleShared(() => subagents.shutdown()), settleShared(() => organization.shutdown()), settleShared(() => projects.shutdown()), settleShared(() => ledger.flush())])
       const failures = [...stopResults, ...stores].flatMap(result => result.status === 'rejected' ? [result.reason] : [])
       if (failures.length) throw new AggregateError(failures, 'Agent host shutdown unverified')
+      toolReceiptArchive?.close()
       retainedQueueEdits.clear(); sessionEffectContexts.clear()
       bridge.disposeSubagentSessions()
     })
   })
   try {
-    const loaded = await Promise.allSettled([settings.load(), bridge.loadToolPermissions(), verification.load(), workflows.load()])
+    const loaded = await Promise.allSettled([settings.load(), bridge.loadToolPermissions(), verification.load().catch(console.warn), workflows.load().catch(console.warn)])
     const errors = loaded.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
     if (errors.length) throw new AggregateError(errors, 'Agent host initialization failed')
     await writer.assertOwned()
@@ -738,6 +812,12 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
           const value = target ? await bridge.getNativeConversationState(target) : null
           await writer.assertOwned(); owner.assertCurrent()
           return value
+        }
+        if (request.method === 'display.read') {
+          return nativeDisplay.read(JSON.stringify(request.params), async () => { await writer.assertOwned(); owner.assertCurrent() })
+        }
+        if (request.method === 'display.collections') {
+          return nativeDisplay.collections(JSON.stringify(request.params), async () => { await writer.assertOwned(); owner.assertCurrent() })
         }
         if (request.method === 'reading.get' || request.method === 'reading.set') {
           const raw = JSON.stringify(request.params)

@@ -122,7 +122,7 @@ describe('TerminalService shutdown', () => {
     const shutdown = service.shutdown()
     let done = false
     void shutdown.then(() => { done = true })
-    processes[0].exit?.({ exitCode: undefined as unknown as number })
+    // A failed kill provides no onExit receipt; the other PTY can finish first.
     processes[1].exit?.({ exitCode: 0 })
     await Promise.resolve()
     expect(done).toBe(false)
@@ -130,7 +130,31 @@ describe('TerminalService shutdown', () => {
     processes[0].exit?.({ exitCode: 0 })
     await shutdown
     expect(processes[0].exitDispose).toHaveBeenCalledOnce()
-    expect(() => service.assertWorktreeDeletionIdle('/project')).toThrow()
+    expect(() => service.assertWorktreeDeletionIdle('/project')).not.toThrow()
+  })
+
+  it('counts closing PTYs against the live quota until their actual exit', async () => {
+    const { service, processes } = setup()
+    const terminals = []
+    // open() reuses a PTY per owner/real cwd; admit eight distinct projects.
+    for (let index = 0; index < 8; index += 1) {
+      const cwd = `/project-${index}`
+      const terminal = await service.open(1, cwd, 80, 24)
+      expect(terminal.cwd).toBe(cwd)
+      expect(mocks.spawn).toHaveBeenNthCalledWith(index + 1, expect.any(String), [], expect.objectContaining({ cwd }))
+      terminals.push(terminal)
+    }
+    expect(new Set(terminals.map(({ id }) => id)).size).toBe(8)
+    service.close(1, terminals[0].id)
+    await expect(service.open(1, '/replacement', 80, 24)).rejects.toThrow('最多运行 8 个')
+    expect(processes).toHaveLength(8)
+    expect(() => service.assertWorktreeDeletionIdle('/project-0')).toThrow()
+    processes[0].exit?.({ exitCode: 0 })
+    expect(() => service.assertWorktreeDeletionIdle('/project-0')).not.toThrow()
+    await expect(service.open(1, '/replacement', 80, 24)).resolves.toMatchObject({ cwd: '/replacement' })
+    const shutdown = service.shutdown()
+    processes.slice(1).forEach(process => process.exit?.({ exitCode: 0 }))
+    await shutdown
   })
 
   it('does not wait again for an exit observed before dispose', async () => {

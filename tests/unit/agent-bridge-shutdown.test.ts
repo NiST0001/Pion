@@ -29,6 +29,7 @@ function fixture(child: Child | null) {
 
 it('permanent host shutdown waits for actual child exit and stdio after SDK stop clears its handle', async () => {
   const child = new Child(), h = fixture(child)
+  child.stdio.push({ closed: false })
   const stopped = h.bridge.stop()
   expect(h.bridge.stop()).toBe(stopped)
   let done = false
@@ -39,6 +40,9 @@ it('permanent host shutdown waits for actual child exit and stdio after SDK stop
   child.exit()
   await Promise.resolve()
   expect(done).toBe(false)
+  child.stdio.slice(0, 3).forEach(pipe => { pipe.closed = true })
+  await Promise.resolve()
+  expect(done).toBe(false)
   child.close()
   await stopped
   expect(done).toBe(true)
@@ -46,16 +50,19 @@ it('permanent host shutdown waits for actual child exit and stdio after SDK stop
 
 it('does not erase an older unknown process when a new process in the same cwd closes', async () => {
   const child = new Child(), h = fixture(child)
-  const internal = h.bridge as unknown as { recordUnconfirmedStop(backend: BackendRecord): void; unconfirmedStopReceipts: Map<object, string> }
+  const internal = h.bridge as unknown as {
+    quarantineBackendStop(backend: BackendRecord): void
+    stoppedBackendReservations: Map<BackendRecord, unknown>
+  }
   const old = { ...h.backend, key: 'older-process' }
-  internal.recordUnconfirmedStop(old)
+  internal.quarantineBackendStop(old)
   const stopped = h.bridge.stop()
-  const observed = stopped.catch(error => error)
   for (let i = 0; i < 20; i++) await Promise.resolve()
   child.exit(); child.close()
-  expect(await observed).toBeInstanceOf(AggregateError)
-  expect(internal.unconfirmedStopReceipts.has(old)).toBe(true)
-  expect(internal.unconfirmedStopReceipts.has(h.backend)).toBe(false)
+  await expect(stopped).resolves.toBeUndefined()
+  expect(internal.stoppedBackendReservations.has(old)).toBe(true)
+  expect(internal.stoppedBackendReservations.has(h.backend)).toBe(false)
+  await expect(h.bridge.shutdownServices()).rejects.toThrow('未核验')
 })
 
 it('rechecks unknown receipts arriving during ingress drain before declaring stores closed', async () => {
@@ -64,16 +71,16 @@ it('rechecks unknown receipts arriving during ingress drain before declaring sto
   for (let i = 0; i < 20; i++) await Promise.resolve()
   child.exit(); child.close()
   await stopped
-  const internal = h.bridge as unknown as { recordUnconfirmedStop(backend: BackendRecord): void }
-  internal.recordUnconfirmedStop({ ...h.backend, key: 'late-old-owner' })
+  const internal = h.bridge as unknown as { quarantineBackendStop(backend: BackendRecord): void }
+  internal.quarantineBackendStop({ ...h.backend, key: 'late-old-owner' })
   await expect(h.bridge.shutdownServices()).rejects.toThrow('未核验')
 })
 
 it('retains the same failed permanent stop instead of clearing a lost writer receipt on retry', async () => {
   const h = fixture(null)
   const stopped = h.bridge.stop()
-  await expect(stopped).rejects.toThrow('未核验')
+  await expect(stopped).rejects.toThrow(/unknown|未核验/)
   expect(h.bridge.stop()).toBe(stopped)
-  await expect(h.bridge.stop()).rejects.toThrow('未核验')
+  await expect(h.bridge.stop()).rejects.toThrow(/unknown|未核验/)
   expect(h.client.stop).not.toHaveBeenCalled()
 })

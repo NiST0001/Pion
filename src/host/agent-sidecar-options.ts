@@ -6,7 +6,7 @@ import { describeNativeCatalogSdkPaths } from './native-model-catalog'
 export function parseAgentSidecarOptions(args: readonly string[]): AgentServicePaths {
   let readOnly = false
   const values = new Map<string, string>()
-  const optional = new Set(['--preview-executable', '--external-opener', '--catalog-coding-root', '--catalog-ai-root'])
+  const optional = new Set(['--preview-executable', '--external-opener', '--catalog-coding-root', '--catalog-ai-root', '--node-pty-root', '--notification-executable'])
   for (let index = 8; index < args.length; index++) {
     const flag = args[index]
     if (flag === '--read-only' && !readOnly) readOnly = true
@@ -18,10 +18,11 @@ export function parseAgentSidecarOptions(args: readonly string[]): AgentServiceP
   if ((codingRoot === undefined) !== (aiRoot === undefined)) throw new Error('Paired model catalog library roots required')
   const catalogSdkPaths = codingRoot === undefined ? undefined : describeNativeCatalogSdkPaths({ codingRoot, aiRoot: aiRoot! })
   const previewExecutable = values.get('--preview-executable'), externalOpener = values.get('--external-opener')
-  if (readOnly && (previewExecutable !== undefined || externalOpener !== undefined)) throw new Error('Read-only host helper forbidden')
+  const nodePtyRoot = values.get('--node-pty-root'), notificationExecutable = values.get('--notification-executable')
+  if (readOnly && (previewExecutable !== undefined || externalOpener !== undefined || nodePtyRoot !== undefined || notificationExecutable !== undefined)) throw new Error('Read-only host helper forbidden')
   for (const path of [args[1], args[3], args[5], args[7], ...values.values()]) {
     if (!isAbsolute(path) || path.includes('\0')) throw new Error('Explicit absolute host path required')
   }
   return { userData: args[1], sdkAgentDir: args[3], nodeExecutable: args[5], runtimeEntry: args[7], readOnly,
-    previewExecutable, externalOpener, catalogSdkPaths }
+    previewExecutable, externalOpener, catalogSdkPaths, nodePtyRoot, notificationExecutable }
 }

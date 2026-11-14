@@ -1,7 +1,7 @@
 import { parseDesktopJson } from './handshake'
 import { parseNativeConversationParams, type NativeConversationTarget } from './native-conversation'
 
-export const NATIVE_BUSINESS_DOMAINS = ['models', 'capabilities', 'tasks', 'git', 'workflows', 'sessions', 'usage', 'commands'] as const
+export const NATIVE_BUSINESS_DOMAINS = ['models', 'capabilities', 'tasks', 'git', 'workflows', 'sessions', 'usage', 'commands', 'plugins', 'terminal'] as const
 export type NativeBusinessDomainName = typeof NATIVE_BUSINESS_DOMAINS[number]
 export const NATIVE_BUSINESS_MAX_BYTES = 96 * 1024
 export const NATIVE_BUSINESS_MAX_NODES = 4096

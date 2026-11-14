@@ -1,48 +1,10 @@
 mod sidecar;
-mod composer;
-mod shell;
-mod shell_layout;
-pub use pion_native_dev::theme;
-mod visual;
-mod lab_content;
-mod controls_lab;
-mod terminal_lab;
+mod background;
 mod gpu_diagnostics;
-pub use pion_native_dev::{agent_wire, image_reference, draft_persistence, native_clipboard};
-pub use pion_native_dev::{chat_state, history_projection, history_index, history_browser, live_projection, conversation_time};
-mod conversation_state;
-mod conversation_pane;
-mod interaction_panel;
-mod attachment_panel;
-mod project_image_picker;
-mod reference_panel;
-mod image_preview;
-mod generated_image_panel;
-mod queue_panel;
-mod business_wire;
-mod business_workbench;
-mod p4_models;
-pub use pion_native_dev::p4_auth;
-mod p4_capabilities;
-mod p4_tasks;
-mod p4_git;
-mod p4_workflows;
-mod p4_sessions;
-mod p4_usage;
-mod p4_commands;
-mod chat_fixture;
-mod chat_lab;
-mod selection;
-mod read_only_view;
-mod history_pane;
-mod native_markdown_reveal;
-mod native_markdown_blocks;
-mod remote_resource_panel;
-mod history_navigator;
 use pion_native_dev::{agent_client::ReadOnlyPaths, read_only_owner::ReadOnlyOwner};
 use std::{cell::RefCell, rc::Rc};
 use gpui::{prelude::*, px, size, App, Bounds, WindowBounds, WindowOptions};
-use shell::NativeDev;
+use background::Background;
 use std::path::PathBuf;
 
 struct DevArguments {
@@ -53,6 +15,7 @@ fn parse_arguments(mut args: impl Iterator<Item=String>) -> Result<DevArguments,
     let (mut node, mut entry, mut probe) = (None, None, false);
     let mut interactive = false;
     let (mut catalog_coding_root,mut catalog_ai_root) = (None,None);
+    let (mut node_pty_root,mut notification_executable) = (None,None);
     let (mut business, mut profile, mut sdk, mut runtime, mut cwd) = (None, None, None, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -67,11 +30,16 @@ fn parse_arguments(mut args: impl Iterator<Item=String>) -> Result<DevArguments,
             "--read-only-cwd" if cwd.is_none() => cwd = Some(args.next().ok_or("missing cwd")?),
             "--catalog-coding-root" if catalog_coding_root.is_none() => catalog_coding_root = Some(PathBuf::from(args.next().ok_or("missing catalog coding root")?)),
             "--catalog-ai-root" if catalog_ai_root.is_none() => catalog_ai_root = Some(PathBuf::from(args.next().ok_or("missing catalog ai root")?)),
+            "--node-pty-root" if node_pty_root.is_none() => node_pty_root = Some(PathBuf::from(args.next().ok_or("missing private node-pty root")?)),
+            "--notification-executable" if notification_executable.is_none() => notification_executable = Some(PathBuf::from(args.next().ok_or("missing notification executable")?)),
             _ => return Err("unsupported or duplicate native development argument".into()),
         }
     }
     let node = node.ok_or("missing --node")?;
     pion_native_dev::agent_client::validate_catalog_paths(catalog_coding_root.as_ref(),catalog_ai_root.as_ref()).map_err(str::to_owned)?;
+    if !interactive && (node_pty_root.is_some() || notification_executable.is_some()) {
+        return Err("system helpers require explicit interactive mode".into());
+    }
     // Public library paths alone leave the default diagnostic owner unchanged.
     let configured = business.is_some() || profile.is_some() || sdk.is_some() || runtime.is_some() || cwd.is_some();
     let read_only_paths = if configured {
@@ -79,11 +47,11 @@ fn parse_arguments(mut args: impl Iterator<Item=String>) -> Result<DevArguments,
         let paths = ReadOnlyPaths { node: node.clone(), entry: business.ok_or("missing --read-only-entry")?,
             user_data: profile.ok_or("missing --read-only-user-data")?,
             sdk_agent_dir: sdk.ok_or("missing --read-only-sdk-agent-dir")?,
-            runtime_entry: runtime.ok_or("missing --read-only-runtime-entry")?, catalog_coding_root, catalog_ai_root, preview_executable: None, external_opener: None };
+            runtime_entry: runtime.ok_or("missing --read-only-runtime-entry")?, catalog_coding_root, catalog_ai_root, preview_executable: None, external_opener: None, node_pty_root, notification_executable };
         paths.validate().map_err(str::to_owned)?;
         Some(paths)
     } else { None };
-    if cwd.as_deref().is_some_and(|cwd| read_only_view::normalize_cwd(cwd).is_none()) {
+    if cwd.as_deref().is_some_and(|cwd| pion_native_dev::native_paths::normalize_cwd(cwd).is_none()) {
         return Err("explicit absolute read-only cwd required".into());
     }
     if interactive && (probe || read_only_paths.is_none()) { return Err("interactive mode requires complete explicit business paths".into()); }
@@ -107,20 +75,17 @@ fn wayland_preflight() -> Result<(), String> {
 }
 
 fn run() -> Result<(), String> {
-    let DevArguments { node, entry, probe, mut read_only_paths, read_only_cwd, interactive } = arguments()?;
-    if interactive {
-        let executable = std::env::current_exe().map_err(|_| "preview executable unavailable")?;
-        let paths = read_only_paths.as_mut().ok_or("missing interactive paths")?;
-        paths.preview_executable = Some(executable);
-        #[cfg(target_os = "linux")]
-        { paths.external_opener = Some(PathBuf::from("/usr/bin/xdg-open")); }
+    let DevArguments { node, entry, probe, read_only_paths, read_only_cwd: _, interactive } = arguments()?;
+    let preferences = if probe { background::Preferences::default() } else { background::Preferences::from_env()? };
+    if read_only_paths.is_some() {
+        eprintln!("[pion-native] business paths validated; business UI paused during background-first redesign");
     }
     if !cfg!(target_os = "linux") { return Err("This initial development launcher currently supports Linux Wayland only".into()); }
     if !probe {
         #[cfg(target_os = "linux")]
         wayland_preflight()?;
     }
-    let initial = if probe { None } else { Some(shell::startup_fixture()?) };
+    // The current window has no business entities or automatic connection hook.
     let mut sidecar = sidecar::Sidecar::start(&node, &entry)?;
     eprintln!("[pion-native] diagnostics sidecar connected; Agent disabled");
     let startup_error = Rc::new(RefCell::new(None));
@@ -130,13 +95,12 @@ fn run() -> Result<(), String> {
         let failure = startup_error.clone();
         let gui_owner = business_owner.clone();
         #[cfg(target_os = "linux")]
-        gpui_platform::linux(gpui::WindowingModes::WAYLAND).run(move |cx: &mut App| {
-            gpui_base::init(cx);
-            conversation_pane::init(cx);
+        gpui_platform::linux(gpui::WindowingModes::WAYLAND).with_assets(()).run(move |cx: &mut App| {
+            cx.set_reduce_motion(preferences.reduced_motion);
             let quit_owner = gui_owner.clone();
             cx.on_app_quit(move |cx| {
-                // Reachable UI quits first traverse the retained-window draft gate.
-                // GPUI bounds this hook; run() retains the same owner afterwards.
+                // The background has no draft or business requests. Keep the owner
+                // barrier independent of GPUI's bounded quit-hook wait.
                 quit_owner.borrow_mut().request_shutdown();
                 let owner = quit_owner.clone();
                 let executor = cx.background_executor().clone();
@@ -148,8 +112,6 @@ fn run() -> Result<(), String> {
                     }
                 }
             }).detach();
-            let initial = initial.expect("GUI fixture was validated before startup");
-            theme::apply_input_theme(initial.palette, cx);
             cx.on_window_closed(|cx, _| { if cx.windows().is_empty() { cx.quit(); } }).detach();
             let bounds = Bounds::centered(None, size(px(1240.), px(800.)), cx);
             if let Err(error) = cx.open_window(WindowOptions {
@@ -157,16 +119,7 @@ fn run() -> Result<(), String> {
                 app_id: Some("pion-native-dev".into()),
                 window_min_size: Some(size(px(720.), px(540.))),
                 ..Default::default()
-            }, |window, cx| {
-                let view = cx.new(|cx| NativeDev::new(window, cx, initial,
-                    gui_owner.clone(), read_only_paths, read_only_cwd));
-                let close_view = view.downgrade();
-                window.on_window_should_close(cx, move |window, cx| {
-                    let _ = close_view.update(cx, |view, cx| view.request_window_close(window, cx));
-                    false // only the completed draft + owner task removes this window
-                });
-                cx.new(|cx| gpui_base::Root::new(view, window, cx))
-            }) {
+            }, |window, cx| cx.new(|cx| Background::new(window, cx, preferences))) {
                 eprintln!("[pion-native] window creation failed: {error}");
                 *failure.borrow_mut() = Some("native window creation failed".to_string());
                 // Startup precedes the Wayland loop; request quit from its executor.
@@ -214,6 +167,25 @@ mod arguments_tests {
         let paths=parse(&args).unwrap().read_only_paths.unwrap();
         assert_eq!(paths.catalog_coding_root.unwrap().as_os_str(), "/library coding/./root");
         assert_eq!(paths.catalog_ai_root.unwrap().as_os_str(), "/library/../ai");
+    }
+    #[test]
+    fn system_paths_require_interactive_and_remain_explicit_optional_metadata() {
+        let base = ["--node", "/private/node", "--sidecar", "/private/diagnostic.mjs",
+            "--read-only-entry", "/private/agent.mjs", "--read-only-user-data", "/private/profile",
+            "--read-only-sdk-agent-dir", "/private/sdk", "--read-only-runtime-entry", "/private/runtime.mjs"];
+        for flag in ["--node-pty-root", "--notification-executable"] {
+            let mut args=base.to_vec();args.extend([flag,"/private helper"]);
+            assert!(parse(&args).is_err());
+            args.push("--interactive");assert!(parse(&args).is_ok());
+            args.extend([flag,"/duplicate"]);assert!(parse(&args).is_err());
+            let mut relative=base.to_vec();relative.extend(["--interactive",flag,"relative"]);
+            assert!(parse(&relative).is_err());
+        }
+        let mut args=base.to_vec();args.extend(["--interactive","--node-pty-root","/private pty/./root",
+            "--notification-executable","/private/notify-send"]);
+        let paths=parse(&args).unwrap().read_only_paths.unwrap();
+        assert_eq!(paths.node_pty_root.unwrap().as_os_str(),"/private pty/./root");
+        assert_eq!(paths.notification_executable.unwrap().as_os_str(),"/private/notify-send");
     }
     #[test]
     fn business_paths_are_complete_explicit_and_never_part_of_probe() {

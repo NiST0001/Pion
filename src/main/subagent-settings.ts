@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DEFAULT_SUBAGENT_SETTINGS, validateSubagentSettings, type SubagentSettings } from '../shared/subagents'
-import { writeAtomicJson } from './atomic-json-file'
+import { settleJsonQueue, writeAtomicJson } from './atomic-json-file'
 
 export function subagentSettingsFilePath(userData: string): string {
   return join(userData, 'pion-subagents.json')
@@ -33,7 +33,7 @@ export class SubagentSettingsStore {
     return this.enqueue(() => this.read(this.path()))
   }
 
-  set(value: unknown, assertCurrent: () => void = () => {}): Promise<SubagentSettings> {
+  set(value: unknown, assertCurrent: () => void = () => undefined): Promise<SubagentSettings> {
     // Capture nested identities before waiting for any earlier operation.
     const settings = validateSubagentSettings(value)
     return this.enqueue(async () => {
@@ -43,7 +43,7 @@ export class SubagentSettingsStore {
       await this.read(path)
       assertCurrent()
       await writeAtomicJson(path, settings, assertCurrent)
-      // Preserve the positive publication receipt after rename, including late retirement.
+      assertCurrent()
       return validateSubagentSettings(settings)
     })
   }
@@ -51,7 +51,7 @@ export class SubagentSettingsStore {
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
     if (this.closed) return Promise.reject(new Error('Subagent settings are closed'))
     const result = this.operations.then(operation)
-    this.operations = result.then(() => undefined, () => undefined)
+    this.operations = settleJsonQueue(result)
     return result
   }
 

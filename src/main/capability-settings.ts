@@ -1,6 +1,5 @@
-import { randomUUID } from 'node:crypto'
-import { open, mkdir, rename, unlink, type FileHandle } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { open, type FileHandle } from 'node:fs/promises'
+import { settleJsonQueue, writeAtomicJson } from './atomic-json-file'
 import {
   DEFAULT_CAPABILITY_PREFERENCES, PI_CORE_TOOL_NAMES,
   type CapabilityChange, type CapabilityItem, type CapabilityPreferences
@@ -9,28 +8,25 @@ import {
 const MAX_FILE_BYTES = 256 * 1024
 const MAX_ENTRIES = 4096
 const GROUPS = ['tool', 'mcp', 'skill', 'extension'] as const
-const UNSAFE_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
 
-class CapabilitySettingsError extends Error {}
-function invalid(message = '能力开关设置无效'): never { throw new CapabilitySettingsError(message) }
+class CapabilitySettingsError extends Error {
+  constructor(message: string, cause?: unknown) {
+    super(message, { cause })
+    if (cause && (cause as { closeUnknown?: unknown }).closeUnknown === true) Object.assign(this, { closeUnknown: true })
+  }
+}
+function invalid(message = '能力开关设置无效', cause?: unknown): never { throw new CapabilitySettingsError(message, cause) }
 
 function record(value: unknown, maxKeys: number, fields?: readonly string[]): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      ![Object.prototype, null].includes(Object.getPrototypeOf(value))) invalid()
-  const keys = Reflect.ownKeys(value)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) invalid()
+  const keys = Object.keys(value)
   if (keys.length > maxKeys || (fields && (keys.length !== fields.length || fields.some((key) => !Object.hasOwn(value, key))))) invalid()
-  for (const key of keys) {
-    const descriptor = Object.getOwnPropertyDescriptor(value, key)!
-    if (typeof key !== 'string' || UNSAFE_KEYS.has(key) || !descriptor.enumerable || !Object.hasOwn(descriptor, 'value')) invalid()
-  }
   return value as Record<string, unknown>
 }
 
 function validId(value: unknown): value is string {
   if (typeof value !== 'string') return false
-  if (/^tool:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(?![\s\S])/.test(value)) {
-    return !UNSAFE_KEYS.has(value.slice(5))
-  }
+  if (/^tool:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(?![\s\S])/.test(value)) return true
   return /^(?:mcp|skill|extension):[a-f0-9]{64}(?![\s\S])/.test(value)
 }
 
@@ -71,18 +67,14 @@ export function validateCapabilityPreferences(value: unknown): CapabilityPrefere
 }
 
 /** An omitted runtime path preserves Pi's existing behavior, without doing IO. */
-export function readCapabilityPreferences(path?: string): Promise<CapabilityPreferences> {
-  return readPreferences(path)
-}
-
-async function readPreferences(path?: string, onUnknownClose?: () => void): Promise<CapabilityPreferences> {
+export async function readCapabilityPreferences(path?: string): Promise<CapabilityPreferences> {
   if (path === undefined) return clone(DEFAULT_CAPABILITY_PREFERENCES)
   if (typeof path !== 'string' || !path || path.includes('\0')) invalid('能力开关设置路径无效')
   let file: FileHandle
   try { file = await open(path, 'r') }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return clone(DEFAULT_CAPABILITY_PREFERENCES)
-    invalid('能力开关设置读取失败')
+    invalid('能力开关设置读取失败', error)
   }
   try {
     const stat = await file.stat()
@@ -101,9 +93,9 @@ async function readPreferences(path?: string, onUnknownClose?: () => void): Prom
   } catch (error) {
     if (error instanceof CapabilitySettingsError) throw error
     // Neither JSON syntax errors nor filesystem diagnostics may echo file contents.
-    return invalid('能力开关设置读取或解析失败')
+    return invalid('能力开关设置读取或解析失败', error)
   } finally {
-    try { await file.close() } catch { onUnknownClose?.(); invalid('能力开关设置读取收尾失败') }
+    try { await file.close() } catch (error) { invalid('能力开关设置读取收尾失败', error) }
   }
 }
 
@@ -144,53 +136,33 @@ function applyChange(current: CapabilityPreferences, change: CapabilityChange): 
 
 /** Pion's own file only. Presets are single writes, not retained modes. */
 export class CapabilitySettingsStore {
-  private loading: Promise<void> | undefined
   private preferences: CapabilityPreferences | undefined
-  private writes: Promise<unknown> = Promise.resolve()
+  private loadFailure: { error: unknown } | undefined
+  private operations: Promise<void> = Promise.resolve()
+  private closed = false
   private readonly listeners = new Set<(prefs: CapabilityPreferences) => void>()
-  private readonly pending = new Set<Promise<unknown>>()
-  private unknown = false
-  private shutdownPromise: Promise<void> | undefined
-
-  private track<T>(operation: Promise<T>): Promise<T> {
-    this.pending.add(operation)
-    void operation.then(() => this.pending.delete(operation), () => this.pending.delete(operation))
-    return operation
-  }
-
-  private assertAvailable(): void {
-    if (this.unknown) throw new Error('能力开关设置收口状态未知')
-  }
-
-  shutdown(): Promise<void> {
-    if (!this.shutdownPromise) {
-      this.shutdownPromise = Promise.resolve().then(async () => {
-        while (this.pending.size) await Promise.allSettled([...this.pending])
-        this.assertAvailable()
-      })
-    }
-    return this.shutdownPromise
-  }
 
   constructor(readonly filePath: string) {
     if (typeof filePath !== 'string' || !filePath || filePath.includes('\0')) invalid('能力开关设置路径无效')
   }
 
-  private load(): Promise<void> {
-    // Keep a failed load rejected: it must never become a default-overwrite path.
-    this.assertAvailable()
-    this.loading ??= readPreferences(this.filePath, () => { this.unknown = true }).then((value) => { this.preferences = value })
-    return this.loading
+  private async load(retry = false): Promise<void> {
+    if (this.preferences) return
+    if (this.loadFailure && !retry) throw this.loadFailure.error
+    try {
+      this.preferences = await readCapabilityPreferences(this.filePath)
+      this.loadFailure = undefined
+    } catch (error) {
+      this.loadFailure = { error }
+      throw error
+    }
   }
 
   get(): Promise<CapabilityPreferences> {
-    if (this.shutdownPromise) return Promise.reject(new Error('能力开关设置正在关闭'))
-    const previousWrites = this.writes
-    return this.track(Promise.resolve().then(async () => {
-      await previousWrites.catch(() => undefined)
-      await this.load()
+    return this.enqueue(async () => {
+      await this.load(true)
       return clone(this.preferences!)
-    }))
+    })
   }
 
   getSnapshot(): CapabilityPreferences | undefined {
@@ -202,29 +174,24 @@ export class CapabilitySettingsStore {
     return () => { this.listeners.delete(listener) }
   }
 
-  update(
+  async update(
     expectedRevision: number, change: CapabilityChange, items: readonly CapabilityItem[], assertCurrent: () => void = () => undefined
   ): Promise<CapabilityPreferences> {
-    if (this.shutdownPromise) return Promise.reject(new Error('能力开关设置正在关闭'))
-    // Capture the caller's catalogue and change before the queued operation runs.
-    let captured: CapabilityChange
-    try {
-      if (!validRevision(expectedRevision)) invalid('能力开关设置修订号无效')
-      captured = captureChange(change, items)
-    } catch (error) { return Promise.reject(error) }
-    if (this.shutdownPromise) return Promise.reject(new Error('能力开关设置正在关闭'))
-    const operation = this.writes.catch(() => undefined).then(async () => {
-      this.assertAvailable()
+    if (!validRevision(expectedRevision)) invalid('能力开关设置修订号无效')
+    const captured = captureChange(change, items)
+    return this.enqueue(async () => {
       assertCurrent()
       await this.load()
       assertCurrent()
       if (this.preferences!.revision !== expectedRevision) invalid('能力开关设置已变更，请刷新后重试')
       const next = applyChange(this.preferences!, captured)
-      await this.save(next, assertCurrent)
+      if (Buffer.byteLength(`${JSON.stringify(next, null, 2)}\n`, 'utf8') > MAX_FILE_BYTES) invalid('能力开关设置超过 256 KiB')
+      try { await writeAtomicJson(this.filePath, next, assertCurrent) }
+      catch (error) { invalid('能力开关设置保存失败', error) }
       try { assertCurrent() }
       catch {
         this.preferences = undefined
-        this.loading = undefined
+        this.loadFailure = undefined
         invalid('能力开关设置已写入，但所属窗口已变更，请重新读取')
       }
       this.preferences = next
@@ -233,57 +200,18 @@ export class CapabilitySettingsStore {
       }
       return clone(next)
     })
-    this.writes = this.track(operation)
-    return operation
   }
 
-  private async save(next: CapabilityPreferences, assertCurrent: () => void): Promise<void> {
-    const temporary = `${this.filePath}.${randomUUID()}.tmp`
-    let file: FileHandle | undefined
-    let owned = false
-    let committed = false
-    let failed = false
-    let cleanupFailed = false
-    let closeUnknown = false
-    let renameStarted = false
-    try {
-      assertCurrent()
-      await mkdir(dirname(this.filePath), { recursive: true })
-      assertCurrent()
-      file = await open(temporary, 'wx', 0o600)
-      owned = true
-      assertCurrent()
-      await file.writeFile(`${JSON.stringify(next)}\n`, 'utf8')
-      assertCurrent()
-      await file.sync()
-      assertCurrent()
-      const closing = file
-      file = undefined // Never retry an uncertain close.
-      try { await closing.close() } catch { cleanupFailed = closeUnknown = this.unknown = true; throw new Error() }
-      assertCurrent()
-      renameStarted = true
-      await rename(temporary, this.filePath)
-      committed = true
-      assertCurrent()
-    } catch {
-      failed = true
-      if (renameStarted && !committed) this.unknown = true
-    } finally {
-      if (file) try { await file.close() } catch { cleanupFailed = closeUnknown = this.unknown = true }
-      // Preserve an uncertain handle or publication for diagnosis.
-      if (owned && !committed && !closeUnknown && !renameStarted) {
-        try { await unlink(temporary) }
-        catch { cleanupFailed = this.unknown = true }
-      }
-    }
-    if (failed || cleanupFailed) {
-      if (committed) {
-        // Rename is irreversible. Do not publish to a retired owner or retain the
-        // old revision; the next get/update must read the actual committed file.
-        this.preferences = undefined
-        this.loading = undefined
-      }
-      invalid(`${committed ? '能力开关设置已写入，但所属窗口已变更，请重新读取' : '能力开关设置保存失败'}${this.unknown && owned ? `（收口状态未知，暂存路径：${temporary}）` : ''}`)
-    }
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.closed) return Promise.reject(new Error('Capability settings are closed'))
+    const result = this.operations.then(operation)
+    this.operations = settleJsonQueue(result)
+    return result
+  }
+
+  /** Close admission and wait for actual reads, writes and staging cleanup. */
+  shutdown(): Promise<void> {
+    this.closed = true
+    return this.operations
   }
 }

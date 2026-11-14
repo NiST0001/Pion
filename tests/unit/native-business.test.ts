@@ -59,6 +59,53 @@ describe('native business strict composition router', () => {
     expect(git.execute).toHaveBeenCalledTimes(1)
   })
 
+  it('splits terminal work only through captured owned resources', async () => {
+    const held = deferred<unknown>()
+    const known = new Set(['owned-a', 'owned-b'])
+    const adapter: NativeBusinessDomain = { domain: 'terminal', operations: ['close', 'write'],
+      parse: (_op, args) => args,
+      captureLane(operation, args) {
+        const id = (args as { terminalId: string }).terminalId
+        if (!known.has(id)) throw new Error('not owned')
+        return `terminal:${operation}:${id}`
+      },
+      execute: operation => operation === 'close' ? held.promise : { kind: 'written' }
+    }
+    const service = compose([adapter])
+    const request = (operation: string, terminalId: string, intentRevision: number) => JSON.stringify({
+      domain: 'terminal', operation, target: null, args: { terminalId }, intentRevision
+    })
+    const close = service.request(request('close', 'owned-a', 1))
+    await expect(service.request(request('write', 'owned-b', 2))).resolves.toMatchObject({ payload: { kind: 'written' } })
+    expect(() => service.request(request('write', 'foreign', 3))).toThrow('not owned')
+    held.resolve({ kind: 'closed' }); await close; await service.shutdown()
+  })
+
+  it('keeps global plugin reads independent while serializing prepare and apply', async () => {
+    const catalog = deferred<unknown>(), mutation = deferred<unknown>()
+    const adapter: NativeBusinessDomain = { domain: 'plugins',
+      operations: ['snapshot', 'catalog', 'installed', 'prepare', 'apply', 'operation', 'open'],
+      parse: (_operation, args) => args,
+      execute: vi.fn(operation => operation === 'catalog' ? catalog.promise
+        : operation === 'apply' ? mutation.promise : Promise.resolve({ operation })) }
+    const assertTarget = vi.fn(() => { throw new Error('global operation must not capture a session') })
+    const service = compose([adapter], assertTarget)
+    const request = (operation: string, intentRevision: number) => JSON.stringify({
+      domain: 'plugins', operation, target: null, args: {}, intentRevision
+    })
+    const fetching = service.request(request('catalog', 1))
+    await expect(service.request(request('installed', 2))).resolves.toMatchObject({ target: null })
+    await expect(service.request(request('snapshot', 3))).resolves.toMatchObject({ payload: { operation: 'snapshot' } })
+    const applying = service.request(request('apply', 4))
+    expect(() => service.request(request('prepare', 5))).toThrow('pending')
+    await expect(service.request(request('operation', 6))).resolves.toMatchObject({ payload: { operation: 'operation' } })
+    expect(assertTarget).not.toHaveBeenCalled()
+    catalog.resolve({ loaded: true }); mutation.resolve({ accepted: true })
+    await Promise.all([fetching, applying])
+    expect(service.operationPending).toBe(false)
+    await service.shutdown()
+  })
+
   it('rejects stale publication without changing completed mutation facts and drains before shutdown', async () => {
     const work = deferred<unknown>()
     const git = domain()

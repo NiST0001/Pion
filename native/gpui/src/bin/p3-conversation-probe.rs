@@ -305,7 +305,7 @@ fn run()->Result<()> {
     let mut probe=Probe::new();
     probe.evidence_root=Some(a.root.clone());
     let result=(|| {probe.owner.connect(ReadOnlyPaths {node:a.node.clone(),entry:a.entry.clone(),runtime_entry:a.runtime.clone(),
-        user_data:a.profile.clone(),sdk_agent_dir:a.sdk.clone(),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener:None})?;probe.exercise(&a)})();
+        user_data:a.profile.clone(),sdk_agent_dir:a.sdk.clone(),catalog_coding_root:None,catalog_ai_root:None,preview_executable:None,external_opener: None, node_pty_root: None, notification_executable: None})?;probe.exercise(&a)})();
     eprintln!("[p3-conversation] exercise={result:?}; entering unlimited owner finish barrier; root retained");
     // Always execute the actual close barrier, including connect/exercise errors.
     let close=probe.owner.finish_blocking();

@@ -1,32 +1,34 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
 const hooks = vi.hoisted(() => ({
+  read: async (_path: string) => {},
   close: async (_path: string, _mode: string) => {},
-  rename: (_from: string, _to: string) => {}
+  rename: async (_from: string, _to: string) => {}
 }))
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>()
   return {
     ...fs,
+    readFile: async (...args: Parameters<typeof fs.readFile>) => {
+      await hooks.read(String(args[0]))
+      return fs.readFile(...args)
+    },
+    rename: async (from: string, to: string) => { await hooks.rename(from, to); await fs.rename(from, to) },
     open: async (path: string, mode: string, ...args: unknown[]) => {
       const file = await fs.open(path, mode, ...(args as []))
       return new Proxy(file, {
         get(target, property) {
-          if (property === 'close') return async () => { await target.close(); await hooks.close(path, mode) }
+          if (property === 'close') return async () => { try { await hooks.close(path, mode) } finally { await target.close() } }
           const value = Reflect.get(target, property, target)
           return typeof value === 'function' ? value.bind(target) : value
         }
       })
     }
   }
-})
-vi.mock('node:fs', async (importOriginal) => {
-  const fs = await importOriginal<typeof import('node:fs')>()
-  return { ...fs, renameSync: (from: string, to: string) => { hooks.rename(from, to); fs.renameSync(from, to) } }
 })
 
 import { permissionExecutionCategories, ToolPermissionStore } from '../../src/main/tool-permissions'
@@ -42,10 +44,12 @@ let file: string
 const project = '/repo/project'
 const initialRules = { read: 'deny', write: 'ask', shell: 'allow', network: 'ask', external: 'ask' }
 let initial: string
+const staging = (path: string) => basename(path).startsWith('.pion-tool-permissions.json.tmp-')
 
 beforeEach(async () => {
+  hooks.read = async () => {}
   hooks.close = async () => {}
-  hooks.rename = () => {}
+  hooks.rename = async () => {}
   root = await mkdtemp(join(tmpdir(), 'pion-policy-transaction-'))
   roots.push(root)
   file = join(root, 'pion-tool-permissions.json')
@@ -53,76 +57,61 @@ beforeEach(async () => {
   await writeFile(file, initial)
 })
 afterEach(async () => {
+  hooks.read = async () => {}
   hooks.close = async () => {}
-  hooks.rename = () => {}
+  hooks.rename = async () => {}
   await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
 
 describe('policy owner transactions', () => {
-  it.each(['owner', 'deny'] as const)('rejects a staged grant after %s changes', async (kind) => {
+  it.each(['owner', 'deny'] as const)('rejects a staged grant after %s changes', async kind => {
     const store = new ToolPermissionStore(() => root)
-    const entered = deferred()
-    const resume = deferred()
+    const entered = deferred(), resume = deferred()
     let current = true
-    hooks.close = async (path, mode) => {
-      if (mode === 'wx' && path.startsWith(file)) { entered.resolve(); await resume.promise }
-    }
+    hooks.close = async path => { if (staging(path)) { entered.resolve(); await resume.promise } }
     const grant = store.allowProjectCategories(project, ['network'], () => { if (!current) throw new Error('retired') })
+    const outcome = grant.catch(error => error)
     await entered.promise
     let deny: Promise<unknown> | undefined
     if (kind === 'owner') current = false
     else deny = store.setPolicy(project, { network: 'deny' })
     resume.resolve()
-    await expect(grant).rejects.toThrow()
+    expect(await outcome).toBeInstanceOf(Error)
     if (deny) await deny
     const persisted = JSON.parse(await readFile(file, 'utf8'))
     expect(persisted.projects[project]?.network).not.toBe('allow')
     expect(persisted.projects['/repo']).toEqual(initialRules)
-    expect((await readdir(root)).some((name) => name.endsWith('.tmp'))).toBe(true)
+    // A closed, positively retired staging file is cleaned by the shared helper.
+    expect((await readdir(root)).some(staging)).toBe(false)
   })
 
-  it.each(['load', 'lease', 'beforeCommit'] as const)('rejects retired selections and ABA after %s without publishing set/reset', async boundary => {
+  it.each(['load', 'beforePublish'] as const)('rejects retired selections and ABA after %s without publishing set/reset', async boundary => {
     for (const updates of [{ write: 'deny' } as const, null]) {
       for (const aba of [false, true]) {
         const store = new ToolPermissionStore(() => root)
-        const entered = deferred()
-        const resume = deferred()
+        const entered = deferred(), resume = deferred()
         let selection = { cwd: project }
         const captured = selection
-        let readCloses = 0
-        const lease = boundary === 'lease' ? await store.beginExecution(project, ['write'], () => {}) : undefined
-        hooks.close = async (path, mode) => {
-          if (path === file && mode === 'r') readCloses++
-          if ((boundary === 'load' && path === file && mode === 'r' && readCloses === 1)
-            || (boundary === 'beforeCommit' && mode === 'wx' && path.startsWith(file))) {
-            entered.resolve()
-            await resume.promise
-          }
-          // beginExecution already loaded the file; this read is the source check.
-          if (boundary === 'lease' && path === file && mode === 'r') entered.resolve()
-        }
-        let settled = false
+        hooks.read = async path => { if (boundary === 'load' && path === file) { entered.resolve(); await resume.promise } }
+        hooks.close = async path => { if (boundary === 'beforePublish' && staging(path)) { entered.resolve(); await resume.promise } }
         const writing = store.setPolicy(project, updates, () => {
           if (selection !== captured) throw new Error('retired-selection')
         })
-        const outcome = writing.then(() => { settled = true; return undefined }, error => { settled = true; return error })
+        const outcome = writing.catch(error => error)
         await entered.promise
-        // Let the source-check continuation enter the real related lease wait.
-        for (let i = 0; i < 8; i++) await Promise.resolve()
         selection = { cwd: '/repo/other' }
         if (aba) selection = { cwd: project }
         let drained = false
         const closing = store.shutdown().then(() => { drained = true })
         await Promise.resolve()
-        expect(settled).toBe(false)
         expect(drained).toBe(false)
-        expect(await readFile(file, 'utf8')).toBe(initial)
+        // Do not call the intercepted readFile while the read gate is held.
         resume.resolve()
-        lease?.release()
-        expect(String(await outcome)).toContain('retired-selection')
+        expect(await outcome).toBeInstanceOf(Error)
         await closing
+        hooks.read = async () => {}
         expect(await readFile(file, 'utf8')).toBe(initial)
-        expect(store.getPolicySnapshot(project).rules.write).toBe('deny') // closed Store remains conservative
+        expect(store.getPolicySnapshot(project).rules.write).toBe('deny')
         hooks.close = async () => {}
       }
     }
@@ -133,18 +122,13 @@ describe('policy owner transactions', () => {
     await expect(store.setPolicy(project, { write: 'deny' }, () => { throw new Error('retired') })).rejects.toThrow('retired')
     await store.load()
     expect(store.getPolicySnapshot(project).rules.write).toBe('ask')
-    const entered = deferred()
-    const resume = deferred()
-    hooks.close = async (path, mode) => {
-      if (mode === 'wx' && path.startsWith(file)) { entered.resolve(); await resume.promise }
-    }
+    const entered = deferred(), resume = deferred()
+    hooks.close = async path => { if (staging(path)) { entered.resolve(); await resume.promise } }
     const first = store.setPolicy(project, { network: 'allow' })
     await entered.promise
     let current = true
     const stale = store.setPolicy(project, { write: 'deny' }, () => { if (!current) throw new Error('retired') })
     const rejected = expect(stale).rejects.toThrow('retired')
-    // Ensure the second operation was admitted and is queued behind the first.
-    await Promise.resolve()
     current = false
     resume.resolve()
     await first
@@ -153,13 +137,11 @@ describe('policy owner transactions', () => {
     await store.shutdown()
   })
 
-  it('keeps successful rename authoritative when the owner retires immediately after publication', async () => {
+  it('keeps successful rename authoritative when the owner retires after the final publication guard', async () => {
     const store = new ToolPermissionStore(() => root)
     let current = true
-    const owner = () => { if (!current) throw new Error('retired') }
-    // This hook runs inside renameSync after the final guard, at the publication boundary.
-    hooks.rename = () => { current = false }
-    const result = await store.setPolicy(project, { network: 'allow' }, owner)
+    hooks.rename = async () => { current = false }
+    const result = await store.setPolicy(project, { network: 'allow' }, () => { if (!current) throw new Error('retired') })
     expect(result.rules.network).toBe('allow')
     expect(store.getPolicySnapshot(project).rules.network).toBe('allow')
     expect(JSON.parse(await readFile(file, 'utf8')).projects[project].network).toBe('allow')
@@ -170,32 +152,57 @@ describe('policy owner transactions', () => {
     const store = new ToolPermissionStore(() => root)
     await Promise.all([store.setPolicy(project, { write: 'deny' }), store.setPolicy(project, { network: 'allow' })])
     expect((await store.getPolicy(project)).rules).toEqual({ ...initialRules, write: 'deny', network: 'allow' })
+    // An explicit later project approval preserves an authoritative deny.
+    expect((await store.allowProjectCategories(project, ['write'])).rules.write).toBe('deny')
   })
 
-  it('waits for the real execution lease before confirming a deny and rejects new leases and grants immediately', async () => {
+  it('publishes deny independently of execution and keeps the real lease until release', async () => {
     const store = new ToolPermissionStore(() => root)
     const lease = await store.beginExecution(project, ['write'], () => {})
-    let completed = false
-    const revoke = store.setPolicy(project, { write: 'deny' }).then(() => { completed = true })
+    await store.setPolicy(project, { write: 'deny' })
     await expect(store.beginExecution(project, ['write'], () => {})).rejects.toThrow()
-    await expect(store.allowProjectCategories(project, ['write'])).rejects.toThrow()
-    expect(completed).toBe(false)
-    expect(await readFile(file, 'utf8')).toBe(initial)
+    expect((await store.allowProjectCategories(project, ['write'])).rules.write).toBe('deny')
+    let drained = false
+    const closing = store.shutdown().then(() => { drained = true })
+    await Promise.resolve()
+    expect(drained).toBe(false)
     lease.release()
     lease.release()
-    await revoke
-    expect((await store.getPolicy(project)).rules.write).toBe('deny')
+    await closing
   })
 
-  it.each(['close', 'rename'] as const)('isolates unknown %s and preserves source and staging', async (failure) => {
+  it.each(['close', 'rename'] as const)('holds the policy queue and shutdown while %s is actually pending', async boundary => {
     const store = new ToolPermissionStore(() => root)
-    if (failure === 'close') hooks.close = async (_path, mode) => { if (mode === 'wx') throw new Error('close unknown') }
-    else hooks.rename = () => { throw new Error('rename unknown') }
-    await expect(store.setPolicy(project, { write: 'deny' })).rejects.toThrow()
+    const entered = deferred(), resume = deferred()
+    if (boundary === 'close') hooks.close = async path => { if (staging(path)) { entered.resolve(); await resume.promise } }
+    else hooks.rename = async () => { entered.resolve(); await resume.promise }
+    const writing = store.setPolicy(project, { write: 'deny' })
+    await entered.promise
+    let admitted = false, drained = false
+    const next = store.beginExecution(project, ['write'], () => {}).then(() => { admitted = true }, error => error)
+    const closing = store.shutdown().then(() => { drained = true })
+    await Promise.resolve()
     expect(await readFile(file, 'utf8')).toBe(initial)
-    expect((await readdir(root)).some((name) => name.endsWith('.tmp'))).toBe(true)
-    await expect(store.beginExecution(project, ['write'], () => {})).rejects.toThrow()
-    await expect(store.shutdown()).rejects.toThrow('收尾未知')
+    expect((await readdir(root)).some(staging)).toBe(true)
+    expect(admitted).toBe(false)
+    expect(drained).toBe(false)
+    resume.resolve()
+    await writing
+    expect(await next).toBeInstanceOf(Error)
+    await closing
+  })
+
+  it.each(['close', 'rename'] as const)('preserves source after a settled %s rejection', async boundary => {
+    const store = new ToolPermissionStore(() => root)
+    const failure = new Error(`${boundary} failed`)
+    // The proxy closes its real fixture FD even when the injected hook rejects.
+    if (boundary === 'close') {
+      hooks.close = async () => { throw failure }
+    } else hooks.rename = async () => { throw failure }
+    await expect(store.setPolicy(project, { write: 'deny' })).rejects.toThrow(failure.message)
+    expect(await readFile(file, 'utf8')).toBe(initial)
+    expect((await readdir(root)).some(staging)).toBe(boundary === 'close')
+    await store.shutdown()
   })
 
   it('shares categories with the generated gate for builtin, nested and replaced tools', () => {

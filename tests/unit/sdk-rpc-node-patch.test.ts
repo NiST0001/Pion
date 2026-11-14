@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -70,6 +70,8 @@ it('preflights the pinned files, applies idempotently, and rejects mixed or unkn
     const { target } = await preparePatchedRpcFixture(root)
     const packageDir = join(root, 'node_modules/@earendil-works/pi-coding-agent')
     await copyFile(join(sdk, 'package.json'), join(packageDir, 'package.json'))
+    // copyFile preserves a read-only SDK's mode; only this fresh private copy is mutable.
+    await chmod(join(packageDir, 'package.json'), 0o600)
     await promisify(execFile)('git', ['apply', '--reverse', '--', join(process.cwd(), 'patches/pi-coding-agent-1.4.0-node-executable.patch')], { cwd: root })
     const pristineDeclaration = await readFile(join(target, 'rpc-client.d.ts'), 'utf8')
     const run = () => promisify(execFile)(process.execPath, [join(process.cwd(), 'scripts/apply-sdk-patches.mjs'), '--sdk-dir', packageDir])
@@ -78,11 +80,11 @@ it('preflights the pinned files, applies idempotently, and rejects mixed or unkn
     const js = await readFile(join(target, 'rpc-client.js'), 'utf8')
     const ts = await readFile(join(target, 'rpc-client.d.ts'), 'utf8')
     await writeFile(join(target, 'rpc-client.d.ts'), pristineDeclaration)
-    await expect(run()).rejects.toThrow()
+    await expect(run()).rejects.toThrow('SDK files are partially patched')
     expect(await readFile(join(target, 'rpc-client.js'), 'utf8')).toBe(js)
     await writeFile(join(target, 'rpc-client.d.ts'), ts)
     await writeFile(join(packageDir, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: 'unknown' }))
-    await expect(run()).rejects.toThrow()
+    await expect(run()).rejects.toThrow('Unsupported SDK package or version')
     expect(await readFile(join(target, 'rpc-client.d.ts'), 'utf8')).toBe(ts)
   } finally { await rm(root, { recursive: true, force: true }) }
 })

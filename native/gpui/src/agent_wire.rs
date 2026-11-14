@@ -103,7 +103,7 @@ impl FrameDecoder {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentMethod {
-    Status, Sessions, State, Entries, Permissions, Questions, HistoryPage, HistoryIndex,
+    Status, Sessions, State, Entries, Permissions, Questions, HistoryPage, HistoryIndex, DisplayRead, DisplayCollections,
     ClipboardAck, BusinessRequest, DraftsLoad, DraftsBind, DraftsSave, DraftsClear, DraftsList,
     Start, Stop, Send, Abort, SwitchSession, NewSession, TrustGet, TrustSet, PolicyGet, PolicySet,
     PermissionResolve, QuestionResolve, CapabilityGet, CapabilityUpdate,
@@ -117,7 +117,7 @@ pub enum AgentMode { ReadOnly, Interactive }
 impl AgentMethod {
     pub fn allowed(self, mode: AgentMode) -> bool {
         mode == AgentMode::Interactive || matches!(self, Self::Status | Self::Sessions | Self::State
-            | Self::Entries | Self::Permissions | Self::Questions | Self::HistoryPage | Self::HistoryIndex)
+            | Self::Entries | Self::Permissions | Self::Questions | Self::HistoryPage | Self::HistoryIndex | Self::DisplayRead | Self::DisplayCollections)
     }
     pub fn name(self) -> &'static str {
         match self {
@@ -125,7 +125,7 @@ impl AgentMethod {
             Self::BusinessRequest => "business.request", Self::ClipboardAck => "clipboard.ack",
             Self::Status => "control.status", Self::Sessions => "session.list", Self::State => "session.state",
             Self::Entries => "session.entries", Self::Permissions => "permission.pending", Self::Questions => "question.pending",
-            Self::HistoryPage => "session.history.page", Self::HistoryIndex => "session.history.index",
+            Self::HistoryPage => "session.history.page", Self::HistoryIndex => "session.history.index", Self::DisplayRead => "display.read", Self::DisplayCollections => "display.collections",
             Self::Start => "agent.start", Self::Stop => "agent.stop", Self::Send => "agent.send", Self::Abort => "agent.abort",
             Self::SwitchSession => "session.switch", Self::NewSession => "session.new",
             Self::TrustGet => "project.trust.get", Self::TrustSet => "project.trust.set",
@@ -188,6 +188,15 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
         | AgentMethod::Questions | AgentMethod::Stop | AgentMethod::Abort | AgentMethod::NewSession => p.is_null(),
         AgentMethod::DraftsLoad | AgentMethod::DraftsBind | AgentMethod::DraftsSave | AgentMethod::DraftsClear | AgentMethod::DraftsList => crate::draft_persistence::valid_params(method, p),
         AgentMethod::BusinessRequest => business_params(p),
+        AgentMethod::DisplayRead => exact(p, &[]),
+        AgentMethod::DisplayCollections => {
+            if p["kind"] == "snapshot" { exact(p, &["kind"]) }
+            else { exact(p, &["kind", "snapshotId", "offset", "limit"])
+                && matches!(p["kind"].as_str(), Some("favorites" | "sort"))
+                && p["snapshotId"].as_str().is_some_and(|id| id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+                && p["offset"].as_u64().is_some_and(|n| n <= 9_007_199_254_740_991)
+                && p["limit"].as_u64().is_some_and(|n| (1..=64).contains(&n)) }
+        }
         AgentMethod::ClipboardAck => crate::native_clipboard::valid_ack(p),
         AgentMethod::Sessions | AgentMethod::CapabilityGet => p.is_null() || cwd(),
         AgentMethod::HistoryPage | AgentMethod::HistoryIndex => history_params(method, p),
@@ -427,6 +436,10 @@ impl Session {
                     _ => return Err("response schema"),
                 };
                 let (method, ticket) = self.pending.remove(&request_id).ok_or("unknown response")?;
+                if matches!(method, AgentMethod::DisplayRead | AgentMethod::DisplayCollections) && result.as_ref().is_ok_and(|metadata|
+                    serde_json::to_vec(metadata).map_or(true, |bytes| bytes.len() > 64 * 1024)) {
+                    return Err("display metadata budget");
+                }
                 Ok(Incoming::Response(Response { connection_epoch: self.connection_epoch, ticket, id: request_id, method, result }))
             }
             Some("event") if exact(&value, &["kind","sequence","channel","value"]) => {
@@ -456,6 +469,26 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn display_read_is_the_ninth_readonly_method_with_exact_empty_params() {
+        assert_eq!(AgentMethod::DisplayRead.name(), "display.read");
+        assert_eq!(AgentMethod::DisplayCollections.name(), "display.collections");
+        assert!(validate_request(AgentMode::ReadOnly, AgentMethod::DisplayCollections, &json!({"kind":"snapshot"})).is_ok());
+        assert!(validate_request(AgentMode::ReadOnly, AgentMethod::DisplayCollections, &json!({"kind":"sort", "snapshotId":"00000000-0000-0000-0000-000000000000", "offset":0, "limit":64})).is_ok());
+        assert!(validate_request(AgentMode::ReadOnly, AgentMethod::DisplayCollections, &json!({"kind":"snapshot", "cwd":"/x"})).is_err());
+        assert!(validate_request(AgentMode::ReadOnly, AgentMethod::DisplayRead, &json!({})).is_ok());
+        for p in [Value::Null, json!({"cwd":"/p"}), json!([])] {
+            assert!(validate_request(AgentMode::ReadOnly, AgentMethod::DisplayRead, &p).is_err());
+        }
+        assert!(validate_request(AgentMode::ReadOnly, AgentMethod::BusinessRequest, &json!({})).is_err());
+        let mut session = Session::new_read_only(7).unwrap();
+        session.hello().unwrap(); session.receive(HELLO.as_bytes()).unwrap();
+        session.receive(br#"{"kind":"desktop-selected","major":1,"minor":0,"families":["agent","control"]}"#).unwrap();
+        session.accept().unwrap(); session.receive(br#"{"kind":"ready","agentEnabled":false,"readOnly":true}"#).unwrap();
+        let (id, _) = session.request(AgentMethod::DisplayRead, json!({}), 9).unwrap();
+        let oversized = json!({"kind":"response","id":id,"ok":true,"value":{"metadata":"x".repeat(65536)}});
+        assert_eq!(session.receive(&serde_json::to_vec(&oversized).unwrap()).unwrap_err(), "display metadata budget");
+    }
     #[test]
     fn clipboard_binding_is_optional_explicit_exact_and_readonly_closed() {
         let mut p = json!({"target":{"cwd":"/p","sessionPath":"/s","sessionId":"s","selectionRevision":1},

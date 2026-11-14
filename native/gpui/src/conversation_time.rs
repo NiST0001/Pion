@@ -29,9 +29,10 @@ impl TurnTiming {
         };
         Some(Self { started_at, finished_at, duration_ms, completed: outcome == "completed", outcome: outcome.into() })
     }
-    pub fn label(&self) -> String {
+    pub fn label(&self) -> String { self.label_with_duration(true) }
+    pub fn label_with_duration(&self, show_duration: bool) -> String {
         let mut label = format!("{} {}", if self.completed { "完成时间" } else { "结束时间" }, absolute(self.finished_at));
-        if let Some(duration) = self.duration_ms { label.push_str(&format!(" · 耗时 {}", duration_label(duration))); }
+        if show_duration { if let Some(duration) = self.duration_ms { label.push_str(&format!(" · 耗时 {}", duration_label(duration))); } }
         label
     }
 }
@@ -85,6 +86,16 @@ pub fn duration_label(ms: f64) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn hiding_duration_preserves_the_actual_finish_clock() {
+        let timing = TurnTiming::parse(&json!({"startedAt":1000,"finishedAt":3000,"durationMs":2000,"outcome":"completed"})).unwrap();
+        assert!(timing.label_with_duration(true).contains("耗时 2秒"));
+        assert_eq!(timing.label_with_duration(false), format!("完成时间 {}", absolute(3000.)));
+        assert_eq!(timing.duration_ms, Some(2000.));
+        let rollback = TurnTiming::parse(&json!({"startedAt":3000,"finishedAt":1000,"outcome":"ended"})).unwrap();
+        assert!(!rollback.label_with_duration(true).contains("耗时"));
+        assert_eq!(rollback.label_with_duration(false), format!("结束时间 {}", absolute(1000.)));
+    }
     #[test]
     fn real_clocks_rollback_and_conflict_are_display_only() {
         let mut time = MessageTime::from_message(&json!({"timestamp":2000,"_pionTurnTiming":{"startedAt":2000,"finishedAt":1000,"outcome":"ended"}}));

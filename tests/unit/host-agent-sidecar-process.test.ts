@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { build } from 'esbuild'
@@ -98,7 +98,7 @@ it('runs the actual Agent sidecar and SDK child through permissions, tools and c
   }
   try {
     await Promise.all([mkdir(project), mkdir(sdk), mkdir(profile)])
-    await symlink('/node_modules', join(root, 'node_modules'), 'dir')
+    await symlink(await realpath(resolve('node_modules')), join(root, 'node_modules'), 'dir')
     await writeFile(join(project, 'fixture.txt'), 'P1 fixture input\n')
     await writeFile(join(sdk, 'auth.json'), auth)
     await writeFile(join(sdk, 'settings.json'), JSON.stringify({ defaultProvider: 'pion-p1-fixture', defaultModel: 'pion-p1-fixture',
@@ -113,18 +113,21 @@ it('runs the actual Agent sidecar and SDK child through permissions, tools and c
     await first.peer.request('permission.policy.set', { cwd: project, updates: { read: 'allow', write: 'ask', shell: 'ask', network: 'deny', external: 'deny' } })
     await first.peer.request('agent.start', { cwd: project })
     const send = first.peer.request('agent.send', { message: 'Run the fixture tools.' })
-    void send.catch(() => {})
+    // Observe the original RPC failure while tools run; successful Send may precede events.
+    const sendFailure = send.then(() => new Promise<never>(() => {}))
+    const toolEvent = (channel: string, predicate: (value: any) => boolean, label: string) =>
+      Promise.race([first.peer.event(channel, predicate, label), sendFailure])
     const tools: Message[] = []
     for (const name of ['read', 'write', 'bash']) {
       if (name !== 'read') {
-        await first.peer.event('pion:tool-permission-requests', value => Array.isArray(value) && value.some((r: Message) => r.toolName === name), `${name} permission event`)
+        await toolEvent('pion:tool-permission-requests', value => Array.isArray(value) && value.some((r: Message) => r.toolName === name), `${name} permission event`)
         const pending = await first.peer.request('permission.pending', null) as Message[]
         const request = pending.find(r => r.toolName === name)
         expect(request).toMatchObject({ cwd: project, toolName: name })
         expect(typeof request!.id).toBe('string')
         await first.peer.request('permission.resolve', { requestId: request!.id, resolution: 'allow-once' })
       }
-      const end = await first.peer.event('pion:agent-event', value => value?.type === 'tool_execution_end' && value.toolName === name, `${name} end`)
+      const end = await toolEvent('pion:agent-event', value => value?.type === 'tool_execution_end' && value.toolName === name, `${name} end`)
       expect(end.value).toMatchObject({ toolName: name, isError: false })
       tools.push(end.value)
     }

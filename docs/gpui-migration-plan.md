@@ -1,5 +1,7 @@
 # GPUI 原生前端迁移实施计划
 
+> **当前源码优先说明：** 用户选择移除原有 GPUI 界面实现，从纯色背景开始重建。业务 UI 暂停；P2–P7 阶段的界面实现与验收描述及集中收据均限各自旧快照，重建时逐项重新接线与验收。Node 后端、协议及纯模型保留，发行许可门沿原计划。详情见 [背景重建记录](gpui-ui-background-reset.md)；当前二进制尚未构建，本轮未运行测试、类型检查或 GUI。
+
 > **状态：迁移实施中；P1/G1 headless 已验收。** 本文确定迁移目标、工作包和验收门；当前应用仍为 Electron + React。P0 已建立隔离候选探针和合成样本；用户已授权隔离目录下载候选 Rust 工具链、GPUI 与 `alacritty_terminal` crates、生成锁文件及非 GUI 定向构建与合成测试。GUI、认证、模型请求、用户数据、应用安装和发布分别遵守既有授权规则。
 
 ## 1. 已确定的目标
@@ -261,11 +263,15 @@ JPEG 预览、图片双击编号引用、远程图片/通用资源加载、跨�
 
 ### P4：业务能力与安全对齐
 
-**依赖：P3。状态：进行中，G4 待签收。** 当前 #5 已将 Models / Capabilities / Tasks / Git / Workflows / Sessions / Usage / Commands 八域注册 Node adapters 并接 GPUI 常驻页；上轮基础七域离线/metadata GUI 保原快照。strict `business.request`、owner/target captured guard、domain 实际 pending 与 intent 高水位已接线；默认只读八方法继续拒绝 business。toolbar 切换保聊天/阅读，当前可见 tab 仅明确 Refresh 请求。逐域可用范围、unsupported/unavailable/disabled 与缓存日志见 [P4 工作台记录](gpui-p4-business-workbench.md)。
+**依赖：P3。状态：P4 实现任务 #5 已完成；G4 留待后续 UI 迭代联合验收。** 当前 #5 已将 Models / Capabilities / Tasks / Git / Workflows / Sessions / Usage / Commands 八域注册 Node adapters 并接 GPUI 常驻页；上轮基础七域离线/metadata GUI 保原快照。strict `business.request`、owner/target captured guard、domain 实际 pending 与 intent 高水位已接线；默认只读八方法继续拒绝 business。toolbar 切换保聊天/阅读，当前可见 tab 仅明确 Refresh 请求。逐域可用范围、unsupported/unavailable/disabled 与缓存日志见 [P4 工作台记录](gpui-p4-business-workbench.md)。
 
-当前 Node 两套 types、Rust all targets/定向回归及 v15b 产物发布已有正面收据，计数、hash 与实际 producer/owner/supervisor/stdio/FS 收口集中见工作台；fullDeps 沿原只读 seal 继承，未重 hash。旧 v14 build owner 的 return code 未观测、旧 v15 preflight 与失败历史保原范围。v7 Git、v9 Verifier/草稿/流程、v10 合成中断 resume/recreateRole、v11–v19 会话 copy/fork/revert/migrate/delete/effect ACK/CAS、v19 Models/Capabilities/Commands/Usage 与冷目录已有分层限定进程证据；本机定向 busy FIFO 已验；子会话 source04 的原 factory/实际 parent/session/append 来源、children/detail、错 parent/backend/旧 revision 拒绝与选择退休保批次已有独立 qualified 及正常收尾收据，原 user 事件观察 assert/driver false 保留，未扩签原 case fullPass；TTL 实际过期与 GUI 父 inert 仍待验，详见工作台。G4/#5 仍未完成，P5–P7 保原阶段门；活跃 checkpoint、steer 与外部完成监听器延迟未覆盖，real crash、完整 UI 仍待验，局部 case 保限定签收。Usage 完整分布分页/持久偏好/后台、credential-blind 冷目录、captured backend 控制、Root typed 命令/私有 clipboard 及共享 fork 发布已闭合源码，实际验收继续保 G4。隔离 SDK/faux、合成 Git 写与 PNG/JPEG 选图已有限定进程/用户证据；v3 草稿落盘后关闭挂起及单独获准 SIGTERM 保留原失败，修后 restore-display 仅签 app0/全部 Node0/stdio/marker 正常关闭。用户点错直接退出，A/B 与 JPEG 目视恢复仍待验，暂缓重开 GUI。当前 P4 源码与限定 headless 收敛，#5 保持未完成；以下完整 G4 待办保持，P5/P6 沿原计划继续未完成；原认证/真实模型/收费及新业务副作用分别准入。详见[当前证据](gpui-p4-business-workbench.md#当前集中证据与失败历史)及[固定矩阵](gpui-p4-final-matrix.md#当前剩余门g4-待签收)。
+当前 main 共同后端与 GPUI 运行适配、本轮 narrow 修复已完成源码与非 GUI 集中验证收敛，合并尚未提交。完整 coverage、三套 types、Rust all-target build/test、Node 构件资格及限定目录/设置、Git 实写、Workflow 维护/正确 partial cleanup、Session effects/active-delete/CAS/Root2 重启已有分层收据；checkpoint/steer/listener 三 gate 已核同进程 direct composition 的 actual hold/release/single FIFO 与所属 close。当前子代理最佳努力 starting、exact root/run 与实际 child read/write 正面独立于 gen0→1 driver 误断言 false，后续 stale/foreign 负例未执行。计数/路径及 raw/qualified 差分集中见[当前证据](gpui-p4-business-workbench.md#同步后当前源码与非-gui-集中收敛)，Rust outer rc 缺口、旧 builder scanner1、旧 v15b/source04/v7–v19 收据及全部历史失败/未知实例保原 scope，无全局释放结论。Workflow resume 保人工 interrupted 来源，real crash 待验；未 merge candidate/warning/无 cleanupCompletedAt 保正确 partial。旧 GUI 草稿挂起、单独获准 SIGTERM 与修后 normal-close 分层，退出通过仅签退出。用户最新调整退出门：先完结 P4 实现任务 #5，后续一边做 UI 一边完成 G4 联合验收：A/B/JPEG 目视恢复、完整八域交互、混排/编号/Markdown 真 paint、子会话 inert/TTL 实际过期及原后台/几何矩阵待恢复后逐域签收。原认证/真实模型/收费、公网生图/资源及 OS clipboard 实写分别准入，P5–P7 保原阶段门；当前非 GUI 收敛未扩签完整 UI。以下待办及[固定矩阵](gpui-p4-final-matrix.md#当前剩余门g4-待签收)继续保留。
 
 当前已中央接源码：active backend plan/YOLO controlLease/externalMutation/backendId 正面模式 receipt；owned task 实际 append/branch→FD3 权威缓存，历史显示独立；原会话 copy/fork/revert/delete/migrate、真实 destination、私有 effects take→Root 实际应用→ACK；commands 第八域/明确 Send 前拦截；Git trust/readiness、策略执行租约、discard 与原 worktree 生命周期；全局 Auth/真实异步 OS URL helper及独立取消 lane；显式 executable/最早 Rust 分流/Node 私有 JPEG worker。原图/秘密保私有，已发布事实与选择退休分开；未知 FD/FS/child 保原请求及实际租约。离线通过仅签所属快照，完整实际功能仍待逐域验收。混合拖排 full-members CAS、私有草稿 blob/atomic journal/分页/活窗口 flush、图片引用原子恢复与双击编号、hunk/line ApplySelection、workflow cleanup/receipt-only 重建、子会话 readonly surface、pending 快跳、生图私有回执链、每次明确点击 fresh service 的受控远程资源及原创 Markdown owned block/leaf 真实 paint 渐显均已落盘。JPEG 8-bit sequential/progressive/multi-scan 已接严格有界子集，无普适兼容性承诺；预算与各项剩余验收见[固定矩阵](gpui-p4-final-matrix.md)。真实认证/远端模型收费/Git 写/工作流副作用各自独立审批。
+
+#### 后续 UI 联合验收清单（G4）
+
+以下未勾选项保留为后续验收清单；源码实现已交付，随 UI 迭代逐项确认。
 
 - [ ] 承接 P3 收敛后的原契约余项：JPEG 预览、图片双击编号引用、远程图片/通用资源加载、跨重启草稿持久化及扩展 Markdown/动效；复杂字体/分栏/浮层/异常组合与跨后台完整矩阵在 P4 定域后沿 P7 加固。以上源码已集成，限定进程/选图/落盘与正常关闭已有收据，完整恢复目视及逐项签收继续保留 G4。
 - [ ] 在 P3 最小执行安全闭环基础上补全权限、提问、项目批准、计划模式和 YOLO 的设置、快跳及跨会话交互；不可记住/风险请求仅显示合法选项，后端再次检查。
@@ -279,23 +285,23 @@ JPEG 预览、图片双击编号引用、远程图片/通用资源加载、跨�
 - [ ] 使用总览沿全局长期账本，保留 lineage 去重、跨项目覆盖和年/月/日口径；原统计窗口继续独立。
 - [ ] Codex 生图、参考图和预览保留原认证、额度说明、文件事务及单次回执；能力展示保持真实验证状态。
 
-**退出门 G4**：功能矩阵逐域签收，权限执行、未知 pending、旧 owner、坏读保源和计费去重有定向回归；所有临时禁用项有明确状态及后续门。
+**后续联合验收门 G4（独立于已完成的实现任务）**：功能矩阵逐域签收，权限执行、未知 pending、旧 owner、坏读保源和计费去重有定向回归；所有临时禁用项有明确状态及后续门。
 
 ### P5：删除浏览器、零 WebView 与原生插件商店
 
-**依赖：P1 + P2；可与 P3/P4 并行，协议变更统一集成。**
+**依赖：P1 + P2；实现任务 #6 已完成。G5 随后续 UI 迭代联合验收。** 本轮只交付源码、回归用例与静态检查，未执行新 types、测试、构建、GUI、联网目录或包安装；P4 冻结收据未扩签这些改动。实现路径与待验门见 [P5 记录](gpui-p5-native-store.md)。
 
-- [ ] 执行第 7 节全部删除与布局迁移工作，清理浏览器菜单、默认布局、旧配置恢复和链接上下文。
-- [ ] 普通会话链接、包详情和认证分别接入受控系统外链端口，保留来源与显式激活校验。
-- [ ] 按第 8 节实现原生商店，并补齐目录网络预算、操作生命周期和安装风险确认。
-- [ ] Rust/Node 构建依赖保持零网页容器；Electron 对照代码按第 11 节的边界退役。
-- [ ] 更新相关回归、脚本和功能协议，删除以 guest 存在作为成功条件的旧断言。
+- [x] 退出浏览器菜单、面板、guest、网页商店与链接 Context，加入严格旧布局 v1/v2→v3 剪枝及读取不写回。
+- [x] 普通链接与包详情接 typed 系统外链，保显式激活/窗口主帧/owner；OAuth 保原专用通道。
+- [x] 实现 GPUI 原生商店与 Node plugins 全局域、目录预算、独立读取、精确来源与一次性风险确认。
+- [x] 候选声明未新增网页引擎；Electron 对照拒 guest，最终依赖/包/运行层退出沿 P7。
+- [x] 编写迁移/外链/商店/资源应用回归，同步脚本和协议；测试与实机结果待后续验收。
 
-**退出门 G5**：浏览器入口完全退出，商店全流程为原生 UI；布局重复迁移稳定，源码与候选依赖审查符合零 WebView 目标。实际构件及运行层签收留至 P7。
+**后续联合验收门 G5（独立于已完成的实现任务）**：浏览器入口完全退出，商店全流程为原生 UI；布局重复迁移稳定，源码与候选依赖审查符合零 WebView 目标。实际构件及运行层签收留至 P7。
 
 ### P6：终端、系统能力与平台适配
 
-**依赖：P1 + P2。**
+**依赖：P1 + P2；实现任务 #7 已完成，G6 随 UI 联合验收。** 本轮仅源码/回归编写及静态检查，未运行 types/测试/构建/GUI/ABI probe/实际系统调用。实现包括唯一 Node PTY、GPUI VT/输入、增量有界 pull、文本/静态 PNG 剪贴板和明确新文件保存、原生 picker、窗口/appearance、显式通知 helper 与私有 Node ABI 准备；ComputerUse 新宿主保持关闭。下列项为后续 G6 定向验收清单，源码与限制见 [P6 记录](gpui-p6-terminal-system.md)。
 
 - [ ] Node 暂保唯一 PTY owner，原生终端模拟器只承担协议状态、绘制和输入；核对所选引擎接入方式。
 - [ ] 覆盖 ANSI/VT、Unicode 宽度、替代屏幕、选区、粘贴、resize、滚动缓冲、退出及高输出背压。
@@ -310,7 +316,7 @@ JPEG 预览、图片双击编号引用、远程图片/通用资源加载、跨�
 
 ### P7：数据兼容、性能、发行与 Electron 退役
 
-**依赖：P3–P6 的相关退出门。**
+**依赖：P3–P6 的相关退出门；任务 #8 源码实现与 #20 G7 验收分开跟踪。** 已新增显式离线迁移/保源、旧显示快照与共享 converter、六入口候选构件/显式启动、四层审查、手动 CI 与性能取证源码。实际 ledger capture owner/CLI 根、五叶 Dock 树/比例、常驻业务实体、冻结分页收藏排序、导航/耗时/预览偏好与当前 paint 阅读恢复已接；Linux 并列安装维护/参与式 profile 卸载已有独立显式源码，完整 G4–G7/许可/实际平台/安装发布门保留。未执行新 types/回归/构建/GUI/实际候选或采样，不改默认客户端；详见 [P7 当前进度](gpui-p7-delivery.md)。
 
 - [ ] 完成第 9 节显式数据导入、单写者准入、失败保源与回退演练。
 - [ ] 按第 10 节同机、同数据比较完整进程树，记录 GPU 路线和实际收益。
@@ -371,20 +377,20 @@ JPEG 预览、图片双击编号引用、远程图片/通用资源加载、跨�
 
 ### 8.2 后端复用与补强
 
-复用 `getPluginCatalog`、`getInstalledPlugins`、`installPlugin`、`uninstallPlugin`，联查 shared API、schema、领域注册和宿主装配。
+已复用 `getPluginCatalog`、`getInstalledPlugins`、`installPlugin`、`uninstallPlugin`，并接通 shared API/schema、原生 plugins 域、宿主生命周期及资源变更通知。下列勾选仅表示源码实现已交付，types/回归/构建/运行和 G5 留待后续联合验收。
 
 当前 `src/main/plugin-manager.ts` 从 `https://pi.dev/packages` 获取 HTML 并解析目录，整批缓存后由 UI 筛选；安装使用 Pi CLI 或 SDK 包管理器及系统包管理工具。迁移保留可用逻辑，同时完成：
 
-- [ ] HTML 仅作为非执行数据输入，输出字段白名单；目录抓取沿限定来源、重定向规则、期限及响应/字段预算。
-- [ ] 列表以 source/目录身份为准，校验 URL 和 source，拒绝选项注入；描述中的命令只作非执行文本。
-- [ ] 官方目录格式变化或解析失败保留旧缓存并提示；禁止创建隐藏网页补救抓取。
-- [ ] 大目录采用本地分页或虚拟化，已安装读取独立；明确区分当前整批获取与未来可选的服务器分页。
-- [ ] 打开商店/显式刷新才发起所属目录请求；设置能力目录、状态查询和后台初始化继续维持原惰性边界。
-- [ ] 包安装可能执行第三方代码并修改当前 Agent 根的 Pi 包配置，确认中明确风险与已核实作用域；该确认与 Agent 工具授权分别处理。项目级能力须先设计 typed target、路径归属、并发槽与授权，验收后再展示。
-- [ ] 手工 npm/Git/本地源沿当前受支持语法校验，传递 argv；凭据、私有仓库 URL 和原始包日志采用独立保护与净化。
-- [ ] 变更操作持真实槽至 CLI exit/stdio、SDK 包管理 Promise 与设置保存实际收口；关闭页面只退休发布意图。
-- [ ] 部分成功、未知退出、保存失败保留实际状态，拒绝自动重装、自动回滚包或猜测已安装；提供原身份的显式查询/恢复入口。
-- [ ] 安装成功后的资源刷新沿现有能力/运行时应用门；全局开关、信任、计划及显式工具子集持续约束新资源。
+- [x] HTML 仅作为非执行数据输入，输出字段白名单；目录抓取沿限定来源、重定向规则、期限及响应/字段预算。
+- [x] 列表以 source/目录身份为准，校验 URL 和 source，拒绝选项注入；描述中的命令只作非执行文本。
+- [x] 官方目录格式变化或解析失败保留旧缓存并提示；禁止创建隐藏网页补救抓取。
+- [x] 大目录采用本地分页或虚拟化，已安装读取独立；明确区分当前整批获取与未来可选的服务器分页。
+- [x] 打开商店/显式刷新才发起所属目录请求；设置能力目录、状态查询和后台初始化继续维持原惰性边界。
+- [x] 包安装可能执行第三方代码并修改当前 Agent 根的 Pi 包配置，确认中明确风险与已核实作用域；该确认与 Agent 工具授权分别处理。项目级能力须先设计 typed target、路径归属、并发槽与授权，验收后再展示。
+- [x] 手工 npm/Git/本地源沿当前受支持语法校验，传递 argv；凭据、私有仓库 URL 和原始包日志采用独立保护与净化。
+- [x] 变更操作持真实槽至 CLI exit/stdio、SDK 包管理 Promise 与设置保存实际收口；关闭页面只退休发布意图。
+- [x] 部分成功、未知退出、保存失败保留实际状态，拒绝自动重装、自动回滚包或猜测已安装；提供原身份的显式查询/恢复入口。
+- [x] 安装成功后的资源刷新沿现有能力/运行时应用门；全局开关、信任、计划及显式工具子集持续约束新资源。
 
 ## 9. 数据与回退
 

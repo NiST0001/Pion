@@ -1,10 +1,10 @@
 import { readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { canonicalProjectCwd } from './git'
-import { writeAtomicJson } from './atomic-json-file'
+import { settleJsonQueue, writeAtomicJson } from './atomic-json-file'
 import type { ProjectMeta } from '../shared/types'
 
-function parseProjects(value: unknown): ProjectMeta[] {
+export function parseProjects(value: unknown): ProjectMeta[] {
   if (typeof value !== 'object' || value === null || Array.isArray(value)
     || !Array.isArray((value as { projects?: unknown }).projects)) {
     throw new Error('Invalid Pion projects file')
@@ -172,7 +172,7 @@ export class ProjectStore {
   private mutate<T>(operation: () => Promise<T>): Promise<T> {
     if (this.closed) return Promise.reject(new Error('Pion projects are closed'))
     const result = this.mutations.then(operation)
-    this.mutations = result.then(() => undefined, () => undefined)
+    this.mutations = settleJsonQueue(result)
     return result
   }
 
@@ -225,5 +225,6 @@ export class ProjectStore {
   async shutdown(): Promise<void> {
     this.closed = true
     await Promise.allSettled([this.mutations, ...this.reads])
+    await this.mutations
   }
 }

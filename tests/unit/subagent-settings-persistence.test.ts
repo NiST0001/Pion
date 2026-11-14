@@ -7,13 +7,15 @@ import { DEFAULT_SUBAGENT_SETTINGS } from '../../src/shared/subagents'
 
 const mocks = vi.hoisted(() => ({
   read: vi.fn<typeof import('node:fs/promises').readFile>(),
-  publish: vi.fn<(file: string, value: unknown, beforeCommit?: () => void) => Promise<void>>()
+  publish: vi.fn<typeof import('../../src/main/atomic-json-file').writeAtomicJson>()
 }))
 vi.mock('electron', () => { throw new Error('subagent settings must not load Electron') })
 vi.mock('node:fs/promises', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:fs/promises')>(), readFile: mocks.read
 }))
-vi.mock('../../src/main/atomic-json-file', () => ({ writeAtomicJson: mocks.publish }))
+vi.mock('../../src/main/atomic-json-file', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/main/atomic-json-file')>(), writeAtomicJson: mocks.publish
+}))
 let actualRead: typeof import('node:fs/promises').readFile
 let publishJson: typeof import('../../src/main/atomic-json-file').writeAtomicJson
 let root: string
@@ -36,7 +38,7 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'pion-subagent-settings-persistence-'))
   path = join(root, 'pion-subagents.json')
   mocks.read.mockReset().mockImplementation(actualRead)
-  mocks.publish.mockReset().mockImplementation((file, value, beforeCommit) => publishJson(file, value, beforeCommit))
+  mocks.publish.mockReset().mockImplementation((file, value, beforePublish) => publishJson(file, value, beforePublish))
 })
 afterEach(async () => { await rm(root, { recursive: true, force: true }) })
 
@@ -151,6 +153,28 @@ it('preserves source on non-ENOENT read failures including permission denial', a
   expect(mocks.publish).not.toHaveBeenCalled()
 })
 
+it('retries a repaired source and preserves it when the owner retires before publication', async () => {
+  await writeFile(path, '{broken')
+  const store = new SubagentSettingsStore(() => path)
+  await expect(store.get()).rejects.toThrow()
+  await expect(store.set(DEFAULT_SUBAGENT_SETTINGS)).rejects.toThrow()
+  const source = JSON.stringify(selected)
+  await writeFile(path, source)
+  await expect(store.get()).resolves.toEqual(selected)
+  let current = true
+  mocks.publish.mockImplementationOnce(async (file, value, beforePublish) => {
+    current = false
+    await publishJson(file, value, beforePublish)
+  })
+  await expect(store.set(DEFAULT_SUBAGENT_SETTINGS, () => {
+    if (!current) throw new Error('retired owner')
+  })).rejects.toMatchObject({ cause: { message: 'retired owner' } })
+  expect(await readFile(path, 'utf8')).toBe(source)
+  expect(await readdir(root)).toEqual(['pion-subagents.json'])
+  await store.set(DEFAULT_SUBAGENT_SETTINGS)
+  await expect(store.get()).resolves.toEqual(DEFAULT_SUBAGENT_SETTINGS)
+})
+
 it('retains a prior valid configuration when publication fails and permits a later explicit save', async () => {
   const source = JSON.stringify(selected)
   await writeFile(path, source)
@@ -200,7 +224,7 @@ it.each(['load', 'queued', 'precommit'] as const)('preserves the source when its
   await store.shutdown()
 })
 
-it('returns the committed receipt when retirement follows successful atomic publication', async () => {
+it('rejects the retired UI receipt while preserving successful atomic publication', async () => {
   let current = true
   const assertCurrent = vi.fn(() => { if (!current) throw new Error('retired owner') })
   mocks.publish.mockImplementationOnce(async (file, value, beforeCommit) => {
@@ -208,7 +232,7 @@ it('returns the committed receipt when retirement follows successful atomic publ
     current = false
   })
   const store = new SubagentSettingsStore(() => path)
-  await expect(store.set(selected, assertCurrent)).resolves.toEqual(selected)
+  await expect(store.set(selected, assertCurrent)).rejects.toThrow('retired owner')
   expect(current).toBe(false)
   expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(selected)
   await store.shutdown()

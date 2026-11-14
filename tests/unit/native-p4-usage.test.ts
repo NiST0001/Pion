@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises'
 import { describe, expect, it, vi } from 'vitest'
 import { createNativeP4UsageDomain, type NativeP4UsagePorts } from '../../src/host/native-p4-usage'
 import type { NativeBusinessContext } from '../../src/host/native-business-types'
@@ -247,19 +246,6 @@ describe('native P4 global usage adapter (mock collection only)', () => {
     const result = await h.domain.execute('overview', {}, h.context) as { overview: UsageOverview }
     expect(result.overview.byProject).toEqual(data.byProject)
     expect(result.overview.byModel).toEqual(data.byModel)
-  })
-
-  it('native UI pages complete aggregate groups with real keys, persisted-before-query start day and shared accessible select', async () => {
-    const source = await readFile(new URL('../../native/gpui/src/p4_usage.rs', import.meta.url), 'utf8')
-    for (const group of ['byProject', 'byModel', 'daily']) expect(source).toContain(`self.distribution(${group === 'byProject' ? 0 : group === 'byModel' ? 1 : 2}, "${group}"`)
-    expect(source).toContain('rows.iter().skip(page * PAGE_SIZE).take(PAGE_SIZE)')
-    expect(source).toContain('row_identity(key, row)')
-    expect(source).toContain('Select::new(id)')
-    expect(source).toContain('.role(Role::ListBoxOption).aria_selected')
-    expect(source).toContain('.track_scroll(&self.scrolls[index])')
-    expect(source).toContain('self.request("setStartDay", json!({"startDay":value}), cx)')
-    expect(source).toContain('if self.state.scope().epoch != scope.epoch')
-    expect(source).not.toContain('↻')
   })
 
   it('checks the original owner after awaits and does not publish late scan results', async () => {

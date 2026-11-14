@@ -41,27 +41,18 @@ describe('ProviderAuthService shutdown', () => {
     expect(settings).not.toHaveBeenCalled()
   })
 
-  it('registers creation before synchronous factory re-entry and retains invalidated creations', async () => {
+  it('shares pending read initialization and drains both invalidated and replacement creations', async () => {
     const first = deferred<ModelRuntime>()
     const second = deferred<ModelRuntime>()
-    let service!: ProviderAuthService
-    let nested!: Promise<unknown>
-    let shutdown!: Promise<void>
-    let calls = 0
-    const create = vi.fn(() => {
-      if (++calls === 1) {
-        // Re-entry shares the already-published runtime promise.
-        nested = service.listAvailableModels()
-        service.invalidate()
-        return first.promise
-      }
-      shutdown = service.shutdown()
-      return second.promise
-    })
-    service = new ProviderAuthService(create)
+    const create = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const service = new ProviderAuthService(create)
     const outer = service.listAvailableModels()
+    const shared = service.listAvailableModels()
+    expect(create).toHaveBeenCalledTimes(1)
+    service.invalidate()
     const replacement = service.listAvailableModels()
     expect(create).toHaveBeenCalledTimes(2)
+    const shutdown = service.shutdown()
     let settled = false
     void shutdown.then(() => { settled = true })
     second.resolve(fixture())
@@ -69,8 +60,9 @@ describe('ProviderAuthService shutdown', () => {
     await Promise.resolve()
     expect(settled).toBe(false)
     first.resolve(fixture())
-    await Promise.all([outer, nested, shutdown])
+    await Promise.all([outer, shared, shutdown])
     expect(settled).toBe(true)
+    await expect(service.listAvailableModels()).rejects.toThrow('shutting down')
   })
 
   it('waits for a synchronously re-entrant shutdown when factory creation rejects', async () => {

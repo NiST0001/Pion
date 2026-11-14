@@ -34,7 +34,13 @@ Linux Wayland 启动入口：`./dev.sh --branch` 选择 GPUI 工作树，或在�
 
 P3 已加入内存合成会话、显式连接的只读元数据页/退出屏障及 Linux 历史快照分页/索引服务；离线构建、定向回归与隔离进程验证通过。未配置时工作区仅诊断握手；完整显式隔离路径存在时，本机只读服务随窗口首帧启动并自动加载历史，普通界面无连接步骤；自动加载、滚动分页与紧凑导航已通过本机定向复测，索引布局修复和本机会话阅读定向复测已通过，显式交互分支的隔离 faux 聊天、权限/提问、SDK 身份归并及跨重启阅读已有定向验证，见[业务纵切](docs/gpui-p3-conversation.md)；原生附件私有原图/顺序收据与精确身份队列操作已有离线及隔离 SDK/faux 进程证据，附件选图顺序及 Tab/队列取回已有本机定向 GUI 证据；PNG 私有预览、@ 文件引用、真实消息/轮次时间及基本未知/跨后台控制已完成冻结范围的 P3/G3 验收，含最新离线集成、实际 SDK/faux、GUI 与同根阅读恢复，见[签收记录](docs/gpui-p3-g3-acceptance.md)；JPEG 预览、图片双击编号引用及完整矩阵移交 P4/P7，见 [P3 首轮](docs/gpui-p3-chat-slice.md)与[只读管道](docs/gpui-p3-readonly-pipe.md)。
 
-P4 进行中：八业务域及 Auth、草稿/图片、资源与 Markdown/渐显已接源码；Usage 完整分布分页/偏好/后台、冷态模型目录、原生命令导航与私有剪贴板提交、共享 fork 发布已补齐源码。当前统一离线、v15b 产物发布与限定 SDK/faux、Git、工作流、会话/ACK/CAS、模型目录/设置进程已有分层收据；fullDeps 继承原只读 seal，旧未知/失败保原范围。本机定向 busy FIFO 已验：能力变更等原轮次/abort RPC 收口后优先应用，再自动发送一项；子会话原工厂/实际父会话来源、列表/详情、错 parent/backend/旧 revision 拒绝及选择退休保批次已有独立 qualified 收据，原 user 事件观察断言失败保留，实例已正常收尾；TTL 过期与 GUI 父控件 inert 待验。活跃 checkpoint、steer 与外部完成监听器延迟未覆盖，系统剪贴板实际写入及完整 UI 仍待验，G4/#5 仍未完成。项目内 PNG/JPEG 选图、草稿落盘及修后正常关闭已有定向证据；A/B 与 JPEG 跨重启目视恢复、完整八页交互/混合拖排及其他固定矩阵仍待 G4 签收，用户暂缓重开 GUI。JPEG 保严格有界子集，原认证、真实模型/收费和新业务副作用继续独立准入。失败历史及最新范围见 [P4 工作台记录](docs/gpui-p4-business-workbench.md)。
+P4 源码与非 GUI 集中验证已收敛：main 共同后端及 GPUI 适配、本轮修复已纳入完整 coverage、三套 types、Rust 与限定 Node 构件/实际进程证据，合并尚未提交。八域、Auth 与 P3 承接项已接源码；Git、Workflow 维护/局部清理、Session effects/delete/CAS/重启、目录/设置及 checkpoint/steer/listener 单项 FIFO 均按所属收据限定。当前子代理最佳努力 starting、真实来源和 child read/write 已有正面，原 driver 代际误断言与未执行负例分层保留；旧失败、未知实例及旧 v15b/source04 快照保持。按用户最新决定，P4 实现任务 #5 已完成，G4 留待后续 UI 迭代联合验收；A/B/JPEG 目视恢复、完整八域交互、混排/编号、Markdown 真 paint、子会话 inert 及后台/几何待原矩阵逐域签收。认证、真实模型/费用、公网生图/资源和系统剪贴板实写分别准入，P5–P7 原范围保持。详见 [P4 证据与剩余门](docs/gpui-p4-business-workbench.md)。
+
+P5 浏览器退出、布局 v3 迁移、受控系统外链及 GPUI 原生插件商店已完成实现，插件页为全局用户级 Agent 配置，安装/卸载经显式风险确认。当前仅源码及回归编写、静态检查；新 types/测试/构建、联网安装及 G5 留待后续 UI 联合验收，P4 历史收据未扩签。详见 [P5 实现与验收边界](docs/gpui-p5-native-store.md)。
+
+P6 终端与系统能力源码已交付，含唯一 Node PTY、原生 VT、受控剪贴板/文件选择/通知及 Node ABI 准备。新验证与 G6 保留后续 UI/平台验收，见 [P6 记录](docs/gpui-p6-terminal-system.md)。
+
+P7 迁移与交付工具源码已补齐：实际账本 capture、五叶 Dock/比例恢复、冻结分页收藏排序、导航/耗时/预览偏好与当前 paint 阅读恢复已接；独立候选/启动、并列安装维护、零 WebView 审查、性能取证及手动 CI 均保持显式动作。新源码尚未运行统一验证，G4–G7、许可、实际平台/安装与发行门继续保留，默认客户端保持。详见 [P7 进度](docs/gpui-p7-delivery.md)。
 
 ## 从源码运行
 

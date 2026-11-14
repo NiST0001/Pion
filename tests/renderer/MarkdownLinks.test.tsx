@@ -1,19 +1,15 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { BrowserNavigationContext } from '../../src/renderer/src/features/browser/BrowserNavigationContext'
 import { Markdown } from '../../src/renderer/src/features/chat/Markdown'
 import { BROWSER_URL_MAX_LENGTH } from '../../src/shared/browser'
 
-// DOM-only tests: the provider is a routing stub, never an Electron guest.
+// DOM-only tests: the API is a stub; no system browser is invoked.
 function setup(text: string, readOnly = false) {
-  const navigate = vi.fn()
-  const view = render(
-    <BrowserNavigationContext.Provider value={navigate}>
-      <Markdown text={text} readOnly={readOnly} />
-    </BrowserNavigationContext.Provider>
-  )
+  const navigate = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('pion', { openExternalLink: navigate })
+  const view = render(<Markdown text={text} readOnly={readOnly} />)
   return { ...view, navigate }
 }
 
@@ -23,14 +19,16 @@ function activate(link: HTMLElement, type = 'click', init: MouseEventInit = {}) 
   return event
 }
 
-describe('Markdown browser links', () => {
-  afterEach(() => { cleanup(); vi.restoreAllMocks() })
+describe('Markdown explicit external links', () => {
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-  it('routes GitHub repository and release links internally while retaining copyable hrefs', () => {
+  it('dispatches GitHub links only on activation while retaining copyable hrefs', () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
     const urls = ['https://github.com/NiST0001/Pion', 'https://github.com/NiST0001/Pion/releases']
     const { navigate } = setup(`[项目](${urls[0]})\n\n[发布](${urls[1]})`)
     const links = screen.getAllByRole('link')
+    fireEvent.mouseOver(links[0])
+    expect(navigate).not.toHaveBeenCalled()
     links.forEach((link, index) => {
       expect(link).toHaveAttribute('href', urls[index])
       expect(link).not.toHaveAttribute('target')
@@ -42,7 +40,7 @@ describe('Markdown browser links', () => {
   })
 
   it.each([{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }])(
-    'keeps modified clicks internal and prevents native navigation: %j', (modifier) => {
+    'dispatches modified clicks once and prevents native navigation: %j', (modifier) => {
       const { navigate } = setup('[链接](https://example.test/path)')
       const link = screen.getByRole('link', { name: '链接' })
       expect(activate(link, 'click', modifier).defaultPrevented).toBe(true)
@@ -50,7 +48,7 @@ describe('Markdown browser links', () => {
     }
   )
 
-  it('routes middle auxiliary clicks once, blocks other auxiliary navigation, and leaves copy-link context menus intact', () => {
+  it('dispatches middle clicks once, blocks other auxiliary navigation, and preserves copy-link context menus', () => {
     const { navigate } = setup('[链接](https://example.test/path)')
     const link = screen.getByRole('link')
     expect(activate(link, 'auxclick', { button: 1 }).defaultPrevented).toBe(true)
@@ -70,15 +68,40 @@ describe('Markdown browser links', () => {
     expect(navigate.mock.calls).toEqual([['https://example.test/path'], ['https://example.test/path']])
   })
 
-  it('fails closed without a provider instead of opening a window', () => {
+  it('shows unavailable without an API service and prevents fallback', () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    vi.stubGlobal('pion', undefined)
     render(<Markdown text="[链接](https://example.test/path)" />)
+    expect(screen.getByRole('status')).toHaveTextContent('系统浏览器服务不可用')
     const link = screen.getByRole('link')
     expect(link).toHaveAttribute('href', 'https://example.test/path')
     expect(link).not.toHaveAttribute('target')
     expect(activate(link).defaultPrevented).toBe(true)
     expect(activate(link, 'auxclick', { button: 1 }).defaultPrevented).toBe(true)
     expect(open).not.toHaveBeenCalled()
+  })
+
+  it('shows a safe failure without exposing sensitive helper errors or falling back', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const { navigate } = setup('[链接](https://example.test/path)')
+    navigate.mockRejectedValue(new Error('private helper stderr'))
+    activate(screen.getByRole('link'))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('系统浏览器打开失败'))
+    expect(screen.queryByText('private helper stderr')).toBeNull()
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('does not open on history rerender, and drops failures from a replaced link owner', async () => {
+    const { navigate, rerender } = setup('[旧链接](https://example.test/old)')
+    let fail!: (error: Error) => void
+    navigate.mockReturnValue(new Promise<void>((_resolve, reject) => { fail = reject }))
+    activate(screen.getByRole('link'))
+    rerender(<Markdown text="[新链接](https://example.test/new)" />)
+    expect(navigate).toHaveBeenCalledTimes(1)
+    fail(new Error('old request failed'))
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
+    expect(screen.getByRole('link')).toHaveAttribute('href', 'https://example.test/new')
+    expect(navigate).toHaveBeenCalledTimes(1)
   })
 
   it.each([

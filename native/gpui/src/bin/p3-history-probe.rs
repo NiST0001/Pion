@@ -253,7 +253,7 @@ fn run() -> ProbeResult<()> {
     // Construct fallible pure display state before spawning the actual owner.
     let mut browser = HistoryBrowser::new(fixture.target.clone(), EPOCH, 1)?;
     let paths = ReadOnlyPaths { node, entry: entry.clone(), user_data: root.join("profile"),
-        sdk_agent_dir: root.join("sdk"), runtime_entry: entry, catalog_coding_root: None, catalog_ai_root: None, preview_executable: None, external_opener: None };
+        sdk_agent_dir: root.join("sdk"), runtime_entry: entry, catalog_coding_root: None, catalog_ai_root: None, preview_executable: None, external_opener: None, node_pty_root: None, notification_executable: None };
     // Same sidecar bundle is deliberately not a valid runtime factory. The sidecar
     // --read-only route supplies its own always-reject SDK factory; never import it.
     let mut client = ReadOnlyClient::spawn(paths, EPOCH)?;

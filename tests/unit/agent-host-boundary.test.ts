@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { AgentBridge } from '../../src/main/agent/agent-bridge'
 import { ProviderAuthUi } from '../../src/main/agent/provider-auth-ui'
@@ -6,6 +9,14 @@ import { RunStore } from '../../src/main/run-store'
 import { ToolPermissionStore } from '../../src/main/tool-permissions'
 
 vi.mock('electron', () => { throw new Error('agent domain must not load Electron') })
+vi.mock('node:fs/promises', async (original) => {
+  const actual = await original<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    readFile: vi.fn(actual.readFile), mkdir: vi.fn(actual.mkdir),
+    writeFile: vi.fn(actual.writeFile), rename: vi.fn(actual.rename)
+  }
+})
 
 describe('explicit agent host services', () => {
   it('constructs and reads status without touching system services; missing host has no fallback', () => {
@@ -26,11 +37,34 @@ describe('explicit agent host services', () => {
     expect(() => missing.hostUserData()).toThrow('宿主服务尚未接线')
   })
 
-  it('propagates host path ENOENT without initializing a permission policy', async () => {
-    const failure = Object.assign(new Error('host profile unavailable'), { code: 'ENOENT' })
-    const store = new ToolPermissionStore(() => { throw failure })
-    await expect(store.getPolicy('/fixture/project')).rejects.toBe(failure)
-    expect(Object.values(store.getPolicySnapshot('/fixture/project').rules)).toEqual(['deny', 'deny', 'deny', 'deny', 'deny'])
+  it.each(['ENOENT', 'EACCES'])('propagates host path %s and recovers only through an explicit valid root', async (code) => {
+    const root = await mkdtemp(join(tmpdir(), 'pion-permission-host-'))
+    const project = join(root, 'project')
+    const failure = Object.assign(new Error('host profile unavailable'), { code })
+    let available = false
+    const store = new ToolPermissionStore(() => {
+      if (!available) throw failure
+      return root
+    })
+    try {
+      for (const operation of [readFile, mkdir, writeFile, rename]) vi.mocked(operation).mockClear()
+      await expect(store.getPolicy(project)).rejects.toBe(failure)
+      expect(Object.values(store.getPolicySnapshot(project).rules)).toEqual(['deny', 'deny', 'deny', 'deny', 'deny'])
+      await expect(store.setPolicy(project, { read: 'allow' })).rejects.toBe(failure)
+      for (const operation of [readFile, mkdir, writeFile, rename]) expect(operation).not.toHaveBeenCalled()
+
+      available = true
+      const recovered = await store.getPolicy(project)
+      expect(recovered.rules.read).toBe('allow')
+      expect(readFile).toHaveBeenCalledWith(join(root, 'pion-tool-permissions.json'), 'utf8')
+      const updated = await store.setPolicy(project, { shell: 'deny' })
+      const saved = JSON.parse(await readFile(join(root, 'pion-tool-permissions.json'), 'utf8'))
+      expect(saved.projects[updated.cwd].shell).toBe('deny')
+      expect(store.getPolicySnapshot(project).rules.shell).toBe('deny')
+    } finally {
+      await store.shutdown()
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('routes authentication links exclusively through the injected host while retaining URL and operation gates', async () => {

@@ -28,6 +28,7 @@ export class ProviderAuthService {
   private runtimePromise: Promise<ModelRuntime> | null = null
   private readonly pending = new Set<Promise<void>>()
   private shutdownPromise: Promise<void> | null = null
+  private runtimeReady = false
 
   constructor(
     private readonly createRuntime: RuntimeFactory = () => ModelRuntime.create({
@@ -50,6 +51,12 @@ export class ProviderAuthService {
 
   invalidate(): void {
     this.runtimePromise = null
+    this.runtimeReady = false
+  }
+
+  /** Refresh settled local metadata while sharing actual initialization across read entry points. */
+  refreshForRead(): void {
+    if (this.runtimeReady) this.invalidate()
   }
 
   /** Close admission synchronously and wait for admitted SDK calls and their local cleanup. */
@@ -79,20 +86,14 @@ export class ProviderAuthService {
 
   private runtime(): Promise<ModelRuntime> {
     if (this.runtimePromise) return this.runtimePromise
-    let resolve!: (runtime: ModelRuntime) => void
-    let reject!: (error: unknown) => void
-    const creation = new Promise<ModelRuntime>((res, rej) => { resolve = res; reject = rej })
-    const pending = creation.catch((error) => {
+    const pending = this.createRuntime().then((runtime) => {
+      if (this.runtimePromise === pending) this.runtimeReady = true
+      return runtime
+    }).catch((error) => {
       if (this.runtimePromise === pending) this.runtimePromise = null
       throw error
     })
-    // Publish before invoking the factory: it may synchronously re-enter this service.
     this.runtimePromise = pending
-    try {
-      Promise.resolve(this.createRuntime()).then(resolve, reject)
-    } catch (error) {
-      reject(error)
-    }
     return pending
   }
 
