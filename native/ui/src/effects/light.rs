@@ -2,6 +2,8 @@
 
 use super::{appearance::{AppearanceId, positive}, geometry::Point, motion::{Orbit, Pulse}};
 
+/// Soft crossed lobes. Length and width are design-space semi-axes; the
+/// renderer integrates directional Gaussian sources to soften both axes.
 #[derive(Clone, Copy, Debug)]
 pub struct Flare { pub direction: Point, pub length: f32, pub width: f32, pub strength: f32 }
 

@@ -5,12 +5,12 @@ import { describe, expect, it } from 'vitest'
 const source = (path: string) => readFileSync(resolve(process.cwd(), path), 'utf8')
 
 describe('explicit native JPEG preview composition source contract', () => {
-  it('dispatches the reserved private worker before diagnostics and application startup', () => {
+  it('dispatches the reserved private worker before application startup', () => {
     const main = source('native/gpui/src/main.rs').split('fn main() {')[1]
     expect(main).toContain('std::env::args_os().skip(1)')
     expect(main).toContain('args.iter().any(|arg| arg == "--jpeg-preview-worker")')
     expect(main).toContain('args.len() == 1 && pion_native_dev::jpeg_preview_worker::run_stdio().is_ok()')
-    expect(main.indexOf('std::process::exit(if success { 0 } else { 1 })')).toBeLessThan(main.indexOf('gpu_diagnostics::init()'))
+    expect(main.indexOf('std::process::exit(if success { 0 } else { 1 })')).toBeLessThan(main.indexOf('if let Err(error) = run()'))
   })
 
   it('keeps legacy root args and admits independent explicit interactive pairs', () => {

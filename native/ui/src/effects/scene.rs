@@ -1,7 +1,8 @@
 //! Composable background scene. The host owns time; the scene owns retained data.
 
 use super::{appearance::{Appearance, AppearanceId, unit, positive}, curve::CurveLayer,
-    fog::FogLayer, geometry::DesignSize, light::GlowSource, particle::ParticleSystem};
+    fog::FogLayer, geometry::DesignSize, light::GlowSource,
+    light_accumulation::LightAccumulation, particle::ParticleSystem};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Shade { pub angle: f32, pub opacity: f32 }
@@ -13,9 +14,17 @@ pub struct SceneLook {
     pub color_gain: f32,
     pub curve_exposure: f32,
     pub particle_gain: f32,
+    /// Extra-light spread, independent of the solid core geometry.
+    pub glow_radius: f32,
+    pub flare_length: f32,
+    pub flare_width: f32,
+    pub flare_gain: f32,
+    pub light_accumulation: LightAccumulation,
 }
 impl Default for SceneLook {
-    fn default() -> Self { Self { color_gain:1.0, curve_exposure:1.0, particle_gain:1.0 } }
+    fn default() -> Self { Self { color_gain:1.0, curve_exposure:1.0, particle_gain:1.0,
+        glow_radius:1.0, flare_length:1.0, flare_width:1.0, flare_gain:1.0,
+        light_accumulation:LightAccumulation::default() } }
 }
 impl SceneLook {
     pub fn expose(self, energy: f32) -> f32 { 1.0-(-positive(self.curve_exposure)*positive(energy)).exp() }
@@ -60,6 +69,7 @@ impl BackgroundScene {
         id
     }
     pub fn appearances(&self) -> &[Appearance] { &self.appearances }
+    pub fn appearances_mut(&mut self) -> &mut [Appearance] { &mut self.appearances }
     pub fn appearance_mut(&mut self, id: AppearanceId) -> Option<&mut Appearance> { self.appearances.get_mut(id.0) }
     pub fn frame(&self, seconds: f64) -> SceneFrame<'_> {
         SceneFrame { scene:self, seconds:if seconds.is_finite() { seconds } else { 0.0 } }

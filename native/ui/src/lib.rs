@@ -1,14 +1,11 @@
-//! Pure RGB effects and host-driven procedural backgrounds with optional GPUI drawing.
+//! Pure RGB effects and host-driven procedural scene data.
 
 pub mod color;
 pub mod effects;
 pub mod material;
+pub mod ramp;
+pub mod value_range;
+pub use ramp::{RampInterpolation, RampStop, ScalarRamp, MAX_RAMP_STOPS};
+pub use value_range::ValueRange;
 
 pub use effects::scene::BackgroundScene;
-
-#[cfg(feature = "gpui")]
-pub mod background;
-#[cfg(feature = "gpui")]
-pub mod scene_renderer;
-#[cfg(feature = "gpui")]
-mod mesh;

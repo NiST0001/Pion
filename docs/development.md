@@ -1,16 +1,18 @@
 # 开发
 
-> **当前 GPUI 源码优先说明：** 原生界面已整体移除并从程序化光潮背景重建，业务 UI 暂停；[背景重建记录](gpui-ui-background-reset.md)列出当前边界。以下旧 UI 操作、源码和验收描述均属于各自历史快照，后续逐项重新接回与验收。Electron 与 Node 后端保留。纯背景重构前已有获准离线构建、定向回归和本机窗口收据；当前通用元素/场景拆分仅静态复核，精确范围见背景记录，全量 types/测试与业务 GUI 保原门。
+> **当前源码优先说明：** 统一入口使用光追 renderer 和 F12 同 surface 面板，业务 UI 暂停；Node 后端与 GPUI 业务纯库/主题/clipboard 适配保留。历史构件和窗口收据守原快照；v555 艺术反射已被用户拒绝，旧反射回退快照已有获准离线构件、定向回归及新窗口映射；先前 Ramp 快照已有获准限定离线构件、定向回归和新窗口收据；锐化、分类面板及辉光亮度修正已有获准离线构件、定向回归及所属新窗收据，这些收据限所属历史快照；本轮三维雾与透明曲线已有离线构件、定向回归及所属 surface 截图收据，视觉与完整性能待验。详见[背景记录](gpui-ui-background-reset.md)。
 
-本轮 main→GPUI 及 narrow 修复已完成源码与非 GUI 集中验证收敛：当前完整 coverage、三套 types、Rust all-target 构建/测试、限定 Node 构件与实际进程已有分层收据，合并尚未提交。精确范围及失败历史见[同步验证记录](gpui-main-sync-review.md#9-同步后集中验证与源码收敛)与[P4 集中证据](gpui-p4-business-workbench.md#同步后当前源码与非-gui-集中收敛)。按用户最新决定，P4 实现任务 #5 已完成，G4 留待后续 UI 迭代联合验收；安装、发行与真实服务保持独立门。旧二进制/收据仅覆盖各自快照；命令示例需取得对应运行授权后使用。
+本轮 main→GPUI 及 narrow 修复已完成源码与非 GUI 集中验证收敛：当前完整 coverage、三套 types、Rust all-target 构建/测试、限定 Node 构件与实际进程已有分层收据，累计工作树快照已按用户要求提交。精确范围及失败历史见[同步验证记录](gpui-main-sync-review.md#9-同步后集中验证与源码收敛)与[P4 集中证据](gpui-p4-business-workbench.md#同步后当前源码与非-gui-集中收敛)。按用户最新决定，P4 实现任务 #5 已完成，G4 留待后续 UI 迭代联合验收；安装、发行与真实服务保持独立门。旧二进制/收据仅覆盖各自快照；命令示例需取得对应运行授权后使用。
 
 共享后端采用 main 的简化语义：shell 关键词仅提示；子会话由 starting widget 最佳努力接纳，无预留显示配额或同步 ACK；复制/分叉成功后采集用量，统计 warning 保成功与所属选择；侧栏缓存以一次路径 stamp 命中。GPUI 保留显式 host/隔离路径、真实身份、第四条继承 pipe（FD 3）及私有通道，运行适配复用共享 helper，随 main 移除冗余防御。详细协议见 [功能约束](feature-contracts.md)。
 
-## GPUI 原生开发版（Linux Wayland）
+## 光追开发窗口（Linux Wayland）
 
-最新开发启动编译阻塞的修复与定向离线收据见[启动修复](gpui-development-startup-fix.md)。该记录覆盖构建阶段，GUI 首帧与实际关闭仍独立验收。
+统一入口 `scripts/dev-native.mjs` → `native/gpui` 的 `pion-native-dev` wrapper 调用 `raytrace::window::run_with_preferences`；独立 bin 使用同一 renderer。用户签收的 soft glass 330 形状与历史窗口收据限各自快照；旧反射回退快照已有离线构件、定向回归和新窗口收据；先前 Ramp 快照已有限定离线构件、定向回归和新窗口收据；本轮锐化与分类面板已有离线构件、定向回归与所属新窗收据，视觉及性能继续待验。详见[光追说明](../native/raytrace/README.md)。
 
-当前源码仅显示 `0x171717` 背景，独立 Node 诊断 sidecar 执行握手与关闭；业务 owner 处于休眠状态。显式业务路径和 `--interactive` 仍校验，业务 UI 暂停通过终端日志提示，启动流程无业务连接。原生窗口及关闭行为等待新源码的实际验证。
+F12 反射 F0 范围 0.04–0.40、默认 0.04；边宽 0.004–0.070、默认 0.040，固定全厚 0.15。玻璃 tint 在 tone、AA 和最终锐化后按不透明度平方及 guide 软掩码混合，保护真实反射，独立于曝光扩白及 Bloom；毛玻璃模糊透射显示分量。锐化范围 0–10、默认 2，零值精确旁路；AA 后从其中心输出，以原始中心高频作有界亮度增益，同一 RGB 缩放守色相，暗侧最多减少中心亮度 20%，亮侧受 RGB headroom 与局部对比预算限制。玻璃路径预算 1–512、默认 64，RR 默认开启、起始反弹 1，方差抑制默认 0。高预算成本及孤立亮点另行验收。
+
+Node 诊断 sidecar 与显式业务路径校验、休眠 owner、诊断和业务双关闭屏障继续保留；JPEG worker 前置分流，probe 无 GPU/字体初始化。业务 UI 暂停，显式 `--interactive` 仍要求完整隔离路径。
 
 ```bash
 ./dev.sh --branch                          # 选择 GPUI 分支/工作树后编译并启动
@@ -32,13 +34,23 @@ CARGO_HOME="$r/cargo" RUSTUP_HOME="$HOME/.rustup" CARGO_TARGET_DIR="$r/target" \
   ./dev.sh
 ```
 
-需要有效的 `WAYLAND_DISPLAY`，相对名称同时需要绝对 `XDG_RUNTIME_DIR`；连接失败直接报告，保持 Wayland-only。仅 `WAYLAND_SOCKET` 的入口与 Windows/macOS 开发运行尚待接入。界面复用 `gpui-base` 的多行编辑、输入法、选区与撤销引擎，未接入组件图标包。关闭按钮或正常关闭窗口后，宿主要求 sidecar 的 stopped、stdout EOF、实际进程退出；未知时报告错误，诊断进程失败按其精确 child 终止并等待，失败不自动重启。该策略限于无业务副作用的诊断端点，不适用于未来 Agent/存储 writer。强制终止、合成器丢失及崩溃恢复尚未验收。
+需要有效的 `WAYLAND_DISPLAY`，相对名称同时需要绝对 `XDG_RUNTIME_DIR`；连接失败直接报告，保持 Wayland-only。仅 `WAYLAND_SOCKET` 的入口与 Windows/macOS 开发运行尚待接入。关闭按钮或正常关闭窗口后，宿主要求 sidecar 的 stopped、stdout EOF、实际进程退出；未知时报告错误，诊断进程失败按其精确 child 终止并等待，失败不自动重启。该策略限于无业务副作用的诊断端点，不适用于未来 Agent/存储 writer。强制终止、合成器丢失及崩溃恢复尚未验收。
 
 已有本机离线构建、真实管道探针和一次 Wayland 窗口验证：用户确认显示正常并点击关闭，日志观察到 sidecar 实际退出及 stdout 关闭。协议定向测试覆盖半包/粘包、错误版本、重复字段、非法 UTF-8/长度与截断 EOF。这些早期窗口证据覆盖诊断纵切；后续 P2/G2 本机定向交互、GPU 和像素证据见 P2 记录，其他平台继续保留。P1/G1 的纯 Node 业务验收见下节。
 
-### 可复用原生 UI 库
+本轮背景使用左右 Bezier 导向面生成 168 条透明曲线及 3600 粒子；曲线独立 opacity，光源功率在线性 RGB 相加并照亮三维密度场，路径使用 Beer 与有界单散射近似。源光阴影、全局 GI、多重散射与完整性能待验，39 项控件和 7 个 Ramp 保持，opacity 暂无独立控件。详细范围及资源账目见[光追说明](../native/raytrace/README.md)。
 
-`native/ui/` 为独立 `pion-ui` crate，职责与布局见 [库说明](../native/ui/README.md)。纯 Rust 的 `BackgroundScene` 组合 `Appearance`、曲线、粒子、二维雾与光源；`TidalPreset` 提供现有光潮配方，可选 `SceneRenderer` 独立绘制，时钟与帧请求归宿主；旧按钮、面板、主题投影、装饰与 token 已移除。`native/gpui/src/theme.rs` 保留主题 ID 和颜色纯数据，宿主背景及调度位于 `native/gpui/src/background.rs`。开发时可显式设置 `PION_NATIVE_REDUCED_MOTION=0/1` 或 `PION_NATIVE_FORCED_COLORS=0/1`，空值及其他值拒绝；前者静态完整光潮，后者实色黑底。`PION_NATIVE_BACKGROUND_DIAGNOSTICS=1` 可额外输出适配器和 Root render 间隔、尺寸、缩放及 active 状态；三项仅接受 `0/1`，启动器显式透传。该计时范围为回调节奏，GPU 时间与合成器呈现另测。宿主 dev profile 对 `pion-ui`、GPUI 与 WGPU renderer 包选择性优化，保 debug assertions；热更新暂缓。重构前的本机定向构建/回归/窗口收据见 [背景记录](gpui-ui-background-reset.md)；当前场景重构仅静态复核，系统偏好自动探测、完整遮挡及平台矩阵继续待验。第三方目标及实际发行构件沿原许可门。
+比较 fixture 使用 `PION_NATIVE_BACKGROUND_REFERENCE=1`；获准的所属 surface 截图以 `PION_NATIVE_CAPTURE_PPM` 指定绝对新 PPM 路径，`PION_NATIVE_CAPTURE_SIZE` 可指定 `WIDTHxHEIGHT`。GPU 完成未知时保留原资源；剪贴板及系统输入各守独立授权。
+
+### 纯场景库与 F12 面板
+
+`native/ui/` 提供纯 color/material/ValueRange/ScalarRamp/effects/Tidal/Bezier/Track/Arc，库无 IO、timer 或 GPU；旧 GPUI renderer、Slider 和 gizmo 已退出。[库说明](../native/ui/README.md)与[历史性能记录](gpui-ui-background-reset.md#背景性能优化)分账。
+
+F12 开合光追同 surface 面板，tone map 后绘制，隔离 HDR 历史及 Bloom；关闭保确认值、重启默认。旧全局 Space/R/G/B/N/T/J/K、`[]`、`,.`、`;'`、`+-` 调参退出；面板焦点 Tab/方向/Home/End/Enter/Space 保留。对象左拖松开确认、右键/Esc 回滚；真实焦点/几何/seat 变化取消捕获。反射粗糙度 0–0.35、默认 0；毛玻璃粗糙度控制透射显示分量的模糊。曲线/粒子亮度、宽度/大小、饱和度与运动速度沿固定基线调整；AA 默认开启，primary 分层采样默认 8、范围 1–16，局部边缘方向 AA 默认强度 0.75、阈值 0.0625、半径 1。面板右侧六分类两行排列，默认 Render；13 个可折叠分组覆盖全部 39 项，分类滚动、分组展开与参数仅在窗口内存保存。Tab 只遍历可见项，Enter/Space 切分类或分组，隐藏项先取消捕获及退休焦点。7 个 Ramp 入口按需打开共用编辑器，完成或切分类/折叠所属分组时关闭并保确认值；宽度/大小基于各组原半径范围，亮度/饱和度按对象 ID 稳定采样，Glow 按曝光前的相对线性亮度控制 Bloom 提取，横轴左侧为高亮、右侧为暗，空间模糊保持 Gaussian；修改保采样历史。编辑器内部与下方列表各自滚动，取消回滚原快照。详细交互、范围、历史重置与采样预算见[光追说明](../native/raytrace/README.md)。
+
+`PION_NATIVE_REDUCED_MOTION`、`PION_NATIVE_FORCED_COLORS`、`PION_NATIVE_BACKGROUND_DIAGNOSTICS` 严格接受 0/1；减少动效冻结、强制色彩黑底高对比 UI，诊断为所属 CPU cadence，GPU/present 另测。`cosmic-text` 0.19 直接依赖及离线锁更新获准，仅运行时系统字体，无字体捆绑、上传或联网；G7 发行许可/构件保门。
+
+### 以下旧原生 UI 操作与收据限历史快照
 
 ### 原生输入验收
 

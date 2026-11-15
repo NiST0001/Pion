@@ -47,8 +47,12 @@ fn independent_elements_compose_without_a_preset_and_reordering_keeps_track_iden
     assert_eq!(scene.layers[1].coverage(),0.5);
     scene.layers[1].enabled = false;
     assert_eq!(scene.layers[1].coverage(),0.0);
-    scene.appearance_mut(color).unwrap().emission = 0.0;
+    let appearance = scene.appearance_mut(color).unwrap();
+    appearance.halo.radius = 12.0;
+    appearance.halo.intensity = 0.35;
+    appearance.emission = 0.0;
     assert_eq!(scene.appearances()[color.index()].glow().opacity,0.0);
+    assert_eq!(scene.appearances()[color.index()].halo.spread(scene.appearances()[color.index()].glow(),1.0),0.0);
     assert!(scene.appearances()[color.index()].body().opacity > 0.0);
     assert_eq!(scene.frame(f64::INFINITY).seconds,0.0);
     let viewport = Viewport::new(scene.design,1280.0,960.0).unwrap();

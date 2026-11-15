@@ -4,12 +4,5 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 license = "MIT"
-description = "Reusable RGB calculations and optional GPUI background"
+description = "Reusable RGB and procedural scene calculations"
 readme = "README.md"
-
-[features]
-default = []
-gpui = ["dep:gpui"]
-
-[dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.10", default-features = false, optional = true }

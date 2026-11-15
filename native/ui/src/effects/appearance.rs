@@ -1,6 +1,6 @@
 //! Shared appearance data; coverage and emitted light have independent controls.
 
-use super::glow::{Glow, derive_glow};
+use super::glow::{Glow, GlowProfile, derive_glow};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AppearanceId(pub(crate) usize);
@@ -13,10 +13,11 @@ pub struct Appearance {
     pub emission: f32,
     pub softness: f32,
     pub highlight: f32,
+    pub halo: GlowProfile,
 }
 impl Appearance {
     pub fn new(color: u32) -> Self {
-        Self { color, opacity: 1.0, emission: 1.0, softness: 1.0, highlight: 0.25 }
+        Self { color, opacity: 1.0, emission: 1.0, softness: 1.0, highlight: 0.25, halo:GlowProfile::default() }
     }
     pub fn coverage(self) -> f32 { unit(self.opacity) }
     pub fn glow(self) -> Glow { derive_glow(self.color, self.emission) }

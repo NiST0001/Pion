@@ -35,9 +35,9 @@ test('dev.sh auto-selects the native layout before Electron installation and pre
     ])
     await assert.rejects(exec('/bin/bash', [join(root, 'dev.sh'), '--x11'], { env }), /Electron/)
     await rm(join(root, 'scripts/dev-native.mjs'))
-    await assert.rejects(exec('/bin/bash', [join(root, 'dev.sh')], { env }), /所选工作树尚无 GPUI/)
+    await assert.rejects(exec('/bin/bash', [join(root, 'dev.sh')], { env }), /所选工作树尚无原生/)
     await rm(join(root, 'native'), { recursive: true })
-    await assert.rejects(exec('/bin/bash', [join(root, 'dev.sh'), '--binary', '/fixture/native'], { env }), /GPUI 工作树/)
+    await assert.rejects(exec('/bin/bash', [join(root, 'dev.sh'), '--binary', '/fixture/native'], { env }), /原生工作树/)
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 

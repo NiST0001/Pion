@@ -3,9 +3,9 @@
 # Pion 开发版启动脚本
 #
 # 用法:
-#   ./dev.sh                    # 启动当前工作树：有 native/gpui/ 则启动 GPUI，否则 Electron
-#   ./dev.sh --binary /绝对路径/pion-native-dev  # GPUI 工作树复用已有原生二进制
-#   ./dev.sh --probe-only        # GPUI 工作树仅验证 sidecar 握手与关闭
+#   ./dev.sh                    # 启动当前工作树：有 native/gpui/ 则启动原生光追，否则 Electron
+#   ./dev.sh --binary /绝对路径/pion-native-dev  # 原生工作树复用已有二进制
+#   ./dev.sh --probe-only        # 原生工作树仅验证 sidecar 握手与关闭
 #   ./dev.sh --x11              # 经 XWayland 运行（规避 wayland+vulkan 告警）
 #   ./dev.sh --debug-port 9333  # 开启 CDP 远程调试端口
 #   ./dev.sh --reset            # 清空 out/ 缓存后启动
@@ -176,17 +176,17 @@ fi
 # 原生入口复用上方分支/worktree选择；在任何 Electron 安装或缓存删除前分流。
 if [ "$NATIVE" -eq 1 ]; then
   if [ "$RESET" -eq 1 ] || [ "${#ELECTRON_EXTRA[@]}" -gt 0 ]; then
-    echo "[dev] GPUI 工作树仅支持 --branch、--binary 和 --probe-only；Electron 参数请移除" >&2
+    echo "[dev] 原生光追工作树仅支持 --branch、--binary 和 --probe-only；Electron 参数请移除" >&2
     exit 1
   fi
   if [ ! -f scripts/dev-native.mjs ] || [ ! -f native/gpui/Cargo.toml ]; then
-    echo "[dev] 所选工作树尚无 GPUI 开发入口" >&2
+    echo "[dev] 所选工作树尚无原生开发入口" >&2
     exit 1
   fi
   exec node scripts/dev-native.mjs "${NATIVE_EXTRA[@]}"
 fi
 if [ "${#NATIVE_EXTRA[@]}" -gt 0 ]; then
-  echo "[dev] --binary 和 --probe-only 仅用于 GPUI 工作树，请用 --branch 选择对应工作树" >&2
+  echo "[dev] --binary 和 --probe-only 仅用于原生工作树，请用 --branch 选择对应工作树" >&2
   exit 1
 fi
 

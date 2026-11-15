@@ -1,10 +1,9 @@
 mod sidecar;
-mod background;
-mod gpu_diagnostics;
 use pion_native_dev::{agent_client::ReadOnlyPaths, read_only_owner::ReadOnlyOwner};
+use pion_raytrace_lab::preferences::Preferences;
+#[cfg(target_os = "linux")]
+use pion_raytrace_lab::{renderer::RenderOptions, window};
 use std::{cell::RefCell, rc::Rc};
-use gpui::{prelude::*, px, size, App, Bounds, WindowBounds, WindowOptions};
-use background::Background;
 use std::path::PathBuf;
 
 struct DevArguments {
@@ -76,7 +75,7 @@ fn wayland_preflight() -> Result<(), String> {
 
 fn run() -> Result<(), String> {
     let DevArguments { node, entry, probe, read_only_paths, read_only_cwd: _, interactive } = arguments()?;
-    let preferences = if probe { background::Preferences::default() } else { background::Preferences::from_env()? };
+    let preferences = if probe { Preferences::default() } else { Preferences::from_env()? };
     if read_only_paths.is_some() {
         eprintln!("[pion-native] business paths validated; business UI paused during background-first redesign");
     }
@@ -88,60 +87,28 @@ fn run() -> Result<(), String> {
     // The current window has no business entities or automatic connection hook.
     let mut sidecar = sidecar::Sidecar::start(&node, &entry)?;
     eprintln!("[pion-native] diagnostics sidecar connected; Agent disabled");
-    let startup_error = Rc::new(RefCell::new(None));
-    // This strong owner outlives App.run and its bounded quit-hook timeout.
+    // Hold the owner until its actual blocking shutdown completes.
     let business_owner = Rc::new(RefCell::new(if interactive { ReadOnlyOwner::new_interactive(1) } else { ReadOnlyOwner::new(1) }));
-    if !probe {
-        let failure = startup_error.clone();
-        let gui_owner = business_owner.clone();
+    let window_result = if probe {
+        Ok(())
+    } else {
+        let close_owner = Rc::clone(&business_owner);
         #[cfg(target_os = "linux")]
-        gpui_platform::linux(gpui::WindowingModes::WAYLAND).with_assets(()).run(move |cx: &mut App| {
-            cx.set_reduce_motion(preferences.reduced_motion);
-            let quit_owner = gui_owner.clone();
-            cx.on_app_quit(move |cx| {
-                // The background has no draft or business requests. Keep the owner
-                // barrier independent of GPUI's bounded quit-hook wait.
-                quit_owner.borrow_mut().request_shutdown();
-                let owner = quit_owner.clone();
-                let executor = cx.background_executor().clone();
-                async move {
-                    loop {
-                        let pending = { let mut owner = owner.borrow_mut(); drop(owner.poll()); owner.is_pending() };
-                        if !pending { break; }
-                        executor.timer(std::time::Duration::from_millis(25)).await;
-                    }
-                }
-            }).detach();
-            cx.on_window_closed(|cx, _| { if cx.windows().is_empty() { cx.quit(); } }).detach();
-            let bounds = Bounds::centered(None, size(px(1240.), px(800.)), cx);
-            if let Err(error) = cx.open_window(WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                app_id: Some("pion-native-dev".into()),
-                window_min_size: Some(size(px(720.), px(540.))),
-                ..Default::default()
-            }, |window, cx| cx.new(|cx| Background::new(window, cx, preferences))) {
-                eprintln!("[pion-native] window creation failed: {error}");
-                *failure.borrow_mut() = Some("native window creation failed".to_string());
-                // Startup precedes the Wayland loop; request quit from its executor.
-                cx.spawn(async |cx| {
-                    cx.background_executor().timer(std::time::Duration::from_millis(20)).await;
-                    let _ = cx.update(|cx| cx.quit());
-                }).detach();
-                return;
-            }
-            cx.activate(true);
-        });
-    }
+        { window::run_with_preferences(RenderOptions::default(), preferences, move || {
+            close_owner.borrow_mut().request_shutdown();
+        }) }
+        #[cfg(not(target_os = "linux"))]
+        { let _ = (close_owner, preferences); Err("Linux Wayland required".into()) }
+    };
+    // Also request shutdown when startup fails before the close callback.
+    business_owner.borrow_mut().request_shutdown();
     // Always execute both barriers, including when the diagnostic shutdown fails.
     // No timeout: a hung guardian continues to own the child and keeps this process alive.
     let diagnostic_close = sidecar.shutdown();
     let business_close = business_owner.borrow_mut().finish_blocking();
     diagnostic_close?;
     business_close.map_err(|code| format!("business read-only close unverified ({code}); isolated profile retained"))?;
-    match startup_error.borrow_mut().take() {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
+    window_result
 }
 #[cfg(test)]
 mod arguments_tests {
@@ -203,14 +170,13 @@ mod arguments_tests {
     }
 }
 fn main() {
-    // Dispatch before diagnostics, GPUI, Node, profile or authentication setup.
+    // Dispatch before diagnostics, graphics, Node, profile or authentication setup.
     // Any occurrence reserves this private mode; malformed combinations fail silently.
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.iter().any(|arg| arg == "--jpeg-preview-worker") {
         let success = args.len() == 1 && pion_native_dev::jpeg_preview_worker::run_stdio().is_ok();
         std::process::exit(if success { 0 } else { 1 });
     }
-    gpu_diagnostics::init();
     if let Err(error) = run() {
         eprintln!("Pion native development startup failed: {error}");
         std::process::exit(1);

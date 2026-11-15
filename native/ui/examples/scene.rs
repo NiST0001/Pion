@@ -24,6 +24,9 @@ fn main() {
         SceneLayer::new(LayerContent::Lights(vec![GlowSource::new(Point { x:600.0,y:260.0 },18.0,cyan)])),
     ];
     scene.layers[2].opacity = 0.6;
-    scene.appearance_mut(cyan).unwrap().emission = 0.8;
+    let appearance = scene.appearance_mut(cyan).unwrap();
+    appearance.emission = 0.8;
+    appearance.halo.radius = 10.0;
+    appearance.halo.intensity = 0.35;
     println!("{} layers, {} appearances",scene.layers.len(),scene.appearances().len());
 }

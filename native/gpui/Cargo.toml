@@ -7,16 +7,13 @@ default-run = "pion-native-dev"
 license = "MIT"
 
 [dependencies]
-pion-ui = { path = "../ui", features = ["gpui"] }
+pion-ui = { path = "../ui" }
+pion-raytrace-lab = { path = "../raytrace" }
+# Retained for the native clipboard integration.
 gpui = { package = "gpui-pre", version = "=0.3.10", default-features = false }
-gpui-platform = { package = "gpui-pre-platform", version = "=0.3.10", default-features = false, features = ["wayland"] }
-
-# Reuse the framework's IME, selection, history and multiline editing engine.
-gpui-base = { version = "=0.8.1", default-features = false }
 
 # Fixed-byte replay only; no PTY or shell is constructed.
 alacritty_terminal = "=0.26.0"
-log = "=0.4.35"
 
 # G1 wire parsing; already pinned transitive packages, no runtime/SDK loading.
 serde = "=1.0.229"
@@ -34,11 +31,9 @@ libc = "=0.2.191"
 [profile.dev]
 debug = 0
 
-# Keep the development UI and scene submission hot paths optimized.
-# Backend/application debug assertions and the normal dev lifecycle remain enabled.
+# Keep scene and ray-tracing hot paths optimized in the development launcher.
 [profile.dev.package.pion-ui]
 opt-level = 3
-[profile.dev.package.gpui-pre]
+[profile.dev.package.pion-raytrace-lab]
 opt-level = 2
-[profile.dev.package.gpui-pre-wgpu]
-opt-level = 2
+debug = 0
