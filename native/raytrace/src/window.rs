@@ -31,6 +31,7 @@ struct State {
     seat: Option<(u32, wl_seat::WlSeat)>, keyboard: Option<wl_keyboard::WlKeyboard>, focused: bool,
     pointer: Option<wl_pointer::WlPointer>, pointer_focused: bool, pointer_position: Option<(f64, f64)>,
     started: Instant, clock: MotionClock, scene_time: f64,
+    scroll_last: Instant, axis_precise: bool,
     outputs: Vec<Output>, preferred_scale: Option<i32>, scale: i32,
     desired: (u32, u32), pending_size: (u32, u32), suspended: bool, pending_suspended: bool,
     configured: bool, resized: bool, dirty: bool, urgent: bool, paused: bool, callback: Option<wl_callback::WlCallback>, callback_urgent_used: bool,
@@ -91,7 +92,11 @@ impl State {
     }
     fn draw(&mut self, conn: &Connection, qh: &QueueHandle<Self>) -> Result<(), String> {
         self.settle_clock();
-        if !self.running || !self.configured || self.suspended { return Ok(()); }
+        if !self.running || !self.configured || self.suspended { self.panel.cancel_scrolling(); return Ok(()); }
+        let now = Instant::now();
+        self.dirty |= self.panel.advance_scroll(now.duration_since(self.scroll_last).as_secs_f64(), self.desired,
+            !self.preferences.reduced_motion && !self.preferences.forced_colors);
+        self.scroll_last = now;
         let (w, h) = self.desired;
         let scale = self.scale as u32;
         let width = w.checked_mul(scale).ok_or("buffer width overflow")?;
@@ -102,7 +107,7 @@ impl State {
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN, ..wgpu::InstanceDescriptor::new_without_display_handle() });
             let handles = Arc::new(Handles { connection: conn.clone(), surface: surface.clone() });
             let gpu_surface = instance.create_surface(handles).map_err(|e| format!("Wayland GPU surface: {e}"))?;
-            let mut renderer = pollster::block_on(Renderer::new(instance, gpu_surface, width, height, self.options))?;
+            let mut renderer = pollster::block_on(Renderer::new_with_diagnostics(instance, gpu_surface, width, height, self.options, self.preferences.diagnostics))?;
             if self.comparison { renderer.apply_panel_edit(PanelEdit::scalar(Control::Glass, 0.0))?; }
             if let Some(capture) = self.capture.take() { renderer.request_capture(capture)?; }
             self.renderer = Some(renderer);
@@ -116,7 +121,7 @@ impl State {
         // callback permits at most one explicit urgent submission.
         if !can_submit(self.callback.is_some(), self.urgent, self.callback_urgent_used) { return Ok(()); }
         if self.resized { renderer.resize(width, height)?; self.resized = false; self.dirty = true; }
-        if !self.dirty && (self.preferences.forced_colors || !renderer.needs_frame(animating)) { return Ok(()); }
+        if !self.dirty && !self.panel.scroll_animating() && (self.preferences.forced_colors || !renderer.needs_frame(animating)) { return Ok(()); }
         // Integer buffer scale follows actual output events/preferred scale. Fractional-scale
         // and viewporter are deliberately unbound; compositor fractional resampling may blur.
         if surface.version() >= 3 { surface.set_buffer_scale(self.scale); }
@@ -236,7 +241,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, on
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
     let registry = conn.display().get_registry(&qh, ());
-    let mut s = State { compositor: None, wm: None, surface: None, xdg: None, top: None, seat: None, keyboard: None, focused: false, pointer: None, pointer_focused: false, pointer_position: None, started: Instant::now(), clock: MotionClock::default(), scene_time: 0.0, outputs: Vec::new(), preferred_scale: None, scale: 1, desired, pending_size: desired, suspended: false, pending_suspended: false, configured: false, resized: false, dirty: true, urgent: true, paused: comparison, callback: None, callback_urgent_used: false, running: true, error: None, renderer: None, options, capture, comparison, preferences, panel: Panel::default(), held: HashSet::new(), diagnostic_last: Instant::now(), diagnostic_callbacks: 0 };
+    let mut s = State { compositor: None, wm: None, surface: None, xdg: None, top: None, seat: None, keyboard: None, focused: false, pointer: None, pointer_focused: false, pointer_position: None, started: Instant::now(), clock: MotionClock::default(), scene_time: 0.0, scroll_last: Instant::now(), axis_precise: false, outputs: Vec::new(), preferred_scale: None, scale: 1, desired, pending_size: desired, suspended: false, pending_suspended: false, configured: false, resized: false, dirty: true, urgent: true, paused: comparison, callback: None, callback_urgent_used: false, running: true, error: None, renderer: None, options, capture, comparison, preferences, panel: Panel::default(), held: HashSet::new(), diagnostic_last: Instant::now(), diagnostic_callbacks: 0 };
     let result = (|| -> Result<(), String> {
         queue.roundtrip(&mut s).map_err(|e| format!("Wayland registry: {e}"))?;
         let compositor = s.compositor.as_ref().ok_or("Wayland compositor unavailable")?;
@@ -446,9 +451,15 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     _ => {}
                 }
             }
+            wl_pointer::Event::AxisSource { axis_source: WEnum::Value(source) } => {
+                s.axis_precise = !matches!(source, wl_pointer::AxisSource::Wheel | wl_pointer::AxisSource::WheelTilt);
+            }
             wl_pointer::Event::Axis { axis: WEnum::Value(wl_pointer::Axis::VerticalScroll), value, .. } if s.pointer_focused => {
                 if let Some(pos) = s.position() {
-                    if s.panel.contains(pos, s.desired) && s.panel.scroll_at(value as f32, pos, s.desired) { s.dirty = true; s.urgent = true; }
+                    let precise = s.axis_precise || s.preferences.reduced_motion || s.preferences.forced_colors;
+                    if s.panel.contains(pos, s.desired) && s.panel.scroll_smooth_at(value as f32, pos, s.desired, precise) {
+                        s.scroll_last = Instant::now(); s.dirty = true; s.urgent = true;
+                    }
                 }
             }
             _ => {}

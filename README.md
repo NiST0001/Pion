@@ -30,7 +30,7 @@
 
 ## GPUI 原生开发版
 
-Linux Wayland 统一入口为 `./dev.sh --branch`，在当前 GPUI 工作树也可运行 `./dev.sh`。启动链路为 `scripts/dev-native.mjs` → `native/gpui` 的 `pion-native-dev` wrapper → `raytrace::window::run_with_preferences`。背景光栅化，玻璃局部光追；F12 打开同 surface 参数面板。业务绘制暂停，Node 诊断及 GPUI 业务适配保留。
+Linux Wayland 统一入口为 `./dev.sh --branch`，在当前 GPUI 工作树也可运行 `./dev.sh`。启动链路为 `scripts/dev-native.mjs` → `native/gpui` 的 GPUI 窗口，共享现有光追 renderer。背景光栅化，输入框底板复用玻璃局部光追，编辑与 IME 复用现成组件；F12 打开同 surface 参数面板。输入框仅本地编辑，业务后端休眠，Node 诊断及业务适配保留。
 
 现行状态以 [开发约定](AGENTS.md)、[光追说明](native/raytrace/README.md)和当前源码为准。P0–P7 阶段细节、历史收据与独立验收门见[原生文档索引](docs/native/README.md)；开发操作见[开发说明](docs/development.md)。
 

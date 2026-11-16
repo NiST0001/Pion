@@ -30,7 +30,7 @@ try {
     executable = join(build.target, 'debug/pion-native-dev')
   }
   if (!existsSync(executable)) throw new Error('Native binary missing; build it first or supply --binary')
-  console.error('[pion-native] background-only UI development; business UI paused')
+  console.error('[pion-native] local GPUI composer with ray-traced glass; business backend paused')
   // Preserve platform/rendering settings and explicit UI accessibility preferences.
   // No SDK/auth or NODE_OPTIONS.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => [

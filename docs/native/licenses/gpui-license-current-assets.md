@@ -2,6 +2,18 @@
 
 背景重建后当前源码使用空 AssetSource 与原创程序化光潮背景；输入参考图仅供视觉参考，未保存或捆绑为产品素材；本机验证截图仅为临时证据，未调用生图或外部图片处理服务。旧几何装饰、合成 PNG 和 VT 样本的活动编译引用均已退出，历史素材原文件保源。背景绘制及当前通用元素/场景拆分复用 GPUI 内建软阴影，无新增图片、字体、依赖、背景模糊滤镜或 shader；依赖自身 shader 仍按原许可范围核查。下表保留旧快照盘点，机器可读选择见 [`native/licenses/assets-selection.json`](../../../native/licenses/assets-selection.json)，实际构件及全部依赖许可留 G7。详见 [背景重建记录](../../gpui-ui-background-reset.md)。此记录为技术盘点，非法律意见或发行批准。
 
+## 当前输入框接线补充
+
+本地输入框恢复现成 `gpui-base::Textarea` 与 Button，空 AssetSource、系统字体与零参考图捆绑保持。`native/gpui-wgpu/` 保存固定 `gpui-pre-wgpu 0.3.10` 发布源码和 Apache-2.0 正文，项目内仅补同 surface 的帧前/帧后合成与所属错误锁存，系统缓存保持原样；WGSL 原通知及下表 Microsoft Terminal MIT 来源继续保留。当前材质复用已有光追 shader，旧素材盘点仅守各自快照；本地 fork、恢复依赖、实际 target 与最终构件继续纳入 G7。源码职责与开发验证见[输入框接线](../gpui-glass-composer.md)。
+
+### 用户指定的临时开发背景
+
+用户指定的外部 PNG 通过忽略的本地 `backgroundImage` 配置读取，只用于当前本机 UI 预览；图片不进入 AssetSource、安装素材或源码内嵌，不上传或复制发布。具体来源身份和快照见[输入框接线](../gpui-glass-composer.md)。原文件权利及未来捆绑/发行选择仍单独准入，当前开发使用不构成发行素材签收。
+
+### 本地视频与系统解码组件
+
+视频帧同样只作显式本地背景/环境贴图；当前复用用户系统提供的 FFmpeg/ffprobe 可执行文件，路径仅本地配置，没有新增 Rust 解码依赖、上传媒体或捆绑 decoder。兼容性限实际已核 SDR 子集；若后续发行选择捆绑 helper，其精确版本、编译选项、许可正文/source/offer 与目标构件继续单独纳入 G7，当前开发调用保持技术验证范围。
+
 ## 旧快照资源接线
 
 - `native/gpui/Cargo.toml` 固定 `gpui-base 0.8.1`、`gpui-pre` / `gpui-pre-platform 0.3.10`；当前 `Cargo.lock` 未列 `gpui-component` 或 `gpui-kit-assets`。此前 P0 图中 12 张附加图及其中四张 Segoe Fluent 来源标题栏图随该旧组件/资产包退出当前锁定图。旧探针与旧图仍留历史记录；构建输入归档、传递闭包、最终文件和源码包需 G7 再核。

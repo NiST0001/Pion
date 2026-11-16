@@ -1,6 +1,122 @@
 // SPDX-License-Identifier: MIT
 
 #[test]
+fn media_plane_reflection_geometry() {
+    fn reflect(d: [f32; 3], n: [f32; 3]) -> [f32; 3] {
+        let dot = d[0]*n[0] + d[1]*n[1] + d[2]*n[2];
+        std::array::from_fn(|i| d[i] - 2.0*dot*n[i])
+    }
+    fn plane(o: [f32; 3], d: [f32; 3]) -> Option<[f32; 2]> {
+        if d[2].abs() <= 1e-12 { return None; }
+        let t = -o[2]/d[2];
+        if t <= 0.0001 { return None; }
+        let pixel = [128.0+(o[0]+d[0]*t-0.8)*64.0, (0.5-o[1]-d[1]*t)*64.0];
+        (pixel[0] >= 0.0 && pixel[0] < 128.0 && pixel[1] >= 0.0 && pixel[1] < 64.0).then_some(pixel)
+    }
+    let incident = [0.0, 0.0, -1.0];
+    let origin = [-0.5, 0.0, 0.295];
+    let flat = reflect(incident, [0.0, 0.0, 1.0]);
+    assert_eq!(flat, [0.0, 0.0, 1.0]);
+    assert_eq!(plane(origin, flat), None);
+    let tilted = reflect(incident, [3.0f32.sqrt()/2.0, 0.0, 0.5]);
+    let hit = plane(origin, tilted).expect("tilted reflection reaches the rear plane");
+    assert!((hit[0] - 77.5).abs() < 0.1 && (hit[1] - 32.0).abs() < 1e-5);
+    assert_eq!(plane([0.79, 0.0, 0.295], tilted), None);
+    assert_eq!(plane(origin, [1.0, 0.0, 0.0]), None);
+}
+
+#[test]
+fn media_display_transform_preserves_sdr_grays() {
+    let resolve = include_str!("shaders/resolve.wgsl");
+    validate_shader("resolve", resolve);
+    assert!(resolve.contains("if ((u.counts.w & 2u) != 0u) { return min(c,vec3f(1.0)); }"));
+    assert!(resolve.contains("if ((u.counts.w & 1u) != 0u) { mapped = srgb(mapped); }"));
+    for gray in [0u8, 32, 64, 128, 192, 255] {
+        let encoded = f64::from(gray) / 255.0;
+        let linear = if encoded <= 0.04045 { encoded / 12.92 } else { ((encoded + 0.055) / 1.055).powf(2.4) };
+        let display = linear.clamp(0.0, 1.0);
+        let output = if display <= 0.0031308 { display * 12.92 } else { 1.055 * display.powf(1.0 / 2.4) - 0.055 };
+        assert!((output * 255.0 - f64::from(gray)).abs() < 0.001);
+    }
+}
+
+#[test]
+fn image_background_secondary_path_contract() {
+    let source = include_str!("shaders/trace.wgsl");
+    validate_shader("trace image background", &crate::trace_specialization::trace_source(64));
+    validate_shader("image background raster", include_str!("shaders/image_background.wgsl"));
+    let trace = source.split("fn trace(ray:").nth(1).unwrap().split("fn trace_visible(").next().unwrap();
+    assert!(trace.contains("if (hybrid.w != 0u)"));
+    assert!(trace.contains("return primary_glass_hit(ray,limit);"));
+    assert!(trace.contains("return trace_impl(ray,limit,false);"));
+    let background = source.split("fn background_radiance(").nth(1).unwrap().split("fn trace_path(").next().unwrap();
+    assert!(background.contains("hybrid.w != 0u && abs(ray.d.z) > 1.0e-12"));
+    assert!(background.contains("let t = -ray.o.z/ray.d.z;"));
+    assert!(background.contains("if (t > EPS)"));
+    assert!(background.contains("f32(u.viewport.x)+(pos.x-0.8)*f32(u.viewport.y)"));
+    assert!(background.contains("(0.5-pos.y)*f32(u.viewport.y)"));
+    assert!(background.contains("raster_sample_position(pixel-vec2f(0.5))"));
+    assert!(background.contains("all(pixel >= vec2f(0.0)) && all(pixel < vec2f(u.viewport.xy))"));
+    assert!(background.contains("if (hybrid.w != 0u) { return vec3f(0.0); }"));
+    assert!(background.contains("return sky_radiance(ray.d);"));
+    assert!(!source.contains("textureSampleLevel(source_media,environment_sampler"));
+    let path = source.split("fn trace_path(").nth(1).unwrap().split("fn avalanche(").next().unwrap();
+    assert!(path.contains("if (!medium && hybrid.w == 0u)"));
+    assert!(path.contains("else if (hybrid.w == 0u)"));
+    assert!(path.contains("throughput*background_radiance(ray)"));
+    assert!(source.contains("if (hybrid.w != 0u) { return vec3f(0.0); }"));
+}
+
+#[test]
+fn hybrid_seed_roi_and_primary_sampling() {
+    let source = include_str!("shaders/trace.wgsl");
+    assert!(source.contains("@binding(13) var raster_background: texture_2d<f32>"));
+    assert!(source.contains("@binding(14) var<uniform> hybrid: vec4u"));
+    let seed = source.split("fn seed_background(").nth(1).unwrap().split("@compute").next().unwrap();
+    assert!(seed.contains("textureLoad(raster_background,pixel,0).xyz+emission,0.0"));
+    assert!(seed.contains("textureStore(reflection_output,pixel,vec4f(0.0))"));
+    assert!(seed.contains("textureStore(guide_output,pixel,vec4f(0.0))"));
+    for prohibited in ["trace(", "trace_path(", "integrate_fog(", "primitive_hit("] {
+        assert!(!seed.contains(prohibited));
+    }
+    let main = source.split("fn main(").nth(1).unwrap();
+    assert!(main.contains("let pixel = group.xy+hybrid.yz;"));
+    assert!(source.contains("@compute @workgroup_size(GLASS_PATH_LANES,1,1)\nfn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32)"));
+    assert_eq!(main.matches("workgroupBarrier();").count(), 2);
+    assert!(main.contains("if (lane == 0u)"));
+    assert!(main.contains("hybrid.x >= u.counts.x"));
+    assert!(main.contains("let hit = primary_glass_hit(ray,FAR);"));
+    assert!(!main.contains("if (hit.t >= FAR) { return; }"));
+    assert!(main.contains("var guide = vec4f(0.0)"));
+    assert!(main.contains("if (hit.t < FAR)"));
+    // A center miss still admits subpixel glass hits, with the common N denominator.
+    let background = 0.2_f64;
+    let mixed = (1.0 + 3.0 * background) / 4.0;
+    assert!((mixed - 0.4).abs() < 1e-12);
+    assert_ne!(mixed, background);
+    assert!(!main.contains("trace_visible("));
+    let path = source.split("fn trace_path(").nth(1).unwrap().split("fn avalanche(").next().unwrap();
+    assert!(path.contains("let primary = primary_glass_hit(ray,FAR);"));
+    assert!(path.contains("raster_sample(pixel,vec2f(0.5))+ui_emission_segment(ray.o,ray.d,FAR)"));
+    assert!(path.contains("if (bounce != 0u) { hit = trace(ray,FAR); }"));
+    let sample = source.split("fn raster_sample(").nth(1).unwrap().split("fn trace_path(").next().unwrap();
+    assert_eq!(sample.matches("textureLoad(raster_background,").count(), 4);
+    assert!(sample.contains("vec2f(pixel)+subpixel-vec2f(0.5)"));
+    assert!(sample.contains("mix(mix(a,b,f.x),mix(c,d,f.x),f.y)"));
+    // Bilinear interpolation uses the same sample population as glass paths.
+    let bilinear = |a: f64, b: f64, c: f64, d: f64, x: f64, y: f64| {
+        (a*(1.0-x)+b*x)*(1.0-y)+(c*(1.0-x)+d*x)*y
+    };
+    assert_eq!(bilinear(1.0, 2.0, 3.0, 4.0, 0.0, 0.0), 1.0);
+    assert_eq!(bilinear(1.0, 2.0, 3.0, 4.0, 0.5, 0.5), 2.5);
+    for (n, misses, expected) in [(1_u32, 1_u32, 2.0), (64, 32, 3.0), (512, 128, 3.5)] {
+        let transmitted = f64::from(misses)*2.0 + f64::from(n-misses)*3.0;
+        let reflected = f64::from(n-misses);
+        assert_eq!((transmitted+reflected)/f64::from(n), expected);
+    }
+}
+
+#[test]
 fn separated_histories_and_variance() {
     let source = include_str!("shaders/trace.wgsl");
     assert!(source.contains("@binding(9) var reflection_history: texture_2d<f32>"));
@@ -8,11 +124,13 @@ fn separated_histories_and_variance() {
     assert!(source.contains("let hit = trace(ray,FAR)"));
     assert!(source.contains("shadow_transmittance(start,dir,light.links.x)"));
     assert!(!source.contains("ignore_glass"));
-    assert!(source.contains("primary_glass = p.data.w == 3000u; primary_id = hit.id"));
-    assert_eq!(source.matches("sample_batch(gid.xy,pixel_budget,&rng)").count(), 1);
+    assert!(source.contains("let ui_glass = (p.data.x == 2u || p.data.x == 3u) && (p.data.w == 3000u || p.data.w == 3001u);"));
+    assert_eq!(source.matches("if (ui_glass) { reflected_segment = true; }").count(), 2);
+    assert!(!source.contains("hit.id == primary_id"));
+    assert_eq!(source.matches("sample_batch(pixel,pixel_budget,lane,seed,phase)").count(), 1);
     assert!(source.contains("accumulate(sum.transmitted,pixel_budget,base_old,compatible,paired_history)"));
     assert!(source.contains("accumulate(sum.reflected,pixel_budget,reflection_old,compatible,paired_history)"));
-    assert!(source.contains("textureLoad(reflection_history,vec2i(gid.xy),0)"));
+    assert!(source.contains("textureLoad(reflection_history,vec2i(pixel),0)"));
     for w in [0.01_f32, 0.4, 1.0] {
         for variance in [0.0_f32, 0.5, 1.0] {
             let base = w.clamp(0.05,0.95);
@@ -109,7 +227,8 @@ fn sampled_emitter_uses_primitive_geometry_visibility_and_emission() {
     assert!(source.contains("visibility * nl * 2.0*cone_width*f32(u.counts.z)"));
     assert!(source.contains("let sampled_hit = previous_diffuse && p.data.z != 0u && sampleable_sphere(diffuse_origin,p.a);"));
     assert!(source.contains("if (!sampled_hit) {\n            let contribution = throughput*max(m.emission.xyz,vec3f(0.0));"));
-    assert!(source.contains("previous_diffuse = false;\n        if (choice < transmission)"));
+    assert!(source.contains("previous_diffuse = false;"));
+    assert!(source.contains("if (choice < transmission || guide_mode != 0u)"));
     assert!(source.contains("throughput *= base;\n            previous_diffuse = true; diffuse_origin = ray.o;"));
 }
 
@@ -143,7 +262,7 @@ fn particle_hit_fallback_matches_direct_sample_eligibility() {
 #[test]
 fn path_batch_average_weights_each_path() {
     let source = include_str!("shaders/trace.wgsl");
-    assert!(source.contains("let contribution = trace_path(pixel,subpixel,first_fresnel,rng)"));
+    assert!(source.contains("let contribution = trace_path(pixel,subpixel,first_fresnel,rng,0u)"));
     assert!(source.contains("sum.transmitted += contribution.transmitted;"));
     assert!(source.contains("sum.reflected += contribution.reflected;"));
     assert!(source.contains("average = (old.xyz*old.w+sum)/(old.w+count)"));
@@ -164,20 +283,20 @@ fn path_batch_average_weights_each_path() {
 fn paired_contributions_and_rotated_fresnel_samples() {
     let source = include_str!("shaders/trace.wgsl");
     assert!(source.contains("struct PathContribution { transmitted: vec3f, reflected: vec3f }"));
-    assert_eq!(source.matches("if (primary_glass && hit.id == primary_id) { reflected_segment = true; }").count(), 2);
+    assert_eq!(source.matches("if (ui_glass) { reflected_segment = true; }").count(), 2);
     assert!(source.contains("let first_fresnel = fract(phase+f32(i)/f32(pixel_budget));"));
     assert!(!source.contains("/0.04"));
     assert!(!source.contains("u.quality.w"));
-    for primary in [false, true] {
+    for glass_id in [3000, 3001, 7] {
         for reflection_at in [None, Some(1_usize), Some(2)] {
             let contributions = [0.25_f64, 1.0, 0.5, 2.0];
             let mut pair = [0.0, 0.0];
             for (i, value) in contributions.iter().enumerate() {
-                let reflected = primary && reflection_at.is_some_and(|at| i >= at);
+                let reflected = matches!(glass_id, 3000 | 3001) && reflection_at.is_some_and(|at| i >= at);
                 pair[usize::from(reflected)] += value;
             }
             assert_eq!(pair[0]+pair[1], contributions.iter().sum::<f64>());
-            if !primary || reflection_at.is_none() { assert_eq!(pair[1], 0.0); }
+            if glass_id == 7 || reflection_at.is_none() { assert_eq!(pair[1], 0.0); }
         }
     }
     for n in [1_u32, 4, 64, 512] {
@@ -190,11 +309,52 @@ fn paired_contributions_and_rotated_fresnel_samples() {
 }
 
 #[test]
+fn parallel_paths_cover_budget_and_reduce_pairs() {
+    let source = include_str!("shaders/trace.wgsl");
+    assert!(source.contains("for (var i = lane; i < pixel_budget; i += GLASS_PATH_LANES)"));
+    assert!(source.contains("var path_rng = avalanche(seed ^ avalanche(i + 0x9e3779b9u));"));
+    assert!(source.contains("transmitted_lanes[lane+stride]"));
+    assert!(source.contains("reflected_lanes[lane+stride]"));
+    for lane_count in [32, 64] {
+    for n in 1..=512_usize {
+        let mut visits = vec![0_u32; n];
+        let mut lanes = vec![[0.0_f64; 2]; lane_count];
+        for lane in 0..lane_count {
+            for i in (lane..n).step_by(lane_count) {
+                visits[i] += 1;
+                lanes[lane][0] += i as f64 + 1.0;
+                lanes[lane][1] += (n - i) as f64;
+            }
+            if lane >= n { assert_eq!(lanes[lane], [0.0, 0.0]); }
+        }
+        assert!(visits.iter().all(|&v| v == 1));
+        let mut stride = lane_count/2;
+        while stride > 0 {
+            for lane in 0..stride {
+                for component in 0..2 { lanes[lane][component] += lanes[lane + stride][component]; }
+            }
+            stride /= 2;
+        }
+        let expected = (n + 1) as f64 / 2.0;
+        assert_eq!(lanes[0][0] / n as f64, expected);
+        assert_eq!(lanes[0][1] / n as f64, expected);
+        for phase in [0.0_f64, 0.137, 0.999] {
+            for f in [0.04_f64, 0.4, 0.9] {
+                let selected = (0..lane_count).flat_map(|lane| (lane..n).step_by(lane_count))
+                    .filter(|&i| (phase + i as f64 / n as f64).fract() < f).count();
+                assert!((selected as f64 - n as f64 * f).abs() <= 1.0 + 1e-10);
+            }
+        }
+    }
+}
+
+}
+#[test]
 fn primary_samples_cover_the_entire_pixel() {
     let source = include_str!("shaders/trace.wgsl");
     assert!(source.contains("let uv = (vec2f(pixel)+subpixel)/vec2f(u.viewport.xy)"));
-    assert!(source.contains("var pixel_budget = u32(clamp(u.background.w,1.0,16.0));"));
-    assert!(source.contains("pixel_budget = u32(clamp(u.quality.x,1.0,512.0));"));
+    assert!(!source.contains("clamp(u.background.w,1.0,16.0)"));
+    assert!(source.contains("let pixel_budget = u32(clamp(u.quality.x,1.0,512.0));"));
     assert!(source.contains("if (pixel_budget % candidate == 0u) { columns = candidate; }"));
     assert!(source.contains("let cell = vec2f(f32(i % columns),f32(i / columns));"));
     assert!(source.contains("var average = sum/count;"));
@@ -284,12 +444,13 @@ fn glass_reflections_trace_scene_materials() {
     let source = include_str!("shaders/trace.wgsl");
     assert!(!source.contains("glass_studio"));
     assert!(!source.contains("glass_environment"));
-    assert!(source.contains("if (bounce >= min(u.viewport.w,12u)) { break; }\n        let hit = trace(ray,FAR);"));
+    assert!(source.contains("if (bounce >= min(u.viewport.w,12u)) { break; }\n        var hit = primary;\n        if (bounce != 0u) { hit = trace(ray,FAR); }"));
     assert!(source.contains("let p = primitives[hit.id];"));
     assert!(source.contains("let m = materials[p.data.y];"));
     assert!(source.contains("let contribution = throughput*max(m.emission.xyz,vec3f(0.0))"));
     assert!(source.contains("if (roughness <= 0.0) { return vec4f(reflect(dir,n),1.0); }"));
-    assert!(source.contains("glass_reflection(ray.d,n,clamp(m.base.w,0.0,1.0),rng)"));
+    assert!(source.contains("select(0.0,clamp(m.base.w,0.0,1.0),guide_mode == 0u)"));
+    assert!(source.contains("glass_reflection(ray.d,n,roughness,rng)"));
     assert!(source.contains("if (reflected.w <= 0.0) { break; }"));
     assert!(source.contains("ray.d = reflected.xyz; ray.o = pos+n*EPS*4.0; throughput *= reflected.w;"));
     assert!(source.contains("} else if (random(rng) < metallic) {"));
@@ -355,10 +516,10 @@ fn glass_vndf_mirror_broadening_and_masking() {
 #[test]
 fn temporal_history_modes_and_independent_sequence() {
     let source = include_str!("shaders/trace.wgsl");
-    assert!(source.contains("avalanche(gid.x ^ avalanche(gid.y ^ avalanche(u.temporal.x)))"));
-    assert!(source.contains("let ray = camera_ray(gid.xy,vec2f(0.5));"));
+    assert!(source.contains("avalanche(pixel.x ^ avalanche(pixel.y ^ avalanche(u.temporal.x)))"));
+    assert!(source.contains("let ray = camera_ray(pixel,vec2f(0.5));"));
     assert!(source.contains("f32(primitives[hit.id].data.w)"));
-    assert!(source.contains("compatible = guide_matches(guide,textureLoad(guide_previous,vec2i(gid.xy),0));"));
+    assert!(source.contains("compatible = guide_matches(guide,textureLoad(guide_previous,vec2i(pixel),0));"));
     assert!(source.contains("min(old.w,f32(u.temporal.z))*clamp(u.reuse.x,0.0,1.0)"));
     assert!(source.contains("all(abs(old) < vec4f(1.0e30))"));
     fn accumulate(mode: u32, old: f32, old_weight: f32, n: f32, sum: f32, budget: f32, compatible: bool) -> (f32, f32) {
@@ -389,10 +550,13 @@ fn temporal_history_modes_and_independent_sequence() {
 #[test]
 fn spatial_filter_preserves_constants_and_rejects_edges() {
     let source = include_str!("shaders/denoise.wgsl");
-    assert!(source.contains("if (g.w != 3000.0)"));
-    assert!(source.contains("if (neighbor.w != g.w) { continue; }"));
-    assert!(source.contains("depth_delta > tolerance || nd < u.reuse.z"));
-    assert!(source.contains("vec4f(clamp(sum/max(total,1.0e-20),vec3f(0.0),vec3f(65504.0)),1.0)"));
+    for contract in ["g.w == 3000.0 || g.w == 3001.0", "neighbor.w != g.w", "nd < u.reuse.z", "residual -= baseline", "feature(nr)-ref_feature", "baseline+filtered", "textureLoad(history,p,0).a", "128.0-count"] {
+        assert!(source.contains(contract), "{contract}");
+    }
+    let trace = crate::trace_specialization::trace_source(64);
+    assert!(trace.contains("fn build_optical_guide("));
+    assert!(trace.contains("guide_mode == 0u && u.quality.y"));
+    assert!(trace.contains("throughput *= select(1.0-fresnel,fresnel,reflection)"));
     assert!(source.contains("filter_pixel(vec2i(gid.xy),1)"));
     assert!(source.contains("filter_pixel(vec2i(gid.xy),2)"));
     fn filtered(center_id: u32, samples: &[(u32, f32, f32)]) -> f32 {
@@ -413,7 +577,7 @@ fn fog_and_sheet_transport() {
     assert!(source.contains("let step_t = exp(-max(voxel.w,0.0)*u.fog_min.w*ds)"));
     assert!(source.contains("transmittance*(1.0-step_t)*clamp(u.fog_size.w,0.0,1.0)*max(voxel.xyz,vec3f(0.0))"));
     assert!(!source.contains("splat_radiance"));
-    assert!(source.contains("let hit = trace_visible(ray,FAR)"));
+    assert!(source.contains("let hit = primary_glass_hit(ray,FAR)"));
     assert!(source.contains("transmittance *= 1.0-clamp(materials[p.data.y].emission.w,0.0,1.0)"));
     assert!(source.contains("if (p.data.x != 1u || p.b.w != 1.0 || p.data.y >= arrayLength(&materials)) { return 0.0; }"));
     let integrate = |density: f64, j: f64, n: u32| {
@@ -551,7 +715,7 @@ fn rounded_glass_field_geometry_and_shader_queries() {
     let body = source.split("fn primitive_hit(").nth(1).unwrap().split("fn trace(").next().unwrap();
     assert_eq!(body.matches("box_sdf(").count(), 6);
     assert_eq!(body.matches("extent,p.a.w,p.b.w)").count(), 6);
-    assert!(source.contains("let t = glass_t(ray,p.a.xyz,extent,p.a.w,p.b.w,limit);"));
+    assert!(source.contains("let t = glass_t(local_ray,p.a.xyz,extent,p.a.w,p.b.w,limit);"));
     assert!(source.contains("(m2-r2)*(m2+r2)+n2*n2"));
     assert!(source.contains("for (var i = 0u; i < 32u; i++)"));
     assert!(source.contains("if (mid == outside || mid == inside) { break; }"));
@@ -612,23 +776,92 @@ fn panel_shader_parses_and_validates() {
 }
 
 #[test]
+fn fog_flow_shader_and_density_contract() {
+    let source = include_str!("shaders/fog_flow.wgsl");
+    let module = validate_shader("fog-flow", source);
+    let uniform = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("FlowUniform")).unwrap().1;
+    assert!(matches!(uniform.inner, naga::TypeInner::Struct { span: 64, .. }));
+    assert_eq!(module.entry_points.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["advect", "compose"]);
+    let compose = source.split("fn compose(").nth(1).unwrap();
+    assert!(compose.contains("textureLoad(source, vec3i(id), 0).rgb"));
+    assert!(compose.contains("vec4f(light, fog)"));
+    let advect = source.split("fn advect(").nth(1).unwrap().split("fn compose(").next().unwrap();
+    assert!(advect.find("if (u.timing.z > 0.5)").unwrap() < advect.find("textureSampleLevel(density").unwrap());
+    assert!(advect.contains("65504.0"));
+}
+
+fn validate_shader(name: &str, source: &str) -> naga::Module {
+    let module = naga::front::wgsl::parse_str(source)
+        .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(source)));
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    module
+}
+
+#[test]
+fn specialized_trace_sources_parse_and_validate() {
+    let template = include_str!("shaders/trace.wgsl");
+    let declaration = "const BVH_STACK_CAPACITY: u32 = 64u;";
+    assert_eq!(template.matches(declaration).count(), 1);
+    let ui = include_str!("shaders/ui_material.wgsl");
+    assert_eq!(crate::trace_specialization::trace_source(64), format!("{ui}\n{template}"));
+    for capacity in [1, 2, 4, 8, 14, 16, 32, 64] {
+        let source = crate::trace_specialization::trace_source(capacity);
+        let expected = format!("const BVH_STACK_CAPACITY: u32 = {capacity}u;");
+        assert_eq!(source, format!("{ui}\n{}", template.replacen(declaration, &expected, 1)));
+        assert_eq!(source.matches(&expected).count(), 1);
+        assert!(source.contains("var stack: array<u32,BVH_STACK_CAPACITY>"));
+        assert!(source.contains("if (count + 2u <= BVH_STACK_CAPACITY)"));
+        validate_shader("specialized trace", &source);
+    }
+}
+
+#[test]
+fn ui_plane_and_two_glass_shader_contract() {
+    let source = crate::trace_specialization::trace_source(64);
+    let module = validate_shader("ui plane and glass", &source);
+    let material = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("UiMaterial")).unwrap().1;
+    match &material.inner {
+        naga::TypeInner::Struct { span, .. } => assert_eq!(*span, 64),
+        _ => panic!("UiMaterial must be a struct"),
+    }
+    let ui = include_str!("shaders/ui_material.wgsl");
+    assert!(ui.contains("@binding(15) var<uniform> ui_material: UiMaterial"));
+    for condition in ["g.w != 1.0", "s.w <= 0.0", "abs(direction.z) <= 1.0e-12", "t > 0.0001 && t < limit", "outside >= g.z", "ui_rect_distance", "UI_GLOW_CORE_GAIN", "UI_GLOW_HALO_GAIN", "exp(", "smoothstep("] {
+        assert!(ui.contains(condition), "{condition}");
+    }
+    assert!(ui.contains("2.2") && ui.contains("0.65"), "production core and halo gains");
+    assert!(!ui.contains("0.7*coverage+0.3*halo"), "the legacy gray edge must stay retired");
+    let trace = include_str!("shaders/trace.wgsl");
+    let hit = trace.split("fn primary_glass_hit(").nth(1).unwrap().split("fn trace_impl(").next().unwrap();
+    for condition in ["primitives[hybrid.x],hybrid.x,limit", "let i = ui_material.indices.x", "i < u.counts.x", "p.data.x == 3u && p.data.w == 3001u", "primitive_hit(ray,p,i,best.t)", "candidate.t < best.t"] {
+        assert!(hit.contains(condition), "{condition}");
+    }
+    assert!(trace.contains("p.data.w == 3000u || p.data.w == 3001u"));
+    assert!(trace.contains("ui_emission_segment(ray.o,ray.d,hit.t)"));
+    assert!(trace.contains("exp(-sigma*light_t)"));
+    assert!(!ui.contains("beam"));
+    assert!(trace.contains("local_ray = Ray(p.a.xyz+(ray.o-p.a.xyz)/scale,ray.d/scale)"));
+    assert!(trace.contains("safe_normal(n/scale,-ray.d)"));
+    assert!(trace.contains("if (reflected_segment) { result.reflected += contribution; }"));
+}
+
+#[test]
 fn shaders_parse_and_validate() {
+    let trace = crate::trace_specialization::trace_source(64);
     for (name, source) in [
-        ("trace", include_str!("shaders/trace.wgsl")),
+        ("trace", trace.as_str()),
         ("bloom", include_str!("shaders/bloom.wgsl")),
         ("glass", include_str!("shaders/glass.wgsl")),
         ("resolve", include_str!("shaders/resolve.wgsl")),
         ("denoise", include_str!("shaders/denoise.wgsl")),
     ] {
         assert!(source.contains("temporal: vec4u, reuse: vec4f, quality: vec4f, glass: vec4f, post: vec4f"));
-        let module = naga::front::wgsl::parse_str(source)
-            .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(source)));
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::empty(),
-        )
-        .validate(&module)
-        .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let module = validate_shader(name, source);
         let uniform = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("Uniforms")).unwrap().1;
         match &uniform.inner {
             naga::TypeInner::Struct { span, .. } => assert_eq!(*span, 176, "{name}"),

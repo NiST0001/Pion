@@ -1,5 +1,5 @@
 //! Instance-local F12 panel model. Rendering and event ownership stay with the host.
-use pion_ui::{ValueRange, ScalarRamp};
+use pion_ui::{ValueRange, ScalarRamp, scroll::SmoothScroll};
 use crate::ramps::{RampSet, RampTarget};
 use crate::ramp_editor::RampEditor;
 use crate::panel_layout::{Category, CATEGORIES, SECTION_COUNT, sections};
@@ -18,7 +18,7 @@ pub struct PanelValues {
     pub glass_edge_width: f32, pub glass_color: [f32; 3], pub glass_opacity: f32, pub sharpen: f32,
 }
 impl Default for PanelValues {
-    fn default() -> Self { Self { ramps: RampSet::default(), paused: false, curve_brightness: 1.0, curve_width: 1.0, curve_saturation: 1.0, particle_brightness: 1.0, particle_size: 1.0, particle_saturation: 1.0, motion_speed: 1.0, anti_alias: true, aa_samples: 8, aa_strength: 0.75, aa_threshold: 0.0625, aa_radius: 1.0, glass: true, reflection_strength: 0.04, reflection_roughness: 0.0, background_blur: 0.0, bloom: true, denoise: true, exposure: 1.0, glass_samples: 64, roulette: true, roulette_start: 1, roulette_variance: 0.0, glass_edge_width: 0.040, glass_color: [1.0; 3], glass_opacity: 0.0, sharpen: 2.0 } }
+    fn default() -> Self { Self { ramps: RampSet::default(), paused: false, curve_brightness: 1.0, curve_width: 1.0, curve_saturation: 1.0, particle_brightness: 1.0, particle_size: 1.0, particle_saturation: 1.0, motion_speed: 1.0, anti_alias: true, aa_samples: 8, aa_strength: 0.75, aa_threshold: 0.0625, aa_radius: 1.0, glass: true, reflection_strength: 0.04, reflection_roughness: 0.0, background_blur: 0.0, bloom: false, denoise: false, exposure: 0.0, glass_samples: crate::quality::TraceQuality::default().glass_samples(), roulette: true, roulette_start: 1, roulette_variance: 0.0, glass_edge_width: crate::scene::GLASS_EDGE_WIDTH_DEFAULT, glass_color: [1.0; 3], glass_opacity: 0.0, sharpen: 2.0 } }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PanelEdit { pub control: Control, pub value: f32, pub ramp: Option<ScalarRamp> }
@@ -107,7 +107,7 @@ fn label(c: Control) -> &'static str { match c {
     Control::ParticleBrightness => "粒子亮度倍率", Control::ParticleSize => "粒子大小倍率", Control::ParticleSaturation => "粒子饱和度倍率",
     Control::CurveBrightnessRamp => "曲线亮度 Ramp", Control::CurveWidthRamp => "曲线宽度 Ramp", Control::CurveSaturationRamp => "曲线饱和度 Ramp",
     Control::ParticleBrightnessRamp => "粒子亮度 Ramp", Control::ParticleSizeRamp => "粒子大小 Ramp", Control::ParticleSaturationRamp => "粒子饱和度 Ramp", Control::GlowRamp => "辉光 Ramp",
-    Control::AntiAlias => "边缘抗锯齿", Control::AaSamples => "背景采样/帧", Control::AaStrength => "AA 强度",
+    Control::AntiAlias => "边缘抗锯齿", Control::AaSamples => "玻璃累积步进", Control::AaStrength => "AA 强度",
     Control::AaThreshold => "AA 阈值", Control::AaRadius => "AA 半径",
     Control::Glass => "玻璃", Control::EdgeWidth => "反射边宽",
     Control::GlassRed => "玻璃颜色 R", Control::GlassGreen => "玻璃颜色 G", Control::GlassBlue => "玻璃颜色 B",
@@ -155,9 +155,9 @@ struct Drag { control: Control, before: f32, last: f32 }
 enum Focus { Category(Category), Section(usize), Control(Control) }
 #[derive(Clone, Copy)]
 struct Item { focus: Focus, top: f32, height: f32 }
-pub struct Panel { open: bool, focus: Option<Focus>, category: Category, scroll: [f32; 6], collapsed: [bool; SECTION_COUNT], drag: Option<Drag>, editor: RampEditor }
+pub struct Panel { open: bool, focus: Option<Focus>, category: Category, scroll: [SmoothScroll; 6], collapsed: [bool; SECTION_COUNT], drag: Option<Drag>, editor: RampEditor }
 impl Default for Panel {
-    fn default() -> Self { Self { open: false, focus: None, category: Category::Render, scroll: [0.0; 6], collapsed: [false; SECTION_COUNT], drag: None, editor: RampEditor::default() } }
+    fn default() -> Self { Self { open: false, focus: None, category: Category::Render, scroll: std::array::from_fn(|_| SmoothScroll::default()), collapsed: [false; SECTION_COUNT], drag: None, editor: RampEditor::default() } }
 }
 impl Panel {
     pub fn is_open(&self) -> bool { self.open }
@@ -165,6 +165,7 @@ impl Panel {
         let edit = self.cancel_drag(); self.open = !self.open; self.focus = None; edit
     }
     pub fn cancel_drag(&mut self) -> Option<PanelEdit> {
+        self.cancel_scrolling();
         self.editor.cancel().or_else(|| self.drag.take().map(|d| PanelEdit::scalar(d.control, d.before)))
     }
     pub fn is_dragging(&self) -> bool { self.drag.is_some() || self.editor.is_dragging() }
@@ -174,7 +175,8 @@ impl Panel {
         if !compact(size) {
             if matches!(self.focus, Some(Focus::Section(_) | Focus::Control(_))) && !self.items().iter().any(|item| Some(item.focus) == self.focus) { self.focus = None; }
             let i = self.category.index();
-            self.scroll[i] = self.current_scroll(size);
+            self.sync_scroll_bounds(size);
+            self.scroll[i].cancel();
             if let Some(focus) = self.focus { self.reveal(focus, size); }
         }
         rollback
@@ -183,6 +185,7 @@ impl Panel {
         self.open && if compact(size) { Rect { x: 0.0, y: 0.0, width: size.0 as f32, height: size.1 as f32 }.has(position) } else { panel_rect(size).has(position) }
     }
     pub fn pointer_down(&mut self, position: [f32; 2], size: (u32, u32), values: &PanelValues) -> (bool, Option<PanelEdit>) {
+        self.cancel_scrolling();
         if self.open && compact(size) { return (true, self.cancel_drag()); }
         if self.is_dragging() { return (true, None); }
         if !self.contains(position, size) { return (false, None); }
@@ -242,18 +245,39 @@ impl Panel {
         if !self.open { return false; }
         if compact(size) { return true; }
         if !delta.is_finite() { return false; }
-        if !self.is_dragging() { let i = self.category.index(); self.scroll[i] = (self.scroll[i] + delta).clamp(0.0, self.max_scroll(size)); }
+        if !self.is_dragging() { self.sync_scroll_bounds(size); self.scroll[self.category.index()].scroll_by(f64::from(delta), true); }
         true
     }
     pub fn scroll_at(&mut self, delta: f32, position: [f32; 2], size: (u32, u32)) -> bool {
+        self.scroll_smooth_at(delta, position, size, true)
+    }
+    pub fn scroll_smooth_at(&mut self, delta: f32, position: [f32; 2], size: (u32, u32), precise: bool) -> bool {
         if !self.open { return false; }
         if compact(size) { return true; }
         if !delta.is_finite() { return false; }
         if self.editor.contains(position, size) {
-            if !self.is_dragging() { self.editor.scroll(delta,size); }
+            if !self.is_dragging() { self.editor.scroll_smooth(delta,size,precise); }
             return true;
         }
-        self.scroll(delta,size)
+        if !self.is_dragging() { self.sync_scroll_bounds(size); self.scroll[self.category.index()].scroll_by(f64::from(delta), precise); }
+        true
+    }
+    fn sync_scroll_bounds(&mut self, size: (u32,u32)) {
+        let max = f64::from(self.max_scroll(size));
+        self.scroll[self.category.index()].set_bounds(0.0, max);
+    }
+    pub fn cancel_scrolling(&mut self) -> bool {
+        let mut active = self.editor.cancel_scrolling();
+        for scroll in &mut self.scroll { active |= scroll.cancel(); }
+        active
+    }
+    pub fn scroll_animating(&self) -> bool {
+        self.open && (self.scroll[self.category.index()].is_animating() || self.editor.scroll_animating())
+    }
+    pub fn advance_scroll(&mut self, dt: f64, size: (u32,u32), animate: bool) -> bool {
+        if !self.open || compact(size) || self.is_dragging() { self.cancel_scrolling(); return false; }
+        self.sync_scroll_bounds(size);
+        self.scroll[self.category.index()].advance(dt, animate) | self.editor.advance_scroll(dt, size, animate)
     }
     fn list_viewport(&self, size: (u32, u32)) -> Rect {
         let mut view = viewport(size);
@@ -277,14 +301,15 @@ impl Panel {
         let total = self.items().last().map_or(0.0, |i| i.top + i.height);
         (total - self.list_viewport(size).height).max(0.0)
     }
-    fn current_scroll(&self, size: (u32,u32)) -> f32 { self.scroll[self.category.index()].clamp(0.0, self.max_scroll(size)) }
+    fn current_scroll(&self, size: (u32,u32)) -> f32 { (self.scroll[self.category.index()].position() as f32).clamp(0.0, self.max_scroll(size)) }
     fn reveal(&mut self, focus: Focus, size: (u32, u32)) {
         let Some(item) = self.items().into_iter().find(|i| i.focus == focus) else { return; };
         let height = self.list_viewport(size).height; let i = self.category.index();
         let mut scroll = self.current_scroll(size);
         if item.top < scroll { scroll = item.top; }
         if item.top + item.height > scroll + height { scroll = item.top + item.height - height; }
-        self.scroll[i] = scroll.clamp(0.0, self.max_scroll(size));
+        self.sync_scroll_bounds(size);
+        self.scroll[i].jump_to(f64::from(scroll));
     }
     fn change_category(&mut self, category: Category) -> Option<PanelEdit> {
         self.focus = Some(Focus::Category(category));
@@ -306,6 +331,7 @@ impl Panel {
     pub fn key(&mut self, key: PanelKey, shift: bool, values: &PanelValues, size: (u32, u32)) -> Option<PanelEdit> {
         if !self.open { return None; }
         if compact(size) { return self.cancel_drag(); }
+        self.cancel_scrolling();
         if matches!(key, PanelKey::Tab) {
             let rollback = self.cancel_drag();
             let mut order: Vec<Focus> = CATEGORIES.iter().copied().map(Focus::Category).collect();
@@ -406,6 +432,19 @@ impl Panel {
 
 #[cfg(test)]
 mod layout_tests {
+    #[test]
+    fn smooth_scroll_display_is_authoritative_and_interruptible() {
+        let size = (500, 480); let mut p = super::Panel::default(); p.toggle();
+        let pos = [300.0, 180.0];
+        assert!(p.scroll_smooth_at(120.0,pos,size,false));
+        assert_eq!(p.current_scroll(size),0.0); assert!(p.scroll_animating());
+        p.advance_scroll(0.02,size,true); let displayed=p.current_scroll(size);
+        assert!(displayed>0.0 && displayed<120.0);
+        p.cancel_scrolling(); p.advance_scroll(1.0,size,true);
+        assert_eq!(p.current_scroll(size),displayed); assert!(!p.scroll_animating());
+        p.scroll_smooth_at(20.0,pos,size,true); assert_eq!(p.current_scroll(size),displayed+20.0);
+        p.scroll_smooth_at(40.0,pos,size,false); p.toggle(); assert!(!p.scroll_animating());
+    }
     use super::*;
     use crate::panel_layout::category_for;
 
@@ -595,10 +634,10 @@ mod numeric_tests {
             ramps: RampSet::default(), paused: false, curve_brightness: 1.0, curve_width: 1.0, curve_saturation: 1.0,
             particle_brightness: 1.0, particle_size: 1.0, particle_saturation: 1.0, motion_speed: 1.0,
             anti_alias: true, aa_samples: 8, aa_strength: 0.75, aa_threshold: 0.0625, aa_radius: 1.0,
-            glass: true, glass_edge_width: 0.040, glass_color: [1.0; 3],
+            glass: true, glass_edge_width: 0.005, glass_color: [1.0; 3],
             glass_opacity: 0.0, reflection_strength: 0.04, reflection_roughness: 0.0,
-            background_blur: 0.0, bloom: true, denoise: true, exposure: 1.0,
-            sharpen: 2.0, glass_samples: 64, roulette: true, roulette_start: 1,
+            background_blur: 0.0, bloom: false, denoise: false, exposure: 0.0,
+            sharpen: 2.0, glass_samples: 40, roulette: true, roulette_start: 1,
             roulette_variance: 0.0,
         });
     }
@@ -620,7 +659,7 @@ mod numeric_tests {
                 assert!(((v - min) / r.step - ((v - min) / r.step).round()).abs() < 0.001);
             }
         }
-        assert_eq!(PanelValues::default().glass_samples, 64);
+        assert_eq!(PanelValues::default().glass_samples, 40);
         assert_eq!(from_fraction(Control::GlassSamples, 1.0), Some(512.0));
     }
     #[test]

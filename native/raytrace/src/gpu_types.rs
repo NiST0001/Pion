@@ -4,12 +4,15 @@ use bytemuck::{Pod, Zeroable};
 pub const SPHERE: u32 = 0;
 pub const CAPSULE: u32 = 1;
 pub const ROUNDED_BOX: u32 = 2;
+/// A beveled circular extrusion with independent X/Y radii.
+pub const ELLIPSE_GLASS: u32 = 3;
 pub const BVH_STACK: usize = 64;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct GpuPrimitive {
-    /// Sphere: center/radius; capsule: start/radius; box: center/XY outline corner radius.
+    /// Sphere: center/radius; capsule: start/radius; glass: center/XY corner radius
+    /// (ellipse: the smaller XY radius).
     pub a: [f32; 4],
     /// Capsule end and sheet flag (0 ordinary, 1 XY sheet); box half extents/edge width.
     pub b: [f32; 4],
@@ -55,11 +58,11 @@ pub struct GpuLight {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct GpuUniforms {
-    /// Trace width/height, zero-based sample index, maximum path length.
+    /// Frame width/height, glass accumulation progress, maximum path length.
     pub viewport: [u32; 4],
     /// Exposure multiplier, bloom strength, linear bloom threshold, FULL-res sigma.
     pub look: [f32; 4],
-    /// Linear environment RGB, base paths in this frame's batch (1..16).
+    /// Linear environment RGB, requested glass accumulation step (0..16).
     pub background: [f32; 4],
     /// Primitive/node/light counts; manual sRGB encode flag for non-sRGB target.
     pub counts: [u32; 4],

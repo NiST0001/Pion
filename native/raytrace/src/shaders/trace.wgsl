@@ -18,6 +18,10 @@ struct Light { position_radius: vec4f, emission: vec4f, links: vec4u }
 @group(0) @binding(10) var reflection_output: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(11) var fog_field: texture_3d<f32>;
 @group(0) @binding(12) var fog_sampler: sampler;
+@group(0) @binding(13) var raster_background: texture_2d<f32>;
+@group(0) @binding(14) var<uniform> hybrid: vec4u;
+const BVH_STACK_CAPACITY: u32 = 64u;
+const GLASS_PATH_LANES: u32 = 64u;
 const PI: f32 = 3.14159265359;
 const EPS: f32 = 0.0001;
 // Sheet ordering stays near the shared surface, rather than spreading a bundle in depth.
@@ -255,22 +259,49 @@ fn primitive_hit(ray: Ray, p: Primitive, id: u32, limit: f32) -> Hit {
             let f = select(0.0,clamp(dot(pos-a,ba)/max(baba,1.0e-16),0.0,1.0),baba > 1.0e-16);
             result = Hit(best,safe_normal(pos-(a+f*ba),-ray.d),id);
         }
-    } else if (p.data.x == 2u) {
-        let extent = max(p.b.xyz,vec3f(0.0));
-        let t = glass_t(ray,p.a.xyz,extent,p.a.w,p.b.w,limit);
+    } else if (p.data.x == 2u || p.data.x == 3u) {
+        var extent = max(p.b.xyz,vec3f(0.0));
+        var scale = vec3f(1.0);
+        var local_ray = ray;
+        if (p.data.x == 3u) {
+            let radius = min(extent.x,extent.y);
+            scale = vec3f(extent.xy/radius,1.0);
+            extent = vec3f(radius,radius,extent.z);
+            // Transform both O and D without normalizing: the hit parameter
+            // stays in the original ray's units under this affine map.
+            local_ray = Ray(p.a.xyz+(ray.o-p.a.xyz)/scale,ray.d/scale);
+        }
+        let t = glass_t(local_ray,p.a.xyz,extent,p.a.w,p.b.w,limit);
         if (t < limit) {
-            let q = ray.o+t*ray.d-p.a.xyz;
+            let q = (ray.o+t*ray.d-p.a.xyz)/scale;
             let e = vec3f(EPS*2.0,0.0,0.0);
             let n = vec3f(box_sdf(q+e.xyy,extent,p.a.w,p.b.w)-box_sdf(q-e.xyy,extent,p.a.w,p.b.w),box_sdf(q+e.yxy,extent,p.a.w,p.b.w)-box_sdf(q-e.yxy,extent,p.a.w,p.b.w),box_sdf(q+e.yyx,extent,p.a.w,p.b.w)-box_sdf(q-e.yyx,extent,p.a.w,p.b.w));
-            result = Hit(t,safe_normal(n,-ray.d),id);
+            result = Hit(t,safe_normal(n/scale,-ray.d),id);
         }
     }
     return result;
 }
+// Glass volumes have disjoint fixed Z ranges; a single medium is sufficient.
+fn primary_glass_hit(ray: Ray, limit: f32) -> Hit {
+    var best = Hit(limit,vec3f(0.0),0xffffffffu);
+    if (hybrid.x < u.counts.x) {
+        let candidate = primitive_hit(ray,primitives[hybrid.x],hybrid.x,limit);
+        if (candidate.t < best.t) { best = candidate; }
+    }
+    let i = ui_material.indices.x;
+    if (i < u.counts.x) {
+        let p = primitives[i];
+        if (p.data.x == 3u && p.data.w == 3001u) {
+            let candidate = primitive_hit(ray,p,i,best.t);
+            if (candidate.t < best.t) { best = candidate; }
+        }
+    }
+    return best;
+}
 fn trace_impl(ray: Ray, limit: f32, visible_only: bool) -> Hit {
     var best = Hit(limit,vec3f(0.0),0xffffffffu);
     if (u.counts.y == 0u) { return best; }
-    var stack: array<u32,64>; var count = 1u; stack[0] = 0u;
+    var stack: array<u32,BVH_STACK_CAPACITY>; var count = 1u; stack[0] = 0u;
     loop {
         if (count == 0u) { break; }
         count--; let index = stack[count];
@@ -291,7 +322,7 @@ fn trace_impl(ray: Ray, limit: f32, visible_only: bool) -> Hit {
             var lt = FAR; var rt = FAR;
             if (l < u.counts.y) { let n = nodes[l]; let x = box_interval(ray,n.min.xyz,n.max.xyz,best.t); if (x.x <= x.y) { lt = x.x; } }
             if (r < u.counts.y) { let n = nodes[r]; let x = box_interval(ray,n.min.xyz,n.max.xyz,best.t); if (x.x <= x.y) { rt = x.x; } }
-            if (count + 2u <= 64u) {
+            if (count + 2u <= BVH_STACK_CAPACITY) {
                 if (lt < rt) { if (rt < FAR) { stack[count]=r; count++; } if (lt < FAR) { stack[count]=l; count++; } }
                 else { if (lt < FAR) { stack[count]=l; count++; } if (rt < FAR) { stack[count]=r; count++; } }
             }
@@ -299,7 +330,12 @@ fn trace_impl(ray: Ray, limit: f32, visible_only: bool) -> Hit {
     }
     return best;
 }
-fn trace(ray: Ray, limit: f32) -> Hit { return trace_impl(ray,limit,false); }
+fn trace(ray: Ray, limit: f32) -> Hit {
+    if (hybrid.w != 0u) {
+        return primary_glass_hit(ray,limit);
+    }
+    return trace_impl(ray,limit,false);
+}
 fn trace_visible(ray: Ray, limit: f32) -> Hit { return trace_impl(ray,limit,true); }
 // Fog and transparent sheets attenuate visibility; other surfaces retain opaque shadows.
 fn shadow_transmittance(start: vec3f, dir: vec3f, light_id: u32) -> f32 {
@@ -326,6 +362,7 @@ fn sampleable_sphere(start: vec3f, sphere: vec4f) -> bool {
 }
 // Uniformly select an existing emissive sphere and sample its solid angle.
 fn direct_light(pos: vec3f, n: vec3f, base: vec3f, state: ptr<function,u32>) -> vec3f {
+    if (hybrid.w != 0u) { return vec3f(0.0); }
     if (u.counts.z == 0u) { return vec3f(0.0); }
     let index = min(u32(random(state)*f32(u.counts.z)),u.counts.z-1u);
     let start = pos+n*EPS*4.0;
@@ -389,28 +426,82 @@ fn sky_radiance(dir: vec3f) -> vec3f {
     let sky = 0.7 + 0.3*clamp(dir.y*0.5+0.5,0.0,1.0);
     return max(u.background.xyz,vec3f(0.0))*sky;
 }
-fn trace_path(pixel: vec2u, subpixel: vec2f, first_fresnel: f32, rng: ptr<function,u32>) -> PathContribution {
+// Pixel centers address texels; clamp each neighbor at the image boundary.
+fn raster_sample(pixel: vec2u, subpixel: vec2f) -> vec3f {
+    let pos = vec2f(pixel)+subpixel-vec2f(0.5);
+    return raster_sample_position(pos);
+}
+fn raster_sample_position(pos: vec2f) -> vec3f {
+    let hi = vec2i(u.viewport.xy)-vec2i(1);
+    let bounded = clamp(pos,vec2f(0.0),vec2f(hi));
+    let base = vec2i(floor(bounded));
+    let f = fract(bounded);
+    let a = textureLoad(raster_background,clamp(base,vec2i(0),hi),0).xyz;
+    let b = textureLoad(raster_background,clamp(base+vec2i(1,0),vec2i(0),hi),0).xyz;
+    let c = textureLoad(raster_background,clamp(base+vec2i(0,1),vec2i(0),hi),0).xyz;
+    let d = textureLoad(raster_background,clamp(base+vec2i(1,1),vec2i(0),hi),0).xyz;
+    return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
+}
+fn background_radiance(ray: Ray) -> vec3f {
+    if (hybrid.w != 0u && abs(ray.d.z) > 1.0e-12) {
+        let t = -ray.o.z/ray.d.z;
+        if (t > EPS) {
+            let pos = ray.o+ray.d*t;
+            let pixel = vec2f(f32(u.viewport.x)+(pos.x-0.8)*f32(u.viewport.y),
+                              (0.5-pos.y)*f32(u.viewport.y));
+            if (all(pixel >= vec2f(0.0)) && all(pixel < vec2f(u.viewport.xy))) {
+                return raster_sample_position(pixel-vec2f(0.5));
+            }
+        }
+    }
+    if (hybrid.w != 0u) { return vec3f(0.0); }
+    return sky_radiance(ray.d);
+}
+// mode 0: original Monte Carlo estimator; 1/2: deterministic delta-transport
+// control variates (transmission / first reflection), used only by the display filter.
+@group(0) @binding(16) var optical_guide: texture_storage_2d<rgba16float, write>;
+fn trace_path(pixel: vec2u, subpixel: vec2f, first_fresnel: f32, rng: ptr<function,u32>, guide_mode: u32) -> PathContribution {
     var ray = camera_ray(pixel,subpixel);
+    // Reference scene geometry lies behind glass; pose changes XY only. The
+    // actual subpixel ray hits the SDF, with no forced center reflection.
+    let primary = primary_glass_hit(ray,FAR);
+    // The raster texel already integrates background coverage; reuse that pixel
+    // for a glass miss, avoiding a second spatial filter confined to the ROI.
+    if (primary.t >= FAR) {
+        return PathContribution(raster_sample(pixel,vec2f(0.5))+ui_emission_segment(ray.o,ray.d,FAR),vec3f(0.0));
+    }
     var throughput = vec3f(1.0);
     var result = PathContribution(vec3f(0.0),vec3f(0.0));
     var medium = false; var sigma = vec3f(0.0); var previous_diffuse = false;
     var diffuse_origin = ray.o;
-    var primary_glass = false; var primary_id = 0xffffffffu; var reflected_segment = false;
+    var primary_glass = false; var reflected_segment = false;
     var bounce = 0u; var sheet_steps = 0u;
     loop {
         if (bounce >= min(u.viewport.w,12u)) { break; }
-        let hit = trace(ray,FAR);
+        var hit = primary;
+        if (bounce != 0u) { hit = trace(ray,FAR); }
+        // Accumulate at the crossing, before attenuation over the rest of this segment.
+        let ui_light = ui_emission_segment(ray.o,ray.d,hit.t);
+        if (any(ui_light > vec3f(0.0)) && !(guide_mode == 2u && bounce == 0u)) {
+            let light_t = (ui_material.position.z-ray.o.z)/ray.d.z;
+            var light_throughput = throughput;
+            if (medium) { light_throughput *= exp(-sigma*light_t); }
+            else if (hybrid.w == 0u) { light_throughput *= integrate_fog(ray,light_t).w; }
+            let contribution = light_throughput*ui_light;
+            if (reflected_segment) { result.reflected += contribution; }
+            else { result.transmitted += contribution; }
+        }
         // Glass Beer absorption and participating fog are independent. The fog
         // volume is skipped inside the solid even if a custom bound overlaps it.
-        if (!medium) {
+        if (!medium && hybrid.w == 0u) {
             let fog = integrate_fog(ray,hit.t);
-            let contribution = throughput*fog.xyz;
+            let contribution = throughput*fog.xyz*select(1.0,0.0,guide_mode == 2u && bounce == 0u);
             if (reflected_segment) { result.reflected += contribution; }
             else { result.transmitted += contribution; }
             throughput *= fog.w;
         }
         if (hit.id == 0xffffffffu) {
-            let contribution = throughput*sky_radiance(ray.d);
+            let contribution = throughput*background_radiance(ray);
             if (reflected_segment) { result.reflected += contribution; }
             else { result.transmitted += contribution; }
             break;
@@ -430,7 +521,7 @@ fn trace_path(pixel: vec2u, subpixel: vec2f, first_fresnel: f32, rng: ptr<functi
             sheet_steps++;
             // Integrate the small continuation interval after applying opacity.
             if (medium) { throughput *= exp(-sigma*SHEET_EPS); }
-            else {
+            else if (hybrid.w == 0u) {
                 let fog = integrate_fog(Ray(pos,ray.d),SHEET_EPS);
                 let skipped = throughput*fog.xyz;
                 if (reflected_segment) { result.reflected += skipped; }
@@ -440,7 +531,8 @@ fn trace_path(pixel: vec2u, subpixel: vec2f, first_fresnel: f32, rng: ptr<functi
             ray.o = sheet_origin(pos,ray.d,p.a.z);
             continue;
         }
-        if (bounce == 0u) { primary_glass = p.data.w == 3000u; primary_id = hit.id; }
+        let ui_glass = (p.data.x == 2u || p.data.x == 3u) && (p.data.w == 3000u || p.data.w == 3001u);
+        if (bounce == 0u) { primary_glass = ui_glass; }
         let front = dot(ray.d,hit.n) < 0.0; let n = select(-hit.n,hit.n,front);
         // Suppress only a hit covered by the preceding diffuse bounce's emitter sampler.
         let sampled_hit = previous_diffuse && p.data.z != 0u && sampleable_sphere(diffuse_origin,p.a);
@@ -453,19 +545,30 @@ fn trace_path(pixel: vec2u, subpixel: vec2f, first_fresnel: f32, rng: ptr<functi
         let transmission = clamp(m.optical.y,0.0,1.0); let metallic = clamp(m.optical.x,0.0,1.0);
         let choice = random(rng);
         previous_diffuse = false;
-        if (choice < transmission) {
+        // Emissive sheets/fog above stay exact. Opaque indirect lighting is left
+        // in the residual, rather than inventing a noisy auxiliary feature.
+        if (guide_mode != 0u && transmission <= 0.0) { break; }
+        if (choice < transmission || guide_mode != 0u) {
+            if (guide_mode != 0u) { throughput *= transmission; }
             let ior = clamp(m.optical.z,1.001,3.0); let eta = select(ior,1.0/ior,front);
             let cosi = clamp(-dot(ray.d,n),0.0,1.0); let sin2 = eta*eta*(1.0-cosi*cosi);
             let fresnel = glass_fresnel(ior,cosi,m.optical.w);
             if (sin2 >= 1.0) {
-                if (primary_glass && hit.id == primary_id) { reflected_segment = true; }
+                if (guide_mode == 2u && bounce == 0u) { break; }
+                if (ui_glass) { reflected_segment = true; }
                 ray.d = reflect(ray.d,n); ray.o = pos+n*EPS*4.0;
             } else {
                 var fresnel_choice = first_fresnel;
                 if (bounce != 0u || !primary_glass) { fresnel_choice = random(rng); }
+                if (guide_mode != 0u) {
+                    let reflection = guide_mode == 2u && bounce == 0u;
+                    throughput *= select(1.0-fresnel,fresnel,reflection);
+                    fresnel_choice = select(1.0,-1.0,reflection);
+                }
                 if (fresnel_choice < fresnel) {
-                    if (primary_glass && hit.id == primary_id) { reflected_segment = true; }
-                    let reflected = glass_reflection(ray.d,n,clamp(m.base.w,0.0,1.0),rng);
+                    if (ui_glass) { reflected_segment = true; }
+                    let roughness = select(0.0,clamp(m.base.w,0.0,1.0),guide_mode == 0u);
+                    let reflected = glass_reflection(ray.d,n,roughness,rng);
                     if (reflected.w <= 0.0) { break; }
                     ray.d = reflected.xyz; ray.o = pos+n*EPS*4.0; throughput *= reflected.w;
                 } else {
@@ -488,7 +591,7 @@ fn trace_path(pixel: vec2u, subpixel: vec2f, first_fresnel: f32, rng: ptr<functi
             previous_diffuse = true; diffuse_origin = ray.o;
         }
         // Preserve the expected continuation weight for this finite-bounce estimator.
-        if (u.quality.y > 0.0 && bounce+1u >= u32(u.quality.y) && bounce+1u < min(u.viewport.w,12u)) {
+        if (guide_mode == 0u && u.quality.y > 0.0 && bounce+1u >= u32(u.quality.y) && bounce+1u < min(u.viewport.w,12u)) {
             let w = max(throughput.x,max(throughput.y,throughput.z));
             if (w <= 0.0) { break; }
             let survival = mix(clamp(w,0.05,0.95),1.0,clamp(u.reuse.w,0.0,1.0));
@@ -507,6 +610,22 @@ fn avalanche(value: u32) -> u32 {
     x = (x ^ (x >> 15u))*0x846ca68bu;
     return x ^ (x >> 16u);
 }
+// Reuses the second display scratch. No additional image allocation or history
+// format change; static denoiser toggles retain their original sample histories.
+@compute @workgroup_size(8,8,1)
+fn build_optical_guide(@builtin(global_invocation_id) gid: vec3u) {
+    if (gid.x >= u.viewport.x || gid.y >= u.viewport.y) { return; }
+    let pixel = gid.xy;
+    let primary = primary_glass_hit(camera_ray(pixel,vec2f(0.5)),FAR);
+    var value = raster_sample(pixel,vec2f(0.5));
+    if (primary.t < FAR) {
+        var seed = 0u;
+        let transmitted = trace_path(pixel,vec2f(0.5),1.0,&seed,1u);
+        let reflected = trace_path(pixel,vec2f(0.5),0.0,&seed,2u);
+        value = transmitted.transmitted+transmitted.reflected+reflected.transmitted+reflected.reflected;
+    }
+    textureStore(optical_guide,vec2i(pixel),vec4f(clamp(value,vec3f(0.0),vec3f(65504.0)),1.0));
+}
 fn guide_normal(g: vec4f) -> vec3f {
     return vec3f(g.xy,sqrt(max(0.0,1.0-dot(g.xy,g.xy))));
 }
@@ -519,7 +638,7 @@ fn guide_matches(a: vec4f, b: vec4f) -> bool {
 fn valid_history(old: vec4f) -> bool {
     return all(abs(old) < vec4f(1.0e30)) && all(old.xyz >= vec3f(0.0)) && old.w > 0.0;
 }
-fn sample_batch(pixel: vec2u, pixel_budget: u32, rng: ptr<function,u32>) -> PathContribution {
+fn sample_batch(pixel: vec2u, pixel_budget: u32, lane: u32, seed: u32, phase: f32) -> PathContribution {
     var columns = 1u;
     if (pixel_budget >= 4u) {
         for (var candidate = 2u; candidate*candidate <= pixel_budget; candidate++) {
@@ -528,15 +647,16 @@ fn sample_batch(pixel: vec2u, pixel_budget: u32, rng: ptr<function,u32>) -> Path
     }
     let rows = pixel_budget/columns;
     var sum = PathContribution(vec3f(0.0),vec3f(0.0));
-    let phase = random(rng);
-    for (var i = 0u; i < pixel_budget; i++) {
+    for (var i = lane; i < pixel_budget; i += GLASS_PATH_LANES) {
+        var path_rng = avalanche(seed ^ avalanche(i + 0x9e3779b9u));
+        let rng = &path_rng;
         var subpixel = vec2f(random(rng),random(rng));
         if (pixel_budget >= 4u) {
             let cell = vec2f(f32(i % columns),f32(i / columns));
             subpixel = min((cell+subpixel)/vec2f(f32(columns),f32(rows)),vec2f(0.99999994));
         }
         let first_fresnel = fract(phase+f32(i)/f32(pixel_budget));
-        let contribution = trace_path(pixel,subpixel,first_fresnel,rng);
+        let contribution = trace_path(pixel,subpixel,first_fresnel,rng,0u);
         sum.transmitted += contribution.transmitted;
         sum.reflected += contribution.reflected;
     }
@@ -556,33 +676,61 @@ fn accumulate(sum: vec3f, budget: u32, old: vec4f, compatible: bool, paired_hist
     }
     return vec4f(average,weight);
 }
+// Seed the new output pair without touching the previous history or tracing rays.
 @compute @workgroup_size(8,8,1)
-fn main(@builtin(global_invocation_id) gid: vec3u) {
+fn seed_background(@builtin(global_invocation_id) gid: vec3u) {
     if (gid.x >= u.viewport.x || gid.y >= u.viewport.y) { return; }
-    var guide = vec4f(0.0);
-    {
-        let ray = camera_ray(gid.xy,vec2f(0.5));
-        let hit = trace_visible(ray,FAR);
-        if (hit.id != 0xffffffffu) {
+    let pixel = vec2i(gid.xy);
+    let ray = camera_ray(gid.xy,vec2f(0.5));
+    let emission = ui_emission_segment(ray.o,ray.d,FAR);
+    textureStore(output,pixel,vec4f(textureLoad(raster_background,pixel,0).xyz+emission,0.0));
+    textureStore(reflection_output,pixel,vec4f(0.0));
+    textureStore(guide_output,pixel,vec4f(0.0));
+}
+var<workgroup> transmitted_lanes: array<vec3f,GLASS_PATH_LANES>;
+var<workgroup> reflected_lanes: array<vec3f,GLASS_PATH_LANES>;
+
+@compute @workgroup_size(GLASS_PATH_LANES,1,1)
+fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
+    let pixel = group.xy+hybrid.yz;
+    // This exit depends only on workgroup-uniform inputs.
+    if (pixel.x >= u.viewport.x || pixel.y >= u.viewport.y || hybrid.x >= u.counts.x) { return; }
+    let pixel_budget = u32(clamp(u.quality.x,1.0,512.0));
+    let seed = avalanche(pixel.x ^ avalanche(pixel.y ^ avalanche(u.temporal.x)));
+    var phase_rng = seed;
+    let phase = random(&phase_rng);
+    let lane_sum = sample_batch(pixel,pixel_budget,lane,seed,phase);
+    transmitted_lanes[lane] = lane_sum.transmitted;
+    reflected_lanes[lane] = lane_sum.reflected;
+    workgroupBarrier();
+    for (var stride = GLASS_PATH_LANES/2u; stride > 0u; stride /= 2u) {
+        if (lane < stride) {
+            transmitted_lanes[lane] += transmitted_lanes[lane+stride];
+            reflected_lanes[lane] += reflected_lanes[lane+stride];
+        }
+        workgroupBarrier();
+    }
+    if (lane == 0u) {
+        let sum = PathContribution(transmitted_lanes[0],reflected_lanes[0]);
+        let ray = camera_ray(pixel,vec2f(0.5));
+        let hit = primary_glass_hit(ray,FAR);
+        var guide = vec4f(0.0);
+        if (hit.t < FAR) {
             let n = select(-hit.n,hit.n,dot(ray.d,hit.n) < 0.0);
             guide = vec4f(n.xy,hit.t,f32(primitives[hit.id].data.w));
         }
+        // Keep all N samples at silhouette pixels, including real subpixel hits
+        // whose pixel center misses, and misses that contribute the raster texel.
+        textureStore(guide_output,vec2i(pixel),guide);
+        let base_old = textureLoad(history,vec2i(pixel),0);
+        let reflection_old = textureLoad(reflection_history,vec2i(pixel),0);
+        // Both components share the same camera samples and must retire together.
+        let paired_history = valid_history(base_old) && valid_history(reflection_old) && base_old.w == reflection_old.w;
+        var compatible = false;
+        if (u.temporal.y == 2u && u.temporal.w != 0u) {
+            compatible = guide_matches(guide,textureLoad(guide_previous,vec2i(pixel),0));
+        }
+        textureStore(output,vec2i(pixel),accumulate(sum.transmitted,pixel_budget,base_old,compatible,paired_history));
+        textureStore(reflection_output,vec2i(pixel),accumulate(sum.reflected,pixel_budget,reflection_old,compatible,paired_history));
     }
-    textureStore(guide_output,vec2i(gid.xy),guide);
-    var rng = avalanche(gid.x ^ avalanche(gid.y ^ avalanche(u.temporal.x)));
-    var pixel_budget = u32(clamp(u.background.w,1.0,16.0));
-    if (guide.w == 3000.0 && u.quality.x > 0.0) {
-        pixel_budget = u32(clamp(u.quality.x,1.0,512.0));
-    }
-    let sum = sample_batch(gid.xy,pixel_budget,&rng);
-    let base_old = textureLoad(history,vec2i(gid.xy),0);
-    let reflection_old = textureLoad(reflection_history,vec2i(gid.xy),0);
-    // Both components share the same camera samples and must retire together.
-    let paired_history = valid_history(base_old) && valid_history(reflection_old) && base_old.w == reflection_old.w;
-    var compatible = false;
-    if (u.temporal.y == 2u && u.temporal.w != 0u) {
-        compatible = guide_matches(guide,textureLoad(guide_previous,vec2i(gid.xy),0));
-    }
-    textureStore(output,vec2i(gid.xy),accumulate(sum.transmitted,pixel_budget,base_old,compatible,paired_history));
-    textureStore(reflection_output,vec2i(gid.xy),accumulate(sum.reflected,pixel_budget,reflection_old,compatible,paired_history));
 }

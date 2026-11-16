@@ -31,6 +31,9 @@ fn srgb(x: vec3f) -> vec3f {
 }
 fn tone(c_in: vec3f) -> vec3f {
     let c = clamp(c_in*max(u.look.x,0.0),vec3f(0.0),vec3f(1.0e6));
+    // SDR media is already display-referred. Its decoded linear radiance,
+    // including glass reflection/transmission and bloom, shares this transform.
+    if ((u.counts.w & 2u) != 0u) { return min(c,vec3f(1.0)); }
     return clamp((c*(2.51*c+vec3f(0.03)))/(c*(2.43*c+vec3f(0.59))+vec3f(0.14)),vec3f(0.0),vec3f(1.0));
 }
 fn display_color(uv: vec2f) -> vec3f {
@@ -122,6 +125,6 @@ fn coat(mapped: vec3f, uv: vec2f) -> vec3f {
         mapped = sharpened(aa_center,center,n,s,e,w);
     }
     mapped = coat(mapped,in.uv);
-    if (u.counts.w == 1u) { mapped = srgb(mapped); }
+    if ((u.counts.w & 1u) != 0u) { mapped = srgb(mapped); }
     return vec4f(mapped,1.0);
 }

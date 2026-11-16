@@ -1,5 +1,5 @@
 //! Shared instance-local editor. The renderer-owned RampSet remains authoritative.
-use pion_ui::{RampInterpolation, ScalarRamp, MAX_RAMP_STOPS};
+use pion_ui::{RampInterpolation, ScalarRamp, MAX_RAMP_STOPS, scroll::SmoothScroll};
 use crate::panel::{Control, DrawCommand, PanelDraw, PanelEdit, PanelKey, PanelValues, Rect};
 
 #[derive(Clone, Copy)]
@@ -7,7 +7,7 @@ enum DragKind { Position, Value }
 #[derive(Clone, Copy)]
 struct Drag { control: Control, id: u32, before: ScalarRamp, last: ScalarRamp, kind: DragKind, origin_x: f32, threshold: bool }
 #[derive(Default)]
-pub(crate) struct RampEditor { control: Option<Control>, selected: u32, drag: Option<Drag>, scroll: f32 }
+pub(crate) struct RampEditor { control: Option<Control>, selected: u32, drag: Option<Drag>, scroll: SmoothScroll }
 
 const CONTENT: f32 = 210.0;
 
@@ -33,33 +33,45 @@ impl RampEditor {
     pub fn contains(&self, p:[f32;2], size:(u32,u32)) -> bool { hit(area(size,self.control.is_some()),p) }
     pub fn is_dragging(&self) -> bool { self.drag.is_some() }
     pub fn select(&mut self, c:Control, values:&PanelValues) {
-        if self.control != Some(c) { self.control=Some(c); self.selected=values.ramps.get(c.ramp_target().unwrap()).stops()[0].id; self.scroll=0.0; }
+        if self.control != Some(c) { self.control=Some(c); self.selected=values.ramps.get(c.ramp_target().unwrap()).stops()[0].id; self.scroll.jump_to(0.0); }
     }
     pub fn cancel(&mut self) -> Option<PanelEdit> { self.drag.take().map(|d| PanelEdit::ramp(d.control,d.before)) }
     pub fn close(&mut self) -> Option<PanelEdit> {
         let edit = self.cancel();
         self.control = None;
-        self.scroll = 0.0;
+        self.scroll.jump_to(0.0);
         edit
     }
     fn reconcile_selection(&mut self, ramp: &ScalarRamp) {
         if !ramp.stops().iter().any(|stop| stop.id == self.selected) { self.selected = ramp.stops()[0].id; }
     }
-    pub fn scroll(&mut self, delta: f32, size: (u32,u32)) {
-        if delta.is_finite() && !self.is_dragging() { self.scroll=(self.scroll+delta).clamp(0.0,(CONTENT-self.height(size)).max(0.0)); }
+    pub fn scroll(&mut self, delta: f32, size: (u32,u32)) { self.scroll_smooth(delta, size, true); }
+    pub fn scroll_smooth(&mut self, delta: f32, size: (u32,u32), precise: bool) {
+        if delta.is_finite() && !self.is_dragging() {
+            self.scroll.set_bounds(0.0,f64::from((CONTENT-self.height(size)).max(0.0)));
+            self.scroll.scroll_by(f64::from(delta),precise);
+        }
     }
-    fn offset(&self, size:(u32,u32)) -> f32 { self.scroll.clamp(0.0,(CONTENT-self.height(size)).max(0.0)) }
+    pub fn cancel_scrolling(&mut self) -> bool { self.scroll.cancel() }
+    pub fn scroll_animating(&self) -> bool { self.control.is_some() && self.scroll.is_animating() }
+    pub fn advance_scroll(&mut self, dt: f64, size: (u32,u32), animate: bool) -> bool {
+        self.scroll.set_bounds(0.0,f64::from((CONTENT-self.height(size)).max(0.0)));
+        self.scroll.advance(dt,animate)
+    }
+    fn offset(&self, size:(u32,u32)) -> f32 { (self.scroll.position() as f32).clamp(0.0,(CONTENT-self.height(size)).max(0.0)) }
     fn reveal(&mut self, top:f32, bottom:f32, size:(u32,u32)) {
         let height=self.height(size); let mut scroll=self.offset(size);
         if top<scroll { scroll=top; }
         if bottom>scroll+height { scroll=bottom-height; }
-        self.scroll=scroll.clamp(0.0,(CONTENT-height).max(0.0));
+        self.scroll.set_bounds(0.0,f64::from((CONTENT-height).max(0.0)));
+        self.scroll.jump_to(f64::from(scroll));
     }
     fn coords(size:(u32,u32)) -> (Rect,f32,f32) {
         let a=area(size,true); let inset=20.0_f32.min(a.width*0.2);
         (a,a.x+inset,(a.width-inset*2.0).max(1.0))
     }
     pub fn pointer_down(&mut self, p:[f32;2], size:(u32,u32), values:&PanelValues) -> Option<PanelEdit> {
+        self.cancel_scrolling();
         let c=self.control?;
         let (a,x,w)=Self::coords(size); if !hit(a,p) || a.height <= 0.0 || self.is_dragging() { return None; }
         if hit(close_rect(a),p) { return self.close(); }

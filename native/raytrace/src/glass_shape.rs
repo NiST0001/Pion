@@ -3,7 +3,7 @@
 //! shape; its magnitude is not generally the Euclidean distance.
 
 pub const GLASS_CORNER_RADIUS: f32 = 0.070;
-pub const GLASS_EDGE_WIDTH: f32 = 0.040;
+pub const GLASS_EDGE_WIDTH: f32 = 0.005;
 
 fn outer_xy(point: [f32; 2], half: [f32; 3], corner: f32) -> f32 {
     let x = point[0].abs() - (half[0] - corner);
@@ -27,6 +27,13 @@ pub fn distance(point: [f32; 3], half: [f32; 3], corner: f32, edge: f32) -> f32 
         scale * (a * a * a * a + b * b * b * b).sqrt().sqrt()
     } else { 0.0 };
     profile + dxy.max(dz).min(0.0) - edge
+}
+
+/// Affine circular extrusion: the same bevel profile with independent XY radii.
+pub fn ellipse_projected(point: [f32; 2], half: [f32; 3], edge: f32) -> (f32, f32) {
+    let radius = half[0].min(half[1]);
+    projected([point[0] * (radius / half[0]), point[1] * (radius / half[1])],
+        [radius, radius, half[2]], radius, edge)
 }
 
 /// Nonnegative silhouette distance and frontmost relative Z, including tolerance

@@ -12,7 +12,7 @@ pub struct TraceQuality {
 
 impl Default for TraceQuality {
     fn default() -> Self {
-        Self { samples: 64, roulette_enabled: true, roulette_start: 1, roulette_variance: 0.0 }
+        Self { samples: 40, roulette_enabled: true, roulette_start: 1, roulette_variance: 0.0 }
     }
 }
 
@@ -59,7 +59,7 @@ mod tests {
     #[test]
     fn quality_bounds_and_toggle() {
         let mut q = TraceQuality::default();
-        assert_eq!((q.glass_samples(), q.active_roulette_start()), (64, 1));
+        assert_eq!((q.glass_samples(), q.active_roulette_start()), (40, 1));
         assert_eq!(q.roulette_variance(), 0.0);
         assert!(!q.set_roulette_variance(f32::NAN));
         assert!(q.set_roulette_variance(2.0));
@@ -89,6 +89,7 @@ mod tests {
         assert_eq!(DEFAULT_STATIC_SAMPLES, 512);
         let aa = crate::antialias::AntiAliasing::default();
         assert_eq!(aa.frame_budget(0, 512), 8);
+        assert_eq!(aa.glass_target(DEFAULT_STATIC_SAMPLES, TraceQuality::default().glass_samples()), 2560);
         for remaining in 1..=7 {
             assert_eq!(aa.frame_budget(512 - remaining, 512), remaining);
         }

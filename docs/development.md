@@ -1,6 +1,6 @@
 # 开发
 
-> **当前源码优先说明：** 统一入口使用光追 renderer 和 F12 同 surface 面板，业务 UI 暂停；Node 后端与 GPUI 业务纯库/主题/clipboard 适配保留。历史构件和窗口收据守原快照；v555 艺术反射已被用户拒绝，旧反射回退快照已有获准离线构件、定向回归及新窗口映射；先前 Ramp 快照已有获准限定离线构件、定向回归和新窗口收据；锐化、分类面板及辉光亮度修正已有获准离线构件、定向回归及所属新窗收据，这些收据限所属历史快照；本轮三维雾与透明曲线已有离线构件、定向回归及所属 surface 截图收据，视觉与完整性能待验。详见[背景记录](gpui-ui-background-reset.md)。
+> **当前源码优先说明：** 统一入口由 GPUI 承载本地输入框，底板复用光追玻璃材质，并保 F12 同 surface 面板；业务后端休眠；Node 后端与 GPUI 业务纯库/主题/clipboard 适配保留。历史构件和窗口收据守原快照；v555 艺术反射已被用户拒绝，旧反射回退快照已有获准离线构件、定向回归及新窗口映射；先前 Ramp 快照已有获准限定离线构件、定向回归和新窗口收据；锐化、分类面板及辉光亮度修正已有获准离线构件、定向回归及所属新窗收据，这些收据限所属历史快照；本轮三维雾与透明曲线已有离线构件、定向回归及所属 surface 截图收据，视觉与完整性能待验。详见[背景记录](gpui-ui-background-reset.md)。
 
 历史快照的 main→GPUI 及 narrow 修复已完成源码与非 GUI 集中验证收敛：当时完整 coverage、三套 types、Rust all-target 构建/测试、限定 Node 构件与实际进程已有分层收据，累计工作树快照已按用户要求提交。精确范围及失败历史见[同步验证记录](native/history/gpui-main-sync-review.md#9-同步后集中验证与源码收敛)与[P4 集中证据](native/history/gpui-p4-business-workbench.md#同步后当前源码与非-gui-集中收敛)。按用户最新决定，P4 实现任务 #5 已完成，G4 留待后续 UI 迭代联合验收；安装、发行与真实服务保持独立门。旧二进制/收据仅覆盖各自快照；命令示例需取得对应运行授权后使用。
 
@@ -8,11 +8,13 @@
 
 ## 光追开发窗口（Linux Wayland）
 
-统一入口 `scripts/dev-native.mjs` → `native/gpui` 的 `pion-native-dev` wrapper 调用 `raytrace::window::run_with_preferences`；独立 bin 使用同一 renderer。用户签收的 soft glass 330 形状与历史窗口收据限各自快照；旧反射回退快照已有离线构件、定向回归和新窗口收据；先前 Ramp 快照已有限定离线构件、定向回归和新窗口收据；本轮锐化与分类面板已有离线构件、定向回归与所属新窗收据，视觉及性能继续待验。详见[光追说明](../native/raytrace/README.md)。
+临时背景可用 `node scripts/dev-native.mjs --background-image /absolute/path/to/image.png`，或在忽略的 `native/gpui/dev-runtime.local.json` 增加绝对路径 `backgroundImage`。支持按内容识别 PNG/JPEG、居中等比铺满，玻璃共读该图；清除配置并重启恢复程序化背景。媒体只作本地开发资源，无上传或捆绑；`--probe-only` 跳过本地媒体及 helper。视频可用 `node scripts/dev-native.mjs --background-video /absolute/path/clip.mp4 --ffmpeg /absolute/path/ffmpeg --ffprobe /absolute/path/ffprobe`，或配置 `backgroundVideo`、`ffmpegPath`、`ffprobePath`；图片/视频本地配置互斥，CLI 明确媒体可覆盖另一种本地默认源。当前视频限明确 SDR BT.709/sRGB、固定尺寸无旋转的本地 flat 容器，静音一次播放，EOF 保末帧；默认曝光 EV 0。
 
-F12 反射 F0 范围 0.04–0.40、默认 0.04；边宽 0.004–0.070、默认 0.040，固定全厚 0.15。玻璃 tint 在 tone、AA 和最终锐化后按不透明度平方及 guide 软掩码混合，保护真实反射，独立于曝光扩白及 Bloom；毛玻璃模糊透射显示分量。锐化范围 0–10、默认 2，零值精确旁路；AA 后从其中心输出，以原始中心高频作有界亮度增益，同一 RGB 缩放守色相，暗侧最多减少中心亮度 20%，亮侧受 RGB headroom 与局部对比预算限制。玻璃路径预算 1–512、默认 64，RR 默认开启、起始反弹 1，方差抑制默认 0。高预算成本及孤立亮点另行验收。
+统一入口 `scripts/dev-native.mjs` → `native/gpui` 的 `pion-native-dev` 调用 `glass_window::run_with_preferences`，GPUI 管理窗口和现成输入组件，`Renderer::new_shared/render_into/render_overlay` 复用同一设备与 surface。独立 bin 沿 `raytrace::window::run_with_preferences` 使用同一 renderer；[输入框接线与验证](native/gpui-glass-composer.md)。用户签收的 soft glass 330 形状与历史窗口收据限各自快照；旧反射回退快照已有离线构件、定向回归和新窗口收据；先前 Ramp 快照已有限定离线构件、定向回归和新窗口收据；本轮锐化与分类面板已有离线构件、定向回归与所属新窗收据，视觉及性能继续待验。详见[光追说明](../native/raytrace/README.md)。
 
-Node 诊断 sidecar 与显式业务路径校验、休眠 owner、诊断和业务双关闭屏障继续保留；JPEG worker 前置分流，probe 无 GPU/字体初始化。业务 UI 暂停，显式 `--interactive` 仍要求完整隔离路径。
+F12 反射 F0 范围 0.04–0.40、默认 0.04；边宽 0.004–0.070、默认 0.015，固定全厚 0.15。玻璃 tint 在 tone、AA 和最终锐化后按不透明度平方及 guide 软掩码混合，保护真实反射，独立于曝光扩白及 Bloom；毛玻璃模糊透射显示分量。锐化范围 0–10、默认 2，零值精确旁路；AA 后从其中心输出，以原始中心高频作有界亮度增益，同一 RGB 缩放守色相，暗侧最多减少中心亮度 20%，亮侧受 RGB headroom 与局部对比预算限制。玻璃路径预算 1–512、默认 40，RR 默认开启、起始反弹 1，方差抑制默认 0。高预算成本及孤立亮点另行验收。
+
+Node 诊断 sidecar 与显式业务路径校验、休眠 owner、诊断和业务双关闭屏障继续保留；JPEG worker 前置分流，probe 无 GPU/字体初始化。输入框仅本地编辑，业务后端保持休眠，显式 `--interactive` 仍要求完整隔离路径。
 
 ```bash
 ./dev.sh --branch                          # 选择 GPUI 分支/工作树后编译并启动

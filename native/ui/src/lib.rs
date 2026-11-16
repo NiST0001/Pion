@@ -1,5 +1,7 @@
 //! Pure RGB effects and host-driven procedural scene data.
 
+pub mod animation;
+pub mod scroll;
 pub mod color;
 pub mod effects;
 pub mod material;

@@ -2,9 +2,168 @@
 
 ## 当前源码范围
 
-用户已签收上轮 soft glass 330 形状，并选择完全替换旧背景绘制方案。统一入口经 `scripts/dev-native.mjs` 和 `pion-native-dev` wrapper 接同一 `native/raytrace` 光追窗口及 F12 同 surface 面板；独立 bin 复用同一 renderer。旧 GPUI 背景 renderer、Slider、面板/gizmo 与全局快捷键调参退出；GPUI 业务纯库、主题和 clipboard 适配及 Node 诊断路径保留。当前唯一光追入口、同窗 F12 与毛玻璃已完成源码、获准离线构件/定向回归及统一宿主新窗；F12 打开和参数变化已有实际状态观察。新 F12、毛玻璃视觉及 GPU 性能待验，G7 许可与最终构件保门。
+用户已签收上轮 soft glass 330 形状，并选择完全替换旧背景绘制方案。统一入口经 `scripts/dev-native.mjs` 和 `pion-native-dev` wrapper 接同一 `native/raytrace` 混合渲染窗口及 F12 同 surface 面板；独立 bin 复用同一 renderer。旧 GPUI 背景 renderer、Slider、面板/gizmo 与全局快捷键调参退出；GPUI 业务纯库、主题和 clipboard 适配及 Node 诊断路径保留。当前唯一原生绘制入口、同窗 F12 与毛玻璃已完成源码、获准离线构件/定向回归及统一宿主新窗；F12 打开和参数变化已有实际状态观察。新 F12、毛玻璃视觉及 GPU 性能待验，G7 许可与最终构件保门。
 
 背景现按用户纠正接入受真实发光几何照亮的三维雾、共享导向面与独立曲线透明度。下面本轮收据覆盖限定离线构件及所属截图；其后原“当前”描述及历史收据归各自原快照，保留原 hash 和失败记录。
+
+### 雾可见度修正：覆盖与受光位置
+
+用户截图指出几乎看不到雾。前轮GPU平流/零源/性能和冻结像素收据继续有效，视觉可见度沿用户反馈重开任务63/76。三子并行检查合成深度/照明、供雾尺度/平流和测试字段导出，父用实际GPU场及所属surface对照定位；静态检查未发现near/far反转或漏合成。原细团Gaussian横向半径约0.0091–0.0299 world，仅约0.4–1.5格，供雾分散；原Z中心0.04/半径0.055让部分光学厚度位于照明较弱的前部。宽屏超出固定XY场域的边缘仍无雾，此边界继续待验。
+
+采用最小密度配方修正：Tidal细团noise_scale由14–26改40–55设计单位，Gaussian半径范围26–63.25设计单位，保28锚点/2lobes/总59团/密度上限及源中心偏移；左渐入改25%–40%。Scene雾Z中心改0.02、Z半径0.030，贴近原曲线/粒子光源。真实发光几何、RGB功率、illum kernel、曝光、F0/玻璃路径、网格与GPU pass/纹理预算保持；未加隐藏灯、自发光、独立反射增益或HDR亮度倍乘。单改宽度的中间field另存，未把覆盖扩大自动当作视觉完成。
+
+证据 `/tmp/pion-fog-visible.ImOaB6/`：现有GPU ignored回归新增可选测试专用 `PION_FOG_FLOW_TEST_ARTIFACT_DIR`，未设无输出、绝对新目录/create_new导出原base/moved RGBA16F和元数据；生产未加诊断开关。旧/仅宽化/最终贴近光源各自的实际GPU300step通过；172光追普通回归及显式GPU1项、共享UI39项、双offline/locked构件通过。最终headless advect mean0.001023 ms、compose0.001040 ms，原照明/玻璃/present分账。
+
+`gpu-baseline/gpu-wide/gpu-near` 保真实GPU384,000B输出；修改前后144,000 RGB half lanes逐位相同。按原24-midpoint/σ80/albedo.9/EV1 tone重投影的4000点全域诊断：初种散射亮度均值0.003230→0.006040，最大通道超过8/255的投影点686→911，5秒后670→866；这只描述字段投影覆盖，未作为完整画面知觉或FPS。原始RGB/A、opacity图及独立散射图分开保存，无伪色亮度增益混入最终画面。
+
+所属surface三组静态reference同1714×1382、seq0、GL隐藏/暂停，均为首帧新PPM：`ref-before`旧雾、`ref-nofog`临时禁雾构件、`ref-after`修正雾。后两图及旧图均保原文件，PNG已转换；`reference-differences.json`分别记录前后1,244,123像素变化/mean通道差4.586，与无雾对照前后各有1,149,342/1,250,818像素变化。无雾构件仅临时新source副本将σ设0，无生产开关、依赖/锁变化或改真实源。最初普通GL-on截图混入用户拖玻璃（seq559/424），保留在before/nofog/after但明确标为定量A/B不合格；其PNG已读取作局部外观观察，不套用严格差分。静态reference与用户截图的实际宽高比不同，流动外观及最终视觉继续用户验收。
+
+新普通 `live` window1133/PID1277143/manager1277142，SHA-256 `1bfe4adfb3bc379f999c48a43335794fd180eaf1a3da21f90ed05e80835870a3`，GL40/边宽0.015/降噪关闭、Agent disabled、reduceMotion0；核实际cwd/exe/hash，日志真实moving44/141、advect/compose各45次，保留供用户观察。旧1100及本轮普通/reference临时实例均逐一核身份正常close并持exit/Node/stdio收据（具体见各close JSON），新实例最终退出继续任务38。完整流动长时视觉、宽屏覆盖、高DPI/所有预算/资源峰值/平台待验；Ref_2视觉任务39/56保留。源码未提交，临时实验及失败/不合格对照保源，无联网、新依赖、系统输入注入或剪贴板操作。
+
+### GPU 流动雾：解析旋度与密度平流
+
+用户批准采用高性能模拟并要求尽量并行。本轮四个子任务分别实现GPU模块、纯时钟、时间戳扩展和当前契约，随后两路并行编写真实GPU回归与只读接线审查；主线接帧图并集中验证。`native/raytrace/`仍为唯一绘制入口；GL40/目标2560、边宽0.015、降噪关闭及原分辨率保持。
+
+- 新 `fog_flow.rs`/`fog_flow.wgsl` 以80×50×12三维场处理密度：解析vector-potential curl叠加大尺度卷流和细扰动，XY主流/轻Z，半拉格朗日回溯线性采样；59个Gaussian快照继续作供雾源，以供雾0.12/s和损耗0.025/s指数更新，密度非负并限于F16有限范围。域外为零、半体素边界渐淡；省略压力迭代、障碍碰撞及严格质量守恒，有限格点平流有数值扩散，流动外观继续用户验收。
+- CPU原f64照明RGB及源格/近场核保持，动态密度不触发CPU照明全场重算。GPU私有两张密度ping-pong及固定合成输出各RGBA16F，合计额外1,152,000 B、64 B私有uniform；原384,000 B供雾/照明source纹理保留，driver/旧集/在途另计。合成只取source RGB和动态A，雾无自发光；直视prefix与玻璃secondary绑定同一固定输出，A变化使prefix失效并沿原历史规则采用。
+- 新 `FlowClock` 只计划已有宿主scene_seconds的正差；首次/Defaults/真实density变化重种，单步dt≤0.1s，长差超出部分丢弃，无补帧或新线程/timer/WAIT。暂停、失焦、速度0、减少动效沿原时钟冻结。只照明变化时compose并保密度，resize保flow资源，场景重建新建场。GPU编码顺序advect→compose→prefix→raster/seed/GL；validation/既有poll成功后采用CPU时钟和ping-pong索引，队列串行保持依赖；该逻辑采用不声明GPU物理完成，未知完成继续沿原owner/退出屏障持资源。
+- GPU计时在原14stage末追加FogAdvect/FogCompose，旧索引保留，16stage使用u16全掩码；三槽各32queries、每stage256 B stride、每buf4096 B，显式双buffer合24,576 B，query/driver另计。默认off、submitted pending/accept、截图请求/forced/失败排除、缺pass unmeasured及无额外poll/帧保持。
+
+证据 `/tmp/pion-fog-flow.whH74X/`：`tests-second.log/.exit` 172项lib通过、1项显式GPU测试ignored，bin0；该GPU回归随后以 `--ignored --nocapture --test-threads=1` 单独执行，`gpu-regression-first.log/.exit` 实际通过；两份 `build-{native,raytrace}.log/.exit` offline/locked构件通过。9份WGSL与8种栈容量Naga继续通过。首轮171通过/1失败仅为WGSL保留名target，改为flow_output后通过，`tests-first`失败日志保留。独立只读接线审查未发现确定的新问题；本轮无全仓types/tests、联网、新依赖或业务启动。
+
+实际headless Vulkan RTX5090回归：80×50×12/真实Scene光照场，初种384,000 RGBA16F字节与CPU source逐位相同；300步×1/60s后密度变化且非负/有限/有界，全部RGB half位保持source；仅照明改零后RGB全0且密度位保持，reset恢复供雾A，冻结clock无新步进。300组时间戳advect mean0.001053/max0.002080 ms，compose mean0.001061/max0.006592 ms，合计mean0.002114 ms；仅新增两段compute区间，初始化、提交/回读/驱动、原CPU照明和玻璃路径成本各自分账，无整体FPS承诺。
+
+所属surface冻结对照：`baseline`旧构件与`frozen`新构件同1714×1382/GL40/denoise-off/t0，均seq64/进度512，7,106,324 B全PPM相同，即2,368,748 RGB像素差0；SHA-256 `020c9b51fc86730f2f5689b451359338242bcaee6bc35210a64940e194345f8c`，PNG已读取。该证据仅保护初始冻结外观，流动中图像变化与最终艺术外观另验。
+
+本机 `live` 明确设置减少动效0开启流动预览，原暂停/失焦门保持：window1100/PID1205952/manager1205951、SHA-256 `15a8d8e84e1a8f12aa35083885de4f9abe3c4f7033fde50bf3c756414330a419` 已核cwd/exe/hash，Agent disabled。短观察GPU分组moving34/99及98/129、advect/compose分别36/98次，mean分别约0.001及0.002–0.004 ms，denoise均unmeasured；CPU实际moving97/128组的场景/pose/fog/upload均值17.378 ms、total调用36.923 ms，混入焦点/交互分组，不作纯动画吞吐或实际展示FPS。原CPU照明和网格准备仍占成本，未用新GPU小开销冒称它们已消失。随后失焦t7.86/512步完成，6秒进程CPU ticks703→703，无后台主动补帧。
+
+旧1086/PID1141388、baseline1098/PID1204680、frozen1099/PID1204759均在后继正常映射并核身份后精确normal close，全部exit0、原Node消失、stdio收口，见 `close-summary.json` 及三份逐实例JSON。最终1100保留供用户观察流动；完整键鼠/暂停/高DPI/低N和512预算、流动长时视觉、资源总峰值、device-lost、平台及最终实例退出继续任务38，Ref_2外观继续39/56。源码未提交；历史快照与原source/构件/失败均保留，无系统输入注入或剪贴板操作。
+
+### 默认关闭降噪与雾形态说明
+
+按用户要求，降噪默认关闭，启动及F12“恢复默认”共用 `PanelValues`；边宽0.015、GL40/目标2560及Bloom保持。雾实现本轮未改：预设59个柔边三维Gaussian密度团沿曲线叠加，Scene取37秒快照固定密度，当前真实曲线/粒子发光更新照明；散焦粒子和Bloom也会形成圆形光斑。
+
+证据 `/tmp/pion-denoise-default-off.AqACMu/`：164项lib/bin0及双offline/locked构件通过，现有显式默认/renderer断言覆盖降噪关闭。新window1086/PID1141388/manager1141387，核cwd/exe/hash且实际标题denoise off、40/2560、rim0.015，Agent disabled/t0冻结；SHA-256 `8fff51c8401e91df8e1e5baf5dfbfe1f15d1306b730803b17d29734a9164b259`。新窗正常后精确关闭旧1085，exit0、所采Node1127620消失且stdio收口，见 `live/close-live.json`。本轮未截图或修改雾外观；完整视觉/性能和新实例最终退出仍归任务38。无输入注入、联网、新依赖或提交，旧降噪开启收据守原快照。
+
+### 默认参数：反射边宽 0.015、玻璃采样 40
+
+用户指定默认反射边宽改为0.015、玻璃每帧路径40。`glass_shape`/Scene共用边宽，F12 `PanelValues`复用Scene常量及`TraceQuality`默认，启动与“恢复默认”同步。范围仍为边宽0.004–0.070、采样1–512，固定厚度/前表面/XY/圆角及F0保持；AA步进8、静态进度512保持，默认玻璃总目标随公式变为2560。64 lane工作组保持，按实际N归一。下述64/4096性能、截图和0.040边宽收据仅覆盖其历史快照。
+
+证据 `/tmp/pion-glass-defaults.EAPy4G/`：164项lib及bin0回归、两份offline/locked构件通过；新增/调整现有默认值、Scene/F12一致、2560目标及边宽来回修改断言，变更前后的实际修改值保持区分。新window1085/PID1127619/manager1127618，核cwd/exe/hash，标题实际为40 spp/frame、target2560、rim0.015，Agent disabled、t0/减少动效冻结。wrapper SHA-256 `c74d52ddd8982492508df7f5cad8c72c7cbf8f179e96b6a7449a49b043aa169a`。旧1080核时已exit0、PID消失且manager stdio收口，本轮未向已退出实例发close；退出事实见 `live/close-live-adopted.json`。未新增截图、输入注入、联网、依赖或提交；完整视觉/性能与新实例最终退出继续任务38，旧性能结果未外推到本默认组合。
+
+### 混合后续性能：网格复用与玻璃路径并行
+
+用户要求继续优化。本轮保分辨率、真实场景/光源、雾格/核/f64 精度、玻璃每帧64路径及静态4096目标；采用工作区复用、按域失效、64 lane 路径并行和真实深度14栈。证据 `/tmp/pion-hybrid-perf.iw08Il/`，此前混合及16栈收据继续守各自快照。
+
+- `MeshWorkspace` 复用参与列表、排序位键、法线、固定双 slot 端点 Join 表及输出；私有数值 hash 与 paired miter 复用真实端点和方向。完整参与 index/depth 位键守稳定排序；保 owner、signed zero、分支/退化连接、半径、opacity 和端帽语义。背景姿态标志独立于正功率雾标志，黑背景移动仍更新；玻璃姿态/F0/粗糙度/边宽及纯显示跳过背景 mesh，仅雾变化使 prefix 失效，一般尺寸/颜色/Scene Ramp/Defaults 仍更新。
+- 玻璃 ROI 每像素一个64 lane工作组，lane步进覆盖N=1–512，空lane写0，两个shared数组统一屏障/树归约，lane0写guide、历史及共同N结果；seed仍8×8。真实trace_path/BVH/Fog/BSDF保持，独立path seed及f32加和顺序变化，玻璃噪声图随之变化。validated真实最大深度直接取栈容量，当前14；增长时沿原layout/error scope重编译，CPU深度64门和48 B节点ABI保持。
+- CPU静态采样完成只flush已记录成功帧；无新poll、timer、线程、强迫帧或GPU同步等待。诊断、提交pending/accept及资源关闭屏障保持。
+
+| 定向成本 | 本轮前 | 最终采用 |
+| --- | ---: | ---: |
+| CPU mesh prepare 中位数，同进程opt2/7个预热后变化姿态 | 11.179 ms | 4.902 ms（减少56.1%） |
+| GPU trace mean，1714×1382/1×、GL64、冻结、首64提交 | 25.101 ms | 16.210 ms（减少35.4%） |
+
+`mesh-final/results.log`：8个相同姿态均152,640顶点、9,158,400 B，全Vertex字节相同；CPU局部probe无GPU/present，不外推动画FPS。`gpu-comparison.json` 保原分组：64 lane/16栈17.537 ms；32 lane/16栈19.922 ms故退出；14栈中间 `final-profile` 15.505 ms含随后撤回的CPU-only deposit实验，最终以 `live-adopted` 同一构件16.210 ms为准。各组均64样本、背景射线预算0、GL64；桌面负载/时钟/焦点未隔离，timestamp区间可含抢占。最终首64提交CPU总调用mean21.122 ms，其中present调用17.483 ms、encode1.923 ms、场景准备/上传0.292 ms；GPU、CPU调用及实际展示分别记账。后续用户交互的sequence>64分组不并入对照；所测GUI均movingFrames=0，完整动画性能继续任务38。
+
+资源 `mesh-final/capacity.log`：所测CPU workspace五个Vec容量合17,170,432 B，其中顶点Vec容量262,144×60=15,728,640 B；端点map len21,672、报告entry capacity28,672、key/value每项48 B，实际空桶/控制字节/allocator另计。GPU有效顶点9,158,400 B及grow余量另计。工作组shared数组共约2 KiB；帧图、prefix和query预算保持。两项雾实验均退出：kernel缓存热更新11.456→9.610 ms，但冷建14.988→33.773 ms，点容量65,030,720 B（另有容器/allocator）；源格索引/权重复用10.884→10.752 ms处于波动范围，冷建14.697→15.344 ms。两者8姿态全48,000 texel浮点位及384,000 half字节、零源/恢复一致；源码/原始日志分别留 `kernel-cache-source`、`volume-probe`、`deposit-index-source`、`deposit-probe`。最终volume已恢复本轮前版本，保此前密度/源格缓存，雾RGB更新约11 ms仍是后续成本。
+
+最终 `tests-adopted.log/.exit` 164项lib、bin0通过，含8份shader及1/2/4/8/14/16/32/64容量Naga；`build-{native,raytrace}-adopted.log/.exit` 两份offline/locked构件通过。中间165/166回归覆盖各自实验源，保原日志。两路独立只读审查未发现确定的路径/屏障/栈/mesh失效问题；静态diff、源码hash及tracked/untracked空白检查分层记录。无全仓types/tests、联网或新依赖。
+
+所属surface截图 `capture/surface.ppm/.png` 为1714×1382、seq64/进度512，PNG已读取。对前轮共享scratch串行路径：排除玻璃/Bloom halo `[730,427,1317,901]` 后2,090,510像素差0；玻璃内部 `[860,560,1180,760]` 的64,000像素平均通道绝对差0.07779/255、RMSE0.31351/255、PSNR58.206 dB。全图35,951像素有变化、最大通道差31、平均0.00858/255；变化包括新路径随机排列/归约，保像素原值，未作为全部预算/噪声/能量矩阵或Ref_2外观签收。PPM SHA-256 `26ff499bb748fa9f2cf5d47a62ee6840c667cf53ec4f6327e076785f182d5862`。
+
+窗口链 `baseline → cooperative → lanes32 → final-profile → capture → live-adopted`，旧 `shared-live` 及五个中间实例均在后继新窗映射、核PID/cwd/exe/hash后正常close，六份逐实例exit0/原Node消失/stdio收口见 `close-chain-summary.json` 和各close JSON。最终window1080/PID1045313/manager1045312、exe `live-adopted/native-preview`，SHA-256 `878318ddc697ba47e367ab172daa0197c02fa1f771eaa531a4b5c39e338261ae`；Agent disabled、减少动效冻结，保留供用户交互。最终实例退出、完整键鼠/AA/Ramp/高DPI/512预算/资源峰值/动画和平台继续任务38，参考外观继续39/56。无新素材/字体、系统输入/剪贴板、业务/认证/模型或自动提交。
+
+### 混合渲染：背景光栅化与玻璃局部光追
+
+用户明确批准仅保留玻璃光追。本轮沿任务63调整 `native/raytrace/` 唯一入口：背景曲线/粒子由同一 Scene 直接生成光栅网格；玻璃次级射线继续查询原 BVH 几何与雾，Node/纯模型/F12/退出屏障保持。
+
+- 新 `background.rs`、`background.wgsl` 复用真实位置、尺寸、材质和 opacity，曲线共享 miter 截面及半圆端帽，按深度 premultiplied alpha 合成；几何扩展1物理像素、按真实半径/fwidth保细线和细球覆盖，零透明度退出连接。顶点buffer复用写入，容量不足才grow。球体直视为发光半球近似，玻璃看到的球体保原射线求交。
+- 新 `fog_prefix.wgsl` 将现有受光密度场沿正交-Z积成80×50×13 RGBA16F前缀；12区间各2次midpoint，按Beer/albedo得到实际深度L/T后合成。密度和RGB功率源继续独立、雾无自发光，低分辨率前缀/曲线连接/球体覆盖属于背景近似，源到雾阴影、多散射及Ref_2外观继续待验。
+- 玻璃ROI由真实primitive XY bounds加2px halo求得；原176 B uniform保持，新增16 B私有binding14传实际索引与origin，binding13读光栅HDR。全屏seed仅拷背景、清guide/ref；ROI才发相机路径，首次直接求真实玻璃SDF，secondary保原Fresnel/GGX/Snell/TIR/Beer/RR与共享N。Scene校验所有背景bounds.max.z严格低于glassback，参数端点/动态姿态回归通过，当前最大粒子Z约.02695，玻璃后表面.145。
+- 中心射线miss的边缘像素仍接纳子像素命中；全部N包含miss共同归一，miss复用当前背景像素，避免ROI内二次空间滤波。中心guide用于原降噪/覆层，覆层边界完整矩阵继续任务38。AA关闭保原玻璃相机MC抖动，背景硬覆盖及显示AA切换；此项沿原约定，无擅改玻璃采样模型。
+- 全屏背景8路径已退出。旧控件现标“玻璃累积步进”1–16/default8，进度512对应默认64次提交/玻璃4096路径，GL每帧64保持；标题与计时分别标raster、step和background ray budget0。GL关闭/屏外停止累积；几何与雾前缀缓存，每次seed前复用scratch重绘背景，无新采样/背景变化的纯UI帧仅post；动态背景更新保GL EMA，AA开关/Defaults同步使背景缓存失效，纯显示参数保原HDR。
+- 新GPU诊断为14 stage/28queries每槽，每stage256 B stride、单buf3584 B，三槽双buf共21,504 B；保默认关闭、实际pending/accept、迟到缺样与未知持资源，无新WAIT/timer/线程。背景HDR借用首级denoise的RGBA16F scratch，执行顺序为raster→seed/ROI读取→composite→denoise覆盖，额外全屏纹理退出，精度保持。416,000 B前缀、60 B/顶点及query另计；帧图恢复120 B/full+24 B/half，4K/1×图像估算1,045,094,400 B可过原1 GiB门，未自动降低分辨率或精度；CPU/driver/旧集/在途/swapchain另计。
+
+限定验证 `/tmp/pion-hybrid-background.XrcwTO/`：最终 `tests-shared-final.log/.exit` 159项lib回归（含8份shader及7容量Naga）、两份 `build-*-shared-final.log/.exit` offline/locked构件通过。初156有1项独占HDR阶段的旧4K内存夹具失败；158快照明确计新增HDR并拒4K，随后共享scratch省掉该纹理，159恢复4K原门且补pass顺序回归，所有中间日志及 `independent-hdr-source/` 保留。修复审查发现的中心miss边缘覆盖，并补动态背景刷新保EMA、AA缓存失效回归。独立审查、静态diff及tracked/untracked空白检查分层，完整键鼠/AA/Ramp/运动/高DPI/资源峰值/平台和最终实例退出继续任务38。
+
+| 本机定向无动画、1714×1382/1×、GL64/4096 | 原全屏路径 | 混合最终 |
+| --- | --- | --- |
+| 首次静态累积GPU trace加权mean | 120.108 ms | 24.504 ms（64提交，max26.182） |
+| 直视背景射线路径预算 | 8/像素 | 0 |
+| 光栅背景GPU mean | 无此pass | 0.029 ms（64次seed各一次） |
+| 雾前缀GPU时间 | 无此pass | 0.001 ms（仅1次） |
+| seed GPU mean | 无此pass | 0.022 ms |
+
+trace区间约减少79.6%；其余GPU pass、实际显示FPS、桌面并发负载/调度抢占及CPU调用分别记账，未据此宣称60FPS。中间独占HDR157快照 `profiled` 25.134 ms、158快照 `live-final` 24.627 ms另存；最终 `shared-live` 无capture请求，故统计排除截图等待。显式 `shared-noglass` fixture为1600×1000，观察到两次实际成功重绘、seq0/GL预算0，trace均unmeasured；首帧光栅.023 ms/前缀.001 ms，第二次仅post，证明所测无GL路径未派发trace，尺寸与GL-on对照分开。
+
+所属surface最终截图 `shared-capture/surface.ppm/.png` 为1714×1382、sequence64/累积进度512，与独占HDR的 `edge-capture` 全PPM字节一致（shared-image-comparison.json），对应PNG均已读取。对上轮全屏路径同条件输出，玻璃内部 `[860,560,1180,760]` 的64,000像素差0；全图因背景覆盖/前缀近似有1,038,441像素变化，平均通道绝对差1.758/255、最大248，保原始差分，不推广为全图等价或Ref_2视觉签收。PPM SHA-256 `0feae3a1e526fa362f47c4c05f542ac2d955977962a316bb7ccb4485ab4c5e66`。
+
+窗口链：旧986核时已exit0、所采Node/stdio已收，本轮未对其发close；本轮1063/PID4115935（157快照）、1064/PID4125304（158缓存修复）、1065/PID4148144（最终截图）、1066/PID4148342（无GL）均在后继新窗映射并核PID/cwd/exe/hash后正常close，exit0/所采Node消失/stdio收口逐实例保存。独占HDR末窗1067/PID4148541/hash `4019b545a66d844a1ce18a6f912f4343234b92f0657522f672fc2b8d6cb89a20` 随后亦正常close，原6秒ticks+1收据保快照；共享scratch的1068/PID4182231（截图）、1069/PID4182405（无GL）依同一身份门正常close，均exit0/Node消失/stdio收口。最终1070/PID4182560/manager4182559/Node4182561，exe `shared-live/native-preview`、SHA-256 `29d71b6c760d05d380cd2e047613214048ad474444442b503d7982ecac84a1d7` 已核，Agent disabled，t0/frozen、512步完成；6秒CPU ticks增量0。源码hash、环境、窗口、退出收据、全部GPU分组与图片差分归同证据根。无新依赖/锁、素材/字体捆绑、系统输入/剪贴板、联网、业务/认证/模型或自动提交。
+
+### GPU 分段诊断与 BVH 栈特化
+
+本轮继续同目标定位剩余卡顿。`gpu_timings.rs` 在显式 diagnostics 且 adapter 支持时请求 `TIMESTAMP_QUERY`；11 个 pass 使用 descriptor timestamp，3 个固定槽各22 queries、2816 B resolve/readback，总16,896 B显式 buffer，query/driver资源另计。提交即登记 map pending，validation及既有poll成功后才accept发布；失败保持真实pending，断通道槽退休并持资源。默认无feature/资源，无新增WAIT、timer、线程或强迫帧；截图请求pending及forced-colors排除，静态完成只flush已收数据，末尾迟到/槽满可缺样，缺pass标unmeasured。
+
+普通 glass-on、1714×1382/1×、动画冻结、AA8/玻璃64、base512/玻璃4096目标下，GPU trace 显著占主导：
+
+| 本机定向分组 | 原64栈 | 按实际深度特化16栈 |
+| --- | --- | --- |
+| GPU trace mean | 179.780–195.823 ms | 119.469–122.130 ms |
+| 其余已启用GPU pass合计 | 约0.15 ms | 约0.15 ms |
+| CPU present调用mean | 184.904–199.879 ms | 123.062–125.822 ms |
+
+表中取首次静态累积，64栈已报告63样本的加权均值186.345 ms，16栈64样本为120.108 ms，约减少35.5%；sequence>64的交互后重采样另存，排除于此对照。具体分组与后续观察保原日志；未启用背景blur的三个pass未测。GPU时间为pass时间戳区间，可能包含调度抢占；桌面另有负载及焦点/交互变化，比例仅本机定向对照，GPU活动时间、驱动/合成器等待、真实展示FPS继续分别验收。CPU present等待与trace接近，后续优化集中trace内部，约120 ms的剩余成本仍保任务63。
+
+- 首试parent-pointer无栈通过144回归/两构件，首次静态累积实测trace分组均值969.696–1030.038 ms，明显退步，已撤回相关源码；`stackless-source/`、`stackless/`保失败实验源码、patch、二进制、GPU/CPU日志与正常退出事实。最终48 B节点ABI及min.w/max.w=0恢复。
+- 采用原near优先/right tie/strict closest遍历，仅共享常量控制数组与overflow guard；`trace_specialization.rs`从唯一声明生成具体WGSL。Scene先验证深度至多64，再按真实最大深度向上二次幂取容量，当前depth14/cap16；拓扑增长超容量才在原validation scope沿原layout重编译trace。primitive、BVH拓扑、RNG、Fog、真实BSDF及全部采样预算保持；寄存器/私有内存具体占用尚未测量。
+- 最终 `tests-specialized.log/.exit` 的144项光追lib回归通过，含六shader及1/2/4/8/16/32/64容量Naga验证；`build-{native,raytrace}-specialized.log/.exit` 两构件offline/locked通过。独立资源生命周期和栈容量/场景采用审查未发现实质问题，静态diff及tracked/untracked空白检查另存；无全仓/types/业务验证。
+- 原64与16栈分别按普通glass-on配置取得所属surface的1714×1382 PPM，均sequence64/base512；2,368,748输出RGB像素差0，最大/平均通道差0，PPM同SHA-256 `a46b78fb1950b0addda321d1b05aad3297d53c955be1f832cc66e4c21f85bb46`。PNG已读取，保原外观；该结果限当前SDR输出快照，Ref_2视觉收敛继续待验。最终512/512阶段6秒CPU ticks增量0，空闲后停止主动重绘。
+- `profiled` window955/PID3947419、`stackless` window972/PID3966619、`baseline-image` window979/PID3990586、`specialized` window984/PID3999194分别在后继新窗映射及核PID/cwd/exe/hash后正常close，均exit0、所采Node消失及真实stdio收口。最终 `specialized-image` window986/PID4005158/manager4005157/Node4005159保留，exe/cwd/hash与截图已核，t0/frozen、Agent disabled。此前913核时已退出：PID/manager/Node均无、exit0、stdio收口；本轮未向913发关窗。
+
+证据 `/tmp/pion-gpu-pass-probe.drV283/` 保各阶段构件/测试、原始GPU/CPU日志、窗口/观察/身份、逐实例close及截图/差分。64栈诊断wrapper SHA-256 `33e1adb2499dfa60a7b5e9f9c6e64ab5c0ffa2a0d147f0c5023ffa89f02286f5`；退步无栈 `aaacf33768d4dab654c758679fe69e90baea8423dcc38acaaf29b40f2b18aa91`；最终16栈 `15395d5d1b0318b5fabd7abaf31c68e375326d934938c4e3c73084eece54c729`。无新依赖/锁、素材/字体、系统输入/剪贴板、联网、业务/认证/模型或自动提交。最终实例退出、剩余trace优化、完整交互/性能/平台门继续保留。
+
+### 关闭动画对照与 CPU 呈现调用分账
+
+用户要求继续定位并先关闭动画。本轮仅对所属实例设置 `PION_NATIVE_REDUCED_MOTION=1`，保普通默认配置、1714×1382/1×、玻璃开启、AA8、玻璃每像素每帧64及静态512/4096目标；动效实现和用户配置保留。动画时间固定0，仍完成静态采样；交互/拖动继续可重绘和重置历史，达到目标后的空闲与渲染速度分别记账。
+
+新增 `cpu_timings.rs`，由既有显式 diagnostics 启用，默认关闭；只记录普通成功帧的 CPU acquire、场景准备/上传、编码、submit/present 调用、scope pop/poll 与总计，至少每5秒由实际 render 聚合 mean/max。截图、forced-colors、失败帧排除；不增 GPU query、timer、线程或同步等待。该测量直接覆盖调用耗时，未声称 GPU 执行或真实显示帧时间。
+
+证据 `/tmp/pion-animation-off.antvB4/`：139 项相关回归（含六 shader Naga）及两份 offline/locked 构件通过。初始903/PID3873169沿上一轮已复制exe `e3362912cdcf13c224ea9c8ec0e67bf0033006a3aadb78a758476032e0e0cd53` 关闭动画；随后诊断版 window913/PID3884744/manager3884743/Node3884745，exe `profiled/native-preview`，SHA-256 `6b10e4177b624c0c88e04b3aa03a303400e001b2c61cedf99a25e7cd2a0cfca0`，核所属 cwd/exe/hash/window、Agent disabled，并正常关闭903，真实exit0、Node/进程/stdio收口。此前889核时已自行exit0，本轮未向889发关窗。
+
+- 关闭动画后的采样阶段日志均 `movingFrames=0`，viewport与预算相同；场景准备约0.2–1.0ms、编码约1.1–1.4ms，CPU `present_call` 均值约187–200ms、总计约190–203ms。聚合含用户选择、拖动和焦点变化，保原日志分组。
+- 对精确所属窗口913单次聚焦后，外部45秒观察中15个采样点保持前台，后续用户切焦点；新增分组的 `present_call` 均值约129–201ms。前后台差异和混合组保留，未当严格连续前台或 GPU FPS 收据。
+- 达到512/512后，标题时间仍0，连续6秒进程CPU ticks无增长、单核占比0%，无主动动画重绘。此项证明所测空闲阶段，与静态采样中仍慢的结果分别保留。
+- 可用 Nvidia 监控识别RTX5090；整卡瞬时100%负载与本进程单次pmon约15% SM活动为不同口径，桌面另有负载，未据此归因所有GPU开销或推断GPU/present时间。
+
+关闭动画后的采样阶段仍有显著等待，当前CPU瓶颈定位到 present 调用内。实际GPU工作、Vulkan/驱动呈现等待和合成器前后台调度还需 GPU 时间或更窄对照；未修改shader、采样预算或呈现模式。window913保留为无动画对照，最终退出、剩余整体卡顿和完整平台矩阵继续待验。日志、窗口/CPU观察、原env、所属GPU监控行及退出收据归 `profiled/`，本轮未自动提交。
+
+### 运动与雾场 CPU 缓存优化
+
+用户批准优化低帧率。本轮保独立曲线相位/周期、真实粒子关联、玻璃路径、80×50×12 雾格、源格/近场核、浮点精度、AA8 和玻璃64默认路径预算；未通过降低质量换取 CPU 数据。
+
+- `Scene::set_pose` 按真实 motion owner 复用三角运动计算、按对象缓存最终位移，并快速复用相邻同曲线段；仍从 rest 派生，逐 primitive 原公式回归保护粒子继承、显式偏移、裁剪和非有限值语义。
+- `GpuFog` 持有 CPU volume、density 快照及有界 scratch。静态密度保持，源变化只更新 RGB；密度重算分解为三轴 f64 Gaussian，源格改稠密格与 active 列表、保持原字典序叠加，光核移除冗余 sqrt 与重复坐标计算。
+- 正功率源的真实运动、源尺寸/颜色/亮度/opacity、相关 Ramp/Defaults 触发雾更新；玻璃 F0/粗糙度/边宽/姿态及纯显示调整保现有雾。初始化及场景缓冲重建仍冷建，resize 沿用场景缓冲；未来增加密度编辑时须共同标记 source dirty。
+- CPU field 768,000 B；源格 85,701 个 f64 RGB cells 为 2,056,824 B，occupied、active、density 快照与 motion maps 另计；GPU 雾纹理仍 384,000 B。同步源更新和 GPU 完成未知时的所属资源保持继续沿原 owner，未增异步线程或 timer。
+
+限定收据 `/tmp/pion-raytrace-motion-optimized.c8Pkex/`：`tests-final.log/.exit` 的 138 项光追回归通过，含六 shader Naga；`build-{native,raytrace}-final.log/.exit` 两份 offline/locked 构件通过。旧 CPU 基线在 `/tmp/pion-raytrace-motion-cost.rtt73a/`，均为 opt-level=2、预热加5次单项测量，无 GPU/present 时间。
+
+| CPU 阶段中位数 | 原实现 | 本轮 |
+| --- | ---: | ---: |
+| 姿态与 BVH refit | 2.108 ms | 1.082 ms |
+| 每次雾场更新 | 78.083 ms 全量 | 11.111 ms 缓存密度后 RGB 更新 |
+| 冷建全场 | 77.840 ms 同进程旧源 | 14.198 ms |
+| 仅密度 | 43.250 ms | 3.686 ms |
+| 仅光场 | 34.906 ms | 10.585 ms |
+
+旧 `a2b9b299` 的 volume 源码在同一 CPU probe 中独立编译对照：本次完整场景体素最大绝对差为 0，384,000 个 half 上传字节差为 0。此结论覆盖所测场景，不扩展为全部浮点边界的普遍逐 bit 保证；小型独立 reference 核另有误差回归。
+
+`still/surface.png` 是真实 1584×993、seq64/base512、玻璃隐藏、暂停的所属 surface 截图；与前轮 `lit-fog-surface/surface.png` 全图逐像素一致，max/mean 通道差均为 0。静态源码/白名单及图像证据分账，Ref_2 自身外观差距继续保原未验。
+
+本轮二进制 SHA-256 `e3362912cdcf13c224ea9c8ec0e67bf0033006a3aadb78a758476032e0e0cd53`。截图实例 PID3832528/manager3832527；原源对照 live window888/PID3837271/Node3837272 使用保留的 `4f6f5c8f0b12d03dad089b03cab72c84bf1ab8e344db61b1cf7b63db10c24fc7`。新 live window889/PID3837615/manager3837614/Node3837616 核实际 cwd/exe/hash/window，Agent disabled，默认1714×1382/1×、玻璃开启，保留供用户使用。新窗正常后正常 close 两个所属旧实例，均真实 exit0、Node/PID 消失及 manager process/stdout 收口；见 `live/previous-instances-close.json`。此前836核时已exit0，无新关窗动作。
+
+实际 live 日志仍有较低 CPU callback 节奏；记录混入焦点变化、用户选择/拖动与冻结/静态采样，未作为 GPU/present FPS 对比或顺畅签收。GPU trace/体积积分/玻璃路径、呈现等待及总体交互卡顿继续独立定位；CPU 单项约7倍改善与窗口整体流畅度分别记账。当前889最终正常退出、平台/高 DPI、512压力及完整峰值仍待验。本轮性能优化未自动追加提交，已提交的基线为 `a2b9b299`。
 
 ### Ref_2：受光雾、叠光与导向面
 

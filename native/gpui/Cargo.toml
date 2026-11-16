@@ -9,8 +9,14 @@ license = "MIT"
 [dependencies]
 pion-ui = { path = "../ui" }
 pion-raytrace-lab = { path = "../raytrace" }
-# Retained for the native clipboard integration.
+# GPUI owns the development window, input/IME and the shared GPU frame.
 gpui = { package = "gpui-pre", version = "=0.3.10", default-features = false }
+gpui-base = "=0.8.1"
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", default-features = false, features = ["wayland"] }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.10" }
+anyhow = "=1.0.104"
+pollster = "=0.4.0"
+raw-window-handle = "=0.6.2"
 
 # Fixed-byte replay only; no PTY or shell is constructed.
 alacritty_terminal = "=0.26.0"
@@ -23,10 +29,13 @@ serde_json = "=1.0.154"
 chrono = "=0.4.45"
 
 # JPEG helper: exact packages already present in Cargo.lock. No default codecs.
-image = { version = "=0.25.10", default-features = false, features = ["png"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
 zune-jpeg = "=0.5.15"
 zune-core = "=0.5.3"
 libc = "=0.2.191"
+
+[patch.crates-io]
+gpui-pre-wgpu = { path = "../gpui-wgpu" }
 
 [profile.dev]
 debug = 0

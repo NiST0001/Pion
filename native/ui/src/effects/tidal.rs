@@ -183,8 +183,8 @@ impl TidalPreset {
             }
         }).collect();
         let mut fog = FogLayer::default();
-        // A few center-lane samples form small overlapping wisps; the left
-        // side fades out and no per-strand cloud construction is needed.
+        // Overlapping center-lane wisps span multiple fog voxels; the left
+        // side fades in gradually without per-strand cloud construction.
         let mut bundle_start = 0;
         for (bundle, count) in BUNDLE_SIZES.into_iter().enumerate().take(4) {
             let track = &ribbons[bundle_start + count/2].track;
@@ -192,11 +192,11 @@ impl TidalPreset {
                 let t = 0.18 + anchor as f32*(0.67/6.0);
                 let node_index = (t*PATH_STEPS as f32).round() as usize;
                 let center = track.nodes().nth(node_index).expect("preset track node").position;
-                let left_fade = ((center.x/DESIGN_WIDTH-0.35)/0.10).clamp(0.0,1.0);
+                let left_fade = ((center.x/DESIGN_WIDTH-0.25)/0.15).clamp(0.0,1.0);
                 let density = (0.12+0.06*seed(bundle*7+anchor, 71))*(PI*t).sin()*left_fade;
                 let cloud = FogLayer::cloud(FogCloud {
                     center, radius:14.0+8.0*seed(bundle*7+anchor, 72),
-                    noise_scale:14.0+12.0*seed(bundle*7+anchor, 73), density,
+                    noise_scale:40.0+15.0*seed(bundle*7+anchor, 73), density,
                     lobes:2, seed:(bundle*7+anchor) as u32+101,
                     appearance:material(if bundle == 3 { Channel::Mist } else { Channel::Cyan }),
                     drift:Orbit { cycle:Cycle { period:150.0, phase:bundle as f32 }, amplitude:Point { x:2.0, y:1.0 } },
@@ -274,7 +274,8 @@ mod tests {
                     assert_eq!(patch.radius, copy[index].radius);
                     assert_eq!(patch.density, copy[index].density);
                     assert!(patch.center.is_finite() && patch.center.distance(center) <= 22.001);
-                    assert!((9.1..=29.9).contains(&patch.radius));
+                    // Minimum Gaussian radius exceeds one XY voxel of the native fog grid.
+                    assert!((26.0..=63.25).contains(&patch.radius));
                     assert!((0.0..=0.18).contains(&patch.density));
                     for time in [0.0, 17.0, f64::NAN, f64::INFINITY] {
                         let (position, density) = patch.sample(time);

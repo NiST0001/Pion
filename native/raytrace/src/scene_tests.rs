@@ -3,6 +3,182 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
+fn ui_glass_topology_pose_edges_and_validation() {
+    use crate::glass_surface::GlassSurface;
+    let surface = GlassSurface { x: 100.0, y: 200.0, width: 80.0, height: 40.0,
+        viewport_width: 800.0, viewport_height: 500.0, corner_radius: 20.0 };
+    let mut scene = Scene::reference(true);
+    let materials = scene.materials.len();
+    assert_eq!(scene.set_ui_glass(Some(surface), GLASS_EDGE_WIDTH_DEFAULT), Ok(true));
+    assert_eq!(scene.set_ui_glass(Some(surface), GLASS_EDGE_WIDTH_DEFAULT), Ok(false));
+    let index = scene.primitives.iter().position(|p| p.data[3] == 3001).unwrap();
+    let button = scene.primitives[index];
+    let main = scene.primitives.iter().find(|p| p.data[3] == 3000).unwrap();
+    let (center, half, corner) = surface.world_geometry().unwrap();
+    assert_eq!([button.a[0], button.a[1]], center);
+    assert_eq!([button.b[0], button.b[1]], half);
+    assert_eq!(button.a[3], corner);
+    assert_eq!(button.data[0], ELLIPSE_GLASS);
+    let diagonal = [half[0] * std::f32::consts::FRAC_1_SQRT_2, half[1] * std::f32::consts::FRAC_1_SQRT_2];
+    let (distance, z) = glass_shape::ellipse_projected(diagonal, [half[0], half[1], button.b[2]], button.b[3]);
+    assert!(distance < 1.0e-7);
+    assert!((z - (button.b[2] - button.b[3])).abs() < 2.0e-4, "diagonal follows the true ellipse perimeter");
+    assert!(glass_shape::ellipse_projected([half[0], half[1]], [half[0], half[1], button.b[2]], button.b[3]).0 > 0.0);
+    assert_eq!(button.data[1], main.data[1]);
+    assert_eq!(scene.materials.len(), materials);
+    assert!((button.a[2] - button.b[2] - 0.325).abs() < 1e-6);
+    assert!((button.a[2] + button.b[2] - 0.475).abs() < 1e-6);
+    assert!(scene.validate().is_ok());
+    assert!(scene.set_pose(0.0, &BTreeMap::from([(3000, [0.1, 0.0]), (3001, [0.2, 0.0])])));
+    assert_eq!(scene.primitives[index].a, button.a);
+    assert!(!scene.last_pose_affects_background() && !scene.last_pose_affects_fog());
+    assert!(scene.set_glass_edge_width(0.07));
+    assert_eq!(scene.primitives[index].b[3], corner);
+    assert_eq!(scene.primitives[index].b, scene.rest_primitives[index].b);
+    assert_eq!(scene.primitives[index].b, scene.baseline_primitives[index].b);
+    assert!(scene.set_glass_reflectance(0.2));
+    assert!(scene.set_glass_roughness(0.1));
+    assert_eq!(scene.materials[button.data[1] as usize].optical[3], 0.2);
+    assert!(scene.validate().is_ok());
+    scene.rest_primitives[index].a[0] += 1.0;
+    assert!(scene.validate().is_err());
+    scene.rest_primitives[index] = scene.primitives[index];
+    scene.primitives[index].a[2] = GLASS_FRONT_Z;
+    assert!(scene.validate().is_err());
+    scene.primitives[index] = scene.rest_primitives[index];
+    let background = scene.primitives.iter().position(|p| p.data[0] == SPHERE).unwrap();
+    let original = scene.primitives[background];
+    scene.primitives[background].a[2] = GLASS_FRONT_Z;
+    assert_eq!(scene.validate().unwrap_err(), "hybrid background must be behind glass");
+    scene.primitives[background] = original;
+    assert_eq!(scene.set_ui_glass(None, GLASS_EDGE_WIDTH_DEFAULT), Ok(true));
+    assert_eq!(scene.set_ui_glass(None, GLASS_EDGE_WIDTH_DEFAULT), Ok(false));
+    assert!(scene.validate().is_ok());
+    assert!(scene.set_parameters(SceneParameters { particle_size: 2.0, ..SceneParameters::default() }));
+    assert!(scene.set_pose(4.0, &BTreeMap::new()));
+    assert!(scene.validate().is_ok());
+    let mut disabled = Scene::reference(false);
+    assert!(disabled.set_ui_glass(Some(surface), GLASS_EDGE_WIDTH_DEFAULT).is_err());
+    assert_eq!(disabled.set_ui_glass(None, GLASS_EDGE_WIDTH_DEFAULT), Ok(false));
+}
+
+#[test]
+fn hybrid_background_depth_survives_controls_and_pose() {
+    let mut scene = Scene::reference(true);
+    assert!(scene.validate().is_ok());
+    let mut ramps = SceneRamps::default();
+    ramps.curve_width = ScalarRamp::flat(1.0);
+    ramps.particle_size = ScalarRamp::flat(1.0);
+    scene.set_ramps(ramps);
+    for (size, brightness, saturation, speed) in [(0.25, 0.0, 0.0, 0.0), (4.0, 4.0, 2.0, 3.0)] {
+        let parameters = SceneParameters { curve_width: size, particle_size: size,
+            curve_brightness: brightness, particle_brightness: if brightness == 0.0 { 0.0 } else { 6.0 },
+            curve_saturation: saturation, particle_saturation: saturation, motion_speed: speed };
+        scene.set_parameters(parameters);
+        scene.set_pose(123.0, &BTreeMap::from([(3000, [0.5, -0.4]), (1, [-0.2, 0.3])]));
+        assert!(scene.validate().is_ok());
+        let back = scene.primitives.iter().find(|p| p.data[0] == ROUNDED_BOX && p.data[3] == 3000)
+            .map(|p| p.a[2] - p.b[2]).unwrap();
+        assert!(scene.primitives.iter().filter(|p| !(p.data[0] == ROUNDED_BOX && p.data[3] == 3000))
+            .all(|p| bounds(p).1[2] < back));
+        assert!(scene.required_bvh_stack() <= BVH_STACK as u32);
+        if size == 4.0 {
+            let particle_upper = scene.primitives.iter().filter(|p| p.data[0] == SPHERE && is_particle_object(p.data[3]))
+                .map(|p| bounds(p).1[2]).fold(f32::NEG_INFINITY, f32::max);
+            assert!((particle_upper - 0.026951177).abs() < 0.0000001);
+        }
+    }
+    assert!(Scene::reference(false).validate().is_ok());
+}
+
+#[test]
+fn hybrid_rejects_background_intersection_and_front_but_allows_glass_off() {
+    for kind in [SPHERE, CAPSULE] {
+        for front in [false, true] {
+            let mut scene = Scene::reference(true);
+            let back = scene.primitives.iter().find(|p| p.data[0] == ROUNDED_BOX && p.data[3] == 3000)
+                .map(|p| p.a[2] - p.b[2]).unwrap();
+            let index = scene.primitives.iter().position(|p| p.data[0] == kind).unwrap();
+            let id = scene.primitives[index].data[3];
+            if kind == CAPSULE {
+                for p in scene.primitives.iter_mut().filter(|p| p.data[0] == CAPSULE && p.data[3] == id) {
+                    p.a[2] = back + if front { 0.1 } else { 0.0 };
+                    p.b[2] = p.a[2];
+                }
+            } else {
+                scene.primitives[index].a[2] = back + if front { 0.1 } else { 0.0 };
+                for light in scene.lights.iter_mut().filter(|l| l.meta[0] as usize == index) {
+                    light.position_radius = scene.primitives[index].a;
+                }
+            }
+            scene.refit_bvh();
+            assert_eq!(scene.validate().unwrap_err(), "hybrid background must be behind glass");
+            // Remove glass, rebuild topology and verify all other validation remains satisfied.
+            scene.primitives.retain(|p| !(p.data[0] == ROUNDED_BOX && p.data[3] == 3000));
+            scene.nodes = build_bvh(&mut scene.primitives);
+            scene.lights = scene.primitives.iter().enumerate().filter(|(_, p)| p.data[2] == 1).map(|(index, p)| GpuLight {
+                position_radius: p.a, emission: scene.materials[p.data[1] as usize].emission, meta: [index as u32, 0, 0, 0],
+            }).collect();
+            assert!(scene.validate().is_ok());
+        }
+    }
+}
+
+#[test]
+fn bvh_required_stack_matches_balanced_trees_and_survives_refits() {
+    let mut scene = Scene::reference(true);
+    assert!(scene.validate().is_ok());
+    let depth = scene.required_bvh_stack();
+    assert!(depth > 1 && depth <= BVH_STACK as u32);
+    assert!(depth.next_power_of_two() >= depth);
+    let topology: Vec<_> = scene.nodes.iter().map(|node| node.meta).collect();
+    let mut parameters = SceneParameters::default();
+    parameters.curve_width = 2.0;
+    assert!(scene.set_parameters(parameters));
+    assert!(scene.set_pose(12.0, &BTreeMap::from([(3000, [0.1, -0.05])])));
+    assert!(scene.validate().is_ok());
+    assert_eq!(scene.required_bvh_stack(), depth);
+    assert_eq!(topology, scene.nodes.iter().map(|node| node.meta).collect::<Vec<_>>());
+    assert!(scene.nodes.iter().all(|node| node.min[3] == 0.0 && node.max[3] == 0.0));
+
+    for (count, expected_depth) in [(1, 1), (4, 1), (5, 2), (8, 2), (9, 3), (16, 3), (17, 4)] {
+        let mut primitives = scene.primitives[..count].to_vec();
+        scene.nodes = build_bvh(&mut primitives);
+        assert_eq!(scene.required_bvh_stack(), expected_depth);
+        assert!(scene.required_bvh_stack().next_power_of_two() >= expected_depth);
+    }
+    scene.nodes.clear();
+    assert_eq!(scene.required_bvh_stack(), 0);
+    assert!(scene.validate().is_err());
+}
+
+#[test]
+fn fog_pose_dirty_follows_actual_emissive_geometry() {
+    let mut scene = Scene::reference(true);
+    let mut offsets = BTreeMap::from([(3000, [0.02, 0.0])]);
+    assert!(scene.set_pose(0.0, &offsets));
+    assert!(!scene.last_pose_affects_fog());
+    assert!(!scene.last_pose_affects_background());
+    offsets.insert(1, [0.01, -0.01]);
+    assert!(scene.set_pose(0.0, &offsets));
+    assert!(scene.last_pose_affects_fog());
+    assert!(scene.last_pose_affects_background());
+    assert!(!scene.set_pose(0.0, &offsets));
+    assert!(!scene.last_pose_affects_fog());
+    assert!(!scene.last_pose_affects_background());
+    let mut parameters = scene.parameters;
+    parameters.curve_brightness = 0.0;
+    parameters.particle_brightness = 0.0;
+    assert!(scene.set_parameters(parameters));
+    assert!(scene.set_pose(1.0, &offsets));
+    assert!(!scene.last_pose_affects_fog());
+    assert!(scene.last_pose_affects_background());
+    assert!(!scene.set_pose(f64::NAN, &offsets));
+    assert!(!scene.last_pose_affects_background());
+    assert!(scene.validate().is_ok());
+}
+
+#[test]
 fn scene_parameters_preserve_baselines_pose_and_lights() {
     let mut scene = Scene::reference(true);
     let primitives = scene.primitives.clone();
@@ -223,7 +399,7 @@ fn edge_width_preserves_pose_topology_and_lights() {
     assert!(!scene.set_glass_edge_width(GLASS_EDGE_WIDTH_DEFAULT));
     assert!(!scene.set_glass_edge_width(f32::NAN));
     assert!(!scene.set_glass_edge_width(f32::INFINITY));
-    for (input, width) in [(-1.0, GLASS_EDGE_WIDTH_MIN), (2.0, GLASS_EDGE_WIDTH_MAX), (0.015, 0.015), (GLASS_EDGE_WIDTH_DEFAULT, GLASS_EDGE_WIDTH_DEFAULT)] {
+    for (input, width) in [(-1.0, GLASS_EDGE_WIDTH_MIN), (2.0, GLASS_EDGE_WIDTH_MAX), (0.025, 0.025), (GLASS_EDGE_WIDTH_DEFAULT, GLASS_EDGE_WIDTH_DEFAULT)] {
         assert!(scene.set_glass_edge_width(input));
         let glass = scene.primitives[index];
         assert_eq!(glass.a, posed.a);
@@ -395,6 +571,59 @@ fn glass_tolerance_yields_to_real_sphere_and_misses_empty_corner() {
 }
 
 #[test]
+fn cached_pose_matches_per_primitive_formula() {
+    let mut scene = Scene::reference(true);
+    let (&particle, &curve) = scene.particle_curves.iter().next().unwrap();
+    let mut params = SceneParameters::default();
+    params.curve_width = 1.3;
+    params.particle_size = 0.7;
+    assert!(scene.set_parameters(params));
+    let mut offsets = BTreeMap::new();
+    offsets.insert(curve, [8.0, -8.0]);
+    offsets.insert(particle, [f32::NAN, 0.25]);
+    offsets.insert(3000, [0.4, f32::INFINITY]);
+    for (seconds, active_offsets) in [(13.0, &offsets), (13.0, &offsets),
+        (-19.25, &offsets), (0.0, &BTreeMap::new()), (f64::NAN, &offsets)] {
+        let mut expected = scene.primitives.clone();
+        let mut displacement = 0.0_f32;
+        let mut changed = false;
+        if seconds.is_finite() {
+            for (p, rest) in expected.iter_mut().zip(&scene.rest_primitives) {
+                let id = rest.data[3];
+                let owner = scene.particle_curves.get(&id).copied().unwrap_or(id);
+                let phase = (owner as f64 * 0.61803398875) % std::f64::consts::TAU;
+                let period = 20.0 + (owner % 61) as f64;
+                let angle = (seconds % period) * std::f64::consts::TAU / period;
+                let motion = if id == 3000 { [0.0, 0.0] } else {
+                    [(0.018 * ((angle + phase).sin() - phase.sin())) as f32,
+                     (0.012 * ((angle + phase + 1.1).sin() - (phase + 1.1).sin())) as f32]
+                };
+                let own = active_offsets.get(&id).copied().unwrap_or([0.0; 2]);
+                let parent = scene.particle_curves.get(&id).and_then(|id| active_offsets.get(id)).copied().unwrap_or([0.0; 2]);
+                let mut next = *rest;
+                for axis in 0..2 {
+                    let clean = |v: f32| if v.is_finite() { v.clamp(-4.0, 4.0) } else { 0.0 };
+                    let delta = motion[axis] + clean(own[axis]) + clean(parent[axis]);
+                    next.a[axis] = rest.a[axis] + delta;
+                    if rest.data[0] == CAPSULE { next.b[axis] = rest.b[axis] + delta; }
+                }
+                if p.a != next.a || p.b != next.b {
+                    changed = true;
+                    displacement = displacement.max((p.a[0] - next.a[0]).hypot(p.a[1] - next.a[1]));
+                }
+                *p = next;
+            }
+        }
+        assert_eq!(scene.set_pose(seconds, active_offsets), changed);
+        assert_eq!(scene.last_pose_displacement().to_bits(), displacement.to_bits());
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&scene.primitives), bytemuck::cast_slice::<_, u8>(&expected));
+        for light in &scene.lights {
+            assert_eq!(light.position_radius, scene.primitives[light.meta[0] as usize].a);
+        }
+    }
+}
+
+#[test]
 fn pose_is_rest_based_and_refits_existing_topology() {
     let mut scene = Scene::reference(true);
     assert_eq!(scene.last_pose_displacement(), 0.0);
@@ -537,8 +766,8 @@ fn fog_density_and_curve_sheets_follow_source_independently() {
             LayerContent::Fog(fog) => for patch in &fog.patches {
                 let (center, density) = patch.sample(37.0);
                 let actual = scene.fog[fog_index];
-                assert_eq!(actual.center, point(center.x, center.y, 0.04));
-                assert_eq!(actual.radius, [patch.radius / 1000.0, patch.radius / 1000.0, 0.055]);
+                assert_eq!(actual.center, point(center.x, center.y, 0.02));
+                assert_eq!(actual.radius, [patch.radius / 1000.0, patch.radius / 1000.0, 0.030]);
                 assert_eq!(actual.density, density);
                 fog_index += 1;
             },
@@ -724,7 +953,8 @@ fn glass_default_is_neutral_dielectric() {
     let scene = Scene::reference(true);
     let primitive = scene.primitives.iter().find(|p| p.data[3] == 3000).unwrap();
     let glass = scene.materials[primitive.data[1] as usize];
-    assert_eq!(GLASS_EDGE_WIDTH_DEFAULT, 0.040);
+    assert_eq!(GLASS_EDGE_WIDTH_DEFAULT, 0.005);
+    assert_eq!(primitive.b[3], GLASS_EDGE_WIDTH_DEFAULT);
     assert_eq!(GLASS_ROUGHNESS_DEFAULT, 0.0);
     assert_eq!(glass.base, [0.94, 0.98, 1.0, 0.0]);
     assert_eq!(glass.optical, [0.0, 1.0, 1.5, GLASS_REFLECTANCE_DEFAULT]);
