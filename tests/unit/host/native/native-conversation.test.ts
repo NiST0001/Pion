@@ -1,0 +1,577 @@
+import { describe, expect, it, vi } from 'vitest'
+import { createNativeConversationService, type NativeConversationDependencies } from '../../../../src/host/native/conversation/conversation'
+import { parseNativeConversationParams, type NativeConversationTarget } from '../../../../src/shared/desktop-protocol/native-conversation'
+import { DESKTOP_SLASH_COMMAND_NAMES } from '../../../../src/shared/slash-commands'
+import type { SessionInfo } from '../../../../src/shared/types'
+
+const target = (selectionRevision = 1, cwd = '/project'): NativeConversationTarget =>
+  ({ cwd, sessionId: 'real-session', sessionPath: `${cwd}/session.jsonl`, selectionRevision })
+const raw = (v: unknown) => JSON.stringify(v)
+const deferred = () => {
+  let resolve!: (value?: unknown) => void
+  const promise = new Promise<unknown>(r => { resolve = r })
+  return { promise, resolve }
+}
+function harness(commands: Pick<NativeConversationDependencies, 'executeCommand'> = {}) {
+  let current = target()
+  let live = true
+  let decision = 'trusted'
+  let backendId = 'real-backend'
+  let sdkYolo = false
+  const state = (): SessionInfo => ({ sessionId: current.sessionId!, sessionFile: current.sessionPath!,
+    messageCount: 0, pendingMessageCount: 0, isStreaming: false, isCompacting: false, yolo: sdkYolo,
+    liveState: { backendId, cwd: current.cwd, sessionPath: current.sessionPath!, revision: 1, events: [] } })
+  const invoke = vi.fn(async (method: string, _p: unknown): Promise<unknown> => {
+    if (method === 'project.trust.get') return { decision }
+    if (method === 'session.state') return state()
+    if (method === 'session.switch') return { cancelled: false }
+    return undefined
+  })
+  const prepare = vi.fn(async (_target: NativeConversationTarget, assertCurrent: () => void) => {
+    assertCurrent()
+    return state()
+  })
+  const validateTarget = vi.fn(async (_target: NativeConversationTarget, assertCurrent: () => void) => { assertCurrent() })
+  const service = createNativeConversationService({ invoke, prepare, validateTarget,
+    assertCurrent: () => { if (!live) throw new Error('retired') }, ...commands })
+  const select = (t = target()) => service.request('conversation.select', raw({ target: t }))
+  const send = (t = target(), message = 'hello', kind: 'send' | 'queue' = 'send') =>
+    service.request('conversation.send', raw({ target: t, message, kind, mode: 'plan' }))
+  const abort = (t = target()) => service.request('conversation.abort', raw({ target: t }))
+  return { invoke, prepare, validateTarget, service, select, send, abort, state,
+    setTarget: (t: NativeConversationTarget) => { current = t },
+    setBackend: (id: string) => { backendId = id }, setSdkYolo: (value: boolean) => { sdkYolo = value },
+    untrust: () => { decision = 'ask' }, retire: () => { live = false } }
+}
+
+describe('connection-scoped native conversation', () => {
+  const referenceId = 'reference-00000000-0000-4000-8000-000000000001'
+
+  it('retains explicit host YOLO approval for exactly the actual backend and supports revocation', async () => {
+    const h = harness()
+    await h.select()
+    h.service.setBackendYoloApproval('real-backend', true)
+    expect(await h.send()).toMatchObject({ phase: 'accepted' })
+    expect(h.invoke).toHaveBeenCalledWith('agent.yolo.set', { enabled: true })
+    h.invoke.mockClear()
+    h.service.setBackendYoloApproval('real-backend', false)
+    expect(await h.send()).toMatchObject({ phase: 'accepted' })
+    expect(h.invoke).toHaveBeenCalledWith('agent.yolo.set', { enabled: false })
+  })
+
+  it('keeps approval out of session metadata and replacement backends at the same path', async () => {
+    const h = harness()
+    await h.select()
+    h.setSdkYolo(true)
+    expect(await h.send()).toMatchObject({ phase: 'accepted' })
+    expect(h.invoke).toHaveBeenCalledWith('agent.yolo.set', { enabled: false })
+    h.service.setBackendYoloApproval('real-backend', true)
+    h.setBackend('replacement-backend')
+    h.invoke.mockClear()
+    expect(await h.send()).toMatchObject({ phase: 'accepted' })
+    expect(h.invoke).toHaveBeenCalledWith('agent.yolo.set', { enabled: false })
+    expect(h.invoke).toHaveBeenCalledWith('agent.mode.set', { mode: 'plan' })
+  })
+
+  it('restores requested plan whitelist after an external build setter on the same backend', async () => {
+    const h = harness()
+    await h.select()
+    expect(await h.send()).toMatchObject({ phase: 'accepted' })
+    await h.service.withExternalMutation(target(), async guard => {
+      guard(); h.service.invalidateBackendMode('real-backend')
+      await h.invoke('agent.mode.set', { mode: 'build' }); guard()
+    })
+    h.invoke.mockClear()
+    expect(await h.send()).toMatchObject({ phase: 'accepted' })
+    expect(h.invoke).toHaveBeenCalledWith('agent.mode.set', { mode: 'plan' })
+  })
+
+  it('invalidates cached plan application before an external setter, including failed setters', async () => {
+    const h = harness()
+    await h.select()
+    expect(await h.send()).toMatchObject({ phase: 'accepted' })
+    await expect(h.service.withExternalMutation(target(), async guard => {
+      guard(); h.service.invalidateBackendMode('real-backend')
+      throw new Error('setter failed after possible mutation')
+    })).rejects.toThrow('setter failed')
+    expect(await h.send()).toMatchObject({ phase: 'accepted' })
+    expect(h.invoke.mock.calls.filter(c => c[0] === 'agent.mode.set')).toHaveLength(2)
+  })
+
+  it('external mode mutation retains admission and stale selection never records host approval', async () => {
+    const h = harness(), entered = deferred(), wait = deferred()
+    await h.select()
+    const external = h.service.withExternalMutation(target(), async guard => {
+      h.service.invalidateBackendMode('real-backend'); entered.resolve(); await wait.promise
+      guard(); h.service.setBackendYoloApproval('real-backend', true)
+    })
+    await entered.promise
+    expect(await h.send()).toMatchObject({ errorCode: 'operation-pending' })
+    expect(await h.abort()).toMatchObject({ errorCode: 'operation-pending' })
+    await h.select(target(2))
+    wait.resolve()
+    await expect(external).rejects.toThrow('stale-selection')
+    expect(await h.send(target(2))).toMatchObject({ phase: 'accepted' })
+    expect(h.invoke).toHaveBeenCalledWith('agent.yolo.set', { enabled: false })
+  })
+
+  it('host approval preserves trust admission and retires with the connection owner', async () => {
+    const h = harness()
+    await h.select(); h.service.setBackendYoloApproval('real-backend', true); h.untrust()
+    expect(await h.send()).toMatchObject({ errorCode: 'project-untrusted' })
+    expect(h.prepare).not.toHaveBeenCalled()
+    expect(h.invoke.mock.calls.some(c => c[0] === 'agent.yolo.set')).toBe(false)
+    h.retire()
+    expect(() => h.service.setBackendYoloApproval('real-backend', true)).toThrow('owner-retired')
+    expect(() => h.service.invalidateBackendMode('real-backend')).toThrow('owner-retired')
+  })
+
+  it('keeps the public message budget and validates optional opaque reference IDs', () => {
+    const params = { target: target(), message: 'x', kind: 'send', mode: 'build', referenceIds: [referenceId] }
+    expect(parseNativeConversationParams('conversation.send', raw(params))).toEqual(params)
+    for (const referenceIds of [[referenceId, referenceId], ['reference-invalid'], Array(33).fill(referenceId)]) {
+      expect(() => parseNativeConversationParams('conversation.send', raw({ ...params, referenceIds }))).toThrow()
+    }
+    expect(() => parseNativeConversationParams('conversation.send', raw({ ...params, message: 'x'.repeat(12001) }))).toThrow()
+  })
+
+  it('rejects unresolved private references before trust, history or SDK startup', async () => {
+    const h = harness()
+    const resolveReferences = vi.fn(() => { throw new Error('private reference unavailable') })
+    const rebindReferences = vi.fn(), consumeReferences = vi.fn()
+    const service = createNativeConversationService({ invoke: h.invoke, prepare: h.prepare, validateTarget: h.validateTarget,
+      assertCurrent: () => {}, resolveReferences, rebindReferences, consumeReferences })
+    await service.request('conversation.select', raw({ target: target() }))
+    expect(await service.request('conversation.send', raw({ target: target(), message: '', kind: 'send', mode: 'build',
+      referenceIds: [referenceId] }))).toMatchObject({ phase: 'not-sent', target: target() })
+    expect(h.invoke).not.toHaveBeenCalled(); expect(h.prepare).not.toHaveBeenCalled()
+    expect(rebindReferences).not.toHaveBeenCalled(); expect(consumeReferences).not.toHaveBeenCalled()
+  })
+
+  it('checks combined UTF-8 reference/image budget before startup and again at dispatch', async () => {
+    const h = harness(), order: string[] = []
+    const resolveReferences = vi.fn(() => { order.push('resolve'); return '原文\n参考' })
+    const resolveAttachments = vi.fn<NonNullable<NativeConversationDependencies['resolveAttachments']>>((_ids, _logical, _actual, guard, bytes) => {
+      guard(); expect(bytes).toBe(Buffer.byteLength('原文\n参考', 'utf8')); order.push('images'); return []
+    })
+    const rebindReferences = vi.fn(() => { order.push('rebind') })
+    const consumeReferences = vi.fn((ids: string[]) => { expect(ids).toEqual([referenceId]); order.push('consume'); throw new Error('cleanup retired') })
+    const normal = h.invoke.getMockImplementation()!
+    h.invoke.mockImplementation(async (method, p) => { order.push(method); return normal(method, p) })
+    const service = createNativeConversationService({ invoke: h.invoke, prepare: h.prepare, validateTarget: h.validateTarget,
+      assertCurrent: () => {}, resolveReferences, resolveAttachments, rebindReferences, consumeReferences })
+    await service.request('conversation.select', raw({ target: target() }))
+    expect(await service.request('conversation.send', raw({ target: target(), message: '', kind: 'queue', mode: 'build',
+      referenceIds: [referenceId] }))).toMatchObject({ phase: 'accepted' })
+    expect(order.slice(0, 3)).toEqual(['resolve', 'images', 'project.trust.get'])
+    expect(order.slice(-5)).toEqual(['resolve', 'images', 'rebind', 'agent.queue', 'consume'])
+    expect(h.invoke).toHaveBeenCalledWith('agent.queue', { message: '原文\n参考' })
+    expect(resolveReferences).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects a combined reference/image budget before all SDK preparation', async () => {
+    const h = harness(), rebindReferences = vi.fn()
+    const service = createNativeConversationService({ invoke: h.invoke, prepare: h.prepare, validateTarget: h.validateTarget,
+      assertCurrent: () => {}, resolveReferences: () => 'private text',
+      resolveAttachments: () => { throw new Error('combined budget exceeded') }, rebindReferences })
+    await service.request('conversation.select', raw({ target: target() }))
+    expect(await service.request('conversation.send', raw({ target: target(), message: 'draft', kind: 'send', mode: 'build',
+      referenceIds: [referenceId] }))).toMatchObject({ phase: 'not-sent' })
+    expect(h.invoke).not.toHaveBeenCalled(); expect(h.prepare).not.toHaveBeenCalled()
+    expect(rebindReferences).not.toHaveBeenCalled()
+  })
+
+  it('holds the original reference queue promise and retains snapshots on unknown dispatch', async () => {
+    const h = harness(), wait = deferred(), entered = deferred(), consumeReferences = vi.fn()
+    const normal = h.invoke.getMockImplementation()!
+    h.invoke.mockImplementation(async (method, p) => {
+      if (method === 'agent.queue') { entered.resolve(); await wait.promise; throw new Error('unknown RPC') }
+      return normal(method, p)
+    })
+    const service = createNativeConversationService({ invoke: h.invoke, prepare: h.prepare, validateTarget: h.validateTarget,
+      assertCurrent: () => {}, resolveReferences: () => 'private text', consumeReferences })
+    await service.request('conversation.select', raw({ target: target() }))
+    const params = raw({ target: target(), message: 'draft', kind: 'queue', mode: 'build', referenceIds: [referenceId] })
+    const first = service.request('conversation.send', params)
+    await entered.promise
+    expect(await service.request('conversation.send', params)).toMatchObject({ errorCode: 'operation-pending' })
+    expect(consumeReferences).not.toHaveBeenCalled()
+    wait.resolve()
+    expect(await first).toMatchObject({ phase: 'unknown' })
+    expect(consumeReferences).not.toHaveBeenCalled()
+    expect(await service.request('conversation.send', params)).toMatchObject({ errorCode: 'backend-quarantined' })
+    expect(h.invoke.mock.calls.filter(c => c[0] === 'agent.queue')).toHaveLength(1)
+  })
+
+  it('retains private references on a final pre-invocation rejection', async () => {
+    const h = harness(), rebindReferences = vi.fn(), consumeReferences = vi.fn()
+    const resolveReferences = vi.fn().mockReturnValueOnce('private').mockImplementationOnce(() => { throw new Error('changed scope') })
+    const service = createNativeConversationService({ invoke: h.invoke, prepare: h.prepare, validateTarget: h.validateTarget,
+      assertCurrent: () => {}, resolveReferences, rebindReferences, consumeReferences })
+    const fresh = { ...target(), sessionPath: null, sessionId: null }
+    await service.request('conversation.select', raw({ target: fresh }))
+    expect(await service.request('conversation.send', raw({ target: fresh, message: 'draft', kind: 'send', mode: 'build',
+      referenceIds: [referenceId] }))).toMatchObject({ phase: 'not-sent', target: fresh })
+    expect(rebindReferences).not.toHaveBeenCalled(); expect(consumeReferences).not.toHaveBeenCalled()
+    expect(h.invoke.mock.calls.some(c => c[0] === 'agent.send')).toBe(false)
+    expect(service.selectedTarget()).toEqual(fresh)
+  })
+
+  it('rejects missing private attachment snapshots before starting the SDK', async () => {
+    const h = harness()
+    const resolveAttachments = vi.fn(() => { throw new Error('missing attachment') })
+    const service = createNativeConversationService({ invoke: h.invoke, prepare: h.prepare, validateTarget: h.validateTarget,
+      assertCurrent: () => {}, resolveAttachments })
+    await service.request('conversation.select', raw({ target: target() }))
+    expect(await service.request('conversation.send', raw({ target: target(), message: 'x', kind: 'send', mode: 'build',
+      attachmentIds: ['attachment-00000000-0000-4000-8000-000000000001'] }))).toMatchObject({ phase: 'not-sent', target: target() })
+    expect(h.invoke).not.toHaveBeenCalled(); expect(h.prepare).not.toHaveBeenCalled(); expect(h.validateTarget).not.toHaveBeenCalled()
+  })
+
+  it('keeps a new draft and attachment scope unchanged after a proven local preparation failure', async () => {
+    const h = harness(), preparedTarget = vi.fn(), normal = h.invoke.getMockImplementation()!
+    let rejectMode = true
+    h.invoke.mockImplementation(async (method, p) => {
+      if (method === 'agent.mode.set' && rejectMode) { rejectMode = false; throw new Error('mode unavailable') }
+      return normal(method, p)
+    })
+    const service = createNativeConversationService({ invoke: h.invoke, prepare: h.prepare, validateTarget: h.validateTarget,
+      assertCurrent: () => {}, preparedTarget })
+    const fresh = { ...target(), sessionPath: null, sessionId: null }
+    await service.request('conversation.select', raw({ target: fresh }))
+    const params = raw({ target: fresh, message: 'hello', kind: 'send', mode: 'build' })
+    expect(await service.request('conversation.send', params)).toMatchObject({ phase: 'not-sent', target: fresh })
+    expect(preparedTarget).not.toHaveBeenCalled()
+    expect(h.invoke.mock.calls.some(c => c[0] === 'agent.send')).toBe(false)
+    expect(await service.request('conversation.send', params)).toMatchObject({ phase: 'accepted', target: target() })
+    expect(preparedTarget).toHaveBeenCalledOnce()
+    expect(h.invoke.mock.calls.filter(c => c[0] === 'agent.send')).toHaveLength(1)
+  })
+
+  it('retires a captured business guard across selection ABA', async () => {
+    const h = harness(); await h.select()
+    const guard = h.service.assertSelected(target())
+    expect(() => guard()).not.toThrow()
+    await h.select(target(2, '/b')); await h.select(target(3))
+    expect(() => guard()).toThrow()
+    expect(() => h.service.assertSelected(target(3))()).not.toThrow()
+    expect(h.invoke).not.toHaveBeenCalled()
+  })
+
+  it('registers pure monotonic selection, permanently rejecting ABA revisions', async () => {
+    const h = harness()
+    await h.select()
+    await h.select(target(2, '/b'))
+    await h.select(target(3))
+    expect(h.invoke).not.toHaveBeenCalled()
+    expect(await h.select()).toMatchObject({ phase: 'not-sent', errorCode: 'stale-selection' })
+    expect(await h.send()).toMatchObject({ phase: 'not-sent', errorCode: 'stale-selection' })
+    expect(await h.select(target(3, '/b'))).toMatchObject({ errorCode: 'stale-selection' })
+    expect(h.invoke).not.toHaveBeenCalled()
+  })
+
+  it('refuses untrusted projects before start, without approval', async () => {
+    const h = harness(); await h.select(); h.untrust()
+    expect(await h.send()).toMatchObject({ phase: 'not-sent', errorCode: 'project-untrusted' })
+    expect(h.invoke.mock.calls.map(c => c[0])).toEqual(['project.trust.get'])
+  })
+
+  it('cancels preparation synchronously while holding its actual pending slot', async () => {
+    const h = harness(); await h.select()
+    const wait = deferred()
+    h.invoke.mockImplementationOnce(() => wait.promise)
+    const first = h.send()
+    expect(await h.abort()).toMatchObject({ phase: 'not-sent', errorCode: 'cancelled' })
+    expect(await h.send()).toMatchObject({ errorCode: 'operation-pending' })
+    wait.resolve({ decision: 'trusted' })
+    expect(await first).toMatchObject({ phase: 'not-sent', errorCode: 'cancelled' })
+    expect(h.invoke.mock.calls.map(c => c[0])).toEqual(['project.trust.get'])
+    expect(await h.send()).toMatchObject({ phase: 'accepted' })
+    expect(h.invoke.mock.calls.filter(c => c[0] === 'agent.send')).toHaveLength(1)
+  })
+
+  it('keeps A pending after selecting B; late preparation never dispatches', async () => {
+    const h = harness(); await h.select()
+    const wait = deferred(); h.invoke.mockImplementationOnce(() => wait.promise)
+    const first = h.send()
+    const b = target(2, '/b'); await h.select(b); h.setTarget(b)
+    expect(await h.send(b)).toMatchObject({ errorCode: 'operation-pending' })
+    wait.resolve({ decision: 'trusted' })
+    expect(await first).toMatchObject({ errorCode: 'stale-selection' })
+    expect(h.invoke).toHaveBeenCalledTimes(1)
+    expect(await h.send(b)).toMatchObject({ phase: 'accepted', target: b })
+  })
+
+  it('executes bound-draft commands against canonical identity while routing navigation to the retained logical draft', async () => {
+    const executeCommand = vi.fn<NonNullable<NativeConversationDependencies['executeCommand']>>()
+    const h = harness({ executeCommand })
+    const logical = { ...target(), sessionPath: null, sessionId: null }
+    await h.select(logical)
+    expect(await h.send(logical)).toMatchObject({ phase: 'accepted', target: target() })
+    const canonical = h.service.canonicalTarget(logical)
+    expect(canonical).toEqual(target())
+    h.invoke.mockClear(); h.prepare.mockClear(); h.validateTarget.mockClear()
+    const result = { status: 'display' as const, text: 'open auth', navigation: {
+      kind: 'auth' as const, target: canonical, ownerId: 7, intentRevision: 9,
+      argument: 'openai-codex', authIntent: 'login' as const } }
+    executeCommand.mockImplementationOnce(async (actual, slash, guard) => {
+      expect(actual).toEqual(canonical)
+      expect(slash).toBe('/login openai-codex')
+      guard(); h.service.assertSelected(actual)()
+      return result
+    })
+    expect(await h.send(logical, '/login openai-codex')).toEqual({
+      target: logical, phase: 'not-sent', errorCode: 'native-command',
+      command: { ...result, navigation: { ...result.navigation, target: logical } } })
+    expect(result.navigation.target).toEqual(canonical)
+    const display = { status: 'display' as const, text: 'cached status only' }
+    executeCommand.mockResolvedValueOnce(display)
+    const response = await h.send(logical, '/status')
+    expect(response.command).toBe(display)
+    expect(response.command).not.toHaveProperty('navigation')
+    expect(h.invoke).not.toHaveBeenCalled()
+    expect(h.prepare).not.toHaveBeenCalled(); expect(h.validateTarget).not.toHaveBeenCalled()
+  })
+
+  it('keeps the captured canonical command lease stale through A-B-A before actual dispatch', async () => {
+    const entered = deferred(), gate = deferred(), actualDispatch = vi.fn()
+    const executeCommand = vi.fn<NonNullable<NativeConversationDependencies['executeCommand']>>()
+    const h = harness({ executeCommand })
+    const logical = { ...target(), sessionPath: null, sessionId: null }
+    await h.select(logical); await h.send(logical)
+    const canonical = h.service.canonicalTarget(logical)
+    const capturedGuard = h.service.assertSelected(canonical)
+    executeCommand.mockImplementationOnce(async (actual, _slash, guard) => {
+      entered.resolve()
+      expect(actual).toEqual(canonical)
+      guard(); capturedGuard()
+      await gate.promise
+      guard(); capturedGuard(); actualDispatch()
+      return { status: 'display', text: 'open', navigation: {
+        kind: 'settings', target: actual, ownerId: 1, intentRevision: 1 } }
+    })
+    h.invoke.mockClear(); h.prepare.mockClear(); h.validateTarget.mockClear()
+    const work = h.send(logical, '/settings')
+    await entered.promise
+    await h.select(target(2, '/other'))
+    await h.select({ ...logical, selectionRevision: 3 })
+    expect(() => capturedGuard()).toThrow('stale-selection')
+    gate.resolve()
+    const response = await work
+    expect(response).toMatchObject({ phase: 'not-sent', errorCode: 'native-command', command: { status: 'unavailable' } })
+    expect(response.command).not.toHaveProperty('navigation')
+    expect(actualDispatch).not.toHaveBeenCalled()
+    expect(h.invoke).not.toHaveBeenCalled()
+    expect(h.prepare).not.toHaveBeenCalled(); expect(h.validateTarget).not.toHaveBeenCalled()
+  })
+
+  it('never routes queued core commands through the command hook or SDK', async () => {
+    const executeCommand = vi.fn<NonNullable<NativeConversationDependencies['executeCommand']>>()
+    const h = harness({ executeCommand }); await h.select()
+    for (const command of DESKTOP_SLASH_COMMAND_NAMES) {
+      const response = await h.send(target(), `/${command}`, 'queue')
+      expect(response).toMatchObject({ phase: 'not-sent', errorCode: 'native-command', command: { status: 'display' } })
+      expect(response.command).not.toHaveProperty('navigation')
+    }
+    expect(executeCommand).not.toHaveBeenCalled(); expect(h.invoke).not.toHaveBeenCalled()
+    expect(h.prepare).not.toHaveBeenCalled(); expect(h.validateTarget).not.toHaveBeenCalled()
+  })
+
+  it('intercepts every core command before SDK activity, preserving SDK resource commands', async () => {
+    const h = harness(); await h.select()
+    for (const command of DESKTOP_SLASH_COMMAND_NAMES) {
+      expect(await h.send(target(), ` /${command}\nmalformed arguments `, 'queue'))
+        .toMatchObject({ phase: 'not-sent', errorCode: 'native-command' })
+    }
+    expect(h.invoke).not.toHaveBeenCalled()
+    expect(await h.send(target(), '/skill:resource')).toMatchObject({ phase: 'accepted' })
+    expect(h.invoke).toHaveBeenCalledWith('agent.send', { message: '/skill:resource' })
+  })
+
+  it('checks real live identity and executes false YOLO/mode before exactly one queue call', async () => {
+    const h = harness(); await h.select()
+    expect(await h.send(target(), 'queue me', 'queue')).toMatchObject({ phase: 'accepted' })
+    expect(h.invoke.mock.calls.map(c => c[0])).toEqual(['project.trust.get', 'agent.start', 'session.switch',
+      'agent.yolo.set', 'agent.mode.set', 'project.trust.get', 'session.state', 'agent.queue'])
+    expect(h.validateTarget).toHaveBeenCalledWith(target(), expect.any(Function))
+    expect(h.prepare).toHaveBeenCalledWith(target(), expect.any(Function))
+    expect(h.invoke).toHaveBeenCalledWith('agent.yolo.set', { enabled: false })
+    expect(h.invoke).toHaveBeenCalledWith('agent.mode.set', { mode: 'plan' })
+    expect(h.invoke.mock.calls.filter(c => c[0] === 'agent.queue')).toHaveLength(1)
+  })
+
+  it('adopts new identity only from real STATE and reuses it on subsequent input', async () => {
+    const h = harness()
+    const fresh = { ...target(), sessionId: null, sessionPath: null }
+    await h.select(fresh)
+    expect(await h.send(fresh)).toMatchObject({ phase: 'accepted', target: target() })
+    expect(await h.send(fresh)).toMatchObject({ phase: 'accepted', target: target() })
+    expect(h.invoke.mock.calls.filter(c => c[0] === 'session.new')).toHaveLength(1)
+    expect(h.invoke).toHaveBeenCalledWith('session.state', { target: target() })
+    expect(h.service.selectedTarget()).toEqual(target())
+  })
+
+  it('refuses wrong session/cwd after explicit switch, including abort without loading', async () => {
+    const h = harness(); await h.select(); h.setTarget(target(1, '/other'))
+    expect(await h.send()).toMatchObject({ phase: 'not-sent', errorCode: 'scope-unverified' })
+    expect(h.invoke).toHaveBeenCalledWith('session.switch', { sessionPath: target().sessionPath })
+    expect(h.invoke.mock.calls.some(c => c[0] === 'agent.send')).toBe(false)
+    h.invoke.mockClear()
+    expect(await h.abort()).toMatchObject({ phase: 'not-sent', errorCode: 'scope-unverified' })
+    expect(h.invoke.mock.calls.map(c => c[0])).toEqual(['session.state'])
+    expect(h.invoke).not.toHaveBeenCalledWith('agent.abort', {})
+  })
+
+  it('aborts an exact existing runtime after metadata-only selection ABA without preparing it', async () => {
+    const h = harness(); await h.select(); await h.send()
+    await h.select(target(2, '/b')); await h.select(target(3))
+    h.invoke.mockClear(); h.prepare.mockClear(); h.validateTarget.mockClear()
+    expect(await h.abort(target(3))).toMatchObject({ phase: 'accepted', target: target(3) })
+    expect(h.invoke.mock.calls.map(c => c[0])).toEqual(['session.state', 'agent.abort'])
+    expect(h.invoke).toHaveBeenCalledWith('session.state', { target: target(3) })
+    expect(h.invoke).toHaveBeenCalledWith('agent.abort', { target: target(3), expectedBackendId: 'real-backend' })
+    expect(h.prepare).not.toHaveBeenCalled(); expect(h.validateTarget).not.toHaveBeenCalled()
+  })
+
+  it('preserves an accepted abort after its display selection retires', async () => {
+    const h = harness(); await h.select()
+    const wait = deferred(), entered = deferred(), normal = h.invoke.getMockImplementation()!
+    h.invoke.mockImplementation(async (method, p) => { if (method === 'agent.abort') { entered.resolve(); return wait.promise }; return normal(method, p) })
+    const abort = h.abort(); await entered.promise
+    await h.select(target(2, '/b')); wait.resolve()
+    expect(await abort).toMatchObject({ phase: 'accepted', target: target() })
+    expect(h.prepare).not.toHaveBeenCalled()
+  })
+
+  it('quarantines unknown delivery and never automatically repeats a called send', async () => {
+    const h = harness(); await h.select()
+    const normal = h.invoke.getMockImplementation()!
+    h.invoke.mockImplementation(async (method, p) => {
+      if (method === 'agent.send') throw new Error('RPC rejected after delivery')
+      return normal(method, p)
+    })
+    expect(await h.send()).toMatchObject({ phase: 'unknown', errorCode: 'dispatch-unknown' })
+    expect(await h.send()).toMatchObject({ phase: 'not-sent', errorCode: 'backend-quarantined' })
+    expect(h.invoke.mock.calls.filter(c => c[0] === 'agent.send')).toHaveLength(1)
+    // A matched explicit abort remains usable after unknown input delivery.
+    expect(await h.abort()).toMatchObject({ phase: 'accepted' })
+    expect(h.invoke).toHaveBeenCalledWith('agent.abort', {
+      target: target(),
+      expectedBackendId: 'real-backend'
+    })
+  })
+
+  it.each(['select', 'abort', 'owner'] as const)(
+    'preserves positive dispatch acceptance after %s retires its display intent', async retirement => {
+      for (const kind of ['send', 'queue'] as const) {
+        const h = harness(); await h.select()
+        const wait = deferred(); const entered = deferred()
+        const normal = h.invoke.getMockImplementation()!
+        h.invoke.mockImplementation(async (method, p) => {
+          if (method === `agent.${kind}`) { entered.resolve(); return wait.promise }
+          return normal(method, p)
+        })
+        const first = h.send(target(), 'hello', kind); await entered.promise
+        const originalInfo = h.state()
+        if (retirement === 'select') {
+          const b = target(2, '/b'); await h.select(b); h.setTarget(b)
+        } else if (retirement === 'abort') {
+          expect(await h.abort()).toMatchObject({ phase: 'accepted' })
+        } else h.retire()
+        const callsAtResolution = h.invoke.mock.calls.length
+        wait.resolve()
+        expect(await first).toEqual({ phase: 'accepted', target: target(), info: originalInfo })
+        expect(h.invoke).toHaveBeenCalledTimes(callsAtResolution)
+        expect(h.invoke.mock.calls.filter(c => c[0] === `agent.${kind}`)).toHaveLength(1)
+        if (retirement !== 'owner') {
+          const next = retirement === 'select' ? target(2, '/b') : target()
+          h.invoke.mockImplementation(normal)
+          expect(await h.send(next)).toMatchObject({ phase: 'accepted', target: next })
+        }
+      }
+    })
+
+  it('holds a real abort Promise, refusing duplicate abort and competing input', async () => {
+    const h = harness(); await h.select(); await h.send()
+    const wait = deferred(); const entered = deferred()
+    const normal = h.invoke.getMockImplementation()!
+    h.invoke.mockImplementation(async (method, p) => {
+      if (method === 'agent.abort') { entered.resolve(); return wait.promise }
+      return normal(method, p)
+    })
+    const first = h.abort(); await entered.promise
+    expect(await h.abort()).toMatchObject({ errorCode: 'operation-pending' })
+    expect(await h.send()).toMatchObject({ errorCode: 'operation-pending' })
+    wait.resolve()
+    expect(await first).toMatchObject({ phase: 'accepted' })
+    expect(h.invoke.mock.calls.filter(c => c[0] === 'agent.abort')).toHaveLength(1)
+  })
+
+  it('reuses only its positively applied backend mode to admit subsequent queue input', async () => {
+    const h = harness(); await h.select()
+    expect(await h.send()).toMatchObject({ phase: 'accepted' })
+    expect(await h.send(target(), 'next', 'queue')).toMatchObject({ phase: 'accepted' })
+    expect(h.invoke.mock.calls.filter(c => c[0] === 'agent.mode.set')).toHaveLength(1)
+    expect(h.invoke.mock.calls.filter(c => c[0] === 'agent.yolo.set')).toHaveLength(2)
+    expect(h.invoke.mock.calls.filter(c => c[0] === 'agent.queue')).toHaveLength(1)
+  })
+
+  it('checks owner after every await and keeps preparation pending until actual release', async () => {
+    const h = harness(); await h.select()
+    const wait = deferred(); h.invoke.mockImplementationOnce(() => wait.promise)
+    const first = h.send(); h.retire(); wait.resolve({ decision: 'trusted' })
+    expect(await first).toMatchObject({ phase: 'not-sent', errorCode: 'owner-retired' })
+    expect(h.invoke).toHaveBeenCalledTimes(1)
+  })
+
+  it('validates existing headers before any start or switch and skips validation for new intent', async () => {
+    const h = harness(); await h.select()
+    h.validateTarget.mockRejectedValueOnce(new Error('header mismatch'))
+    expect(await h.send()).toMatchObject({ phase: 'not-sent', errorCode: 'preparation-failed' })
+    expect(h.invoke.mock.calls.map(c => c[0])).toEqual(['project.trust.get'])
+    expect(h.prepare).not.toHaveBeenCalled()
+    const fresh = { ...target(2), sessionPath: null, sessionId: null }
+    await h.select(fresh)
+    expect(await h.send(fresh)).toMatchObject({ phase: 'accepted' })
+    expect(h.validateTarget).toHaveBeenCalledTimes(1)
+    expect(h.invoke).toHaveBeenCalledWith('session.new', {})
+  })
+
+  it('awaits explicit real startup before STATE and dispatch, retaining its slot across ABA', async () => {
+    const h = harness(); await h.select()
+    const wait = deferred(); const entered = deferred()
+    h.prepare.mockImplementationOnce(async (_target, assertCurrent) => {
+      entered.resolve()
+      await wait.promise
+      assertCurrent()
+      return h.state()
+    })
+    const first = h.send(); await entered.promise
+    expect(h.invoke.mock.calls.map(c => c[0])).toEqual(['project.trust.get', 'agent.start', 'session.switch'])
+    await h.select(target(2, '/b')); await h.select(target(3))
+    expect(await h.send(target(3))).toMatchObject({ errorCode: 'operation-pending' })
+    wait.resolve()
+    expect(await first).toMatchObject({ phase: 'not-sent', errorCode: 'stale-selection' })
+    expect(h.invoke.mock.calls.some(c => c[0] === 'agent.send' || c[0] === 'session.state')).toBe(false)
+  })
+
+  it('starts a fresh session only on explicit Send and accepts its allocated live header', async () => {
+    const h = harness()
+    const fresh = { ...target(), sessionPath: null, sessionId: null }
+    await h.select(fresh)
+    expect(h.invoke).not.toHaveBeenCalled()
+    expect(h.prepare).not.toHaveBeenCalled()
+    expect(await h.send(fresh)).toMatchObject({ phase: 'accepted', target: target() })
+    expect(h.invoke.mock.calls.map(c => c[0])).toEqual(['project.trust.get', 'agent.start', 'session.new',
+      'agent.yolo.set', 'agent.mode.set', 'project.trust.get', 'session.state', 'agent.send'])
+    expect(h.prepare).toHaveBeenCalledTimes(1)
+  })
+
+  it('validates exact raw schemas, positive safe revisions and UTF16 budget', () => {
+    expect(() => parseNativeConversationParams('conversation.select', raw({ target: { ...target(), sessionId: null } }))).toThrow()
+    expect(() => parseNativeConversationParams('conversation.select', raw({ target: target(0) }))).toThrow()
+    expect(() => parseNativeConversationParams('conversation.select', '{"target":{},"target":{}}')).toThrow()
+    expect(() => parseNativeConversationParams('conversation.send', raw({ target: target(), message: '😀'.repeat(6001), kind: 'send', mode: 'build' }))).toThrow()
+    expect(() => parseNativeConversationParams('conversation.send', raw({ target: target(), message: '😀'.repeat(6000), kind: 'send', mode: 'build' }))).not.toThrow()
+  })
+})

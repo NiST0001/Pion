@@ -4,12 +4,12 @@ import { link, mkdir, open, readFile, realpath, stat, unlink, writeFile } from '
 import { constants as fsConstants } from 'node:fs'
 import type { AgentHostServices, AgentHostWindow } from '../../host/agent-host'
 import type { AgentRuntimeFactory } from '../../host/agent-runtime'
-import type { NativeP4ModeLease } from '../../host/native-p4-capabilities'
-import type { NativeGeneratedImageClaimer } from '../../host/native-generated-images'
+import type { NativeP4ModeLease } from '../../host/native/business/capabilities'
+import type { NativeGeneratedImageClaimer } from '../../host/native/media/generated-images'
 import type { NativeGeneratedImageTransfer } from '../../shared/desktop-protocol/policy-runtime'
 import { claimBuiltinGeneratedImage } from './image-generation'
 import type { NativeP4TaskScope } from '../../shared/desktop-protocol/native-p4-tasks'
-import type { NativeP4ModelsLease } from '../../host/native-p4-models'
+import type { NativeP4ModelsLease } from '../../host/native/business/models'
 import type { NativeConversationTarget } from '../../shared/desktop-protocol/native-conversation'
 import { nativeModelText, type NativeP4ModelIdentity } from '../../shared/desktop-protocol/native-p4-models'
 import { attachPolicyOwnerPipe } from '../../host/policy-pipe'
@@ -6590,7 +6590,7 @@ export class AgentBridge {
     }, setPlan: enabled => mutate('plan', enabled), setYolo: enabled => mutate('yolo', enabled) }
   }
 
-  private nativeCommandReceipts = new WeakMap<BackendRecord, import('../../host/native-p4-commands').NativeP4CommandLease>()
+  private nativeCommandReceipts = new WeakMap<BackendRecord, import('../../host/native/business/commands').NativeP4CommandLease>()
 
   /** Cached command fences remain usable by their own retained export. The
    * original export API separately excludes new readers/operations and checks
@@ -6607,7 +6607,7 @@ export class AgentBridge {
   }
 
   /** Pure cache capture. A receipt exists only after explicit existing-SDK prepare. */
-  captureNativeCommandLease(target: NativeConversationTarget, assertCurrent: () => void): import('../../host/native-p4-commands').NativeP4CommandLease | null {
+  captureNativeCommandLease(target: NativeConversationTarget, assertCurrent: () => void): import('../../host/native/business/commands').NativeP4CommandLease | null {
     assertCurrent()
     if (!target.sessionId || !target.sessionPath) return null
     const backend = this.existingNativeBackend(target)
@@ -6625,7 +6625,7 @@ export class AgentBridge {
   }
 
   /** User-requested metadata only, never ensures a backend or reads a session file. */
-  async prepareNativeCommandLease(target: NativeConversationTarget, assertCurrent: () => void): Promise<import('../../host/native-p4-commands').NativeP4CommandLease | null> {
+  async prepareNativeCommandLease(target: NativeConversationTarget, assertCurrent: () => void): Promise<import('../../host/native/business/commands').NativeP4CommandLease | null> {
     assertCurrent()
     if (!target.sessionId || !target.sessionPath) return null
     const sessionId = target.sessionId
@@ -6683,7 +6683,7 @@ export class AgentBridge {
         || (backend.sessionPath && this.runStore.hasUnsettledSessionRuns(backend.sessionPath))
         || (capability && capabilityNeedsApplication(backend))) throw new Error('Native command requires actual idle')
     }
-    const lease: import('../../host/native-p4-commands').NativeP4CommandLease = {
+    const lease: import('../../host/native/business/commands').NativeP4CommandLease = {
       scope: { cwd, ...(path ? { sessionPath: path } : {}), sessionId, backendId,
         selectionRevision: target.selectionRevision, revision, leafId: verified.leafId },
       statusText: `backend=${backendId}\nsession=${target.sessionId}\nleaf=${verified.leafId ?? 'empty'}\nrevision=${revision}\nstreaming=${final.isStreaming}\ncompacting=${final.isCompacting}\npending=${final.pendingMessageCount}`,
@@ -6920,7 +6920,7 @@ export class AgentBridge {
 
   /** Composition-only global auth binding. Merely constructing/reading the port
    * never materializes the authentication factory or loads its credential source. */
-  captureNativeProviderAuthPort(assertOwner: () => void, observer: () => void): import('../../host/native-p4-auth-source').BridgeProviderAuthPort {
+  captureNativeProviderAuthPort(assertOwner: () => void, observer: () => void): import('../../host/native/business/auth-source').BridgeProviderAuthPort {
     if (!this.host?.nativeProviderAuth) throw new Error('Native authentication composition unavailable')
     const win = this.win, frame = win?.webContents.mainFrame
     const guard = () => {

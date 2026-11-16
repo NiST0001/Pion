@@ -2,7 +2,7 @@
 
 > **当前源码优先说明：** 统一入口使用光追 renderer 和 F12 同 surface 面板，业务 UI 暂停；Node 后端与 GPUI 业务纯库/主题/clipboard 适配保留。历史构件和窗口收据守原快照；v555 艺术反射已被用户拒绝，旧反射回退快照已有获准离线构件、定向回归及新窗口映射；先前 Ramp 快照已有获准限定离线构件、定向回归和新窗口收据；锐化、分类面板及辉光亮度修正已有获准离线构件、定向回归及所属新窗收据，这些收据限所属历史快照；本轮三维雾与透明曲线已有离线构件、定向回归及所属 surface 截图收据，视觉与完整性能待验。详见[背景记录](gpui-ui-background-reset.md)。
 
-本轮 main→GPUI 及 narrow 修复已完成源码与非 GUI 集中验证收敛：当前完整 coverage、三套 types、Rust all-target 构建/测试、限定 Node 构件与实际进程已有分层收据，累计工作树快照已按用户要求提交。精确范围及失败历史见[同步验证记录](gpui-main-sync-review.md#9-同步后集中验证与源码收敛)与[P4 集中证据](gpui-p4-business-workbench.md#同步后当前源码与非-gui-集中收敛)。按用户最新决定，P4 实现任务 #5 已完成，G4 留待后续 UI 迭代联合验收；安装、发行与真实服务保持独立门。旧二进制/收据仅覆盖各自快照；命令示例需取得对应运行授权后使用。
+历史快照的 main→GPUI 及 narrow 修复已完成源码与非 GUI 集中验证收敛：当时完整 coverage、三套 types、Rust all-target 构建/测试、限定 Node 构件与实际进程已有分层收据，累计工作树快照已按用户要求提交。精确范围及失败历史见[同步验证记录](native/history/gpui-main-sync-review.md#9-同步后集中验证与源码收敛)与[P4 集中证据](native/history/gpui-p4-business-workbench.md#同步后当前源码与非-gui-集中收敛)。按用户最新决定，P4 实现任务 #5 已完成，G4 留待后续 UI 迭代联合验收；安装、发行与真实服务保持独立门。旧二进制/收据仅覆盖各自快照；命令示例需取得对应运行授权后使用。
 
 共享后端采用 main 的简化语义：shell 关键词仅提示；子会话由 starting widget 最佳努力接纳，无预留显示配额或同步 ACK；复制/分叉成功后采集用量，统计 warning 保成功与所属选择；侧栏缓存以一次路径 stamp 命中。GPUI 保留显式 host/隔离路径、真实身份、第四条继承 pipe（FD 3）及私有通道，运行适配复用共享 helper，随 main 移除冗余防御。详细协议见 [功能约束](feature-contracts.md)。
 
@@ -65,27 +65,27 @@ PION_NATIVE_DEV_FIXTURE=controls PION_NATIVE_DEV_PALETTE=contrast ./dev.sh
 # FIXTURE: draft/content/controls/terminal/chat/readonly；PALETTE: tidal/pearl/contrast
 ```
 
-`chat` 为 P3 进程内合成会话首轮，复用 G1 信封并保留独立 A/B 草稿/视图；真实 Node 业务、SDK、模型与授权交互保持关闭。新增源码已通过离线构建/定向回归，GUI 本轮尚未启动，详见 [P3 记录及待接线门](gpui-p3-chat-slice.md)。
+`chat` 为 P3 进程内合成会话首轮，复用 G1 信封并保留独立 A/B 草稿/视图；真实 Node 业务、SDK、模型与授权交互保持关闭。新增源码已通过离线构建/定向回归，GUI 本轮尚未启动，详见 [P3 记录及待接线门](native/history/gpui-p3-chat-slice.md)。
 
 未知选择值在启动时拒绝，未读取/改写原主题配置。正文初始从样本开头阅读，点击“回到底部”恢复跟随；控件与 VT 提供独立滚动，VT 来源仅固定字节。emoji 绘制依赖可用字库，本机 G2 另获准以临时 FONTCONFIG_FILE 加载官方字体，系统字体未安装更新；发行素材方案继续待验收。
 
 ### Headless 业务只读探针
 
-新增内部 `p3-readonly-probe`，所有 Node/entry/userData/SDK root/runtime entry 均显式提供，只在新隔离 profile 验证；默认开发窗口继续走诊断入口。服务端 `--read-only` 与永久拒 client 创建工厂独立门控，原始业务模块会加载、SDK client/认证/模型保持关闭。具体参数、真实进程证据及未验范围见 [P3 只读管道](gpui-p3-readonly-pipe.md)。内部探针与正式发行保持独立。新增 GUI 只读页复用相同 owner，默认缺路径时停用连接；页面选择、构造及状态读取均无自动业务启动；正常宿主首帧 hook 是独立单次启动入口。
+新增内部 `p3-readonly-probe`，所有 Node/entry/userData/SDK root/runtime entry 均显式提供，只在新隔离 profile 验证；默认开发窗口继续走诊断入口。服务端 `--read-only` 与永久拒 client 创建工厂独立门控，原始业务模块会加载、SDK client/认证/模型保持关闭。具体参数、真实进程证据及未验范围见 [P3 只读管道](native/history/gpui-p3-readonly-pipe.md)。内部探针与正式发行保持独立。新增 GUI 只读页复用相同 owner，默认缺路径时停用连接；页面选择、构造及状态读取均无自动业务启动；正常宿主首帧 hook 是独立单次启动入口。
 
 ### 显式只读 GUI 源码入口
 
-`PION_NATIVE_DEV_FIXTURE=readonly` 选择“历史”页；`chat` 选择“合成”页，两者分别走真实只读管道与内存样本。内部 `pion-native-dev` 二进制保原 `--node ABS_NODE --sidecar ABS_DIAGNOSTIC_ENTRY`，可同时附四项 `--read-only-entry ABS_BUSINESS_ENTRY --read-only-user-data ABS_FRESH_PROFILE --read-only-sdk-agent-dir ABS_ISOLATED_SDK --read-only-runtime-entry ABS_RUNTIME_ENTRY`，可选 `--read-only-cwd ABS_CWD`。这些参数限定显式隔离测试根；正式 profile/认证源保持原样。默认维持只读；内部二进制额外提供 `--interactive` 才开放业务意图，元数据选择仍不启动 SDK，显式发送才进入已有 Bridge。隔离补丁 SDK/faux 的进程和本机交互、跨重启阅读收据见[业务纵切](gpui-p3-conversation.md)，冻结范围 G3 已签收，真实模型/认证与完整产品矩阵仍另行验收。开发 launcher 当前未自动装配业务路径；内部二进制普通工作区的首帧会单次启动已显式配置的本机 child，缺配置仅提示。失败/退休无自动重启，probe-only 拒绝上述 GUI 配置。
+`PION_NATIVE_DEV_FIXTURE=readonly` 选择“历史”页；`chat` 选择“合成”页，两者分别走真实只读管道与内存样本。内部 `pion-native-dev` 二进制保原 `--node ABS_NODE --sidecar ABS_DIAGNOSTIC_ENTRY`，可同时附四项 `--read-only-entry ABS_BUSINESS_ENTRY --read-only-user-data ABS_FRESH_PROFILE --read-only-sdk-agent-dir ABS_ISOLATED_SDK --read-only-runtime-entry ABS_RUNTIME_ENTRY`，可选 `--read-only-cwd ABS_CWD`。这些参数限定显式隔离测试根；正式 profile/认证源保持原样。默认维持只读；内部二进制额外提供 `--interactive` 才开放业务意图，元数据选择仍不启动 SDK，显式发送才进入已有 Bridge。隔离补丁 SDK/faux 的进程和本机交互、跨重启阅读收据见[业务纵切](native/history/gpui-p3-conversation.md)，冻结范围 G3 已签收，真实模型/认证与完整产品矩阵仍另行验收。开发 launcher 当前未自动装配业务路径；内部二进制普通工作区的首帧会单次启动已显式配置的本机 child，缺配置仅提示。失败/退休无自动重启，probe-only 拒绝上述 GUI 配置。
 
-交互源码另接原生文件选择、顺序图片文字 chip/删除确认及队列移除/编辑/单项发送；Node 私有保原图，UI 仅获 opaque 收据，G1 显示投影剥离 `image.data`，SDK 原始输入沿既有 Bridge。附件 ID 与文字/图片合并预算在 SDK 启动前预验，明确调用前失败保原 UI target、草稿/图片；Stop 仅读既有 backend，不 prepare/open SDK。后续 `references.list` 显式点击菜单、ReferencePanel 受控插入及 `NativeTextReferenceStore` 私有快照 prepare/release 已接源码；prepare 只传 metadata，Send 的 referenceIds 在 SDK 启动前解析并核合并预算，拼接后的 SDK 用户文本沿有界 G1 显示。附件/队列已有离线及隔离 SDK/faux 进程证据，附件顺序与 Tab/队列取回已有本机分层定向 GUI 证据，图片预览、未知取回恢复 UI 与跨后台复杂矩阵继续保留，详见[阶段证据](gpui-p3-conversation.md#附件与队列阶段证据含定向-gui)。GUI 启动须继续采用另行获准的新隔离根。后续 PNG 私有快照预览（Root clip 外常驻 Dialog、Node 完整 CPU 解码/单次重编码、Rust CRC/实际解码）、真实用户/branch 轮末计时、unknown 原 ticket 链恢复及跨现存后台控制也已接源码。后续最新源码已完成离线构建、types、定向回归、实际 SDK/faux 与集中 GUI/正常重开验收，按冻结三门签收 P3/G3，见[签收记录](gpui-p3-g3-acceptance.md)。interactive Node 的 host-owned `nativeScopedEvents` 发布已有后台的 scoped 事件，逐次核 owner/backend/client/capability，保 Electron/默认/只读行为。JPEG 发送原样支持、预览明确 unsupported；图片双击编号引用及完整矩阵移交 P4/P7。失败收据与成功重验分层保存，无本轮新增后台实例。
+交互源码另接原生文件选择、顺序图片文字 chip/删除确认及队列移除/编辑/单项发送；Node 私有保原图，UI 仅获 opaque 收据，G1 显示投影剥离 `image.data`，SDK 原始输入沿既有 Bridge。附件 ID 与文字/图片合并预算在 SDK 启动前预验，明确调用前失败保原 UI target、草稿/图片；Stop 仅读既有 backend，不 prepare/open SDK。后续 `references.list` 显式点击菜单、ReferencePanel 受控插入及 `NativeTextReferenceStore` 私有快照 prepare/release 已接源码；prepare 只传 metadata，Send 的 referenceIds 在 SDK 启动前解析并核合并预算，拼接后的 SDK 用户文本沿有界 G1 显示。附件/队列已有离线及隔离 SDK/faux 进程证据，附件顺序与 Tab/队列取回已有本机分层定向 GUI 证据，图片预览、未知取回恢复 UI 与跨后台复杂矩阵继续保留，详见[阶段证据](native/history/gpui-p3-conversation.md#附件与队列阶段证据含定向-gui)。GUI 启动须继续采用另行获准的新隔离根。后续 PNG 私有快照预览（Root clip 外常驻 Dialog、Node 完整 CPU 解码/单次重编码、Rust CRC/实际解码）、真实用户/branch 轮末计时、unknown 原 ticket 链恢复及跨现存后台控制也已接源码。后续最新源码已完成离线构建、types、定向回归、实际 SDK/faux 与集中 GUI/正常重开验收，按冻结三门签收 P3/G3，见[签收记录](native/history/gpui-p3-g3-acceptance.md)。interactive Node 的 host-owned `nativeScopedEvents` 发布已有后台的 scoped 事件，逐次核 owner/backend/client/capability，保 Electron/默认/只读行为。JPEG 发送原样支持、预览明确 unsupported；图片双击编号引用及完整矩阵移交 P4/P7。失败收据与成功重验分层保存，无本轮新增后台实例。
 
-该页已接 status/list、历史 page/index 与独立会话正文，本机只读服务随普通工作区首帧启动，Ready 后自动读取并选会话；普通界面使用紧凑用户导航及手势触边分页，手动刷新、分组、翻页调试控件仅开发模式保留。隐藏继续排空真实请求；只读模式阅读位置限进程内，显式交互模式经 profile 保存并已验同根恢复。用户已确认两条实际 SDK 文件元数据和长正文加载；截图发现的多行索引摘要重叠已修复，使用单行裁剪、独立分组控件及固定索引视口；重新离线构建/回归与本机用户定向复测通过，实例正常退出。quit hook 发出退休意图，App.run 返回后强 owner 等待真实收口，独立于框架限时 hook。本机隔离窗口的索引滚动/跳转、分页与会话阅读保持已有用户反馈及退出收据；基本阅读持久化已验收，冻结 G3 已签收；复杂交互沿 P4/P7 加固。预算与分层证据见[只读记录](gpui-p3-readonly-pipe.md)及[真实历史 GUI 进展](gpui-p3-history-browser.md)。
+该页已接 status/list、历史 page/index 与独立会话正文，本机只读服务随普通工作区首帧启动，Ready 后自动读取并选会话；普通界面使用紧凑用户导航及手势触边分页，手动刷新、分组、翻页调试控件仅开发模式保留。隐藏继续排空真实请求；只读模式阅读位置限进程内，显式交互模式经 profile 保存并已验同根恢复。用户已确认两条实际 SDK 文件元数据和长正文加载；截图发现的多行索引摘要重叠已修复，使用单行裁剪、独立分组控件及固定索引视口；重新离线构建/回归与本机用户定向复测通过，实例正常退出。quit hook 发出退休意图，App.run 返回后强 owner 等待真实收口，独立于框架限时 hook。本机隔离窗口的索引滚动/跳转、分页与会话阅读保持已有用户反馈及退出收据；基本阅读持久化已验收，冻结 G3 已签收；复杂交互沿 P4/P7 加固。预算与分层证据见[只读记录](native/history/gpui-p3-readonly-pipe.md)及[真实历史 GUI 进展](native/history/gpui-p3-history-browser.md)。
 
 ### P4 常驻业务工作台（集中证据已记录，G4 待签收）
 
 显式交互入口已接八域 Workbench：Models / Capabilities / Tasks / Git / Workflows / Sessions / Usage / Commands。toolbar 切换只改投影，保聊天 Entity、草稿与阅读；当前可见 tab 仅明确 Refresh 才查询。`business.request` 经 strict schema、owner/exact target captured guard、domain 实际 pending 与 intent 高水位；默认只读八方法继续拒绝该入口。
 
-P4 源码与当前非 GUI 集中验证已收敛，完整 coverage/三套 types/Rust/Node 构件收据见工作台；限定实际进程与 GUI 证据见 [工作台记录](gpui-p4-business-workbench.md#当前集中证据与失败历史)，G4 待逐域签收。新增 active backend plan/YOLO、owned task append/FD3 权威缓存、完整 session mutation/effects、commands Send 拦截、Git 写/原工作树生命周期、独立 Auth 与异步 OS helper、显式 binary JPEG worker 已中央接源码；optional Store guard 贯穿 precommit，真实未知 FS/child 保原调用/Bridge/策略槽。离线回归仅覆盖所属快照，完整业务/窗口矩阵保持待验。混合拖排 full-members CAS、私有草稿 blob/journal/分页与活窗口 flush、图片原子恢复/双击编号、生图私有链、受控远程资源、Markdown owned block/leaf 高亮/真实 paint 渐显均已接源码。JPEG 8-bit sequential/progressive/multi-scan 为严格有界子集，预算与兼容性限制见[固定矩阵](gpui-p4-final-matrix.md)。prepareAuth/登录/登出、SDK/网络/收费及业务副作用仍独立许可。上轮基础接线有定向离线构建/tests/types 结果，各域真实 Store/source 与 unsupported、unavailable、disabled 边界及持久缓存日志见 [P4 记录](gpui-p4-business-workbench.md)。combined 首失败日志与修后 final 复验分别保留，旧子代理日志按各自源码快照记录；当前 canonical 完整回归与旧定向回归分层。
+P4 源码与当前非 GUI 集中验证已收敛，完整 coverage/三套 types/Rust/Node 构件收据见工作台；限定实际进程与 GUI 证据见 [工作台记录](native/history/gpui-p4-business-workbench.md#当前集中证据与失败历史)，G4 待逐域签收。新增 active backend plan/YOLO、owned task append/FD3 权威缓存、完整 session mutation/effects、commands Send 拦截、Git 写/原工作树生命周期、独立 Auth 与异步 OS helper、显式 binary JPEG worker 已中央接源码；optional Store guard 贯穿 precommit，真实未知 FS/child 保原调用/Bridge/策略槽。离线回归仅覆盖所属快照，完整业务/窗口矩阵保持待验。混合拖排 full-members CAS、私有草稿 blob/journal/分页与活窗口 flush、图片原子恢复/双击编号、生图私有链、受控远程资源、Markdown owned block/leaf 高亮/真实 paint 渐显均已接源码。JPEG 8-bit sequential/progressive/multi-scan 为严格有界子集，预算与兼容性限制见[固定矩阵](native/migration/gpui-p4-final-matrix.md)。prepareAuth/登录/登出、SDK/网络/收费及业务副作用仍独立许可。上轮基础接线有定向离线构建/tests/types 结果，各域真实 Store/source 与 unsupported、unavailable、disabled 边界及持久缓存日志见 [P4 记录](native/history/gpui-p4-business-workbench.md)。combined 首失败日志与修后 final 复验分别保留，旧子代理日志按各自源码快照记录；当前 canonical 完整回归与旧定向回归分层。
 
 Usage 完整分布 UI 分页/月起始日原子偏好/interactive 默认后台、credential-blind 冷目录、captured backend 模型及 mode 控制、Root typed 命令导航与私有 clipboard write→ACK、共享 fork snapshot 发布已闭合源码，具体门见 feature-contracts。只读八方法不扫描 Usage，冷态主模型应用 unavailable，无隐式 SDK 启动。clipboard 无 OS 读取/子进程/Portal，ACK 仅 interface-submitted，实际系统写尚未验证。
 
@@ -95,7 +95,7 @@ Usage 完整分布 UI 分页/月起始日原子偏好/interactive 默认后台�
 
 ### 内部设置域 sidecar
 
-`src/host/profile-sidecar.ts` 已加入构建输入，目标为 `out/main/profile-sidecar.mjs`；仅显式 profile、私有管道和主题/提问设置协议，无 SDK/Agent。统一原生启动器保持诊断入口，此内部目标尚未接真实产品 profile。Electron 组合入口已共用该 lease：领域加载前取得准入，退出先排空 producer、启动/IPC 与 Store，最后释放。参与该 lease 的实例拒绝已有 `.pion-profile-writer.lock`，异常标记须另行诊断，勿按 PID/年龄删除；正式 GUI/跨平台退出仍待验收。设置域及后续业务验收见 [P1/G1 证据](gpui-p1-profile-sidecar-evidence.md)。
+`src/host/profile-sidecar.ts` 已加入构建输入，目标为 `out/main/profile-sidecar.mjs`；仅显式 profile、私有管道和主题/提问设置协议，无 SDK/Agent。统一原生启动器保持诊断入口，此内部目标尚未接真实产品 profile。Electron 组合入口已共用该 lease：领域加载前取得准入，退出先排空 producer、启动/IPC 与 Store，最后释放。参与该 lease 的实例拒绝已有 `.pion-profile-writer.lock`，异常标记须另行诊断，勿按 PID/年龄删除；正式 GUI/跨平台退出仍待验收。设置域及后续业务验收见 [P1/G1 证据](native/history/gpui-p1-profile-sidecar-evidence.md)。
 
 ### 内部 Agent 业务 sidecar（G1）
 
@@ -134,11 +134,11 @@ npm run test:legacy-ui           # 手动 legacy CDP 交互/布局探针；源�
 > `ps`/`pgrep` 按 `cli.js --mode rpc` 检索会扑空，检查存活请用 `pgrep -x pi`。
 
 平台升级的进程边界、安全规则与状态机见
-[`docs/coding-agent-platform.md`](docs/coding-agent-platform.md)。
+[`docs/coding-agent-platform.md`](coding-agent-platform.md)。
 
 Pi Durable 的渐进替换提案见 [迁移方案](pi-durable-migration.md)；仅为设计，当前后端尚未替换。
 
-GPUI 原生前端迁移见 [实施计划](gpui-migration-plan.md)：移除浏览器面板，插件商店原生化，最终交付物去除全部 WebView；Linux 优先原生 Wayland，Windows 和 macOS 后续分别验收。P0 按用户同意的退出门调整收尾，许可和素材风险保留发行硬门；Electron 对照宿主已退出浏览器入口，其余构建与普通面板保留，最终依赖退役沿 P7。
+GPUI 原生前端迁移见 [实施计划](native/migration/gpui-migration-plan.md)：移除浏览器面板，插件商店原生化，最终交付物去除全部 WebView；Linux 优先原生 Wayland，Windows 和 macOS 后续分别验收。P0 按用户同意的退出门调整收尾，许可和素材风险保留发行硬门；Electron 对照宿主已退出浏览器入口，其余构建与普通面板保留，最终依赖退役沿 P7。
 
 ## 优化与共享基础设施
 
@@ -452,7 +452,7 @@ shell 高风险关键词仅在详情提示，审批依 shell 策略及既有命�
 
 两个 Git 操作不是原子事务：工作树移除后分支删除失败返回部分成功及提示；列表刷新失败不改写已完成的删除，不自动重新执行。Git 命令报错/超时亦不证明磁盘没有部分变化，需用户检查。所有检查是应用策略，不能阻止外部 Git/进程并发修改，不是 OS 沙箱。列表 bootstrap 与 create/rename/delete 共用按 API/cwd 隔离的有界 revision fence，迟到读取不能复活已移除投影。
 
-P6 原生终端/系统端口、显式隔离启动与 Node ABI 准备见 [P6 记录](gpui-p6-terminal-system.md)。新源码验证与 G6 尚待执行；基本 F1–F12 已接，扩展键盘协议和平台效果保待验。系统 helper 缓存配置仅在完整显式 interactive 路径下传递，普通启动保诊断/只读。
+P6 原生终端/系统端口、显式隔离启动与 Node ABI 准备见 [P6 记录](native/history/gpui-p6-terminal-system.md)。新源码验证与 G6 尚待执行；基本 F1–F12 已接，扩展键盘协议和平台效果保待验。系统 helper 缓存配置仅在完整显式 interactive 路径下传递，普通启动保诊断/只读。
 
 ## 模块化布局、终端与系统外链
 
@@ -469,14 +469,21 @@ P6 原生终端/系统端口、显式隔离启动与 Node ABI 准备见 [P6 记�
 - 浏览器入口和商店网页标签已删除。GPUI 工作台新增常驻插件页，目录、已安装和手工源使用原生组件；用户级安装/卸载需明确风险确认，项目级暂未接入。
 - 普通 Markdown 与包详情链接经显式点击/中键/键盘激活调用 typed `openExternalLink`，限制有界、无凭据 HTTP(S)，真实主窗口/主帧与异步所属复核；失败可见提示，无网页 fallback。只读子会话无可导航链接；OAuth 保原专用端口。
 - Electron 对照窗口 `webviewTag:false`，`browser-security.ts` 仅拒绝所有 attach 并关闭意外 guest，不创建 partition/session；旧 guest 磁盘数据保持原样。
-- P5 当前为源码实现/回归编写与静态检查，未执行新 types、测试、构建、系统浏览器、目录联网或插件安装。后续 UI 联合验收与 P7 零 WebView 构件/运行门分别跟踪；详见 [P5 实现记录](gpui-p5-native-store.md)。
+- P5 当前为源码实现/回归编写与静态检查，未执行新 types、测试、构建、系统浏览器、目录联网或插件安装。后续 UI 联合验收与 P7 零 WebView 构件/运行门分别跟踪；详见 [P5 实现记录](native/history/gpui-p5-native-store.md)。
 
-P7 显式迁移、五叶 Dock/冻结分页收藏排序/显示偏好与阅读、候选/启动/Linux 并列安装维护/四层审查/性能/手动 CI 的源码与剩余门见 [P7 进度](gpui-p7-delivery.md)。所有工具默认不运行目标程序；真实构建/候选检查/系统采样、安装和默认切换分别授权。原 Electron 构建/quality/release 保留。
+P7 显式迁移、五叶 Dock/冻结分页收藏排序/显示偏好与阅读、候选/启动/Linux 并列安装维护/四层审查/性能/手动 CI 的源码与剩余门见 [P7 进度](native/migration/gpui-p7-delivery.md)。所有工具默认不运行目标程序；真实构建/候选检查/系统采样、安装和默认切换分别授权。原 Electron 构建/quality/release 保留。
 
 ## 目录结构
 
 ```
 src/
+├── host/                 # 显式宿主组合与私有管道；根层运行入口保持
+│   └── native/           # 按领域归组的原生适配，复用 main services
+│       ├── business/     # registry、认证、模型、Git/会话等业务域
+│       ├── conversation/ # 对话、草稿、历史、阅读与队列
+│       ├── media/        # 附件、预览、图片和文件引用
+│       ├── system/       # 剪贴板、显示偏好、PTY、通知及外链
+│       └── migration/    # 显式数据迁移与用量采集
 ├── main/                 # Electron 主进程
 │   ├── index.ts          # 服务实例、窗口生命周期与 IPC 注册装配
 │   ├── ipc/              # 显式注入服务的领域路由，不持有生命周期
@@ -582,6 +589,8 @@ src/
             ├── chrome/          # 标题栏与窗口级 UI
             └── common/           # 空状态、确认、输入和扩展交互等通用组件
 ```
+
+原生 crate 边界见 [`native/README.md`](../native/README.md)，宿主职责见 [`src/host/README.md`](../src/host/README.md)。单元与渲染测试分别按领域组织于 [`tests/unit/`](../tests/unit/README.md) 和 [`tests/renderer/`](../tests/renderer/README.md)，共用递归测试发现及 `tests/fixtures/`。现行文档从[文档索引](README.md)进入，原生迁移、许可与历史记录分别归 `docs/native/{migration,licenses,history}/`。
 
 旧 components 与主进程 re-export 空壳已移除。
 

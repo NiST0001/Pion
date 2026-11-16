@@ -6,7 +6,7 @@ import { negotiateDesktopHello } from '../shared/desktop-protocol/handshake'
 import { AGENT_HELLO, isAgentAccept, parseAgentRequest } from '../shared/desktop-protocol/agent'
 import { isDesktopShutdown } from '../shared/desktop-protocol/profile'
 import { agentReadOnlyMode, isAgentReadOnlyMethod } from './agent-read-only'
-import { nativeDisplayPayload } from './native-display-payload'
+import { nativeDisplayPayload } from './native/conversation/display-payload'
 
 export const AGENT_FRAME_BYTES = 1024 * 1024
 const OUTPUT_BUDGET = 4 * AGENT_FRAME_BYTES

@@ -2,8 +2,8 @@
 import { lstat, realpath } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { ProfileWriter } from './profile-writer'
-import { createNativeDataMigration } from './native-data-migration'
-import { createMigrationUsageCapture, migrationSeparate, type MigrationUsageOptions } from './native-migration-usage'
+import { createNativeDataMigration } from './native/migration/data-migration'
+import { createMigrationUsageCapture, migrationSeparate, type MigrationUsageOptions } from './native/migration/migration-usage'
 
 export type MigrationToolOptions = Partial<MigrationUsageOptions>
 
@@ -61,4 +61,4 @@ export async function captureInstallationGuard(userData: string): Promise<Profil
 }
 
 export { createNativeDataMigration }
-export type { NativeDataMigrationPorts } from './native-data-migration'
+export type { NativeDataMigrationPorts } from './native/migration/data-migration'

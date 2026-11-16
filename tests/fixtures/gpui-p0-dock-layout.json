@@ -2,9 +2,9 @@
   "fixtureVersion": 1,
   "purpose": "Deterministic legacy dock inputs and planned v3 migration expectations; v3 migration is not yet implemented.",
   "sources": [
-    "docs/gpui-migration-plan.md#72-旧布局迁移算法",
+    "docs/native/migration/gpui-migration-plan.md#72-旧布局迁移算法",
     "src/renderer/src/utils/dockLayout.ts",
-    "tests/renderer/dockLayout.test.tsx"
+    "tests/renderer/layout/dockLayout.test.tsx"
   ],
   "interpretation": {
     "source": "storageKey is the legacy localStorage key; value is the parsed record unless rawValue is present.",

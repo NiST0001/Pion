@@ -1,6 +1,6 @@
 import { isAbsolute } from 'node:path'
 import type { AgentServicePaths } from './agent-service'
-import { describeNativeCatalogSdkPaths } from './native-model-catalog'
+import { describeNativeCatalogSdkPaths } from './native/business/model-catalog'
 
 /** Pure private CLI schema; all paths are lexical and no SDK files are opened. */
 export function parseAgentSidecarOptions(args: readonly string[]): AgentServicePaths {
