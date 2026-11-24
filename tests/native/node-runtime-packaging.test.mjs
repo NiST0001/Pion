@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -51,6 +51,23 @@ test('builder hook selects the actual target and replaces only its own resource 
     })
     assert.equal(matchers.at(-1).from, artifact.destination)
     assert.equal(matchers.at(-1).to, join(root, 'resources', 'node'))
+  }
+}))
+
+test('desktop packaging matcher excludes native dev staging and unrelated out siblings', async () => withRoot(async (root) => {
+  await fixture(root, 'linux', 'x64')
+  const config = parse(await readFile(new URL('../../electron-builder.yml', import.meta.url), 'utf8'))
+  await beforePack(context(root, 'linux', Arch.x64, config))
+  const [matcher] = getFileMatchers(config, 'files', join(root, 'app'), {
+    defaultSrc: root, globalOutDir: join(root, 'dist'), customBuildOptions: {}, macroExpander: value => value
+  })
+  const filter = matcher.createFilter()
+  for (const [path, accepted] of [['out/main/index.js', true], ['out/preload/index.js', true],
+    ['out/renderer/index.html', true], ['out/.pion-native-build-fixture/main/index.js', false], ['out/tmp/debug.js', false]]) {
+    const file = join(root, path)
+    await mkdir(join(file, '..'), { recursive: true })
+    await writeFile(file, 'synthetic')
+    assert.equal(filter(file, await lstat(file)), accepted, path)
   }
 }))
 

@@ -9,6 +9,9 @@ import { PION_MESSAGE_IDENTITY_TYPE, parseMessageIdentity } from '../../shared/m
 /** Captured by the owning bridge, never inferred from the custom receipt. */
 export type LiveMessageIdentityScope = { runtimeId: string; cwd: string; sessionId: string; sessionPath: string }
 
+import { captureSnapshotThinkingSummary, transferSnapshotThinkingSummary } from '../../shared/responses-display-summary'
+import { assistantErrorKind, LIVE_ASSISTANT_ERROR } from '../../host/native/conversation/assistant-error'
+
 export const LIVE_MAX_ROWS = 256
 export const LIVE_MAX_BYTES = 4 * 1024 * 1024
 const VALUE_BYTES = 32 * 1024
@@ -24,6 +27,7 @@ const STREAM_RESERVE = 32 * 1024
 type TruncatedField = 'text' | 'thinking' | 'error' | 'diff' | 'outputText' | 'subagentBatch'
 type Row = {
   truncatedFields?: Set<TruncatedField>
+  assistantError?: string
   role: string
   id?: string
   liveMessageId?: string
@@ -104,6 +108,13 @@ export class LiveSessionProjection {
   private identitySaturated = false
   private identityEntryOwners = new Map<string, string>()
 
+  private nativeIdentity(row: Row): Record<string, string> {
+    const input = row.entryInputIds?.size === 1 ? row.entryInputIds.values().next().value : undefined
+    const sdk = row.receiptEntryId ?? (row.timing && !row.timingRejected ? row.entryId : undefined)
+    return { ...(input && !row.identityRejected && this.sourceOwners.get(input) === row.liveMessageId
+      ? { _pionEntryInputId: input } : {}), ...(sdk ? { _pionNativeEntryId: sdk } : {}) }
+  }
+
   /** Clone only the forwarded event; backend accounting consumes the untouched SDK event. */
   annotateEvent<T extends object>(input: T): T {
     const event = object(input)
@@ -111,9 +122,14 @@ export class LiveSessionProjection {
     const id = this.eventRows.get(input)
     const row = this.rows.find((candidate) => candidate.liveMessageId === id)
     if (!row?.liveMessageId) return input
-    const annotate = (message: unknown) => ({ ...object(message), _pionLiveMessageId: row.liveMessageId,
+    const annotate = (message: unknown) => {
+      const raw = { ...object(message) }
+      delete raw._pionNativeEntryId
+      delete raw._pionEntryInputId
+      return { ...raw, ...this.nativeIdentity(row), _pionLiveMessageId: row.liveMessageId,
       ...(row.entryId ? { _pionLiveEntryId: row.entryId } : {}),
-      ...(row.timingRejected ? { _pionTurnTiming: null } : row.timing ? { _pionTurnTiming: row.timing } : {}) })
+      ...(row.timingRejected ? { _pionTurnTiming: null } : row.timing ? { _pionTurnTiming: row.timing } : {}) }
+    }
     if (event.type === 'entry_appended') {
       const entry = object(event.entry)
       if (entry.type === 'custom' && entry.customType === PION_TURN_TIMING_TYPE) {
@@ -125,7 +141,15 @@ export class LiveSessionProjection {
       if (entry.type !== 'message') return input
       return { ...event, entry: { ...entry, message: annotate(entry.message) } } as T
     }
-    if (event.type === 'message_start' || event.type === 'message_end') return { ...event, message: annotate(event.message) } as T
+    if (event.type === 'message_start' || event.type === 'message_end') {
+      const message = annotate(event.message)
+      if (event.type === 'message_end') {
+        const final = row.events.find(item => item.type === 'message_end')
+        transferSnapshotThinkingSummary(object(object(final).message).content, object(message).content)
+        if (row.assistantError !== undefined) Object.assign(message, { [LIVE_ASSISTANT_ERROR]: row.assistantError })
+      }
+      return { ...event, message } as T
+    }
     return { ...event, _pionLiveMessageId: row.liveMessageId } as T
   }
 
@@ -147,20 +171,35 @@ export class LiveSessionProjection {
   snapshot(cwd: string, sessionPath?: string): LiveSessionState {
     const events: WireEventInput[] = []
     for (const row of this.rows) {
-      const start = row.events[0]
-      events.push(row.streaming && row.truncatedFields?.size && start.type === 'message_start'
-        ? { ...start, message: { ...object(start.message), _pionLiveTruncatedFields: [...row.truncatedFields] } } as WireEventInput : start)
+      const native = (event: WireEventInput, start = false): WireEventInput =>
+        event.type === 'message_start' || event.type === 'message_end' ? {
+          ...event, message: { ...object(event.message), ...this.nativeIdentity(row),
+            ...(event.type === 'message_end' && row.assistantError !== undefined
+              ? { [LIVE_ASSISTANT_ERROR]: row.assistantError } : {}),
+            ...(start && row.streaming && row.truncatedFields?.size
+              ? { _pionLiveTruncatedFields: [...row.truncatedFields] } : {}) }
+        } as WireEventInput : event
+      events.push(native(row.events[0], true))
       if (row.streaming) {
         if (row.text) events.push({ type: 'message_update', usage: undefined, assistantMessageEvent: { type: 'text_delta', delta: row.text } })
         if (row.thinking) events.push({ type: 'message_update', usage: undefined, assistantMessageEvent: { type: 'thinking_delta', delta: row.thinking } })
       }
-      events.push(...row.events.slice(1))
+      events.push(...row.events.slice(1).map(event => native(event)))
     }
     // Clone only the bounded projection, so a pending STATE send cannot observe later mutation.
-    return { ...this.metadata(cwd, sessionPath), events: JSON.parse(JSON.stringify(events)), ...(this.truncated ? { truncated: true } : {}) }
+    const cloned: WireEventInput[] = JSON.parse(JSON.stringify(events))
+    for (const [index, event] of events.entries()) {
+      if (event.type === 'message_end') {
+        const source = object(event.message) as Record<PropertyKey, unknown>
+        const target = object(object(cloned[index]).message)
+        transferSnapshotThinkingSummary(source.content, target.content)
+        if (typeof source[LIVE_ASSISTANT_ERROR] === 'string') Object.assign(target, { [LIVE_ASSISTANT_ERROR]: source[LIVE_ASSISTANT_ERROR] })
+      }
+    }
+    return { ...this.metadata(cwd, sessionPath), events: cloned, ...(this.truncated ? { truncated: true } : {}) }
   }
 
-  record(input: unknown, identityScope?: LiveMessageIdentityScope): void {
+  record(input: unknown, identityScope?: LiveMessageIdentityScope, nativeDisplay = false): void {
     const event = object(input)
     if (typeof event.parentToolCallId === 'string' && event.parentToolCallId) return
     // Even ignored root lifecycle events advance: an awaited state must not rewind newer events.
@@ -219,7 +258,8 @@ export class LiveSessionProjection {
           { type: 'message_update', usage: undefined, assistantMessageEvent: { type: 'error', error } }])
         return
       }
-      if ((sub.type !== 'text_delta' && sub.type !== 'thinking_delta') || typeof sub.delta !== 'string') return
+      // The SDK combines public summary chunks and private reasoning here.
+      if ((sub.type !== 'text_delta' && (nativeDisplay || sub.type !== 'thinking_delta')) || typeof sub.delta !== 'string') return
       const field = sub.type === 'text_delta' ? 'text' : 'thinking'
       if (row.truncatedFields?.has(field)) return
       if (sub.delta.length > LIVE_MAX_BYTES - ROW_OVERHEAD) { this.markRow(row, field); return }
@@ -246,7 +286,19 @@ export class LiveSessionProjection {
         this.captureIdentitySource(message, row, identityScope)
         row.ended = true
         row.fingerprint = contentFingerprint(message)
-        const safe = this.message(message, message.role === 'assistant' ? LIVE_MAX_BYTES - STREAM_RESERVE : VALUE_BYTES)
+        const displayMessage = nativeDisplay && message.role === 'assistant' && Array.isArray(message.content)
+          ? { ...message, content: message.content.filter(part => object(part).type !== 'thinking') } : message
+        const safe = this.message(displayMessage, message.role === 'assistant' ? LIVE_MAX_BYTES - STREAM_RESERVE : VALUE_BYTES)
+        if (nativeDisplay && row.liveMessageId) {
+          if (event.parentToolCallId == null) captureSnapshotThinkingSummary(message, safe.content)
+          const privateWidget = (value: Record<string, unknown>) => 'widgetKey' in value || 'widgetLines' in value
+          if (message.role === 'assistant' && message.stopReason === 'error'
+            && event.parentToolCallId == null && message.parentToolCallId == null
+            && !privateWidget(event) && !privateWidget(message)
+            && !(Array.isArray(message.content) && message.content.some(part => privateWidget(object(part))))) {
+            row.assistantError = assistantErrorKind(message.errorMessage)
+          }
+        }
         row.timestamp = safeTimestamp(message.timestamp) ?? row.timestamp
         if (row.timestamp !== undefined) {
           safe.timestamp = row.timestamp

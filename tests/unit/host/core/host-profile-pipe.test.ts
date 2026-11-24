@@ -1,6 +1,6 @@
 import { PassThrough, Writable } from 'node:stream'
 import { encodeFrame } from '../../../../src/host/frame-codec'
-import { mkdtemp, lstat, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, lstat, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -16,6 +16,8 @@ afterEach(async () => { await Promise.all(roots.splice(0).map(path => rm(path, {
 it('negotiates both ways, persists through domain stores, emits real changes and closes before stopped', async () => {
   const path = await root(), input = new PassThrough(), output = new PassThrough()
   const peer = new ProfilePipePeer(output, input)
+  const marker = join(path, '.pion-profile-writer.lock')
+  await writeFile(marker, 'existing marker\n')
   const server = serveProfilePipe(input, output, path)
   void server.catch(() => {})
   try {
@@ -27,7 +29,7 @@ it('negotiates both ways, persists through domain stores, emits real changes and
     await peer.send({ kind: 'shutdown' })
     expect(await peer.next()).toEqual({ kind: 'stopped' })
     await server
-    await expect(lstat(join(path, '.pion-profile-writer.lock'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(marker, 'utf8')).toBe('existing marker\n')
   } finally { input.destroy(); await server.catch(() => {}) }
 })
 

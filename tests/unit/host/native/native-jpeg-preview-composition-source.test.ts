@@ -30,16 +30,17 @@ describe('explicit native JPEG preview composition source contract', () => {
     expect(client).toContain('if let Some(path)=&paths.preview_executable {command.arg("--preview-executable").arg(path);}')
   })
 
-  it('retains explicit path snapshots and holds the profile release behind the preview child lifetime', () => {
+  it('validates the explicit path snapshot and joins preview shutdown before acknowledging stop', () => {
     const pipe = source('src/host/agent-pipe.ts')
     expect(pipe).toContain('Object.freeze({ ...paths, readOnly })')
     const service = source('src/host/agent-service.ts')
     expect(service).toContain('previewExecutable: paths.previewExecutable')
-    expect(service.indexOf('absolute(paths.previewExecutable)')).toBeLessThan(service.indexOf('ProfileWriter.acquire'))
+    expect(service).toMatch(/absolute\(paths\.previewExecutable\)[\s\S]*new NativeJpegPreviewWorker\(/)
     expect(service).toContain("if (readOnly) throw new Error('Read-only preview executable forbidden')")
     expect(service).toContain('readOnly ? undefined : new NativeJpegPreviewWorker(owner, paths.previewExecutable)')
     expect(service).toContain('[0], undefined, jpegPreview)')
-    expect(service.indexOf('attachmentPreview.shutdown()')).toBeGreaterThan(service.indexOf('await writer.release(async () =>'))
+    expect(service).toMatch(/const stores = await Promise\.allSettled\(\[[^\n]*attachmentPreview\.shutdown\(\)/)
+    expect(pipe).toContain("await service!.shutdown()\n              await enqueue({ kind: 'stopped' })")
     const preview = source('src/host/native/media/attachment-preview.ts')
     expect(preview).toContain('this.jpegEncoder?.retire()')
     expect(preview).toContain('this.jpegEncoder.shutdown()')

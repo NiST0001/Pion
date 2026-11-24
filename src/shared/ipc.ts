@@ -44,18 +44,6 @@ export const IPC = {
   VerificationPolicyGet: 'pion:verification-policy-get',
   VerificationPolicySet: 'pion:verification-policy-set',
 
-  // bounded multi-agent workflows
-  WorkflowList: 'pion:workflow-list',
-  WorkflowCreate: 'pion:workflow-create',
-  WorkflowStart: 'pion:workflow-start',
-  WorkflowApprovePlan: 'pion:workflow-approve-plan',
-  WorkflowRepair: 'pion:workflow-repair',
-  WorkflowWaiveTests: 'pion:workflow-waive-tests',
-  WorkflowResume: 'pion:workflow-resume',
-  WorkflowCancel: 'pion:workflow-cancel',
-  WorkflowMerge: 'pion:workflow-merge',
-  WorkflowCleanup: 'pion:workflow-cleanup',
-
   // session management
   SessionOrganizationGet: 'pion:session-organization-get',
   SessionOrganizationUpdate: 'pion:session-organization-update',
@@ -192,7 +180,6 @@ export const IPC_EVENTS = {
   AgentState: 'pion:agent-state',
   VerificationRuns: 'pion:verification-runs',
   VerificationLog: 'pion:verification-log',
-  WorkflowUpdated: 'pion:workflow-updated',
   GitSnapshot: 'pion:git-snapshot',
   AgentSessions: 'pion:agent-sessions',
   AgentRunningSessions: 'pion:agent-running-sessions',

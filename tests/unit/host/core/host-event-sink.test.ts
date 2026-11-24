@@ -1,10 +1,8 @@
 import { expect, it, vi } from 'vitest'
 import { GitService } from '../../../../src/main/git-service'
 import { VerificationService } from '../../../../src/main/verification'
-import { WorkflowManager } from '../../../../src/main/workflow-manager'
 import { IPC_EVENTS } from '../../../../src/shared/ipc'
 import type { GitWorkspaceSnapshot, VerificationRun } from '../../../../src/shared/operations'
-import type { WorkflowSnapshot } from '../../../../src/shared/workflows'
 
 vi.mock('electron', () => { throw new Error('domain event services must not load Electron') })
 
@@ -33,7 +31,7 @@ it('retires the originating Git sink across an A→B→A rebind', async () => {
   expect(a.send).toHaveBeenCalledWith(IPC_EVENTS.GitSnapshot, { snapshot })
 })
 
-it('publishes verification and workflow updates only to the bound live host sink', async () => {
+it('publishes verification updates only to the bound live host sink', () => {
   const a = { isAlive: () => true, send: vi.fn() }
   const b = { isAlive: () => true, send: vi.fn() }
   const dead = { isAlive: () => false, send: vi.fn() }
@@ -48,24 +46,5 @@ it('publishes verification and workflow updates only to the bound live host sink
   expect(b.send).toHaveBeenCalledWith(IPC_EVENTS.VerificationRuns, { runs: [{ id: 'run' }] })
   verification.bind(dead)
   internal.changed({ id: 'later' } as VerificationRun)
-  expect(dead.send).not.toHaveBeenCalled()
-
-  const workflows = new WorkflowManager({
-    filePath: '/fixture/workflows.json', worktreeRoot: '/fixture/worktrees',
-    permissionExtensionPath: async () => '/fixture/gate',
-    workerRunner: { run: async () => ({ output: '' }), cancel: async () => undefined },
-    verification: { run: async () => ({ state: 'not-found', summary: '' }), cancel: async () => undefined }
-  })
-  const workflowInternal = workflows as unknown as { changed(workflow: WorkflowSnapshot): Promise<void>; flush(): Promise<void> }
-  workflowInternal.flush = vi.fn().mockResolvedValue(undefined)
-  workflows.bind(a)
-  workflows.bind(b)
-  workflows.unbind(a)
-  await workflowInternal.changed({ id: 'workflow', revision: 0 } as WorkflowSnapshot)
-  expect(b.send).toHaveBeenCalledWith(IPC_EVENTS.WorkflowUpdated, {
-    workflow: expect.objectContaining({ id: 'workflow', revision: 1 })
-  })
-  workflows.bind(dead)
-  await workflowInternal.changed({ id: 'later', revision: 0 } as WorkflowSnapshot)
   expect(dead.send).not.toHaveBeenCalled()
 })

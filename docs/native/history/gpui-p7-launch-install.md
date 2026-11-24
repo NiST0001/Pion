@@ -1,6 +1,6 @@
 # P7 候选启动与并列安装维护
 
-状态：源码交付；G7 待授权验证。此轮仅源码阅读、编写回归与静态 diff。构建、types、tests、候选字节/hash 检查、二进制执行、GUI、安装及网络均未执行。
+状态：源码交付；#71 隔离维护回归已执行，真实发行候选及 G7 待独立授权验证。历史启动取证范围见下文。
 
 ## 入口与默认行为
 
@@ -63,9 +63,9 @@ launcher 返回原 `child`、command、`receipt()` 与 `settled`。观察原 chi
 
 原提案 API 始终 blocked。新增维护器的未来本地 apply 需要独立授权，和正式发行分层；现 `pion`/Electron、desktop entry 与默认 profile 保原样。手填“已验收”JSON 对 release blocked 无影响。
 
-`planNativeUninstall` 仅列该 versionDirectory 下 manifest 声明的程序文件及 manifest 本身。该计划只是待核所有权列表；实际维护入口另核原文件身份/字节与参与式准入。用户 profile、SDK sessions、旧 partitions、凭据、其他版本与现客户端入口全部保留。无目录递归删除或旧版本清理。
+`planNativeUninstall` 仅列该 versionDirectory 下 manifest 声明的程序文件及 manifest 本身。该计划只是待核所有权列表；实际维护入口通过 prefix 维护锁协调同类操作，并另核原文件身份和字节。用户 profile、SDK sessions、旧 partitions、凭据、其他版本与现客户端入口全部保留。无目录递归删除或旧版本清理。
 
-### 实际维护源码入口（本轮未执行）
+### 维护 CLI（真实候选操作未执行）
 
 维护配置必须显式给 `candidate/prefix/installationId/legacyRoot/userData/sdkAgentDir/actualHome/cwd/mode`。全部路径规范绝对，prefix 与候选/旧源/profile/SDK 根双向隔离，真实祖先拒 symlink。installationId 限安全 basename，版本目录/launcher/安装及移除记录均须全新，历史 ID 保留记录后继续拒复用。
 
@@ -76,13 +76,16 @@ node scripts/native-install-cli.mjs --plan --config /explicit/install-config.jso
 node scripts/native-install-cli.mjs --install --authorize-local-maintenance --config /explicit/install-config.json
 ```
 
-升级用 `--upgrade` 和全新 ID；卸载用 `--uninstall` 及原绑定配置。单独维护授权参数只描述未来明确动作，本轮没有调用。当前 Windows/macOS apply 明确 unsupported。
+升级用 `--upgrade` 和全新 ID；卸载用 `--uninstall --authorize-local-maintenance` 及原绑定配置。卸载保留原 `candidate` 字段作为绑定身份，仅读已装目录，原候选可移走。卸载前须退出该版本及其辅助进程，停止其他会使用或修改该安装的写入者，并保持停止直至维护完成。维护锁只约束参与同一协议的维护操作，不提供进程退出凭证；profile writer marker 不在卸载操作范围内。当前 apply 限 Linux 同架构。以上 CLI 仅维护显式 prefix，无包管理器、全局/个人目录探测、桌面注册或默认切换。
 
 - install/upgrade 复用完整候选检查和 prepare；`prefix/versions/id` 与 `prefix/bin/pion-native-id` 并列，原版本不动。候选逐文件 wx/write/sync/原 close、完整目录 sync；固定 launcher 使用绝对已装路径和显式 profile/SDK/HOME，清除任意 Node/ComputerUse/认证根环境继承，无源码树/外部 helper 回退及默认入口修改。
 - 每 prefix 独占 wx `.native-maintenance.lock`，实例 pending 单槽；已有/未知锁不按 PID/年龄清除。安装 inventory 记录版本、绑定 profile、原 dev/ino/hash；部分失败留实际文件，不自动重装/回滚/补清。
-- uninstall 从已核候选的导出 `captureInstallationGuard` 获取原 ProfileWriter，拒手填 passed/case JSON。完整预检文件 allowlist/hash/inode、原 launcher 与实际 lease，逐次复核 owner；unlink 持原 FD 并核 nlink，目录只非 force rmdir。仅删除该版本及自有 launcher，原安装清单保留并追加移除收据，用户配置/auth/SDK sessions/其他版本始终保留。
-- guard 证明范围为安装固定 profile 的参与式 writer；源候选/本地协作命名空间视作受信代码部署边界。直接执行二进制、另行绕开固定 launcher 绑定及非协作同账户路径替换未获全局隔离保证；GUI/OS 映射与全账户进程终止也无此凭证。相关并发/实例矩阵留 G7。
-- 文件 close/删除身份或 guard 释放未知时保原对象、Promise、marker 与维护锁，无二次 close/自动清锁。普通已收口部分失败保物理事实，后续维护先重新核完整状态；缺文件或冲突继续拒绝，无强制恢复模式。程序文件移除事实与独立收据/marker 的最终发布分开。
+- uninstall 持维护锁检查既有移除收据、已装 manifest、完整 allowlist、原 launcher 和 inventory 中的 hash/inode，并在逐项删除时复核锁与文件身份。unlink 持原 FD 并核 nlink，目录以非递归 rmdir 移除。仅移除该版本程序树及自有 launcher，保留原安装清单并追加 `uninstalled-<id>.json`。用户配置/auth/SDK sessions/其他版本保持原样。
+- 文件 close 或删除身份未知时保留原资源与维护锁，无二次 close 或自动清锁。普通已收口部分失败保留实际文件状态；后续维护重新核对，缺文件或冲突继续拒绝，无强制恢复模式。移除收据仅记录程序文件移除。
+
+### #71 隔离回归（历史快照）
+
+Linux 定向用例 `tests/native/native-install.test.mjs` 在临时 HOME/XDG 与显式临时 prefix 下，经 CLI 入口执行计划、合成包安装、并列升级和实际文件卸载。合成包替代发行构件校验/复制端口；合成 ESM guard 经真实导入路径竞争临时 profile 的独占标记。测试验证选定版本树/启动器彻底移除、原清单和移除收据保留，以及其他版本、无关入口、原 desktop entry、配置、凭据、会话和旧数据原样存留。未知 writer、未列文件、同字节替换的 inode 以及既有移除收据会阻止删除。全程无真实候选执行、系统激活、包管理器或宿主安装。
 
 ## 平台及剩余门
 

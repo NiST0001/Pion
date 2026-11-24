@@ -109,7 +109,11 @@ describe('AgentBridge notification payloads', () => {
     end(h)
     expect(h.completed).toHaveBeenCalledTimes(1)
     expect(h.completed).toHaveBeenCalledWith({ cwd: h.background.record.cwd, sessionPath: h.background.record.sessionPath,
-      sessionId: 'background-id', sessionName: 'background name', summary: 'Completed safely', durationMs: 2345, toolCount: 1 })
+      sessionId: 'background-id', sessionName: 'background name', summary: 'Completed safely', durationMs: 2345, toolCount: 1 }, expect.any(Function))
+    const assertSource = h.completed.mock.calls[0][1]
+    expect(assertSource).not.toThrow()
+    h.background.record.sessionPath = '/fixture/replacement.jsonl'
+    expect(assertSource).toThrow(/source retired/)
     expect(h.background.getState).not.toHaveBeenCalled()
     expect(h.active.getState).not.toHaveBeenCalled()
     expect(JSON.stringify(h.completed.mock.calls)).not.toMatch(/active name|private/)
@@ -280,10 +284,13 @@ describe('AgentBridge notification payloads', () => {
         summary: 'Write a file', detail: 'permission details', risks: [], canRemember: true })}` })
     expect(h.permission).toHaveBeenCalledTimes(1)
     expect(h.permission).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'write' }),
-      { sessionId: 'background-id', sessionName: 'background name' })
+      { sessionId: 'background-id', sessionName: 'background name',
+        origin: { cwd: h.background.record.cwd, sessionPath: h.background.record.sessionPath } })
     expect(h.background.write).not.toHaveBeenCalled()
     expect(h.bridge.getPendingToolPermissionRequests()).toHaveLength(1)
-    const pendingRequest = h.permission.mock.calls[0][0]
+    const [pendingRequest, context] = h.permission.mock.calls[0]
+    expect(() => h.bridge.assertNativeNotificationRequest(pendingRequest, context)).not.toThrow()
+    expect(() => h.bridge.assertNativeNotificationRequest({ ...pendingRequest }, context)).toThrow(/retired/)
     h.internal.notifyToolPermissionRequested({ ...pendingRequest })
     expect(h.permission.mock.calls[1][1]).toBeUndefined() // Same ID without the main-owned object supplies no context.
     expect(h.background.getState).not.toHaveBeenCalled()

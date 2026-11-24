@@ -1,13 +1,16 @@
-import { parseDesktopJson } from './handshake'
+import { isDeepStrictEqual } from 'node:util'
+import { parseDesktopJson, type DesktopJsonTokenRules } from './handshake'
 import { parseNativeClipboardAck, type NativeClipboardAck } from './native-clipboard'
 import { parseNativeBusinessRequest, type NativeBusinessRequest } from './native-business'
 import { parseNativeHistoryParams, type NativeHistoryParameters } from './native-history'
 import { parseNativeWorkspaceParams, type NativeWorkspaceParameters } from './native-workspace'
+import { parseProjectMutation, parseProjectSelection } from './native-project-picker'
 import { parseNativeConversationParams, type NativeConversationParameters } from './native-conversation'
 import { parseNativeReadingParams, type NativeReadingParameters } from './native-reading'
-import { parseNativeDisplayReadParams, parseNativeDisplayCollectionsParams, type NativeDisplayReadParams, type NativeDisplayCollectionsParams } from './native-display-settings'
+import { parseNativeDisplayFavoriteSetParams, type NativeDisplayFavoriteSetParams, parseNativeDisplayReadParams, parseNativeDisplayCollectionsParams, type NativeDisplayReadParams, type NativeDisplayCollectionsParams } from './native-display-settings'
 import { parseNativeDraftParams, parseNativeDraftListParams, type NativeDraftParameters, type NativeDraftListParams } from './native-drafts'
 import { parseNativeRemoteResourceParams, type NativeRemoteResourceParams } from './native-remote-resources'
+import { parseNativeGeneratedImageParams, type NativeGeneratedImageParameters } from './native-generated-images'
 import { parseNativeAttachmentParams, type NativeAttachmentParameters } from './native-attachments'
 import { parseNativeQueueParams, type NativeQueueParameters } from './native-queue'
 import { parseNativeReferenceParams, type NativeReferenceParameters } from './native-references'
@@ -17,26 +20,29 @@ import type { CapabilitySettingsUpdate } from '../capability-settings'
 import type { ExtensionUiResponse, ToolPermissionResolution, ToolPermissionRules } from '../types'
 import { validateQuestionSettings } from '../question-settings'
 import type { StartVerificationOptions } from '../operations'
-import type { CreateWorkflowRequest } from '../workflows'
+import { parseNativeDockEdit, type NativeDisplayResponse, type NativeDockEdit } from '../native-display-settings'
+import { DOCK_PANELS, normalizeDockLayout } from '../native-layout-migration'
 
-export const AGENT_METHODS = ['display.read', 'display.collections', 'clipboard.ack', 'business.request', 'control.status', 'agent.start', 'agent.stop', 'agent.send', 'agent.abort', 'agent.queue', 'agent.mode.set', 'agent.yolo.set',
-  'resources.preview', 'resources.open', 'generated.list', 'generated.preview', 'generated.reference', 'references.list', 'references.prepare', 'references.release', 'attachments.prepare', 'attachments.release', 'attachments.preview', 'queue.remove', 'queue.edit', 'queue.send',
-  'project.list', 'project.worktrees', 'conversation.select', 'conversation.send', 'conversation.abort', 'reading.get', 'reading.set', 'drafts.load', 'drafts.bind', 'drafts.save', 'drafts.clear', 'drafts.list',
+export const AGENT_METHODS = ['display.read', 'display.collections', 'display.favorite.set', 'display.layout.set', 'clipboard.ack', 'business.request', 'control.status', 'agent.start', 'agent.stop', 'agent.send', 'agent.abort', 'agent.queue', 'agent.mode.set', 'agent.yolo.set',
+  'resources.preview', 'resources.open', 'generated.list', 'generated.preview', 'generated.reference', 'references.list', 'references.prepare', 'references.release', 'references.preview', 'attachments.prepare', 'attachments.importClipboard', 'attachments.release', 'attachments.preview', 'queue.remove', 'queue.edit', 'queue.send',
+  'project.list', 'project.worktrees', 'project.add', 'project.remove', 'project.select', 'conversation.select', 'conversation.start', 'conversation.resume', 'conversation.send', 'conversation.abort', 'reading.get', 'reading.set', 'drafts.load', 'drafts.bind', 'drafts.save', 'drafts.clear', 'drafts.list',
   'session.state', 'session.list', 'session.switch', 'session.new', 'session.entries', 'session.history.page', 'session.history.index',
-  'permission.pending', 'permission.resolve', 'permission.policy.get', 'permission.policy.set', 'project.trust.get', 'project.trust.set',
+  'pending.target', 'permission.pending', 'permission.resolve', 'permission.policy.get', 'permission.policy.set', 'project.trust.get', 'project.trust.set',
   'question.pending', 'question.resolve', 'question.settings.get', 'question.settings.set', 'capability.get', 'capability.update',
-  'git.status', 'verification.discover', 'verification.list', 'verification.start', 'verification.cancel',
-  'workflow.list', 'workflow.create', 'workflow.start', 'workflow.cancel'] as const
+  'git.status', 'verification.discover', 'verification.list', 'verification.start', 'verification.cancel'] as const
 export type AgentMethod = typeof AGENT_METHODS[number]
-export interface AgentDomainParameters extends NativeHistoryParameters, NativeWorkspaceParameters, NativeConversationParameters, NativeReadingParameters, NativeAttachmentParameters, NativeReferenceParameters, NativeTextReferenceParameters {
+export interface AgentDomainParameters extends NativeHistoryParameters, NativeWorkspaceParameters, NativeConversationParameters, NativeReadingParameters, NativeAttachmentParameters, NativeReferenceParameters, NativeTextReferenceParameters, NativeGeneratedImageParameters {
+  'project.add': { cwd: string }
+  'project.remove': { cwd: string }
+  'project.select': { target: NativeConversationParameters['conversation.select']['target'] & { sessionPath: null; sessionId: null }; viewEpoch: number }
+  'pending.target': { kind: 'permission' | 'question'; requestId: string; cwd: string; sessionPath: string }
   'display.read': NativeDisplayReadParams
   'display.collections': NativeDisplayCollectionsParams
+  'display.favorite.set': NativeDisplayFavoriteSetParams
+  'display.layout.set': { expected: Pick<NativeDisplayResponse, 'layout' | 'visibility'>; next: NativeDockEdit }
   'clipboard.ack': NativeClipboardAck
   'resources.preview': NativeRemoteResourceParams
   'resources.open': NativeRemoteResourceParams
-  'generated.list': { target: NativeConversationParameters['conversation.select']['target'] }
-  'generated.preview': { target: NativeConversationParameters['conversation.select']['target']; id: string }
-  'generated.reference': { target: NativeConversationParameters['conversation.select']['target']; id: string }
   'drafts.list': NativeDraftListParams
   'drafts.bind': NativeDraftParameters['drafts.bind'] & { target: NativeConversationParameters['conversation.select']['target'] }
   'drafts.load': NativeDraftParameters['drafts.load'] & { target: NativeConversationParameters['conversation.select']['target'] }
@@ -52,10 +58,6 @@ export interface AgentDomainParameters extends NativeHistoryParameters, NativeWo
   'verification.list': { cwd?: string; sessionPath?: string } | null
   'verification.start': { cwd: string; options?: StartVerificationOptions }
   'verification.cancel': { runId: string }
-  'workflow.list': { cwd: string } | null
-  'workflow.create': CreateWorkflowRequest
-  'workflow.start': { id: string }
-  'workflow.cancel': { id: string }
 }
 export type AgentDomainRequest = { [M in keyof AgentDomainParameters]:
   { kind: 'request'; id: number; method: M; params: AgentDomainParameters[M] }
@@ -67,6 +69,18 @@ export const AGENT_HELLO = JSON.stringify({ kind: 'desktop-hello', bootstrap: 1,
 const fields = (value: unknown, keys: readonly string[]): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
+function displayLayoutEdit(value: unknown): value is AgentDomainParameters['display.layout.set'] {
+  if (!fields(value, ['expected', 'next']) || Buffer.byteLength(JSON.stringify(value)) > 8192
+    || !fields(value.expected, ['layout', 'visibility'])) return false
+  const { layout, visibility } = value.expected
+  if (!optionalFields(visibility, [], DOCK_PANELS)
+    || Object.values(visibility).some(visible => typeof visible !== 'boolean') || visibility.chat === false) return false
+  try {
+    // Reuse the layout validators, but keep both wire values intact for the store's CAS.
+    return (layout === null || isDeepStrictEqual(layout, normalizeDockLayout(layout)))
+      && isDeepStrictEqual(value.next, parseNativeDockEdit(value.next))
+  } catch { return false }
+}
 const text = (value: unknown, max = 4096): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= max && !value.includes('\0')
 const optionalCwd = (p: unknown): boolean => p === null || (fields(p, ['cwd']) && text(p.cwd))
@@ -107,11 +121,32 @@ const verificationOptions = (value: unknown): value is StartVerificationOptions 
     && (!('repairAttempt' in value) || (typeof value.repairAttempt === 'number'
       && Number.isSafeInteger(value.repairAttempt) && value.repairAttempt >= 0))
 }
-const workflowCreate = (value: unknown): value is CreateWorkflowRequest =>
-  fields(value, ['cwd', 'goal']) && text(value.cwd) && text(value.goal, 8000) && value.goal.trim().length > 0
+
+function dockTreeField(path: readonly string[]): boolean {
+  return path.length >= 5 && path[0] === 'params' && (path[1] === 'expected' || path[1] === 'next')
+    && path[2] === 'layout' && path[3] === 'root'
+    && path.slice(4, -1).every(key => key === 'first' || key === 'second')
+}
+
+function agentTokenRules(envelope: unknown): DesktopJsonTokenRules | undefined {
+  if (!fields(envelope, ['kind', 'id', 'method', 'params']) || envelope.kind !== 'request') return
+  if (envelope.method === 'reading.set') return {
+    number(path, value) {
+      if (path.length === 3 && path[0] === 'params' && path[1] === 'position' && path[2] === 'offset') {
+        return Number.isFinite(value) && !Object.is(value, -0) && Math.abs(value) <= 10_000_000
+      }
+    }
+  }
+  if (envelope.method === 'display.layout.set') return {
+    // Only split ratios in the two CAS trees; the layout validator checks bounds.
+    number: (path, value) => path.at(-1) === 'ratio' && dockTreeField(path) ? Number.isFinite(value) : undefined,
+    // Four nested splits in the five-panel tree put the last leaf fields at depth 9.
+    extraDepth: path => path.length === 9 && (path[8] === 'type' || path[8] === 'panel') && dockTreeField(path)
+  }
+}
 
 export function parseAgentRequest(input: string): AgentRequest {
-  const parsed = parseDesktopJson(input, 1024 * 1024, 'reading-offset')
+  const parsed = parseDesktopJson(input, 1024 * 1024, agentTokenRules)
   const v = parsed.ok ? parsed.value : undefined
   if (!fields(v, ['kind', 'id', 'method', 'params']) || v.kind !== 'request' || typeof v.id !== 'number'
     || !Number.isSafeInteger(v.id) || v.id < 1 || !AGENT_METHODS.includes(v.method as AgentMethod)) throw new Error('Invalid agent request')
@@ -119,14 +154,9 @@ export function parseAgentRequest(input: string): AgentRequest {
   let valid = false
   switch (v.method) {
     case 'clipboard.ack': parseNativeClipboardAck(JSON.stringify(p)); valid = true; break
-    case 'resources.preview': case 'resources.open': parseNativeRemoteResourceParams(JSON.stringify(p)); valid = true; break
-    case 'generated.list': case 'generated.preview': case 'generated.reference': {
-      const withId = v.method !== 'generated.list'
-      if (!fields(p, withId ? ['target', 'id'] : ['target'])) break
-      parseNativeConversationParams('conversation.select', JSON.stringify({ target: p.target }))
-      valid = !withId || (typeof p.id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(p.id))
-      break
-    }
+    case 'resources.preview': case 'resources.open': parseNativeRemoteResourceParams(JSON.stringify(p), v.method === 'resources.open'); valid = true; break
+    case 'generated.list': case 'generated.preview': case 'generated.reference':
+      parseNativeGeneratedImageParams(v.method, JSON.stringify(p)); valid = true; break
     case 'drafts.list': parseNativeDraftListParams(JSON.stringify(p)); valid = true; break
     case 'drafts.load': case 'drafts.bind': case 'drafts.save': case 'drafts.clear': {
       if (!p || typeof p !== 'object' || Array.isArray(p) || !Object.hasOwn(p, 'target')) break
@@ -138,7 +168,8 @@ export function parseAgentRequest(input: string): AgentRequest {
       break
     }
     case 'business.request': parseNativeBusinessRequest(JSON.stringify(p)); valid = true; break
-    case 'control.status': case 'agent.stop': case 'agent.abort': case 'session.state': case 'session.new':
+    case 'control.status': valid = p === null || (fields(p, ['startupProject']) && p.startupProject === true); break
+    case 'agent.stop': case 'agent.abort': case 'session.state': case 'session.new':
     case 'session.entries': case 'permission.pending': case 'question.pending': case 'question.settings.get': valid = p === null; break
     case 'agent.start': case 'permission.policy.get': case 'project.trust.get': valid = fields(p, ['cwd']) && text(p.cwd); break
     case 'project.trust.set': valid = fields(p, ['cwd', 'trusted']) && text(p.cwd)
@@ -152,16 +183,23 @@ export function parseAgentRequest(input: string): AgentRequest {
     case 'agent.mode.set': valid = fields(p, ['mode']) && (p.mode === 'build' || p.mode === 'plan'); break
     case 'agent.yolo.set': valid = fields(p, ['enabled']) && typeof p.enabled === 'boolean'; break
     case 'references.list': parseNativeReferenceParams(v.method, JSON.stringify(p)); valid = true; break
-    case 'references.prepare': case 'references.release': parseNativeTextReferenceParams(v.method, JSON.stringify(p)); valid = true; break
+    case 'references.prepare': case 'references.release': case 'references.preview': parseNativeTextReferenceParams(v.method, JSON.stringify(p)); valid = true; break
     case 'attachments.preview': parseNativeAttachmentPreviewParams(JSON.stringify(p)); valid = true; break
-    case 'attachments.prepare': case 'attachments.release': parseNativeAttachmentParams(v.method, JSON.stringify(p)); valid = true; break
+    case 'attachments.prepare': case 'attachments.importClipboard': case 'attachments.release': parseNativeAttachmentParams(v.method, JSON.stringify(p)); valid = true; break
     case 'queue.remove': case 'queue.edit': case 'queue.send': parseNativeQueueParams(v.method, JSON.stringify(p)); valid = true; break
     case 'project.list': case 'project.worktrees': parseNativeWorkspaceParams(v.method, JSON.stringify(p)); valid = true; break
-    case 'conversation.select': case 'conversation.send': case 'conversation.abort':
+    case 'project.add': case 'project.remove': parseProjectMutation(JSON.stringify(p)); valid = true; break
+    case 'project.select': parseProjectSelection(JSON.stringify(p)); valid = true; break
+    case 'conversation.select': case 'conversation.start': case 'conversation.resume': case 'conversation.send': case 'conversation.abort':
       parseNativeConversationParams(v.method, JSON.stringify(p)); valid = true; break
     case 'display.read': parseNativeDisplayReadParams(JSON.stringify(p)); valid = true; break
     case 'display.collections': parseNativeDisplayCollectionsParams(JSON.stringify(p)); valid = true; break
+    case 'display.layout.set': valid = displayLayoutEdit(p); break
+    case 'display.favorite.set': parseNativeDisplayFavoriteSetParams(JSON.stringify(p)); valid = true; break
     case 'reading.get': case 'reading.set': parseNativeReadingParams(v.method, JSON.stringify(p)); valid = true; break
+    case 'pending.target': valid = fields(p, ['kind', 'requestId', 'cwd', 'sessionPath'])
+      && (p.kind === 'permission' || p.kind === 'question') && text(p.requestId, 512)
+      && text(p.cwd) && text(p.sessionPath); break
     case 'permission.resolve': valid = fields(p, ['requestId', 'resolution']) && text(p.requestId, 512) && resolution(p.resolution); break
     case 'question.resolve': valid = fields(p, ['requestId', 'response']) && text(p.requestId, 512) && response(p.response); break
     case 'question.settings.set':
@@ -177,9 +215,6 @@ export function parseAgentRequest(input: string): AgentRequest {
     case 'verification.start': valid = optionalFields(p, ['cwd'], ['options']) && text(p.cwd)
       && (!('options' in p) || verificationOptions(p.options)); break
     case 'verification.cancel': valid = fields(p, ['runId']) && text(p.runId, 512); break
-    case 'workflow.list': valid = optionalCwd(p); break
-    case 'workflow.create': valid = workflowCreate(p); break
-    case 'workflow.start': case 'workflow.cancel': valid = fields(p, ['id']) && text(p.id, 512); break
   }
   if (!valid) throw new Error('Invalid agent parameters')
   return v as unknown as AgentRequest

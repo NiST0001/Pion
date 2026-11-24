@@ -24,7 +24,7 @@ export function pionRuntimePath(): string {
     .replace(`${sep}app.asar${sep}`, `${sep}app.asar.unpacked${sep}`)
 }
 
-/** pi CLI 入口（供独立验证/工作流等子进程执行）。 */
+/** pi CLI 入口（供插件管理子进程执行）。 */
 export function piCliPath(): string {
   return join(piPackageDir(), 'dist', 'cli.js')
 }

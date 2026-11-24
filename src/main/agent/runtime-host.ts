@@ -20,6 +20,7 @@ import { readCapabilityResources } from '../capability-catalogue'
 import { applyCapabilityMcpRegistrations, capabilityMcpRegistrationItems, loadCapabilityMcpConfiguration } from './capability-mcp'
 import { capabilityResourceSettings, createCapabilityPolicy, immutableCapabilityPreferences } from './capability-policy'
 import { claimBuiltinGeneratedImage, createImageGenerationTool } from './image-generation'
+import { createGeneratedImageProvenance, type GeneratedImageAppendProof } from './generated-image-provenance'
 import { GENERATED_IMAGE_CHUNK_BYTES } from '../../shared/desktop-protocol/policy-runtime'
 import { createComputerUseAgentChannel, createComputerUseTools } from './computer-use'
 import { createComputerUseModelGate, type ComputerUseModelGate } from './computer-use-model-gate'
@@ -57,7 +58,8 @@ export function parseRuntimeArgs(args: string[], cwd: string) {
 export async function createPionRuntime(args: string[], initialCwd = process.cwd(), dependencies: { modelRuntime?: ModelRuntime } = {}) {
   const root = resolve(initialCwd)
   const options = parseRuntimeArgs(args, root)
-  const policy = process.env.PION_POLICY_OWNER_REQUIRED === '1' ? await openPermissionRuntimeChannel() : undefined
+  const policy: (PermissionRuntimeChannel & { bindGeneratedImage?(proof: GeneratedImageAppendProof): Promise<void> }) | undefined =
+    process.env.PION_POLICY_OWNER_REQUIRED === '1' ? await openPermissionRuntimeChannel() : undefined
   let policyEpoch: object = {}
   // Select only the exact application-produced module bytes; no user data is
   // evaluated or used as a factory. The compiled inline implementation owns it.
@@ -115,6 +117,10 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
       isCurrent: () => policyEpoch === epoch }) : undefined
     previousTasks = nativeTasks
     const identities = createMessageIdentities(runtimeId)
+    const generatedImages = policy?.generatedImagesEnabled && policy.publishGeneratedImage && policy.bindGeneratedImage && !options.noExtensions
+      ? createGeneratedImageProvenance({ runtimeId, cwd, identities, isCurrent: () => policyEpoch === epoch,
+        publish: proof => { assertPolicyEpoch(); return policy.bindGeneratedImage!(proof) } })
+      : undefined
     const timing = createConversationTiming(runtimeId)
     const computerUseNonce = process.env.PION_COMPUTER_USE_AGENT_NONCE
     let computerUseGate: ComputerUseModelGate
@@ -219,18 +225,18 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
       // Resolve only this backend's OAuth after the tool's existing permission
       // and input gates; do not expose the raw runtime to SDK/extensions.
       getAuth: (overrides) => imageModelRuntime.getAuth('openai-codex', overrides),
-      ...(policy?.generatedImagesEnabled && policy.publishGeneratedImage ? { onGeneratedImage: async (receipt: object) => {
+      ...(generatedImages ? { onGeneratedImage: async (receipt: object) => {
         // Consume the original factory identity in this process, before FD3.
         // No WeakMap key, raw runtime or image bytes enter SDK tool results.
         const source = claimBuiltinGeneratedImage(receipt)
         if (!source) throw new Error('Builtin image source unavailable')
         assertPolicyEpoch()
         if (source.cwd !== cwd) throw new Error('Builtin image root retired')
-        try {
-          await policy.publishGeneratedImage!({ runtimeId, toolCallId: source.toolCallId, cwd,
-            sha256: createHash('sha256').update(source.bytes).digest('hex'),
-            chunks: Math.ceil(source.bytes.byteLength / GENERATED_IMAGE_CHUNK_BYTES), details: source.details }, source.bytes)
-        } finally { source.bytes.fill(0) }
+        const correlate = generatedImages.prepare(source.toolCallId, source.result)
+        const transferId: unknown = await policy!.publishGeneratedImage!({ runtimeId, toolCallId: source.toolCallId, cwd,
+          sha256: createHash('sha256').update(source.bytes).digest('hex'),
+          chunks: Math.ceil(source.bytes.byteLength / GENERATED_IMAGE_CHUNK_BYTES), details: source.details }, source.bytes)
+        if (typeof transferId === 'number') correlate(transferId)
       } } : {})
     }), ...computerUse.tools]
     const toolOptions = capabilityPolicy?.initialize(customTools, defaultTools,
@@ -253,6 +259,7 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
     identities.attach(parent)
     timing.attach(parent)
     computerUse.attach(parent)
+    generatedImages?.attach(parent)
     return { ...created, services, diagnostics: [...services.diagnostics, ...scope.diagnostics] }
   }
   const runtime = await createAgentSessionRuntime(createRuntime, { cwd: root, agentDir, sessionManager })

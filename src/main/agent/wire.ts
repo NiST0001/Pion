@@ -5,7 +5,7 @@ import type { SessionEntry, SessionTreeNode } from '@earendil-works/pi-coding-ag
 import type { AgentMode, SessionTask, TreeNodeLite, WireEntry, WireMessage } from '../../shared/types'
 import { taskSnapshotFromEntry, taskSnapshotFromResult } from '../../shared/task-history'
 import { messageText, messageToolCalls } from '../../shared/types'
-import { parseTurnTiming, turnTimingFromEntry, type TurnTiming, type TurnTimingRecord } from '../../shared/conversation-timing'
+import { parseTurnTiming, turnTimingFromEntry, turnTimingReceiptUser, type TurnTiming, type TurnTimingRecord } from '../../shared/conversation-timing'
 
 /** Derive the current build/plan mode from Pion plan-mode-state custom entries. */
 export function sessionMode(entries: SessionEntry[]): AgentMode {
@@ -39,8 +39,12 @@ export function sessionBranch(entries: SessionEntry[], leafId: string | null): S
   return branch.reverse()
 }
 
-/** Timing receipts are display evidence on this ancestry only, independent of page bounds. */
-export function sessionTurnTimings(branchEntries: SessionEntry[]): Map<string, TurnTiming> {
+/** Timing receipts are display evidence on this ancestry only, independent of page bounds.
+ * Verified disk history can also publish explicit rejections for uniquely scoped users.
+ */
+export function sessionTurnTimings(branchEntries: SessionEntry[]): Map<string, TurnTiming>
+export function sessionTurnTimings(branchEntries: SessionEntry[], includeRejected: true): Map<string, TurnTiming | null>
+export function sessionTurnTimings(branchEntries: SessionEntry[], includeRejected = false): Map<string, TurnTiming | null> {
   const counts = new Map<string, number>()
   const users = new Map<string, { index: number; timestamp: unknown }>()
   branchEntries.forEach((entry, index) => {
@@ -54,6 +58,14 @@ export function sessionTurnTimings(branchEntries: SessionEntry[]): Map<string, T
   const rejected = new Set<string>()
   branchEntries.forEach((entry, index) => {
     const record = turnTimingFromEntry(entry)
+    if (includeRejected) {
+      // Only a recognized receipt after its exact SDK user on this ancestry
+      // can retire evidence or claim an input ID. Unknown references stay absent.
+      const id = record?.userEntryId ?? turnTimingReceiptUser(entry)
+      const user = id === undefined ? undefined : users.get(id)
+      if (id === undefined || !user || user.index >= index || counts.get(id) !== 1 || counts.get(entry.id) !== 1) return
+      if (!record) { rejected.add(id); return }
+    }
     if (!record) return
     const user = users.get(record.userEntryId)
     const owner = sources.get(record.inputId)
@@ -70,11 +82,12 @@ export function sessionTurnTimings(branchEntries: SessionEntry[]): Map<string, T
     }
     records.set(record.userEntryId, record)
   })
-  const timings = new Map<string, TurnTiming>()
+  const timings = new Map<string, TurnTiming | null>()
   for (const [id, record] of records) {
     const timing = parseTurnTiming(record)
     if (!rejected.has(id) && timing) timings.set(id, timing)
   }
+  if (includeRejected) for (const id of rejected) timings.set(id, null)
   return timings
 }
 

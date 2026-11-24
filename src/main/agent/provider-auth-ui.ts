@@ -9,6 +9,7 @@ import type {
   ProviderAuthEvent,
   ProviderAuthPrompt
 } from '../provider-auth'
+import { isNativeP4UserCode } from '../../shared/desktop-protocol/native-p4-auth'
 import type { PendingRequestStore } from './pending-requests'
 import type { ProviderAuthOperation } from './types'
 import { EXTENSION_UI_TIMEOUT_MS } from './constants'
@@ -17,7 +18,7 @@ import { safeExternalUrl } from './utils'
 interface ProviderAuthUiOptions {
   pendingRequests: PendingRequestStore
   getCwd: () => string | undefined
-  getOperationId: () => string | undefined
+  getOperation: () => ProviderAuthOperation | null
   pushState: () => void
   openExternal: (url: string) => Promise<void>
   /** Electron defaults to automatic opening; native composition sets false. */
@@ -30,6 +31,30 @@ interface ProviderAuthUiOptions {
 export class ProviderAuthUi {
   private state: ModelProviderAuthState | null = null
   private readonly emptyReceipt = Object.freeze({})
+  #device: { operation: ProviderAuthOperation; receipt: object; userCode: string } | null = null
+
+  getDeviceCodeReceipt(operation: ProviderAuthOperation): { receipt: object; userCode: string } | null {
+    const device = this.#device
+    if (device?.operation !== operation || this.options.getOperation() !== operation
+      || operation.controller.signal.aborted || this.state?.operationId !== operation.id
+      || this.state.phase !== 'waiting') return null
+    return { receipt: device.receipt, userCode: device.userCode }
+  }
+
+  retireDeviceCode(operation: ProviderAuthOperation): void {
+    if (this.#device?.operation !== operation) return
+    this.#device = null
+    if (this.autoOpensExternal) this.options.pushState()
+    this.observeSource()
+  }
+
+  /** Electron's existing auth-only view; never used by native state or events. */
+  getLegacyDisplayState(): ModelProviderAuthState | null {
+    const state = this.getState()
+    const operation = this.options.getOperation()
+    const code = this.autoOpensExternal && operation && this.getDeviceCodeReceipt(operation)
+    return state && code ? { ...state, userCode: code.userCode } : state
+  }
 
   private observeSource(): void {
     // Observers publish metadata only; a subscriber failure must preserve the
@@ -39,11 +64,11 @@ export class ProviderAuthUi {
 
   /** Private in-process receipt. Public clones are display data only. */
   getSourceReceipt(): object { return this.state ?? this.emptyReceipt }
-  getOperationId(): string | undefined { return this.options.getOperationId() }
+  getOperationId(): string | undefined { return this.options.getOperation()?.id }
   get autoOpensExternal(): boolean { return this.options.autoOpenExternal !== false }
 
   getChallengeReceipt(operationId: string): { receipt: object; request: ExtensionUiRequest } | null {
-    if (this.options.getOperationId() !== operationId) return null
+    if (this.getOperationId() !== operationId) return null
     for (const display of this.options.pendingRequests.getExtensionUiRequests()) {
       const pending = this.options.pendingRequests.getProviderAuthUi(display.id)
       if (pending?.operationId === operationId) return { receipt: pending.request, request: pending.request }
@@ -77,7 +102,11 @@ export class ProviderAuthUi {
   }
 
   setState(state: ModelProviderAuthState | null): void {
-    this.state = state
+    if (state?.phase !== 'waiting' || state.operationId !== this.#device?.operation.id) this.#device = null
+    if (state) {
+      const { userCode: _privateCode, ...display } = state
+      this.state = display
+    } else this.state = null
     this.options.pushState()
     this.observeSource()
   }
@@ -146,14 +175,17 @@ export class ProviderAuthUi {
     providerName: string,
     prompt: ProviderAuthPrompt
   ): Promise<string> {
+    const code = this.getDeviceCodeReceipt(operation)?.userCode
+    this.retireDeviceCode(operation)
+    const display = (value: string) => code ? value.replaceAll(code, '••••') : value
     const base = {
-      title: `${providerName} · ${prompt.message}`.slice(0, 4_000),
-      placeholder: 'placeholder' in prompt ? prompt.placeholder?.slice(0, 500) : undefined
+      title: display(`${providerName} · ${prompt.message}`).slice(0, 4_000),
+      placeholder: 'placeholder' in prompt && prompt.placeholder ? display(prompt.placeholder).slice(0, 500) : undefined
     }
     if (prompt.type === 'select') {
       const optionIds = new Map<string, string>()
       const options = prompt.options.slice(0, 200).map((option) => {
-        const baseLabel = (option.description
+        const baseLabel = display(option.description
           ? `${option.label} — ${option.description}`
           : option.label).slice(0, 4_000)
         let label = baseLabel
@@ -198,7 +230,7 @@ export class ProviderAuthUi {
     authType: ModelProviderAuthType,
     event: ProviderAuthEvent
   ): void {
-    if (this.options.getOperationId() !== operation.id) return
+    if (this.options.getOperation() !== operation || operation.controller.signal.aborted) return
     const previous = this.state?.operationId === operation.id ? this.state : undefined
     const base: ModelProviderAuthState = previous ?? {
       operationId: operation.id,
@@ -211,6 +243,8 @@ export class ProviderAuthUi {
     }
 
     if (event.type === 'info') {
+      // Device verification already has its own link; progress/info may echo the code.
+      if (this.#device) return
       const links = (event.links ?? []).slice(0, 8).flatMap((link) => {
         const url = safeExternalUrl(link.url)
         return url ? [{ url, label: link.label?.slice(0, 200) }] : []
@@ -225,13 +259,15 @@ export class ProviderAuthUi {
     }
 
     if (event.type === 'auth_url') {
-      const url = safeExternalUrl(event.url)
+      const replaced = this.#device
+      this.#device = null
+      const url = replaced ? this.deviceUrl(event.url, replaced.userCode) : safeExternalUrl(event.url)
       this.setState({
         ...base,
         phase: 'waiting',
-        message: event.instructions?.slice(0, 8_000) || '请在浏览器中完成登录。',
+        message: (!replaced && event.instructions?.slice(0, 8_000)) || '请在浏览器中完成登录。',
         url: url ?? undefined,
-        links: url ? [{ url, label: '打开登录页面' }] : base.links
+        links: url ? [{ url, label: '打开登录页面' }] : replaced ? [] : base.links
       })
       if (url && this.options.autoOpenExternal !== false) void this.options.openExternal(url).catch((error) => {
         console.error('[pion] failed to open provider login URL:', error)
@@ -240,26 +276,37 @@ export class ProviderAuthUi {
     }
 
     if (event.type === 'device_code') {
-      const url = safeExternalUrl(event.verificationUri)
+      const userCode = event.userCode
+      // Mint a fresh opaque receipt from this callback, without retaining the event
+      // object (it can also carry provider-private fields).
+      this.#device = authType === 'oauth' && isNativeP4UserCode(userCode)
+        ? { operation, receipt: Object.freeze({}), userCode } : null
+      const url = this.deviceUrl(event.verificationUri, userCode)
       this.setState({
         ...base,
         phase: 'waiting',
         message: '请在浏览器中输入设备代码以完成登录。',
         url: url ?? undefined,
-        links: url ? [{ url, label: '打开验证页面' }] : base.links,
-        userCode: event.userCode.slice(0, 256)
+        links: url ? [{ url, label: '打开验证页面' }] : []
       })
-      if (url && this.options.autoOpenExternal !== false) void this.options.openExternal(url).catch((error) => {
-        console.error('[pion] failed to open provider device URL:', error)
+      if (url && this.autoOpensExternal) void this.options.openExternal(url).catch(() => {
+        console.error('[pion] failed to open provider device URL')
       })
       return
     }
 
-    this.setState({
+    if (!this.#device) this.setState({
       ...base,
       phase: 'waiting',
       message: event.message.slice(0, 8_000)
     })
+  }
+
+  private deviceUrl(value: string, userCode: string): string | null {
+    const url = safeExternalUrl(value)
+    if (!url || typeof userCode !== 'string' || !userCode) return url
+    try { return decodeURIComponent(url).includes(userCode) ? null : url }
+    catch { return null }
   }
 
   async openUrl(value: string): Promise<void> {
@@ -272,7 +319,9 @@ export class ProviderAuthUi {
 
   cancel(operation: ProviderAuthOperation | null): void {
     if (!operation) return
+    if (this.#device?.operation === operation) this.#device = null
     operation.controller.abort()
+    if (this.options.getOperation() !== operation) return
     this.options.pendingRequests.clearProviderAuthUiRequests(operation.id)
     const state = this.state
     if (state?.operationId === operation.id) {

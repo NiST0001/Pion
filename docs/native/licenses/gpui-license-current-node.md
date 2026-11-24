@@ -8,6 +8,10 @@
 
 PTY 可明确选择 unavailable 或 candidate。`scripts/native-node-pty.mjs` 的 manifest 仅接受 `package.json`、可选 `LICENSE`、`lib/*.js` 与单一 `build/Release` 或对应目标 `prebuilds/<platform>-<arch>` 下文件；Unix 要求 `pty.node`、`spawn-helper`，Windows 要求 `conpty.node`、`conpty_console_list.node`，该目录内其他文件也可列入。上述白名单及最低必需文件并未证明特定路径具备全部运行依赖或许可；Windows 代码按系统版本和选项选择 ConPTY 或 winpty，实际候选内容、使用分支及平台执行另行验收。
 
+## #72 离线补核
+
+从本机 npm 内容缓存按 `package-lock.json` integrity 取并重算 SHA-512，核定 `pi-mcp` 1.4.0、`node-pty` 1.1.0、`quickjs-wasi` 3.6.2 和 `@silvia-odwyer/photon-node` 0.3.4 四份发布归档。`pi-mcp` 的 `package/LICENSES/modelcontextprotocol-typescript-sdk.txt` 摘要 `5e13dbbc1d120fc2a03cecde7c91424ae2d7de11b63d58ded2f4431e261ee50d` 与安装副本、仓库副本一致。另三份归档分别保留 `LICENSE` 及 `deps/winpty/LICENSE`、`LICENSE`、`LICENSE.md`。这是固定上游输入证据，实际动态载荷、补丁后 JS 与产品分发范围继续待[最终构件审查](gpui-license-artifact-audit.md)。
+
 ## 重点来源
 
 - Node：`/usr/share/licenses/nodejs/LICENSE` 本机静态副本包含 Node.js、Joyent 与大量第三方文本，完整复制为 `native/licenses/node/node-system-LICENSE.txt`；`pacman -Qo` 静态包元数据标识此文件属于 `nodejs 26.13.1-1`。未来所选 Node 身份仍未知，须获取选定发行物匹配的完整 LICENSE / notices，并审查内置 SQLite 与其他第三方组件。`src/main/agent/tool-receipt-archive.ts` 使用 `node:sqlite`；当前锁与本地项目目录未见 `better-sqlite3`，未来实际闭包仍须核验。

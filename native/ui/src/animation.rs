@@ -1,6 +1,6 @@
 //! Host-driven, bounded animation mathematics. Times are in seconds.
 
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::f32::consts::FRAC_PI_2;
 
 /// A smooth scalar transition which can be retargeted without a discontinuity.
 #[derive(Clone, Debug)]
@@ -61,12 +61,68 @@ impl Default for ScalarTransition {
     fn default() -> Self { Self::new(0.0) }
 }
 
-/// Values shared by a button's glass geometry, icon and contour glow.
+/// A fold pose advanced only by the frame time admitted by its host.
+#[derive(Clone, Debug, Default)]
+pub struct Disclosure {
+    /// The requested open state.
+    pub open: bool,
+    /// The displayed fraction, from closed (0) to open (1).
+    pub amount: f32,
+    curve: ScalarTransition,
+    elapsed: f64,
+}
+
+impl Disclosure {
+    pub fn new(open: bool) -> Self {
+        let amount = Self::target(open);
+        Self { open, amount, curve: ScalarTransition::new(amount), elapsed: 0.0 }
+    }
+
+    fn target(open: bool) -> f32 {
+        if open { 1.0 } else { 0.0 }
+    }
+
+    pub fn set_open(&mut self, open: bool, immediate: bool) {
+        if immediate {
+            *self = Self::new(open);
+        } else if open != self.open {
+            self.open = open;
+            self.elapsed = 0.0;
+            // Rebase on the displayed pose; shorter trips settle sooner.
+            self.curve = ScalarTransition::new(self.amount);
+            let target = Self::target(open);
+            let travel = f64::from((target - self.amount).abs()).sqrt();
+            let full_duration = if open { 0.135 } else { 0.085 };
+            self.curve.retarget(0.0, target, travel * full_duration);
+        }
+    }
+
+    pub fn toggle(&mut self, immediate: bool) {
+        self.set_open(!self.open, immediate);
+    }
+
+    pub fn moving(&self) -> bool {
+        self.amount != Self::target(self.open)
+    }
+
+    /// Spend the supplied presentation time, in seconds, and report a pose change.
+    pub fn advance(&mut self, dt: f64, immediate: bool) -> bool {
+        let before = self.amount;
+        if immediate {
+            self.set_open(self.open, true);
+        } else if self.moving() && dt.is_finite() && dt > 0.0 {
+            self.elapsed += dt;
+            self.amount = self.curve.sample(self.elapsed);
+        }
+        self.amount != before
+    }
+}
+
+/// Values shared by a button's glass geometry and icon.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ButtonFrame {
     pub scale: [f32; 2],
     pub rotation: f32,
-    pub emission: f32,
     /// Whether another host frame is useful under the supplied preferences.
     pub active: bool,
 }
@@ -75,12 +131,9 @@ pub struct ButtonFrame {
 pub struct ButtonMotion {
     hover_scale: ScalarTransition,
     hover_rotation: ScalarTransition,
-    selection: ScalarTransition,
-    pressure: ScalarTransition,
-    pressed: bool,
     hovered: bool,
     selecting: bool,
-    click_start: Option<f64>,
+    returning_home: bool,
     last_time: f64,
 }
 
@@ -94,51 +147,29 @@ impl ButtonMotion {
 
     pub fn set_hovered(&mut self, now: f64, hovered: bool) {
         let now = self.time(now);
-        if self.hovered == hovered { return; }
+        if self.returning_home && !self.hover_rotation.active(now) { self.returning_home=false; }
+        if self.selecting || self.returning_home || self.hovered == hovered { return; }
         self.hovered = hovered;
         self.hover_scale.retarget(now, if hovered { 1.0 } else { 0.0 }, 0.16);
         self.hover_rotation.retarget(now, if hovered { 1.0 } else { 0.0 }, 0.22);
-    }
-
-    pub fn press(&mut self, now: f64) {
-        let now = self.time(now);
-        if self.pressed { return; }
-        self.pressed = true;
-        self.pressure.retarget(now, 1.0, 0.045);
-    }
-
-    pub fn release(&mut self, now: f64) {
-        let now = self.time(now);
-        if !self.pressed { return; }
-        self.pressed = false;
-        self.pressure.retarget(now, 0.0, 0.19);
-    }
-
-    pub fn cancel_press(&mut self, now: f64) {
-        self.time(now);
-        self.pressed = false;
-        self.pressure = ScalarTransition::default();
-        self.click_start = None;
-    }
-
-    pub fn click(&mut self, now: f64) {
-        let now = self.time(now);
-        self.release(now);
-        self.click_start = Some(now);
     }
 
     pub fn selection_started(&mut self, now: f64) {
         let now = self.time(now);
         if self.selecting { return; }
         self.selecting = true;
-        self.selection.retarget(now, 1.0, 0.12);
+        self.returning_home = false;
+        self.hovered = false;
+        self.hover_scale.retarget(now, 0.0, 0.16);
+        self.hover_rotation.retarget(now, 2.0, 0.22);
     }
 
     pub fn selection_finished(&mut self, now: f64) {
         let now = self.time(now);
         if !self.selecting { return; }
         self.selecting = false;
-        self.selection.retarget(now, 0.0, 0.20);
+        self.returning_home = true;
+        self.hover_rotation.retarget(now, 0.0, 0.22);
     }
 
     pub fn selecting(&self) -> bool { self.selecting }
@@ -146,40 +177,23 @@ impl ButtonMotion {
     pub fn sample(&mut self, now: f64, reduced_motion: bool, forced_colors: bool) -> ButtonFrame {
         let now = self.time(now);
         let hover = self.hover_scale.sample(now).clamp(0.0, 1.0);
-        let rotation = self.hover_rotation.sample(now).clamp(0.0, 1.0);
-        let selection = self.selection.sample(now).clamp(0.0, 1.0);
-        let pressure = self.pressure.sample(now).clamp(0.0, 1.0);
-        let age = self.click_start.map(|start| (now - start).max(0.0));
-        if age.is_some_and(|age| age >= 0.36) { self.click_start = None; }
+        let rotation = self.hover_rotation.sample(now).clamp(0.0, 2.0);
+        if self.returning_home && !self.hover_rotation.active(now) { self.returning_home=false; }
         if reduced_motion || forced_colors {
+            self.returning_home=false;
+            self.hover_scale = ScalarTransition::new(if self.hovered { 1.0 } else { 0.0 });
+            self.hover_rotation=ScalarTransition::new(if self.selecting {2.0} else if self.hovered {1.0} else {0.0});
             return ButtonFrame {
                 scale: [1.0, 1.0],
-                rotation: if self.hovered { FRAC_PI_2 } else { 0.0 },
-                emission: if !forced_colors && self.selecting { 1.8 } else { 0.0 },
+                rotation: if self.selecting { 2.0 * FRAC_PI_2 } else if self.hovered { FRAC_PI_2 } else { 0.0 },
                 active: false,
             };
         }
-        // Even a quick click or keyboard activation has a visible compressed
-        // first frame, followed by a short hold and a smooth return.
-        let click_pressure = age.filter(|age| *age < 0.30).map(|age| {
-            let t = ((age - 0.08) / 0.22).clamp(0.0, 1.0) as f32;
-            1.0 - t * t * (3.0 - 2.0 * t)
-        }).unwrap_or(0.0);
-        let squash = pressure.max(click_pressure);
-        let click_glow = age.filter(|age| *age < 0.36)
-            .map(|age| (1.0 - age as f32 / 0.36).powi(2)).unwrap_or(0.0);
-        // Bounded low-amplitude multi-frequency shimmer, driven only by host time.
-        let phase = (now % 1000.0) as f32;
-        let jitter = 1.0 + 0.015 * (phase * TAU * 13.0).sin()
-            + 0.015 * (phase * TAU * 19.0).sin();
         let scale = 1.0 + 0.045 * hover;
         ButtonFrame {
-            scale: [scale * (1.0 + 0.06 * squash), scale * (1.0 - 0.18 * squash)],
+            scale: [scale; 2],
             rotation: FRAC_PI_2 * rotation,
-            emission: 1.8 * selection * jitter + 0.45 * click_glow * (1.0 - selection),
-            active: self.selecting || self.click_start.is_some() || self.pressure.active(now)
-                || self.hover_scale.active(now) || self.hover_rotation.active(now)
-                || self.selection.active(now),
+            active: self.hover_scale.active(now) || self.hover_rotation.active(now),
         }
     }
 }
@@ -189,18 +203,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hover_click_and_retarget_settle() {
+    fn hover_is_isotropic_and_retarget_settles() {
         let mut m = ButtonMotion::default();
         assert!(!m.sample(0.0, false, false).active);
         m.set_hovered(0.0, true);
+        let moving = m.sample(0.08, false, false);
+        assert_eq!(moving.scale[0], moving.scale[1]);
+        assert!(moving.active);
         m.set_hovered(0.1, true);
         let f = m.sample(0.23, false, false);
-        assert!((f.scale[0] - 1.045).abs() < 1e-5);
+        assert_eq!(f.scale, [1.045; 2]);
         assert!((f.rotation - FRAC_PI_2).abs() < 1e-5);
-        m.click(0.3);
-        let f = m.sample(0.43, false, false);
-        assert!(f.scale[1] < 1.0 && f.emission > 0.0);
-        assert!(!m.sample(0.8, false, false).active);
+        assert!(!f.active);
         m.set_hovered(0.8, false);
         assert_eq!(m.sample(1.1, false, false).rotation, 0.0);
     }
@@ -209,35 +223,99 @@ mod tests {
     fn selection_and_preferences_follow_real_events() {
         let mut m = ButtonMotion::default();
         m.selection_started(1.0);
+        assert!(m.sample(1.1, false, false).active);
         let f = m.sample(100.0, false, false);
-        assert!(m.selecting() && f.active && (1.746..=1.854).contains(&f.emission));
-        assert_eq!(m.sample(100.0, true, false).emission, 1.8);
-        assert_eq!(m.sample(100.0, false, true).emission, 0.0);
-        m.selection_finished(100.0);
-        assert!(m.sample(100.1, false, false).emission > 0.0);
-        assert!(!m.sample(100.3, false, false).active);
+        assert!(m.selecting() && !f.active);
+        assert_eq!(f.scale, [1.0; 2]);
+        assert_eq!(f.rotation, 2.0 * FRAC_PI_2);
+        assert_eq!(m.sample(1000.0, false, false), f);
+        assert!(!m.sample(100.0, true, false).active);
+        assert!(!m.sample(100.0, false, true).active);
+        m.selection_finished(1000.0);
+        assert!(!m.selecting());
+        let returned = m.sample(1000.3, false, false);
+        assert_eq!(returned.rotation, 0.0);
+        assert!(!returned.active);
     }
 
     #[test]
-    fn pointer_press_holds_and_fast_activation_starts_compressed() {
-        let mut m = ButtonMotion::default();
-        m.press(0.0);
-        let held = m.sample(0.1, false, false);
-        assert_eq!(held.scale, [1.06, 0.82]);
-        assert_eq!(m.sample(1.0, false, false).scale, held.scale);
-        m.release(1.0);
-        m.release(1.1); // Repeated release does not restart the return.
-        assert_eq!(m.sample(1.2, false, false).scale, [1.0, 1.0]);
-        m.click(2.0);
-        assert_eq!(m.sample(2.0, false, false).scale, held.scale);
-        assert_eq!(m.sample(2.07, false, false).scale, held.scale);
-        assert_eq!(m.sample(2.4, false, false).scale, [1.0, 1.0]);
-        m.press(3.0);
-        m.cancel_press(3.1);
-        assert_eq!(m.sample(3.1, false, false).scale, [1.0, 1.0]);
-        m.click(4.0);
-        assert_eq!(m.sample(4.0, true, false).scale, [1.0, 1.0]);
-        assert_eq!(m.sample(4.0, false, true).emission, 0.0);
+    fn picker_priority_repeat_and_return_ignore_picker_hover() {
+        for _outcome in ["selected", "cancelled"] {
+            let mut m = ButtonMotion::default();
+            m.set_hovered(0.0, true);
+            m.sample(0.3, false, false);
+            m.selection_started(0.3);
+            m.set_hovered(0.35, true);
+            m.selection_started(0.4);
+            assert_eq!(m.sample(0.53, false, false).rotation, 2.0 * FRAC_PI_2);
+            assert_eq!(m.sample(100.0, false, false).rotation, 2.0 * FRAC_PI_2);
+            assert_eq!(m.sample(100.0, true, false).rotation, 2.0 * FRAC_PI_2);
+            assert_eq!(m.sample(100.0, false, true).rotation, 2.0 * FRAC_PI_2);
+            m.selection_finished(100.0);
+            assert_eq!(m.sample(100.0, true, false).rotation, 0.0);
+            assert_eq!(m.sample(100.3, false, false).rotation, 0.0);
+            m.set_hovered(100.4, true);
+            assert_eq!(m.sample(100.7, false, false).rotation, FRAC_PI_2);
+        }
+    }
+
+    #[test]
+    fn picker_return_reaches_home_before_accepting_a_new_hover() {
+        let mut motion=ButtonMotion::default();
+        motion.selection_started(0.0);
+        assert_eq!(motion.sample(1.0,false,false).rotation,2.0*FRAC_PI_2);
+        motion.selection_finished(1.0);
+        motion.set_hovered(1.01,true);
+        motion.set_hovered(1.1,true);
+        assert_eq!(motion.sample(1.23,false,false).rotation,0.0);
+        motion.set_hovered(1.24,true);
+        assert_eq!(motion.sample(1.5,false,false).rotation,FRAC_PI_2);
+    }
+
+    #[test]
+    fn disclosure_uses_short_asymmetric_travel_and_reverses_from_the_displayed_pose() {
+        let mut fold = Disclosure::default();
+        assert!(!fold.open && !fold.moving());
+        fold.toggle(false);
+        fold.toggle(false);
+        assert!(!fold.open && !fold.moving());
+        fold.toggle(false);
+        assert!(fold.advance(0.0675, false));
+        assert_eq!(fold.amount, 0.5);
+        fold.set_open(true, false);
+        assert!(fold.advance(0.0665, false) && fold.moving());
+        assert!(fold.advance(0.001, false) && !fold.moving());
+        assert_eq!(fold.amount, 1.0);
+
+        fold.toggle(false);
+        assert!(fold.advance(0.0425, false));
+        assert_eq!(fold.amount, 0.5);
+        fold.toggle(false);
+        assert_eq!(fold.amount, 0.5);
+        assert!(fold.advance(0.096, false) && !fold.moving());
+        assert_eq!(fold.amount, 1.0);
+
+        fold.toggle(false);
+        assert!(fold.advance(0.084, false) && fold.moving());
+        assert!(fold.advance(0.001, false) && !fold.moving());
+        assert_eq!(fold.amount, 0.0);
+    }
+
+    #[test]
+    fn disclosure_ignores_invalid_deltas_and_honors_immediate_reapply() {
+        let mut fold = Disclosure::new(true);
+        fold.toggle(false);
+        for dt in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(!fold.advance(dt, false));
+            assert_eq!(fold.amount, 1.0);
+        }
+        assert!(fold.advance(0.0, true));
+        assert_eq!(fold.amount, 0.0);
+        assert!(!fold.advance(0.0, true));
+        fold.set_open(true, false);
+        fold.set_open(true, true);
+        assert!(fold.open && !fold.moving());
+        assert_eq!(fold.amount, 1.0);
     }
 
     #[test]

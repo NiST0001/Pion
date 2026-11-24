@@ -1,0 +1,9 @@
+GPUI Linux platform — gpui-pre-linux 0.3.10
+
+This distribution includes the GPUI Linux implementation from Zed,
+https://github.com/zed-industries/zed at 08cbb88a152c3751a43e853425a70e9f631a5918,
+as published in gpui-pre-linux 0.3.10 under the Apache License, Version 2.0.
+See LICENSE-APACHE for the license text.
+
+Pion modified the Wayland keyboard dispatch and clipboard implementation and
+added an asynchronous, bounded clipboard offer reader for Composer Ctrl+V.

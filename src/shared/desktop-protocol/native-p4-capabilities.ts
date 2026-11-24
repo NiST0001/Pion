@@ -5,9 +5,19 @@ import type { QuestionSettings } from '../question-settings'
 export const NATIVE_P4_CAPABILITY_OPERATIONS = ['snapshot', 'update', 'policy.get', 'policy.set', 'policy.reset', 'question.get', 'question.set', 'mode.get', 'yolo.set', 'plan.set'] as const
 export type NativeP4CapabilityOperation = typeof NATIVE_P4_CAPABILITY_OPERATIONS[number]
 export interface NativeP4ModeMutationArgs { expectedBackendId: string; enabled: boolean; confirmed?: true }
+export interface NativeP4PolicySnapshot {
+  cwd: string
+  policyRoot: string
+  source: 'default' | 'local' | 'inherited'
+  sourceCwd: string | null
+  rules: ToolPermissionRules
+  revision: string
+}
+export interface NativeP4PolicyResetArgs { expectedRevision: string }
+export interface NativeP4PolicySetArgs extends NativeP4PolicyResetArgs { rules: Partial<ToolPermissionRules> }
 export type NativeP4CapabilityArgs = Record<string, never>
   | { expectedRevision: number; catalogueRevision: string; change: CapabilityChange }
-  | { rules: Partial<ToolPermissionRules> } | QuestionSettings | NativeP4ModeMutationArgs
+  | NativeP4PolicySetArgs | NativeP4PolicyResetArgs | QuestionSettings | NativeP4ModeMutationArgs
 export const NATIVE_PERMISSION_CATEGORIES = ['read', 'write', 'shell', 'network', 'external'] as const
 function invalid(): never { throw new Error('Invalid native capabilities parameters') }
 function record(value: unknown, fields: readonly string[], partial = false): Record<string, unknown> {
@@ -23,7 +33,7 @@ function record(value: unknown, fields: readonly string[], partial = false): Rec
 }
 export function parseNativeP4CapabilityArgs(operation: string, value: unknown): NativeP4CapabilityArgs {
   if (!NATIVE_P4_CAPABILITY_OPERATIONS.includes(operation as NativeP4CapabilityOperation)) return invalid()
-  if (['snapshot', 'policy.get', 'policy.reset', 'question.get', 'mode.get'].includes(operation)) return record(value, []) as Record<string, never>
+  if (['snapshot', 'policy.get', 'question.get', 'mode.get'].includes(operation)) return record(value, []) as Record<string, never>
   if (operation === 'update') {
     const p = record(value, ['expectedRevision', 'catalogueRevision', 'change'])
     if (typeof p.expectedRevision !== 'number' || !Number.isSafeInteger(p.expectedRevision) || p.expectedRevision < 0
@@ -43,14 +53,18 @@ export function parseNativeP4CapabilityArgs(operation: string, value: unknown): 
     }
     return { expectedRevision: p.expectedRevision as number, catalogueRevision: p.catalogueRevision, change }
   }
-  if (operation === 'policy.set') {
-    const p = record(value, ['rules']); const r = record(p.rules, NATIVE_PERMISSION_CATEGORIES, true)
+  if (operation === 'policy.set' || operation === 'policy.reset') {
+    const p = record(value, operation === 'policy.set' ? ['expectedRevision', 'rules'] : ['expectedRevision'])
+    const expectedRevision = p.expectedRevision
+    if (typeof expectedRevision !== 'string' || !/^[a-f0-9]{64}$/.test(expectedRevision)) return invalid()
+    if (operation === 'policy.reset') return { expectedRevision }
+    const r = record(p.rules, NATIVE_PERMISSION_CATEGORIES, true)
     const rules: Partial<ToolPermissionRules> = {}
     for (const key of NATIVE_PERMISSION_CATEGORIES) if (Object.hasOwn(r, key)) {
       if (!['allow', 'ask', 'deny'].includes(r[key] as string)) return invalid()
       rules[key] = r[key] as ToolPermissionRules[typeof key]
     }
-    return { rules }
+    return { expectedRevision, rules }
   }
   if (operation === 'question.set') {
     const p = record(value, ['timeoutMinutes'])

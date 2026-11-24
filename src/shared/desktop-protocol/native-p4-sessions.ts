@@ -5,6 +5,7 @@ import {
 
 import type { NativeConversationTarget } from './native-conversation'
 import type { ImageContent } from '../types'
+import type { NativeDraftWriteReceipt } from './native-drafts'
 
 /** HOST-only publication evidence, retained with the original operation/source.
  * Recovery requires fresh FD/identity verification; never serialize to G1. */
@@ -33,7 +34,36 @@ export interface NativeP4SessionCoreHooks {
   newDraft?(cwd: string): void
 }
 
-export const NATIVE_P4_SESSIONS_OPERATIONS = ['snapshot', 'patch', 'forkPoints', 'copy', 'fork', 'revert', 'rename', 'delete', 'migrate'] as const
+export const NATIVE_P4_REVERT_OPERATIONS = ['revert.prepare', 'revert.commit', 'revert.cancel', 'revert.status', 'revert.recover'] as const
+export type NativeP4RevertOperation = typeof NATIVE_P4_REVERT_OPERATIONS[number]
+export function isNativeP4RevertOperation(operation: string): operation is NativeP4RevertOperation {
+  return (NATIVE_P4_REVERT_OPERATIONS as readonly string[]).includes(operation)
+}
+export const NATIVE_P4_SESSIONS_OPERATIONS = ['snapshot', 'patch', 'forkPoints', 'copy', 'fork', 'rename', 'delete', 'migrate', ...NATIVE_P4_REVERT_OPERATIONS] as const
+// `revert` remains a capability name for history controls; never a callable operation.
+export interface NativeP4RevertPrepare {
+  entryId: string
+  expectedLeafId: string
+  selectionEpoch: number
+  selectionIntent: number
+  expectedDraftRevision: number
+}
+export interface NativeP4RevertTicket { ticket: string }
+export interface NativeP4RevertCommit extends NativeP4RevertTicket { confirmed: true }
+/** Explicit draft-only recovery. A missing/wrong ticket, non-empty draft, or CAS
+ * mismatch rejects the request without changing the retained backup. */
+export interface NativeP4RevertRecover extends NativeP4RevertCommit { expectedDraftRevision: number }
+export type NativeP4RevertArgs = NativeP4RevertPrepare | NativeP4RevertTicket | NativeP4RevertRecover | Record<string, never>
+/** `draft` is a historical publication receipt; load separately under the
+ * current composer guards. Only `accepted` confirms a history append. */
+export type NativeP4RevertReceipt =
+  | { phase: 'none' }
+  | { ticket: string; phase: 'prepared' | 'cancelled' | 'pre-mutation-rejected' }
+  | { ticket: string; phase: 'unknown'; recoveryAvailable?: true }
+  | { ticket: string; phase: 'accepted'; leafId: string; draft: NativeDraftWriteReceipt }
+  | { ticket: string; phase: 'recovered'; draft: NativeDraftWriteReceipt }
+export const isNativeP4RevertTicket = (v: unknown): v is string => typeof v === 'string'
+  && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v)
 export const NATIVE_P4_SESSION_MUTATIONS = ['copy', 'fork', 'revert', 'rename', 'delete', 'migrate'] as const
 export type NativeP4SessionMutation = typeof NATIVE_P4_SESSION_MUTATIONS[number]
 /** Explicit root selection generation plus this user gesture; never inferred from rows. */
@@ -49,7 +79,8 @@ export interface NativeP4SessionMutationArgs {
 /** Private root owner resolves effectId to its retained draft/images. Root must
  * explicitly choose a fresh revision (adoptedTarget carries the next candidate),
  * confirm original epoch/receipt and an actually empty composer, then atomically
- * take/adopt. The panel neither starts an SDK nor synthesizes selection. */
+ * take/adopt. Rewind instead uses the durable draft journal. The panel neither
+ * starts an SDK nor synthesizes selection. */
 export interface NativeP4SessionEffect { effectId: string; adoptedTarget: NativeConversationTarget; kind?: 'new-draft' }
 /** Root's explicit empty-composer takeover gesture; payload stays HOST-only.
  * Root validates draftRevision against its actual empty composer before calling
@@ -101,21 +132,37 @@ function object(value: unknown, keys: readonly string[]): Record<string, unknown
 }
 
 /** Called with already duplicate-key-checked business args, not a second JSON parser. */
-export function parseNativeP4SessionsArgs(operation: string, args: unknown): Record<string, never> | NativeP4SessionsPatch | NativeP4SessionMutationArgs {
-  if (operation === 'snapshot' || operation === 'forkPoints') { object(args, []); return {} }
+export function parseNativeP4SessionsArgs(operation: string, args: unknown): NativeP4RevertArgs | NativeP4SessionsPatch | NativeP4SessionMutationArgs {
+  const id = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= max && !v.includes('\0')
+  const integer = (v: unknown, min: number): boolean => typeof v === 'number' && Number.isSafeInteger(v) && v >= min
+  const nextDraftRevisionFits = (v: unknown): boolean => typeof v === 'number' && integer(v, 0) && v < Number.MAX_SAFE_INTEGER
+  if (operation === 'snapshot' || operation === 'forkPoints' || operation === 'revert.status') { object(args, []); return {} }
+  if (operation === 'revert.prepare') {
+    const p = object(args, ['entryId', 'expectedLeafId', 'selectionEpoch', 'selectionIntent', 'expectedDraftRevision'])
+    if (!id(p.entryId, 200) || !id(p.expectedLeafId, 200) || !integer(p.selectionEpoch, 1) || !integer(p.selectionIntent, 1)
+      || !nextDraftRevisionFits(p.expectedDraftRevision)) throw new Error('Invalid rewind prepare intent')
+    return p as unknown as NativeP4RevertPrepare
+  }
+  if (operation === 'revert.cancel' || operation === 'revert.commit' || operation === 'revert.recover') {
+    const keys = operation === 'revert.cancel' ? ['ticket'] : operation === 'revert.commit' ? ['ticket', 'confirmed'] : ['ticket', 'confirmed', 'expectedDraftRevision']
+    const p = object(args, keys)
+    if (!isNativeP4RevertTicket(p.ticket) || (operation !== 'revert.cancel' && p.confirmed !== true)
+      || (operation === 'revert.recover' && !nextDraftRevisionFits(p.expectedDraftRevision))) throw new Error('Invalid rewind ticket intent')
+    return p as unknown as NativeP4RevertTicket | NativeP4RevertCommit | NativeP4RevertRecover
+  }
   if (isNativeP4SessionMutation(operation)) {
+    if (operation === 'revert') throw new Error('Rewind requires prepare and commit')
     const optionalLeaf = (operation === 'copy' || operation === 'fork') && typeof args === 'object' && args !== null
       && Object.prototype.hasOwnProperty.call(args, 'expectedLeafId')
     const keys = ['selectionEpoch', 'selectionIntent', 'confirmed',
-      ...(operation === 'fork' ? ['entryId'] : operation === 'revert' ? ['entryId', 'expectedLeafId'] : operation === 'rename' ? ['name'] : operation === 'migrate' ? ['destinationCwd'] : []),
+      ...(operation === 'fork' ? ['entryId'] : operation === 'rename' ? ['name'] : operation === 'migrate' ? ['destinationCwd'] : []),
       ...(optionalLeaf ? ['expectedLeafId'] : [])]
     const value = object(args, keys)
-    const id = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= max && !v.includes('\0')
     if (![value.selectionEpoch, value.selectionIntent].every(n => typeof n === 'number' && Number.isSafeInteger(n) && n > 0)
       || value.confirmed !== true
       || (operation === 'migrate' && (!id(value.destinationCwd, 16_000) || !value.destinationCwd.startsWith('/')))
-      || ((operation === 'fork' || operation === 'revert') && !id(value.entryId, 200))
-      || ((operation === 'revert' || optionalLeaf) && value.expectedLeafId !== null && !id(value.expectedLeafId, 200))
+      || (operation === 'fork' && !id(value.entryId, 200))
+      || (optionalLeaf && value.expectedLeafId !== null && !id(value.expectedLeafId, 200))
       || (operation === 'rename' && (!id(value.name, 120) || !value.name.trim() || /[\r\n]/.test(value.name)))) throw new Error('Invalid explicit session mutation intent')
     return value as unknown as NativeP4SessionMutationArgs
   }

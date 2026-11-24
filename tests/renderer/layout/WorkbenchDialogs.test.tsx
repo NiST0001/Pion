@@ -25,13 +25,6 @@ function defaultProps(): Props {
     operations: {
       kind: null,
       onClose: vi.fn(),
-      workflow: {
-        cwd: '/repo', workflows: [], selected: null, loading: false, busy: false, error: '',
-        onSelect: vi.fn(), onCreate: vi.fn(async () => undefined), onStart: vi.fn(async () => undefined),
-        onApprovePlan: vi.fn(async () => undefined), onRepair: vi.fn(async () => undefined),
-        onWaiveTests: vi.fn(async () => undefined), onResume: vi.fn(async () => undefined),
-        onCancel: vi.fn(async () => undefined), onMerge: vi.fn(async () => undefined), onCleanup: vi.fn(async () => undefined)
-      },
       verification: {
         plan: null, policy: null, run: null, activeRun: null, liveLog: '', loading: false, busy: false, error: '',
         onStart: vi.fn(), onRerun: vi.fn(), onCancel: vi.fn(), onPolicyChange: vi.fn(), onRepair: vi.fn()
@@ -232,10 +225,10 @@ describe('WorkbenchDialogs composition', () => {
     rerender(<DeferredHost {...allOpen} />)
     const inputs = lazyKinds.map((kind) => screen.getByRole('textbox', { name: `${kind} draft` }))
     rerender(<DeferredHost {...allOpen}
-      operations={{ ...props.operations, kind: 'agents' }}
+      operations={{ ...props.operations, kind: 'verification' }}
       confirmations={{ ...props.confirmations, rollback: { ...props.confirmations.rollback, open: true } }}
     />)
-    expect(screen.getByRole('dialog', { name: '隔离多 Agent' })).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: '项目自动验证' })).toBeInTheDocument()
     expect(screen.getByRole('alertdialog')).toBeInTheDocument()
     lazyKinds.forEach((kind, index) => {
       expect(screen.getByRole('textbox', { name: `${kind} draft` })).toBe(inputs[index])
@@ -378,12 +371,11 @@ describe('WorkbenchDialogs composition', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   })
 
-  it('switches the existing embedded operations panels and forwards repair without inventing a close action', () => {
+  it('opens embedded verification and forwards repair without inventing a close action', () => {
     const props = defaultProps()
     const operations: Props['operations'] = {
       ...props.operations,
-      kind: 'agents',
-      workflow: { ...props.operations.workflow, busy: true, error: '工作流读取失败' },
+      kind: 'verification',
       verification: {
         ...props.operations.verification,
         run: {
@@ -394,24 +386,8 @@ describe('WorkbenchDialogs composition', () => {
       }
     }
     const { container, rerender } = render(<WorkbenchDialogs {...props} operations={operations} />)
-    const dialog = screen.getByRole('dialog', { name: '隔离多 Agent' })
     expect(container).toBeEmptyDOMElement()
-    expect(dialog.querySelector('.workflow-panel')).toHaveClass('embedded')
-    expect(dialog).toHaveTextContent('工作流读取失败')
-    for (const button of within(dialog).getAllByRole('button', { name: '新工作流' })) expect(button).toBeDisabled()
-
-    rerender(<WorkbenchDialogs {...props} operations={{ ...operations, workflow: { ...operations.workflow, busy: false, error: '' } }} />)
-    fireEvent.click(within(dialog).getAllByRole('button', { name: '新工作流' })[0])
-    const draft = screen.getByPlaceholderText(/Planner、Implementer/)
-    fireEvent.change(draft, { target: { value: 'keep workflow goal' } })
-    rerender(<WorkbenchDialogs {...props} operations={{ ...operations, workflow: { ...operations.workflow, busy: false, error: 'late status' } }} />)
-    expect(screen.getByPlaceholderText(/Planner、Implementer/)).toBe(draft)
-    expect(draft).toHaveValue('keep workflow goal')
-
-    rerender(<WorkbenchDialogs {...props} operations={{ ...operations, kind: 'verification' }} />)
     const verificationDialog = screen.getByRole('dialog', { name: '项目自动验证' })
-    expect(verificationDialog).toBe(dialog)
-    expect(screen.queryByPlaceholderText(/Planner、Implementer/)).not.toBeInTheDocument()
     expect(screen.getByLabelText('自动验证')).toHaveClass('embedded')
     expect(verificationDialog).toHaveTextContent('latest verification output')
     expect(verificationDialog).toHaveTextContent('验证失败')
@@ -660,12 +636,11 @@ describe('WorkbenchDialogs independent usage slot', () => {
     fireEvent.change(input, { target: { value: 'retain usage data' } })
     expect(usage.record.mock.calls.at(-1)![0]).toEqual({ open: true, api, onClose: props.operations.onClose })
     expect(screen.queryByRole('dialog', { name: '项目自动验证' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('dialog', { name: '隔离多 Agent' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'usage close' }))
     expect(props.operations.onClose).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('textbox', { name: 'usage draft' })).toBe(input)
 
-    for (const kind of ['agents', 'verification', null] as const) {
+    for (const kind of ['verification', null] as const) {
       rerender(<UsageHost {...props} operations={{ ...props.operations, kind }} />)
       expect(screen.queryByRole('textbox', { name: 'usage draft' })).not.toBeInTheDocument()
       expect(usage.record.mock.calls.at(-1)![0].open).toBe(false)

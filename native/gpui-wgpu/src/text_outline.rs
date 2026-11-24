@@ -1,32 +1,51 @@
-//! Opt-in glyph outline geometry; no backdrop texture or pixel readback.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TextOutlineRegion {
-    pub origin: [u32; 2],
-    pub size: [u32; 2],
+//! Frame-wide opt-in for glyphs; no backdrop texture or pixel readback.
+
+/// WGPU-private tag in the high bit of the returned monochrome tile's unused
+/// padding word. The cached tile and allocator retain their original values.
+pub const MONO_GLYPH_TAG: u32 = 1 << 31;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TitleGlow {
+    /// Half-open [left, top, right, bottom] in physical framebuffer pixels.
+    pub bounds: [f32; 4],
+    /// Blend from the standard outline (0) to the full title effect (1).
+    pub strength: f32,
+    /// Rim RGB, sRGB-encoded like the glyph's HSLA-to-RGBA color.
+    pub color: [f32; 3],
 }
-impl TextOutlineRegion {
-    pub fn clipped(self, target: [u32; 2]) -> Option<Self> {
-        let end = [self.origin[0].saturating_add(self.size[0]).min(target[0]),
-            self.origin[1].saturating_add(self.size[1]).min(target[1])];
-        (end[0] > self.origin[0] && end[1] > self.origin[1]).then(|| Self {
-            origin: self.origin, size: [end[0] - self.origin[0], end[1] - self.origin[1]],
-        })
-    }
-}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextOutline {
-    pub region: TextOutlineRegion,
     /// Physical pixels; the host supplies one logical pixel scaled by its DPI.
     pub radius: f32,
+    pub title_glow: Option<TitleGlow>,
 }
-/// Exact 32 B WGSL ABI. Non-finite/zero radii disable the opt-in effect.
-pub fn params_bytes(region: Option<TextOutlineRegion>, radius: f32) -> [u8; 32] {
-    let Some(region) = region.filter(|r| r.size[0] > 0 && r.size[1] > 0 && radius.is_finite() && radius > 0.0) else {
-        return [0; 32];
-    };
-    let words = [region.origin[0], region.origin[1], region.size[0], region.size[1],
-        1, radius.min(4.0).to_bits(), 0, 0];
-    let mut bytes = [0; 32];
-    for (chunk, word) in bytes.chunks_exact_mut(4).zip(words) { chunk.copy_from_slice(&word.to_ne_bytes()); }
+
+pub const PARAMS_SIZE: usize = 48;
+
+/// WGSL ABI: radius/strength/padding, bounds, RGB/padding. A disabled radius
+/// disables both effects; invalid title data leaves the standard outline intact.
+pub fn params_bytes(outline: Option<TextOutline>) -> [u8; PARAMS_SIZE] {
+    let mut words = [0.0f32; PARAMS_SIZE / 4];
+    if let Some(TextOutline { radius, title_glow }) = outline {
+        if radius.is_finite() && radius > 0.0 {
+            words[0] = radius.min(4.0);
+            if let Some(TitleGlow { bounds, strength, color }) = title_glow {
+                if strength.is_finite() && strength > 0.0
+                    && bounds.iter().all(|v| v.is_finite())
+                    && bounds[0] < bounds[2] && bounds[1] < bounds[3]
+                    && color.iter().all(|v| v.is_finite())
+                {
+                    words[1] = strength.min(1.0);
+                    words[4..8].copy_from_slice(&bounds);
+                    words[8..11].copy_from_slice(&color.map(|v| v.clamp(0.0, 1.0)));
+                }
+            }
+        }
+    }
+    let mut bytes = [0; PARAMS_SIZE];
+    for (slot, word) in bytes.chunks_exact_mut(4).zip(words) {
+        slot.copy_from_slice(&word.to_ne_bytes());
+    }
     bytes
 }

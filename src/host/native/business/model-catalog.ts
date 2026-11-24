@@ -1,7 +1,6 @@
 /** Explicit-open, credential-blind catalog. This owns no ModelRuntime, backend or
  * request capability. Built-in provider constructors below are the SDK's pure
  * metadata collection; refresh/auth/stream methods are never invoked. */
-import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
@@ -10,6 +9,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { pathToFileURL } from 'node:url'
 import { nativeModelText, type NativeCatalogModel, type NativeModelCatalogMetadata } from '../../../shared/desktop-protocol/native-p4-models'
+import { checkSdkCatalog } from './sdk-catalog-pins.mjs'
 export type { NativeCatalogModel, NativeModelCatalogMetadata } from '../../../shared/desktop-protocol/native-p4-models'
 
 export const NATIVE_MODEL_CATALOG_LIMIT = 32768
@@ -28,13 +28,6 @@ export interface NativeCatalogSdk {
   radiusProvider(options: { id: string; name: string; gateway: string }): Provider
   compose(id: string, base: Provider | undefined, config: Config): Provider
 }
-const pinned = {
-  'providers/all.js': 'b152eb706e7968debded248f538fda008869e93fea2042ba089fe64793c40340',
-  'core/model-config.js': 'b4ecb1165c328fdb5f8b767519f2b632c31737f86d0ce1d7a05959e7c8354d93',
-  'core/provider-composer.js': '7ec4af06726158fa34377bed34fbb378d2d39c5c9d51ae5640ac459a4c78bec4',
-  'utils/json.js': 'af872ad0c998359d86a61b0b60079f39c2bb8aac94bfcc9e084db42c5b889782',
-  'utils/text.js': 'e5520be5740ddb7d67ebd09ef33ea2aee2e360925593ad3a7842b6534304a0f3'
-} as const
 // A failed close preserves both the actual handle and an unresolved original
 // reader. Retire/shutdown retain their existing slot; there is no close retry.
 const unknownCloses = new Set<{ handle: Awaited<ReturnType<typeof open>>; wait: Promise<never> }>()
@@ -104,20 +97,12 @@ export async function resolveNativeCatalogSdkPaths(anchor: string | URL): Promis
   return describeNativeCatalogSdkPaths({ codingRoot, aiRoot })
 }
 async function loadFixedSdk(fixedPaths?: NativeCatalogFixedPaths): Promise<NativeCatalogSdk> {
-  const { codingRoot, aiRoot } = fixedPaths ?? await resolveNativeCatalogSdkPaths(typeof __filename === 'string' ? __filename : import.meta.url)
-  const allPath = join(aiRoot, 'dist/providers/all.js')
-  for (const root of [codingRoot, aiRoot]) {
-    const pkg = JSON.parse((await boundedFile(join(root, 'package.json'))).toString('utf8')) as { version?: unknown }
-    if (pkg.version !== '1.4.0') throw new Error('Model catalog SDK version unsupported')
-  }
-  const paths = [allPath, ...Object.keys(pinned).slice(1).map(path => join(codingRoot, 'dist', path))]
-  const hashes = Object.values(pinned)
-  for (const [index, path] of paths.entries()) {
-    if (createHash('sha256').update(await boundedFile(path)).digest('hex') !== hashes[index]) throw new Error('Model catalog SDK source mismatch')
-  }
+  const roots = fixedPaths ?? await resolveNativeCatalogSdkPaths(typeof __filename === 'string' ? __filename : import.meta.url)
+  const { all, config: configPath, composer: composerPath, json: jsonPath, text: textPath } = await checkSdkCatalog(roots, undefined, boundedFile)
   // Private credential-blind composition is pinned above; the public runtime
   // factory also loads AuthStorage and availability, so it stays outside here.
-  const [catalog, config, composer, json, text] = await Promise.all(paths.map(path => import(/* @vite-ignore */ pathToFileURL(path).href)))
+  const [catalog, config, composer, json, text] = await Promise.all([all, configPath, composerPath, jsonPath, textPath]
+    .map(path => import(/* @vite-ignore */ pathToFileURL(path).href)))
   const { Compile } = await import('typebox/compile')
   if (typeof catalog.builtinProviders !== 'function' || typeof catalog.radiusProvider !== 'function'
     || typeof config.ModelConfig?.load !== 'function' || typeof composer.composeModelProvider !== 'function') throw new Error('Model catalog exports unsupported')

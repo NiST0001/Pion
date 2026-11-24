@@ -38,9 +38,11 @@ async function harness(validateDestination?: (cwd: string, guard: () => void) =>
       guard()
       hooks.beforeMutation()
       write()
-      hooks.committed()
+      hooks.committed(_operation === 'revert' ? target.sessionPath! : undefined)
       if (_operation === 'delete') hooks.newDraft!(target.cwd)
-      else hooks.realTarget({ cwd: _operation === 'migrate' ? _args.destinationCwd! : target.cwd, sessionPath: '/sessions/actual-child.jsonl', sessionId: 'actual-header-id' },
+      else hooks.realTarget(_operation === 'revert'
+        ? { cwd: target.cwd, sessionPath: target.sessionPath, sessionId: target.sessionId }
+        : { cwd: _operation === 'migrate' ? _args.destinationCwd! : target.cwd, sessionPath: '/sessions/actual-child.jsonl', sessionId: 'actual-header-id' },
         'retained draft', [{ type: 'image', data: 'private-original-base64', mimeType: 'image/png' }])
       await afterWrite()
       hooks.completed()
@@ -211,7 +213,8 @@ describe('exact native session source leases', () => {
     const h = await harness()
     const result = await h.source.capture(operation, { ...args, entryId: 'real-user', expectedLeafId: 'real-leaf' }, h.context, () => {}).invoke()
     expect(result.phase).toBe('accepted')
-    expect(result.effect?.adoptedTarget).toEqual({ cwd: '/project', sessionPath: '/sessions/actual-child.jsonl', sessionId: 'actual-header-id', selectionRevision: 2 })
+    expect(result.effect?.adoptedTarget).toEqual(operation === 'revert' ? { ...target, selectionRevision: 2 }
+      : { cwd: '/project', sessionPath: '/sessions/actual-child.jsonl', sessionId: 'actual-header-id', selectionRevision: 2 })
     expect(JSON.stringify(result)).not.toContain('private-original-base64')
     expect(JSON.stringify(result)).not.toContain('retained draft')
     const payload = vi.fn()
@@ -237,6 +240,39 @@ describe('exact native session source leases', () => {
     expect(h.source.facts()[0].retainedEffect).toBeNull()
     expect(() => h.source.ackEffect(result.effect!.effectId, result.effect!.adoptedTarget, () => {})).toThrow()
     expect(h.invoke).not.toHaveBeenCalled()
+  })
+
+  it('retains the revert lane until the captured writer stop admits the append', async () => {
+    const h = await harness(), entered = deferred(), stopped = deferred()
+    h.beforeWrite.mockImplementation(async () => { entered.resolve(); await stopped.promise })
+    const intent = { ...args, entryId: 'real-user', expectedLeafId: 'real-leaf' }
+    const work = h.source.capture('revert', intent, h.context, () => {}).invoke()
+    await entered.promise
+    expect(h.write).not.toHaveBeenCalled()
+    expect(h.source.facts()).toEqual([])
+    expect(() => h.source.capture('revert', intent, h.context, () => {})).toThrow('pending')
+    stopped.resolve()
+    expect(await work).toMatchObject({ phase: 'accepted', effect: { adoptedTarget: { ...target, selectionRevision: 2 } } })
+    expect(h.write).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains an accepted partial revert if core reports another target after the append', async () => {
+    const h = await harness()
+    h.captureNativeSessionIntent.mockImplementation((_target, _owner, guard) => ({
+      forkPoints: async () => ({ leafId: 'real-leaf', points: [] }),
+      rename: async () => {},
+      mutate: async (operation, intent, hooks) => {
+        expect(operation).toBe('revert')
+        expect(intent).toMatchObject({ entryId: 'real-user', expectedLeafId: 'real-leaf' })
+        guard(); hooks.beforeMutation(); hooks.committed(target.sessionPath!)
+        hooks.realTarget({ ...target, sessionId: 'other' }, 'wrong target', [])
+        hooks.completed()
+      }
+    }))
+    const intent = { ...args, entryId: 'real-user', expectedLeafId: 'real-leaf' }
+    expect(await h.source.capture('revert', intent, h.context, () => {}).invoke()).toEqual({ phase: 'accepted', partial: true })
+    expect(h.source.facts()).toMatchObject([{ createdPath: target.sessionPath, retainedEffect: null }])
+    expect(() => h.source.capture('revert', intent, h.context, () => {})).toThrow()
   })
 
   it('retains a late successful fork across owner retirement without an automatic selection', async () => {

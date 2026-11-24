@@ -4,7 +4,7 @@ export const EXTERNAL_LINK_MAX_BYTES = 8192
 export function isAllowedExternalLink(input: unknown): input is string {
   if (typeof input !== 'string' || !input || input.length > EXTERNAL_LINK_MAX_BYTES
     || new TextEncoder().encode(input).byteLength > EXTERNAL_LINK_MAX_BYTES
-    || /[\u0000-\u0020\u007f\\]/.test(input)
+    || /[\p{Cc}\p{White_Space}\\]/u.test(input)
     || !/^https?:\/\/[^/?#]+(?:[/?#]|$)/i.test(input) || /^https?:\/\/[^/?#]*@/i.test(input)) return false
   try {
     const url = new URL(input)

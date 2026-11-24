@@ -73,8 +73,7 @@ describe('native fixed SDK cold model metadata', () => {
   it('keeps source composition outside runtime, auth, cache locks and extension execution', async () => {
     const source = await readFile(new URL('../../../../src/host/native/business/model-catalog.ts', import.meta.url), 'utf8')
     expect(source).not.toMatch(/ModelRuntime\.create|ensureBackend|createAgentSession|\.getAuth\(|\.refreshModels\(|FileModelsStore|auth\.json|builtinProviders\(\)\s*\{/u)
-    expect(source).toContain("pkg.version !== '1.4.0'")
-    expect(source).toContain("'Model catalog SDK source mismatch'")
+    expect(source).toContain('await checkSdkCatalog(roots, undefined, boundedFile)')
     expect(source).toContain('validator.Check(parsed)')
     expect(source).toContain('constants.O_NOFOLLOW')
     expect(source).toContain('unknownCloses.add({ handle, wait })')
@@ -83,7 +82,6 @@ describe('native fixed SDK cold model metadata', () => {
     expect(source).toContain('createRequire(from)')
     expect(source).not.toContain('import.meta.resolve(')
     expect(source).toContain('describeNativeCatalogSdkPaths(options.fixedPaths)')
-    expect(source).toContain('const { codingRoot, aiRoot } = fixedPaths ??')
     expect(source).toContain('app.asar.unpacked')
     expect(source).toContain("pathToFileURL(path).href")
   })

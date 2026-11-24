@@ -27,6 +27,7 @@ const PLAN = '.pion-migration-plan.json'
 const FINAL = '.pion-migration-result.json'
 const BACKUP = '.pion-migration-source-bundle.json'
 const RENDERER = 'pion-renderer-import-v1.json'
+const OFFLINE_EXCLUSIONS = ['credentials/auth', 'SDK sessions', 'SDK settings/packages', 'browser storage', 'usage ledger'] as const
 const hash = (raw: string) => createHash('sha256').update(raw).digest('hex')
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -115,7 +116,7 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
       if (!after.isDirectory() || !identity(before, after) || !identity(before, fd)) throw new Error('Migration directory changed')
     }
     try { await check() } catch (error) { await close(handle); throw error }
-    return { handle, check }
+    return { handle, check, id: `${before.dev}:${before.ino}` }
   }
   async function read(path: string, budget?: number): Promise<string> {
     const before = await io.lstat(path, { bigint: true })
@@ -129,7 +130,7 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
       const last = await handle.stat({ bigint: true })
       const after = await io.lstat(path, { bigint: true })
       if (!stamp(first, last) || !stamp(last, after) || BigInt(bytes.length) !== last.size) throw new Error('Migration read snapshot changed')
-      const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+      const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
       return raw
     } finally { await close(handle) }
   }
@@ -322,7 +323,7 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
           validate(name, raw)
           files.push({ name, raw, sha256: hash(raw) })
         }
-        // Re-read every selected file before producing an immutable export backup.
+        // Re-read each selected file. Matching hashes detect changes per file, with no atomic profile snapshot.
         for (const file of files) if (hash(await read(join(input.sourceProfile, file.name), file.name === 'pion-usage-ledger.json' ? undefined : MIGRATION_CONFIG_MAX_BYTES)) !== file.sha256) throw new Error('Source changed during export')
         await owner.assertOwned(); await source.check()
         const data: MigrationBundle = { format: 'pion-offline-data', version: 1, requestId: input.requestId, sourceProfile: input.sourceProfile,
@@ -333,7 +334,63 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
       } finally { await releaseAll() }
     })
   }
-  async function importData(input: MigrationImportIntent): Promise<MigrationManifest> {
+  async function prepareImport(input: MigrationImportIntent, offline: boolean) {
+    const bundleDirectory = await directory(dirname(input.bundlePath))
+    const raw = await read(input.bundlePath) // Legacy ledger evidence has no aggregate budget.
+    const data = bundle(raw, input.sourceProfile)
+    if (offline && data.usage !== 'excluded') throw new Error('Usage ledger excluded from this offline import; export a bundle without it')
+    // Finish every projection before target admission; no default tree on bad input.
+    const domains = [{ name: BACKUP, raw }, ...data.files.map((file) => ({ name: file.name, raw: file.raw }))]
+    if (data.rendererSnapshot) {
+      const projected = projectRendererDisplay(data.rendererSnapshot)
+      nativeDisplayResponse(projected.display)
+      domains.push({ name: RENDERER, raw: nativeSnapshot(data.rendererSnapshot) },
+        { name: MIGRATION_NATIVE_FILES[0], raw: JSON.stringify(projected.display) + '\n' })
+      if (projected.reading.records.length) domains.push({ name: MIGRATION_NATIVE_FILES[1], raw: JSON.stringify(projected.reading) + '\n' })
+    }
+    return { data, domains, bundleDirectory, bundleSha256: hash(raw) }
+  }
+  async function verifyImportSource(input: MigrationImportIntent, data: MigrationBundle): Promise<void> {
+    for (const file of data.files) {
+      if (hash(await read(join(input.sourceProfile, file.name), file.name === 'pion-usage-ledger.json' ? undefined : MIGRATION_CONFIG_MAX_BYTES)) !== file.sha256) throw new Error(`Source differs from export: ${file.name}`)
+    }
+  }
+  async function requireNewTarget(path: string): Promise<void> {
+    try { await io.lstat(path) } catch (error) { if (absent(error)) return; throw error }
+    throw new Error('Import requires a new target path; existing target preserved')
+  }
+  function offlinePlan(input: MigrationImportIntent, prepared: Awaited<ReturnType<typeof prepareImport>>, sourceId: string, targetParentId: string) {
+    const plan = { version: 1, mode: 'offline-import', requestId: input.requestId, sourceProfile: input.sourceProfile,
+      targetProfile: input.targetProfile, bundlePath: input.bundlePath, bundleSha256: prepared.bundleSha256,
+      domains: prepared.domains.map(({ name, raw }) => ({ name, bytes: Buffer.byteLength(raw), sha256: hash(raw) })),
+      excluded: OFFLINE_EXCLUSIONS, targetPolicy: 'new-only/no-overwrite', sourceId, targetParentId }
+    return { ...plan, planSha256: hash(JSON.stringify(plan)) }
+  }
+  async function planImport(input: MigrationImportIntent) {
+    input = structuredClone(input)
+    return run(async () => {
+      intent(input)
+      if (input.operation !== 'import') throw new Error('Explicit import intent required')
+      try {
+        // Preview is a read-only observation; execution rechecks under a cooperative lease.
+        const source = await directory(input.sourceProfile)
+        await locks(input.sourceProfile)
+        const targetParent = await directory(dirname(input.targetProfile))
+        await requireNewTarget(input.targetProfile)
+        const prepared = await prepareImport(input, true)
+        await verifyImportSource(input, prepared.data)
+        await source.check(); await locks(input.sourceProfile); await targetParent.check(); await prepared.bundleDirectory.check()
+        await requireNewTarget(input.targetProfile)
+        return offlinePlan(input, prepared, source.id, targetParent.id)
+      } finally { await releaseAll() }
+    })
+  }
+  async function executeImport(input: MigrationImportIntent, planSha256: string): Promise<MigrationManifest> {
+    if (typeof planSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(planSha256)) throw new Error('Reviewed import plan SHA-256 required')
+    return importData(input, planSha256)
+  }
+  // The trusted low-level API retains the separately composed usage capture workflow.
+  async function importData(input: MigrationImportIntent, reviewedPlan?: string): Promise<MigrationManifest> {
     input = structuredClone(input)
     return run(async () => {
       intent(input)
@@ -344,34 +401,26 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
         await locks(input.sourceProfile)
         const owner = await lease(input.sourceProfile)
         await source.check(); await owner.assertOwned()
-        const bundleDirectory = await directory(dirname(input.bundlePath))
-        const raw = await read(input.bundlePath) // Ledger evidence has no artificial aggregate budget.
-        const data = bundle(raw, input.sourceProfile)
-        // Complete every projection/serialization before target admission or any publication.
-        // Errors preserve the original snapshot and layout; no default tree is substituted.
-        const rendererDomains: Array<{ name: string; raw: string }> = []
-        if (data.rendererSnapshot) {
-          const projected = projectRendererDisplay(data.rendererSnapshot)
-          nativeDisplayResponse(projected.display) // Enforce the exact G1 response budget in preflight too.
-          rendererDomains.push({ name: RENDERER, raw: nativeSnapshot(data.rendererSnapshot) },
-            { name: MIGRATION_NATIVE_FILES[0], raw: JSON.stringify(projected.display) + '\n' })
-          if (projected.reading.records.length) rendererDomains.push({ name: MIGRATION_NATIVE_FILES[1], raw: JSON.stringify(projected.reading) + '\n' })
+        const targetParent = await directory(dirname(input.targetProfile))
+        await requireNewTarget(input.targetProfile)
+        const prepared = await prepareImport(input, reviewedPlan !== undefined)
+        const { data, domains, bundleSha256 } = prepared
+        if (reviewedPlan !== undefined && offlinePlan(input, prepared, source.id, targetParent.id).planSha256 !== reviewedPlan) {
+          throw new Error('Import plan changed; review a new plan before executing')
         }
-        const domains = [{ name: BACKUP, raw }, ...data.files.map((file) => ({ name: file.name, raw: file.raw })), ...rendererDomains]
         if (data.usage === 'captured') await capture(input.sourceProfile, async () => { await source.check(); await owner.assertOwned() })
-        // A bundle is data, not source proof: check each current source under its actual writer marker.
-        for (const file of data.files) {
-          if (hash(await read(join(input.sourceProfile, file.name), file.name === 'pion-usage-ledger.json' ? undefined : MIGRATION_CONFIG_MAX_BYTES)) !== file.sha256) throw new Error(`Source differs from export: ${file.name}`)
-        }
-        await source.check(); await owner.assertOwned(); await bundleDirectory.check()
-        await canonical(dirname(input.targetProfile))
+        // Verify bundle contents against individually observed source files while holding the cooperative marker.
+        await verifyImportSource(input, data)
+        await source.check(); await owner.assertOwned(); await prepared.bundleDirectory.check(); await targetParent.check()
         // mkdir without recursive is the exclusive admission for a brand-new target (even empty existing directories reject).
         await io.mkdir(input.targetProfile, { mode: 0o700 })
+        await targetParent.check()
         const target = await directory(input.targetProfile)
         const targetOwner = await lease(input.targetProfile)
         manifest = { version: 1, requestId: input.requestId, sourceProfile: input.sourceProfile, targetProfile: input.targetProfile,
-          bundlePath: input.bundlePath, bundleSha256: hash(raw), usageExcluded: data.usage !== 'captured', sourcePreserved: true,
-          resourceState: 'closed', receipts: domains.map((domain) => ({ domain: domain.name, status: 'not-published', sha256: hash(domain.raw) })) }
+          bundlePath: input.bundlePath, bundleSha256, usageExcluded: data.usage !== 'captured', sourcePreserved: true,
+          resourceState: 'unknown', receipts: domains.map((domain) => ({ domain: domain.name, status: 'not-published', sha256: hash(domain.raw) })) }
+        await targetParent.handle.sync()
         await publish(target, join(input.targetProfile, PLAN), JSON.stringify(manifest) + '\n')
         for (let index = 0; index < domains.length; index++) {
           const domain = domains[index], receipt = manifest.receipts[index]
@@ -405,7 +454,7 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
         if (!manifest) throw error
         manifest.error = message(error)
       } finally {
-        try { await releaseAll() }
+        try { await releaseAll(); if (manifest) manifest.resourceState = 'closed' }
         catch (error) {
           if (!manifest) throw error
           manifest.resourceState = 'unknown'; manifest.error = message(error)
@@ -450,16 +499,14 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
           observations.push({ domain: receipt.domain, recorded: receipt.status, observed })
         }
         await target.check()
-        // A remaining target marker is evidence of unresolved ownership, never stale-lock recovery.
-        try {
-          await io.lstat(join(input.targetProfile, '.pion-profile-writer.lock'))
-          value.resourceState = 'unknown'
-        } catch (error) { if (!absent(error)) value.resourceState = 'unknown' }
+        // On-disk records precede the original drain (including legacy records marked
+        // closed). Marker absence and matching files do not prove closure or quiescence.
+        value.resourceState = 'unknown'
         return { manifest: value as unknown as MigrationManifest, observations, readOnly: true }
       } finally { await releaseAll() }
     })
   }
-  return { exportData, importData, inspect, reconcile: inspect,
+  return { exportData, importData, planImport, executeImport, inspect, reconcile: inspect,
     /** Waits actual admitted work. An uncertain instance remains quarantined. */
     async drain(): Promise<void> { if (pending) await pending; if (uncertainty || held.size || leases.size) throw new Error('Migration resources unknown') } }
 }

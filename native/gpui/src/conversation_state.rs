@@ -128,15 +128,32 @@ impl Admission {
     }
 }
 
-/// Keep the TS desktop vocabulary in one source; extracting quoted `name`
-/// literals avoids a second hand-maintained list. Unknown resource commands
-/// continue through the SDK. The included file is source-only, with no runtime I/O.
-pub fn desktop_command(text: &str) -> bool {
-    let Some(command) = text.trim().strip_prefix('/').and_then(|s| s.split_whitespace().next()) else { return false; };
-    let name = command.to_lowercase();
-    include_str!("../../../src/shared/slash-commands.ts").lines().any(|line| {
-        line.trim().strip_prefix("{ name: '").and_then(|s| s.split('\'').next()) == Some(name.as_str())
+fn slash_name(text: &str) -> Option<&str> {
+    // Match JavaScript trim/\s, including BOM and excluding NEL.
+    let space = |ch: char| ch == '\u{feff}' || (ch != '\u{85}' && ch.is_whitespace());
+    text.trim_start_matches(space).strip_prefix('/')?.split(space).next().filter(|name| !name.is_empty())
+}
+
+pub const RETIRED_SLASH_NAME: &str = "agents";
+pub const RETIRED_SLASH_NOTICE: &str = "此命令已移除，草稿已保留。";
+
+pub fn retired_slash_command(text: &str) -> bool {
+    slash_name(text).is_some_and(|name| name.eq_ignore_ascii_case(RETIRED_SLASH_NAME))
+}
+
+/// The shared source supplies the active vocabulary; retired names are only
+/// intercepted for local rejection. Unknown resources continue through the SDK.
+pub fn desktop_command_name(text: &str) -> Option<&'static str> {
+    let name = slash_name(text)?.to_lowercase();
+    if name == RETIRED_SLASH_NAME { return None; }
+    include_str!("../../../src/shared/slash-commands.ts").lines().find_map(|line| {
+        let candidate = line.trim().strip_prefix("{ name: '")?.split('\'').next()?;
+        (candidate == name.as_str()).then_some(candidate)
     })
+}
+
+pub fn desktop_command(text: &str) -> bool {
+    retired_slash_command(text) || desktop_command_name(text).is_some()
 }
 
 #[cfg(test)]
@@ -286,8 +303,15 @@ mod tests {
     #[test]
     fn native_commands_with_multiline_arguments_stay_local() {
         for value in [" /MODEL provider/id\nmore", "/plan", "/reload", "/stats"] { assert!(desktop_command(value)); }
-        assert!(!desktop_command("/my-resource hello"));
-        assert!(!desktop_command("text /model"));
+        assert_eq!(desktop_command_name("\u{feff}/MODEL\u{feff}provider/id"), Some("model"));
+        for retired in ["/agents", " \u{feff}/AGeNTS\tgoal", "/agents\nmore"] {
+            assert!(desktop_command(retired));
+            assert_eq!(desktop_command_name(retired), None);
+        }
+        assert!(!desktop_command("/agents-extra"));
+        for value in ["/my-resource hello", "/model-extra", "/model/path", "/ model", "text /model"] {
+            assert!(!desktop_command(value));
+        }
     }
     #[test]
     fn snapshot_forwarding_requires_real_matching_target_and_producer() {

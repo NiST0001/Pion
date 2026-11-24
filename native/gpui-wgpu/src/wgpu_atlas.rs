@@ -117,7 +117,18 @@ impl PlatformAtlas for WgpuAtlas {
         key: AtlasKey,
         build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
     ) -> Result<Option<AtlasTile>> {
-        self.0.lock().get_or_insert_with(key, build)
+        // SVGs share the mono atlas. Keep provenance on the returned tile so
+        // cached scene sprites need no key lookup or extra instance upload.
+        let mono_glyph = matches!(&key, AtlasKey::Glyph(_))
+            && key.texture_kind() == AtlasTextureKind::Monochrome;
+        self.0.lock().get_or_insert_with(key, build).map(|tile| {
+            tile.map(|mut tile| {
+                if mono_glyph {
+                    tile.padding |= crate::text_outline::MONO_GLYPH_TAG;
+                }
+                tile
+            })
+        })
     }
 
     fn remove(&self, key: &AtlasKey) {

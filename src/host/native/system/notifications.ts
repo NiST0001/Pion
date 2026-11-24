@@ -17,7 +17,7 @@ export interface NativeNotificationOptions {
   executable?: string
   assertCurrent(): void
   /** Called with the original pending object immediately before dispatch. */
-  assertRequestCurrent?(request: ToolPermissionRequest): void
+  assertRequestCurrent?(request: ToolPermissionRequest, context: NotificationSessionContext): void
   spawn?: NativeNotificationSpawn
   platform?: NodeJS.Platform
   environment?: NodeJS.ProcessEnv
@@ -31,6 +31,7 @@ export interface NativeNotificationSnapshot {
   pending: number
   closeUnknown: boolean
   activation: 'unavailable'
+  lastDelivery: 'none' | 'submitted' | 'failed'
 }
 
 const SAFE_ERROR = 'Native notification helper request failed'
@@ -48,6 +49,7 @@ export function escapePango(value: string): string {
  */
 export class NativeNotificationService {
   private retired = false
+  private lastDelivery: NativeNotificationSnapshot['lastDelivery'] = 'none'
   private readonly configured: boolean
   private readonly pending = new Set<Promise<void>>()
   private readonly unknown = new Set<object>()
@@ -74,7 +76,8 @@ export class NativeNotificationService {
 
   snapshot(): NativeNotificationSnapshot {
     return { available: this.configured && !this.retired, retired: this.retired,
-      pending: this.pending.size, closeUnknown: this.unknown.size > 0, activation: 'unavailable' }
+      pending: this.pending.size, closeUnknown: this.unknown.size > 0, activation: 'unavailable',
+      lastDelivery: this.lastDelivery }
   }
 
   completion(info: SessionCompletionNotice, assertSource: () => void = () => {}): Promise<void> {
@@ -86,7 +89,7 @@ export class NativeNotificationService {
     // The Electron formatter's activation hint requires a click bridge absent here.
     notice.body = notice.body.replace(/\n点击返回 Pion 确认$/, '')
     return this.dispatch(notice, () => {
-      this.options.assertRequestCurrent?.(request)
+      this.options.assertRequestCurrent?.(request, context)
       if (!Number.isFinite(request.timeoutAt) || request.timeoutAt <= Date.now()) throw new Error(SAFE_ERROR)
     })
   }
@@ -100,8 +103,14 @@ export class NativeNotificationService {
   private dispatch(notice: { title: string; body: string }, assertSource: () => void): Promise<void> {
     const work = Promise.resolve().then(() => {
       // This microtask is the final owner/deadline boundary, immediately before spawn.
-      try { this.check(assertSource) } catch { throw new Error(SAFE_ERROR) }
-      return this.run(['--app-name=Pion', '--', escapePango(notice.title), escapePango(notice.body)])
+      try {
+        if (this.unknown.size) throw new Error(SAFE_ERROR)
+        this.check(assertSource)
+      } catch { throw new Error(SAFE_ERROR) }
+      return this.run(['--app-name=Pion', '--', escapePango(notice.title), escapePango(notice.body)]).then(
+        () => { if (!this.retired) this.lastDelivery = 'submitted' },
+        error => { if (!this.retired) this.lastDelivery = 'failed'; throw error }
+      )
     }).then(() => {
       // Retired owners still join real closure, while late success is suppressed.
       try { this.check(assertSource) } catch { throw new Error(SAFE_ERROR) }

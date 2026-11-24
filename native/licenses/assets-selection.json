@@ -1,27 +1,28 @@
 {
   "schemaVersion": 1,
-  "scope": "Static source selection for native/gpui, not an artifact receipt or complete license inventory",
+  "scope": "Current GPUI/WGPU/raytrace static source selection, not an artifact receipt or complete license inventory",
   "release": "blocked",
   "assetSource": {"registered": "()", "entries": [], "fallback": "none"},
   "bundledFonts": [],
   "runtimeFonts": "Host system font database; inherited FONTCONFIG configuration may select additional host files. No redistribution selected.",
   "shaders": {
-    "package": "gpui-pre-wgpu 0.3.10",
-    "origin": "gpui-pre source snapshot zed@08cbb88a152c3751a43e853425a70e9f631a5918; crates.io published package",
-    "license": "Apache-2.0; shaders.wgsl includes Microsoft Terminal MIT adaptation",
-    "notices": ["native/licenses/rust/gpui-pre-0.3.10/LICENSE-APACHE", "native/licenses/assets/microsoft-terminal-MIT.txt"],
+    "package": "gpui-pre-wgpu 0.3.10 (local path override at native/gpui-wgpu)",
+    "origin": "Published precursor zed@08cbb88a152c3751a43e853425a70e9f631a5918; cached archive SHA-256 ce693915768aae38bf788f245af75aae78e3e1179245860fc80ce831d0a8f74e; precursor hash is not a local fork checksum",
+    "license": "Local crate declares Apache-2.0; shaders.wgsl retains Microsoft Terminal MIT adaptation notice",
+    "notices": ["native/gpui-wgpu/LICENSE-APACHE", "native/licenses/assets/microsoft-terminal-MIT.txt"],
     "files": [
-      {"path":"src/shaders.wgsl","sha256":"bf22f0bd45bdc2da6fc88e5c678e03549941d270d6d85f5a2d1044f875f75729"},
-      {"path":"src/shaders_storage.wgsl","sha256":"5e7935445569ec610b2f7ab520c6d2b3ad8613248fc4465072e8dfae941017ca"},
-      {"path":"src/shaders_subpixel.wgsl","sha256":"d48e5dbb6dd3b278bf34e748c01d6c60bf30e400cacc074c576e0e6b0869d59b"},
-      {"path":"src/shaders_webgl.wgsl","sha256":"d0e1f65206d720604371f2936fb1c64d9e58def4f7ec39a70b9edc3640f27b3d"}
+      {"path":"native/gpui-wgpu/src/shaders.wgsl","sha256":"a56e5c37cadcfe01683deef6a27b9d4918fb8a81b6b3807acb1afa0fc1953768","precursorSha256":"bf22f0bd45bdc2da6fc88e5c678e03549941d270d6d85f5a2d1044f875f75729"},
+      {"path":"native/gpui-wgpu/src/shaders_storage.wgsl","sha256":"5e7935445569ec610b2f7ab520c6d2b3ad8613248fc4465072e8dfae941017ca","precursorMatch":true},
+      {"path":"native/gpui-wgpu/src/shaders_subpixel.wgsl","sha256":"8a8ca0629964481b984feaf7a8566e4ce8f2b4d2e689a69d384f4a35c8ef99ae","precursorSha256":"d48e5dbb6dd3b278bf34e748c01d6c60bf30e400cacc074c576e0e6b0869d59b"},
+      {"path":"native/gpui-wgpu/src/shaders_webgl.wgsl","sha256":"d0e1f65206d720604371f2936fb1c64d9e58def4f7ec39a70b9edc3640f27b3d","precursorMatch":true,"scope":"wasm source branch"},
+      {"path":"native/gpui-wgpu/src/text_outline.wgsl","sha256":"bd5cead16c962cfc0c3f64427073e4966c5d6be85af781f29919e50b08a92116","scope":"local addition; included in WGPU shader assemblies"}
     ],
-    "distribution": "Rust include_str concatenation, actual target binary pending G7; no Pion source modification observed"
+    "distribution": "Rust include_str concatenation; actual target binary pending G7"
   },
   "excludedFromSelectedSourceGraph": ["gpui-kit-assets 0.8.1 and its default/all SVG bundle, including 12 P0 unresolved icons and the four Segoe-derived titlebar paths", "P0 temporary Noto Color Emoji font", "repository Electron icon/logo resources as native package inputs"],
-  "unresolvedActiveInputs": [],
-  "ownedProceduralInput": {"source":"native/gpui/src/controls_lab.rs:control_fixture_pixels/control_fixture_image","license":"MIT (project)","description":"Original deterministic 16x12 RGB formula encoded in memory; no external artwork bytes."},
+  "unresolvedActiveInputs": ["KDE blur XML and generated bindings redistribution scope; see assets/wayland-notice-sources.json", "Final linked/implicit assets and notices await artifact inspection"],
+  "ownedProceduralInput": {"source":"native/raytrace/src/background.rs and native/raytrace/src/lens_preview.rs; native/gpui/src/controls/icons.rs","license":"MIT (project declaration)","description":"Procedural renderers, embedded raytrace WGSL and code-drawn controls; no standalone media selected."},
   "blockedHistoricalInput": {"path":"native/gpui/fixtures/controls-synthetic.png","sha256":"b3bd4b344a10dc351ac42574129686d80bd013b0a0077a6aa52d1345f55531fe","status":"no active compile reference; retained historical file, no new rights granted; rejected by candidate digest policy"},
-  "otherInputs": [{"path":"native/gpui/fixtures/terminal-replay.vt","sha256":"b1da45f153189098b2626daab5e09bf4bbc00f27ba8d4beb07e237d28bb3f833","origin":"Pion repository synthetic VT fixture","license":"MIT (project)","notice":"LICENSE","distribution":"compile-time include in diagnostic terminal; actual binary pending"}],
+  "otherInputs": [{"path":"native/gpui/fixtures/terminal-replay.vt","sha256":"b1da45f153189098b2626daab5e09bf4bbc00f27ba8d4beb07e237d28bb3f833","origin":"Pion repository synthetic VT fixture","license":"MIT (project)","notice":"LICENSE","distribution":"historical compile input; no current Rust include found"}, {"path":"src/shared/slash-commands.ts","notice":"LICENSE","distribution":"compile-time include in GPUI slash_catalog.rs; final binary pending"}],
   "limitations": ["No actual candidate or compiled binary inspected", "Candidate license gate now rejects standalone assets/fonts and the historical PNG digest; compiled and source archives still require actual G7 evidence", "Upstream shader source and Microsoft original license lineage require final review", "Complete transitive, OS, Node and platform license notices remain independent release gates"]
 }

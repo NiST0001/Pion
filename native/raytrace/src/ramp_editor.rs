@@ -29,6 +29,7 @@ fn rect(out: &mut PanelDraw, bounds: Rect, color: [f32;4], clip: Rect) { out.com
 fn text(out: &mut PanelDraw, pos: [f32;2], s: String, color: [f32;4], clip: Rect) { out.commands.push(DrawCommand::Text { position: pos, text:s, color, font_size:12.0, clip }); }
 impl RampEditor {
     pub fn control(&self) -> Option<Control> { self.control }
+    fn content(&self) -> f32 { CONTENT }
     pub fn height(&self, size:(u32,u32)) -> f32 { area(size,self.control.is_some()).height }
     pub fn contains(&self, p:[f32;2], size:(u32,u32)) -> bool { hit(area(size,self.control.is_some()),p) }
     pub fn is_dragging(&self) -> bool { self.drag.is_some() }
@@ -45,25 +46,26 @@ impl RampEditor {
     fn reconcile_selection(&mut self, ramp: &ScalarRamp) {
         if !ramp.stops().iter().any(|stop| stop.id == self.selected) { self.selected = ramp.stops()[0].id; }
     }
+    #[cfg(test)]
     pub fn scroll(&mut self, delta: f32, size: (u32,u32)) { self.scroll_smooth(delta, size, true); }
-    pub fn scroll_smooth(&mut self, delta: f32, size: (u32,u32), precise: bool) {
-        if delta.is_finite() && !self.is_dragging() {
-            self.scroll.set_bounds(0.0,f64::from((CONTENT-self.height(size)).max(0.0)));
-            self.scroll.scroll_by(f64::from(delta),precise);
-        }
+    pub fn scroll_smooth(&mut self, delta: f32, size: (u32,u32), precise: bool) -> bool {
+        if self.control.is_none() || !delta.is_finite() || self.is_dragging() { return false; }
+        self.scroll.set_bounds(0.0, f64::from((self.content() - self.height(size)).max(0.0)))
+            | self.scroll.scroll_by(f64::from(delta), precise)
     }
     pub fn cancel_scrolling(&mut self) -> bool { self.scroll.cancel() }
     pub fn scroll_animating(&self) -> bool { self.control.is_some() && self.scroll.is_animating() }
     pub fn advance_scroll(&mut self, dt: f64, size: (u32,u32), animate: bool) -> bool {
-        self.scroll.set_bounds(0.0,f64::from((CONTENT-self.height(size)).max(0.0)));
-        self.scroll.advance(dt,animate)
+        if self.control.is_none() { return false; }
+        self.scroll.set_bounds(0.0, f64::from((self.content() - self.height(size)).max(0.0)))
+            | self.scroll.advance(dt, animate)
     }
-    fn offset(&self, size:(u32,u32)) -> f32 { (self.scroll.position() as f32).clamp(0.0,(CONTENT-self.height(size)).max(0.0)) }
+    fn offset(&self, size:(u32,u32)) -> f32 { (self.scroll.position() as f32).clamp(0.0,(self.content()-self.height(size)).max(0.0)) }
     fn reveal(&mut self, top:f32, bottom:f32, size:(u32,u32)) {
         let height=self.height(size); let mut scroll=self.offset(size);
         if top<scroll { scroll=top; }
         if bottom>scroll+height { scroll=bottom-height; }
-        self.scroll.set_bounds(0.0,f64::from((CONTENT-height).max(0.0)));
+        self.scroll.set_bounds(0.0,f64::from((self.content()-height).max(0.0)));
         self.scroll.jump_to(f64::from(scroll));
     }
     fn coords(size:(u32,u32)) -> (Rect,f32,f32) {
@@ -152,16 +154,15 @@ impl RampEditor {
         let close=close_rect(a);
         let title_clip=Rect { width: if close.width > 0.0 { (close.x-a.x-4.0).max(0.0) } else { a.width }, ..a };
         let hint=match target {
-            crate::ramps::RampTarget::Glow => target.hint(),
             crate::ramps::RampTarget::CurveWidth | crate::ramps::RampTarget::ParticleSize => "原始尺寸 / 输出尺寸",
             _ => "随机分位 / 倍率 0–2",
         };
         text(out,[x,y+16.0],hint.into(),fg,title_clip);
+        let stop=ramp.stops().iter().find(|s|s.id==self.selected).unwrap_or(&ramp.stops()[0]);
         let strip_y=y+32.0; let strip_h=16.0;
         for i in 0..64 { let v=ramp.evaluate((i as f32+0.5)/64.0); rect(out,Rect{x:x+w*i as f32/64.0,y:strip_y,width:w/64.0+0.5,height:strip_h},[v,v,v,1.0],a); }
         let graph_y=y+58.0; let graph_h=24.0;
         for i in 0..64 { let v=ramp.evaluate(i as f32/63.0); rect(out,Rect{x:x+w*i as f32/64.0,y:graph_y+(1.0-v)*graph_h,width:(w/64.0+1.0).max(1.0),height:2.0},accent,a); }
-        let stop=ramp.stops().iter().find(|s|s.id==self.selected).unwrap_or(&ramp.stops()[0]);
         for s in ramp.stops() { rect(out,Rect{x:x+w*s.position-3.0,y:strip_y+strip_h-2.0,width:6.0,height:7.0},if s.id==stop.id {accent} else {fg},a); }
         let muted=[0.45,0.5,0.55,1.0];
         let endpoint=stop.position<=0.0 || stop.position>=1.0;
@@ -170,7 +171,7 @@ impl RampEditor {
             for edge in [Rect{height:1.0,..b},Rect{y:b.y+b.height-1.0,height:1.0,..b},Rect{width:1.0,..b},Rect{x:b.x+b.width-1.0,width:1.0,..b}] { rect(out,edge,color,a); }
             text(out,[b.x+5.0,b.y+5.0],label.into(),color,a);
         }
-        let display=match target { crate::ramps::RampTarget::CurveWidth | crate::ramps::RampTarget::ParticleSize => format!("输出 {:.3}",stop.value), crate::ramps::RampTarget::Glow => format!("强度 {:.3}",stop.value), _ => format!("倍率 ×{:.3}",target.factor(stop.value)) };
+        let display=match target { crate::ramps::RampTarget::CurveWidth | crate::ramps::RampTarget::ParticleSize => format!("输出 {:.3}",stop.value), _ => format!("倍率 ×{:.3}",target.factor(stop.value)) };
         for (row,label,v) in [(120.0,format!("位置 {:.3}",stop.position),stop.position),(166.0,display,stop.value)] {
             let row_y=y+row; text(out,[x,row_y],label,fg,a);
             rect(out,Rect{x,y:row_y+25.0,width:w,height:2.0},[0.5,0.6,0.7,1.0],a);
@@ -192,11 +193,22 @@ fn cycle(ramp:&mut ScalarRamp) { let next=match ramp.interpolation() { RampInter
 mod tests {
     use super::*;
     #[test]
+    fn scene_ramp_uses_shared_editor_and_cancel() {
+        let values=PanelValues::default(); let mut editor=RampEditor::default(); let c=Control::CurveBrightnessRamp;
+        editor.select(c,&values); let size=(800,800);
+        let mut draw=PanelDraw::default(); editor.draw(&mut draw,size,&values,false);
+        assert!(draw.commands.iter().any(|cmd| matches!(cmd, DrawCommand::Text { text, .. } if text == "随机分位 / 倍率 0–2")));
+        let (a,x,w)=RampEditor::coords(size);
+        editor.pointer_down([x+w*0.2,a.y+180.0],size,&values);
+        assert!(editor.pointer_move([x+w*0.8,a.y+180.0],size).is_some());
+        assert_eq!(editor.cancel().unwrap().ramp,Some(*values.ramps.get(crate::ramps::RampTarget::CurveBrightness)));
+    }
+    #[test]
     fn title_stays_visible_after_scroll_and_tiny_close_has_no_hit_area() {
         let values=PanelValues::default(); let size=(420,240); let mut editor=RampEditor::default();
-        editor.select(Control::GlowRamp,&values); editor.scroll(1000.0,size);
+        editor.select(Control::CurveWidthRamp,&values); editor.scroll(1000.0,size);
         let mut draw=PanelDraw::default(); editor.draw(&mut draw,size,&values,false);
-        let a=area(size,true); let title=Control::GlowRamp.ramp_target().unwrap().label();
+        let a=area(size,true); let title=Control::CurveWidthRamp.ramp_target().unwrap().label();
         assert!(draw.commands.iter().any(|c| matches!(c,DrawCommand::Text {position,text,clip,..} if text.starts_with(title) && position[1] == a.y+2.0 && clip.height > 0.0)));
         for size in [(420,48),(420,78),(58,240)] {
             let button=close_rect(area(size,true)); assert_eq!(button.width,0.0); assert_eq!(button.height,0.0);
@@ -233,16 +245,6 @@ mod tests {
         assert_ne!(changed.ramp,Some(*values.ramps.get(Control::CurveWidthRamp.ramp_target().unwrap())));
         assert_eq!(editor.cancel().unwrap().ramp,Some(*values.ramps.get(Control::CurveWidthRamp.ramp_target().unwrap())));
         assert!(editor.pointer_up([x,a.y],size).is_none());
-    }
-    #[test]
-    fn glow_editor_uses_luminance_axis_in_the_actual_draw_commands() {
-        let values = PanelValues::default(); let mut editor = RampEditor::default();
-        editor.select(Control::GlowRamp, &values);
-        let mut draw = PanelDraw::default(); editor.draw(&mut draw, (800, 800), &values, false);
-        let labels: Vec<_> = draw.commands.iter().filter_map(|command| match command { DrawCommand::Text { text, .. } => Some(text.as_str()), _ => None }).collect();
-        assert!(labels.contains(&crate::ramps::RampTarget::Glow.hint()));
-        assert!(labels.iter().any(|label| label.starts_with("强度 ")));
-        assert!(labels.iter().all(|label| !label.contains("中心→外缘")));
     }
     #[test]
     fn close_restores_full_snapshot_and_retires_capture() {

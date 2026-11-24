@@ -123,11 +123,10 @@ export function createNativeP4SessionSource(ports: NativeP4SessionSourceDependen
       }))
     },
     capture(operation, args, context, assertCurrent) {
-      if (!mutations.includes(operation) || unknown || args.confirmed !== true
+      if (operation === 'revert' || !mutations.includes(operation) || unknown || args.confirmed !== true
         || (operation === 'rename' && (typeof args.name !== 'string' || !args.name.trim()
           || args.name.length > 120 || /[\r\n\0]/.test(args.name)))
-        || ((operation === 'fork' || operation === 'revert') && !args.entryId)
-        || (operation === 'revert' && args.expectedLeafId === undefined)
+        || (operation === 'fork' && !args.entryId)
         || (operation === 'migrate' && (!ports.validateDestination || !args.destinationCwd))) throw new Error('Native session mutation unavailable')
       const lease = capture(context, assertCurrent)
       if (args.selectionEpoch !== lease.receipt.selectionEpoch
@@ -173,7 +172,7 @@ export function createNativeP4SessionSource(ports: NativeP4SessionSourceDependen
                     published(evidence) {
                       // No UI guard here: an actual file fact survives owner retirement.
                       // Weak identity is minted only by the shared helper, never JSON.
-                      if (!invoked || publication || !['copy', 'fork', 'revert'].includes(operation)
+                      if (!invoked || publication || !['copy', 'fork'].includes(operation)
                         || !isSessionPublishedEvidence(evidence)
                         || evidence.source.path !== lease.target.sessionPath
                         || evidence.source.sessionId !== lease.target.sessionId
@@ -200,20 +199,21 @@ export function createNativeP4SessionSource(ports: NativeP4SessionSourceDependen
                       committed = true; createdPath = path ?? null
                     },
                     realTarget(target, text, images) {
-                      // Core calls after platform software publication + SDK header check.
-                      // Never re-check UI here: late successful facts still belong here.
+                      // Preserve actual effects even when UI publication retires.
                       if (effect) throw new Error('Duplicate actual session effect')
                       effect = Object.freeze({ effectId: randomUUID(), target: Object.freeze({ ...target }), text,
                         images: Object.freeze(images.map(image => Object.freeze({ ...image }))) })
                       effects.set(effect.effectId, { effect, guard: lease.guard, ready: false, taking: false, selectionEpoch, selectionIntent })
                     },
                     newDraft(cwd) {
-                      if (effect) throw new Error('Duplicate actual session effect')
+                      if (effect) throw new Error('Unexpected new-draft effect')
                       effect = Object.freeze({ effectId: randomUUID(), kind: 'new-draft',
                         target: Object.freeze({ cwd, sessionPath: null, sessionId: null }), text: '', images: Object.freeze([]) })
                       effects.set(effect.effectId, { effect, guard: lease.guard, ready: false, taking: false, selectionEpoch, selectionIntent })
                     },
-                    completed() { completed = true; if (effect) effects.get(effect.effectId)!.ready = true },
+                    completed() {
+                      completed = true
+                    },
                     warning(message) { warning = message }
                   })
                 }
@@ -221,9 +221,12 @@ export function createNativeP4SessionSource(ports: NativeP4SessionSourceDependen
             } catch { /* Preserve published/file facts independently of stale display/errors. */ }
             const retained = effect as NativeP4SessionRetainedEffect | null
             let projection: NativeP4SessionEffect | undefined
-            if (retained && completed) projection = { effectId: retained.effectId,
-              adoptedTarget: { ...retained.target, selectionRevision: selectionIntent + 1 },
-              ...(retained.kind ? { kind: retained.kind } : {}) }
+            if (retained && committed && completed) {
+              effects.get(retained.effectId)!.ready = true
+              projection = { effectId: retained.effectId,
+                adoptedTarget: { ...retained.target, selectionRevision: selectionIntent + 1 },
+                ...(retained.kind ? { kind: retained.kind } : {}) }
+            }
             return { phase: committed ? 'accepted' : invoked ? 'unknown' : 'pre-mutation-rejected',
               ...(committed && !completed ? { partial: true as const } : {}),
               ...(warning ? { warning } : {}),

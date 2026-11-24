@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { createNativeConversationService } from '../../../../src/host/native/conversation/conversation'
 import { createNativeQueueService, type NativeQueueDependencies } from '../../../../src/host/native/conversation/queue'
 import { parseNativeQueueParams, type NativeQueueParameters } from '../../../../src/shared/desktop-protocol/native-queue'
 import { QueuedMessageTargetError } from '../../../../src/shared/types'
@@ -18,7 +19,8 @@ function harness() {
   const assertCurrent = vi.fn<NativeQueueDependencies['assertCurrent']>()
   const retainEdit = vi.fn<NativeQueueDependencies['retainEdit']>().mockResolvedValue({ text: 'original',
     attachments: [{ id: 'opaque-1', mimeType: 'image/png', byteLength: 7 }] })
-  const service = createNativeQueueService({ invoke, assertCurrent, retainEdit })
+  const service = createNativeQueueService({ invoke, assertCurrent, retainEdit,
+    captureSendSelection: target => () => assertCurrent(target) })
   return { service, invoke, assertCurrent, retainEdit }
 }
 
@@ -40,11 +42,75 @@ describe('native queue identity adapter', () => {
     const h = harness()
     for (const [method, phase] of [['queue.remove', 'removed'], ['queue.send', 'accepted']] as const) {
       expect(await h.service.request(method, raw())).toMatchObject({ phase, target: params().target, runId: 'run-1' })
-      expect(h.invoke).toHaveBeenLastCalledWith(method, { cwd: '/project', sessionFile: '/project/session.jsonl',
-        runId: 'run-1', backendId: 'backend-1', queueRevision: 3 })
+      const request = { cwd: '/project', sessionFile: '/project/session.jsonl',
+        runId: 'run-1', backendId: 'backend-1', queueRevision: 3 }
+      if (method === 'queue.send') expect(h.invoke).toHaveBeenLastCalledWith(method, request,
+        { sessionId: 'session-1', assertCurrent: expect.any(Function) })
+      else expect(h.invoke).toHaveBeenLastCalledWith(method, request)
     }
     expect(h.invoke).toHaveBeenCalledTimes(2)
     expect(h.retainEdit).not.toHaveBeenCalled()
+  })
+
+  it.each(['Stop', 'A→B→A'] as const)('fences pending native promotion after %s', async retirement => {
+    const { target, queue } = params()
+    const liveState = { cwd: target.cwd, sessionPath: target.sessionPath, backendId: queue.backendId }
+    const invoke = vi.fn(async (method: string) => method === 'session.state'
+      ? { sessionId: target.sessionId, sessionFile: target.sessionPath, liveState } : undefined)
+    const conversation = createNativeConversationService({ invoke, assertCurrent: () => {},
+      prepare: vi.fn(), validateTarget: vi.fn() })
+    const select = (value: typeof target) => conversation.request('conversation.select', JSON.stringify({ target: value }))
+    await select(target)
+    const entered = deferred<void>()
+    const wait = deferred<void>()
+    const sent = vi.fn()
+    const service = createNativeQueueService({
+      assertCurrent: value => { conversation.assertSelected(value) },
+      captureSendSelection: conversation.assertSelected,
+      retainEdit: vi.fn(),
+      invoke: async (_method, request, guard) => {
+        if (!guard) throw new Error('Missing native guard')
+        await conversation.dispatchQueuedSend(request.backendId, guard.assertCurrent, async assertCurrent => {
+          entered.resolve()
+          expect(guard.sessionId).toBe(target.sessionId)
+          await wait.promise
+          try { assertCurrent() } catch { throw new QueuedMessageTargetError('Retired during preparation') }
+          sent()
+        })
+      }
+    })
+    const promotion = service.request('queue.send', raw())
+    await entered.promise
+    if (retirement === 'Stop') {
+      expect(await conversation.request('conversation.abort', JSON.stringify({ target }))).toMatchObject({ phase: 'accepted' })
+      expect(invoke).toHaveBeenCalledWith('agent.abort', { target, expectedBackendId: queue.backendId })
+    } else {
+      await select({ ...target, sessionPath: '/project/b.jsonl', sessionId: 'session-b', selectionRevision: 2 })
+      await select({ ...target, selectionRevision: 3 })
+    }
+    expect(service.operationPending).toBe(true)
+    wait.resolve()
+    expect(await promotion).toMatchObject({ phase: 'rejected', publishable: false })
+    expect(sent).not.toHaveBeenCalled()
+  })
+
+  it('checks conversation quarantine against the queued backend ID', async () => {
+    const { target, queue } = params()
+    const conversation = createNativeConversationService({ assertCurrent: () => {},
+      prepare: vi.fn(), validateTarget: vi.fn(), invoke: async method => {
+        if (method === 'agent.abort') throw new Error('Unknown abort')
+        return { sessionId: target.sessionId, sessionFile: target.sessionPath,
+          liveState: { cwd: target.cwd, sessionPath: target.sessionPath, backendId: queue.backendId } }
+      } })
+    const wire = JSON.stringify({ target })
+    await conversation.request('conversation.select', wire)
+    expect(await conversation.request('conversation.abort', wire)).toMatchObject({ phase: 'unknown' })
+    const dispatch = vi.fn().mockResolvedValue(undefined)
+    const guard = conversation.assertSelected(target)
+    await expect(conversation.dispatchQueuedSend(queue.backendId, guard, dispatch)).rejects.toBeInstanceOf(QueuedMessageTargetError)
+    expect(dispatch).not.toHaveBeenCalled()
+    await conversation.dispatchQueuedSend('replacement-backend', guard, dispatch)
+    expect(dispatch).toHaveBeenCalledOnce()
   })
 
   it('projects retained metadata only, preserving original payload solely in retention', async () => {

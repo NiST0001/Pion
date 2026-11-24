@@ -1,7 +1,7 @@
-import { parseDesktopJson } from '../../../shared/desktop-protocol/handshake'
 import { parseNativeConversationParams, type NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
-import type { NativeGeneratedImageMetadata } from '../../../shared/native-generated-images'
-import { NativeGeneratedImageStore, type NativeGeneratedImageClaimer } from './generated-images'
+import { parseNativeGeneratedImageParams } from '../../../shared/desktop-protocol/native-generated-images'
+import type { NativeBoundGeneratedImageMetadata, NativeGeneratedImageMetadata, NativeGeneratedImagePreview } from '../../../shared/native-generated-images'
+import { NativeGeneratedImageStore, type NativeGeneratedImageBindingProof, type NativeGeneratedImageClaimer } from './generated-images'
 import { nativeDisplayPayload } from '../conversation/display-payload'
 
 export type NativeGeneratedImageScope = Pick<NativeConversationTarget, 'cwd' | 'sessionPath' | 'sessionId'>
@@ -41,6 +41,7 @@ function metadata(value: NativeGeneratedImageMetadata): NativeGeneratedImageMeta
 export function createNativeGeneratedImageService(ports: NativeGeneratedImageServicePorts) {
   let retired = false
   let closing: Promise<void> | undefined
+  let boundPending = false
   const claims = new WeakMap<object, NativeGeneratedImageClaimer>()
   const scopes = new Map<string, NativeGeneratedImageScope>()
   const pending = new Set<Promise<unknown>>()
@@ -67,25 +68,16 @@ export function createNativeGeneratedImageService(ports: NativeGeneratedImageSer
     guard()
     return { scope, guard }
   }
-  const parse = (raw: unknown, withId: boolean): { target: NativeConversationTarget; id?: string } => {
-    const parsed = parseDesktopJson(raw, 32 * 1024)
-    if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) fail()
-    const value = parsed.value as Record<string, unknown>
-    if (Object.getPrototypeOf(value) !== Object.prototype || Object.keys(value).length !== (withId ? 2 : 1)
-      || !Object.hasOwn(value, 'target') || (withId && (!Object.hasOwn(value, 'id') || !uuid(value.id)))) fail()
-    // All structural validation precedes even capture of a backend/selection guard.
-    return { target: target(value.target), ...(withId ? { id: value.id as string } : {}) }
-  }
-  const image = (raw: unknown) => {
-    const params = parse(raw, true)
+  const image = (params: { target: NativeConversationTarget; id: string }) => {
     const selected = selection(params.target)
-    const scope = scopes.get(params.id!)
+    const scope = scopes.get(params.id)
     if (!scope || !sameScope(scope, selected.scope)) fail()
-    metadata(store.describe(ports.owner, params.id!, selected.guard))
-    return { target: params.target, id: params.id!, guard: selected.guard }
+    metadata(store.describe(ports.owner, params.id, selected.guard))
+    return selected
   }
   function list(raw: unknown) {
-    const params = parse(raw, false)
+    const params = parseNativeGeneratedImageParams('generated.list', raw)
+    if (params.binding) fail()
     const { scope, guard } = selection(params.target)
     const images: NativeGeneratedImageMetadata[] = []
     for (const [id, retainedScope] of scopes) {
@@ -99,27 +91,90 @@ export function createNativeGeneratedImageService(ports: NativeGeneratedImageSer
     nativeDisplayPayload(result)
     return result
   }
+  function projectPreview(params: { target: NativeConversationTarget; id: string }, result: NativeGeneratedImagePreview) {
+    const thumbnail = result.thumbnail
+    // The Store decoded/re-encoded and verified this independent PNG. Bound
+    // base64 separately from ordinary G1 metadata, without touching originals.
+    if (result.id !== params.id || thumbnail.mimeType !== 'image/png'
+      || !Number.isSafeInteger(thumbnail.width) || thumbnail.width < 1 || thumbnail.width > 512
+      || !Number.isSafeInteger(thumbnail.height) || thumbnail.height < 1 || thumbnail.height > 512
+      || typeof thumbnail.data !== 'string' || thumbnail.data.length > 128 * 1024
+      || !/^[A-Za-z0-9+/]*={0,2}$/.test(thumbnail.data)) fail()
+    nativeDisplayPayload({ target: params.target, id: params.id, thumbnail: { ...thumbnail, data: '' } })
+    return { target: params.target, id: params.id, thumbnail: { ...thumbnail } }
+  }
   function preview(raw: unknown) {
-    const params = image(raw)
-    const operation = store.preview(ports.owner, params.id, params.guard).then(result => {
-      params.guard()
-      const thumbnail = result.thumbnail
-      // The Store decoded/re-encoded and verified this independent PNG. Bound
-      // base64 separately from ordinary G1 metadata, without touching originals.
-      if (result.id !== params.id || thumbnail.mimeType !== 'image/png'
-        || !Number.isSafeInteger(thumbnail.width) || thumbnail.width < 1 || thumbnail.width > 512
-        || !Number.isSafeInteger(thumbnail.height) || thumbnail.height < 1 || thumbnail.height > 512
-        || typeof thumbnail.data !== 'string' || thumbnail.data.length > 128 * 1024
-        || !/^[A-Za-z0-9+/]*={0,2}$/.test(thumbnail.data)) fail()
-      nativeDisplayPayload({ target: params.target, id: params.id, thumbnail: { ...thumbnail, data: '' } })
-      return { target: params.target, id: params.id, thumbnail: { ...thumbnail } }
+    const params = parseNativeGeneratedImageParams('generated.preview', raw)
+    if (params.binding) fail()
+    const { guard } = image(params)
+    return track(store.preview(ports.owner, params.id, guard).then(result => {
+      guard()
+      return projectPreview(params, result)
+    }))
+  }
+  // Branch queries have a separate real pending slot: a slow query does not
+  // reserve the gallery decoder or block unbound list/reference operations.
+  function bound<T>(work: () => Promise<T>): Promise<T> {
+    if (boundPending) throw new Error('Generated image branch query pending')
+    boundPending = true
+    return track(work().finally(() => { boundPending = false }))
+  }
+  function listBound(raw: unknown, beforePublish: () => Promise<void>) {
+    const params = parseNativeGeneratedImageParams('generated.list', raw)
+    const binding = params.binding ?? fail()
+    const { scope, guard } = selection(params.target)
+    return bound(async () => {
+      await beforePublish()
+      guard()
+      let match: { id: string; proof: NativeGeneratedImageBindingProof } | undefined
+      for (const [id, retainedScope] of scopes) {
+        if (!sameScope(scope, retainedScope)) continue
+        let proof: NativeGeneratedImageBindingProof | null
+        try { proof = await store.verifyBinding(ports.owner, id, scope, binding, guard) }
+        catch { guard(); continue }
+        if (!proof) continue
+        if (match) fail() // Ambiguous retention: no candidate may claim this row.
+        match = { id, proof }
+      }
+      guard()
+      const images: NativeBoundGeneratedImageMetadata[] = []
+      if (match) {
+        match.proof.assertCurrent()
+        images.push({ ...metadata(store.describe(ports.owner, match.id, guard)), binding: match.proof.binding })
+      }
+      const result = { target: params.target, images }
+      nativeDisplayPayload(result)
+      match?.proof.assertCurrent()
+      return result
     })
-    return track(operation)
+  }
+  function previewBound(raw: unknown, beforePublish: () => Promise<void>) {
+    const params = parseNativeGeneratedImageParams('generated.preview', raw)
+    const binding = params.binding ?? fail()
+    const { scope, guard } = image(params)
+    return bound(async () => {
+      const verify = async () => {
+        try { return await store.verifyBinding(ports.owner, params.id, scope, binding, guard) ?? fail() }
+        catch { return fail() }
+      }
+      const before = await verify()
+      before.assertCurrent()
+      const result = await store.preview(ports.owner, params.id, before.assertCurrent)
+      // Keep the last writer await ahead of the final current-branch read.
+      await beforePublish()
+      before.assertCurrent()
+      const after = await verify()
+      if (before.binding.assistantEntryId !== after.binding.assistantEntryId) fail()
+      const value = projectPreview(params, result)
+      before.assertCurrent(); after.assertCurrent()
+      return value
+    })
   }
   function selectReference(raw: unknown) {
-    const params = image(raw)
-    const reference = store.selectReference(ports.owner, params.id, params.guard)
-    params.guard()
+    const params = parseNativeGeneratedImageParams('generated.reference', raw)
+    const { guard } = image(params)
+    const reference = store.selectReference(ports.owner, params.id, guard)
+    guard()
     const result = { target: params.target, id: reference.id, path: reference.path, mimeType: reference.mimeType }
     nativeDisplayPayload(result)
     return result
@@ -165,5 +220,5 @@ export function createNativeGeneratedImageService(ports: NativeGeneratedImageSer
     }
     return closing
   }
-  return { retain, list, preview, selectReference, retire, shutdown }
+  return { retain, list, listBound, preview, previewBound, selectReference, retire, shutdown }
 }

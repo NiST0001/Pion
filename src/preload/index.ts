@@ -55,7 +55,6 @@ import type {
   VerificationSnapshotUpdate,
   WireEventInput
 } from '../shared/types'
-import type { WorkflowSnapshot, WorkflowUpdate } from '../shared/workflows'
 
 function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
   const wrapped = (_event: Electron.IpcRendererEvent, payload: T): void => listener(payload)
@@ -123,22 +122,6 @@ const api: PionApi = {
     ipcRenderer.invoke(IPC.VerificationPolicyGet, cwd) as Promise<VerificationPolicy>,
   setVerificationPolicy: (cwd, updates) =>
     ipcRenderer.invoke(IPC.VerificationPolicySet, cwd, updates) as Promise<VerificationPolicy>,
-
-  // bounded multi-agent workflows
-  listWorkflows: (cwd) =>
-    ipcRenderer.invoke(IPC.WorkflowList, cwd) as Promise<WorkflowSnapshot[]>,
-  createWorkflow: (request) =>
-    ipcRenderer.invoke(IPC.WorkflowCreate, request) as Promise<WorkflowSnapshot>,
-  startWorkflow: (id) => ipcRenderer.invoke(IPC.WorkflowStart, id) as Promise<WorkflowSnapshot>,
-  approveWorkflowPlan: (id) =>
-    ipcRenderer.invoke(IPC.WorkflowApprovePlan, id) as Promise<WorkflowSnapshot>,
-  repairWorkflow: (id) => ipcRenderer.invoke(IPC.WorkflowRepair, id) as Promise<WorkflowSnapshot>,
-  waiveWorkflowTests: (id) =>
-    ipcRenderer.invoke(IPC.WorkflowWaiveTests, id) as Promise<WorkflowSnapshot>,
-  resumeWorkflow: (id) => ipcRenderer.invoke(IPC.WorkflowResume, id) as Promise<WorkflowSnapshot>,
-  cancelWorkflow: (id) => ipcRenderer.invoke(IPC.WorkflowCancel, id) as Promise<WorkflowSnapshot>,
-  mergeWorkflow: (id) => ipcRenderer.invoke(IPC.WorkflowMerge, id) as Promise<WorkflowSnapshot>,
-  cleanupWorkflow: (id) => ipcRenderer.invoke(IPC.WorkflowCleanup, id) as Promise<WorkflowSnapshot>,
 
   // session management
   getState: () => ipcRenderer.invoke(IPC.AgentState),
@@ -300,8 +283,6 @@ const api: PionApi = {
     subscribe<VerificationSnapshotUpdate>(IPC_EVENTS.VerificationRuns, listener),
   onVerificationLog: (listener) =>
     subscribe<VerificationLogUpdate>(IPC_EVENTS.VerificationLog, listener),
-  onWorkflowUpdate: (listener) =>
-    subscribe<WorkflowUpdate>(IPC_EVENTS.WorkflowUpdated, listener),
   onGitSnapshot: (listener) =>
     subscribe<GitSnapshotUpdate>(IPC_EVENTS.GitSnapshot, listener),
   onState: (listener) => subscribe<SessionInfo | null>(IPC_EVENTS.AgentState, listener),

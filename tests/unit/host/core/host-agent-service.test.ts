@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { devNull, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -12,7 +12,6 @@ import type { CapabilitySettingsSnapshot } from '../../../../src/shared/capabili
 import { parseAgentRequest } from '../../../../src/shared/desktop-protocol/agent'
 import { GitService } from '../../../../src/main/git-service'
 import { VerificationService } from '../../../../src/main/verification'
-import { WorkflowManager } from '../../../../src/main/workflow-manager'
 import { RunStore } from '../../../../src/main/run-store'
 import { IPC_EVENTS } from '../../../../src/shared/ipc'
 import type { HostEventSink } from '../../../../src/host/event-sink'
@@ -22,13 +21,15 @@ import { AGENT_READ_ONLY_METHODS, isAgentReadOnlyMethod } from '../../../../src/
 const roots: string[] = []
 afterEach(async () => { await Promise.all(roots.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
 
-it('owns the profile before stores, reports cached status without opening the SDK, and releases last', async () => {
+it('reports cached status without opening SDK or taking a profile-wide lease', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pion-agent-service-')); roots.push(root)
   const userData = join(root, 'profile'), sdkAgentDir = join(root, 'unopened-sdk')
   const paths = { userData, sdkAgentDir, nodeExecutable: join(root, 'absent-node'), runtimeEntry: join(root, 'absent-entry') }
+  await mkdir(userData)
+  const marker = join(userData, '.pion-profile-writer.lock')
+  await writeFile(marker, 'existing marker\n')
   const service = await openAgentService(paths, () => {})
   try {
-    await expect(openAgentService(paths, () => {})).rejects.toThrow()
     const status = await service.request({ kind: 'request', id: 1, method: 'control.status', params: null })
     expect(status).toMatchObject({ agentEnabled: true, clipboard: 'unavailable', externalUrl: 'unavailable', hardware: 'unavailable' })
     await expect(lstat(sdkAgentDir)).rejects.toMatchObject({ code: 'ENOENT' })
@@ -44,7 +45,7 @@ it('owns the profile before stores, reports cached status without opening the SD
     service.retire()
     await expect(service.request({ kind: 'request', id: 2, method: 'control.status', params: null })).rejects.toThrow()
     await service.shutdown()
-    await expect(lstat(join(userData, '.pion-profile-writer.lock'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(marker, 'utf8')).toBe('existing marker\n')
   } finally { await service.shutdown().catch(() => {}) }
 })
 
@@ -63,6 +64,28 @@ it.each([true, false])('host owns native scoped-event opt-in for readOnly=%s wit
       nodeExecutable: join(root, 'absent-node'), runtimeEntry: join(root, 'absent-runtime'), readOnly }, () => {})
     expect(nativeScopedEvents).toBe(!readOnly)
     await expect(lstat(sdkAgentDir)).rejects.toMatchObject({ code: 'ENOENT' })
+  } finally { await service?.shutdown(); bound.mockRestore() }
+})
+
+it.skipIf(process.platform === 'win32')('binds a symlinked Pi root and preserves an existing generated extension at startup', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pion-native-existing-')); roots.push(root)
+  const userData = join(root, 'profile'), sdk = join(root, 'sdk'), sdkAgentDir = join(root, 'agent-link')
+  const extension = join(userData, 'runtime', 'pion-tool-permission-extension.ts')
+  await mkdir(join(userData, 'runtime'), { recursive: true }); await mkdir(sdk, { mode: 0o755 })
+  await writeFile(extension, 'previous version'); await symlink(sdk, sdkAgentDir, 'dir')
+  const bind = AgentBridge.prototype.bind
+  let sdkRoot: string | undefined
+  const bound = vi.spyOn(AgentBridge.prototype, 'bind').mockImplementation(function (this: AgentBridge, ...args) {
+    sdkRoot = (this as unknown as { host: { sdkAgentDirPath(): string } }).host.sdkAgentDirPath()
+    return bind.apply(this, args)
+  })
+  let service: Awaited<ReturnType<typeof openAgentService>> | undefined
+  try {
+    const mode = (await lstat(sdk)).mode
+    service = await openAgentService({ userData, sdkAgentDir, nodeExecutable: join(root, 'absent-node'), runtimeEntry: join(root, 'absent-runtime') }, () => {})
+    expect(sdkRoot).toBe(await realpath(sdk))
+    expect((await lstat(sdk)).mode).toBe(mode)
+    expect(await readFile(extension, 'utf8')).toBe('previous version')
   } finally { await service?.shutdown(); bound.mockRestore() }
 })
 
@@ -107,7 +130,7 @@ it('keeps reference snapshots metadata-only and selected state pure without SDK 
   } finally { await service.shutdown(); state.mockRestore() }
 })
 
-it('retains the profile and actual preview producer until the original operation settles', async () => {
+it('waits for the actual preview producer before completing shutdown', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pion-native-preview-service-')); roots.push(root)
   let entered!: () => void, finish!: (value: never) => void
   const started = new Promise<void>(resolve => { entered = resolve })
@@ -123,11 +146,14 @@ it('retains the profile and actual preview producer until the original operation
     const rejected = expect(request).rejects.toThrow()
     await started
     const closing = service.shutdown()
-    expect(await lstat(join(paths.userData, '.pion-profile-writer.lock'))).toBeTruthy()
+    let closed = false
+    void closing.then(() => { closed = true }, () => { closed = true })
+    await expect(lstat(join(paths.userData, '.pion-profile-writer.lock'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(closed).toBe(false)
     finish({} as never)
     await rejected; await closing
     await expect(lstat(join(paths.userData, '.pion-profile-writer.lock'))).rejects.toMatchObject({ code: 'ENOENT' })
-  } finally { await service.shutdown(); preview.mockRestore() }
+  } finally { finish({} as never); await service.shutdown(); preview.mockRestore() }
 })
 
 it('routes explicit project trust through the owned typed agent handlers', async () => {
@@ -223,7 +249,7 @@ it.each(['send', 'queue'] as const)('preserves resolved %s acceptance during own
   }
 })
 
-it.each([true, false])('retains the profile marker only for explicitly unknown backend stop: closeUnknown=%s', async closeUnknown => {
+it.each([true, false])('reports unverified shutdown only for unknown backend stop: closeUnknown=%s', async closeUnknown => {
   const root = await mkdtemp(join(tmpdir(), 'pion-agent-stop-error-')); roots.push(root)
   const error = new Error('backend stop failure')
   if (closeUnknown) Object.assign(error, { closeUnknown: true })
@@ -232,16 +258,16 @@ it.each([true, false])('retains the profile marker only for explicitly unknown b
   const paths = { userData: join(root, 'profile'), sdkAgentDir: join(root, 'sdk'), nodeExecutable: join(root, 'node'), runtimeEntry: join(root, 'entry') }
   const service = await openAgentService(paths, () => {})
   try {
+    const closing = service.shutdown()
     if (closeUnknown) {
-      await expect(service.shutdown()).rejects.toThrow()
-      expect(await lstat(join(paths.userData, '.pion-profile-writer.lock'))).toBeTruthy()
-      await expect(openAgentService(paths, () => {})).rejects.toThrow()
+      await expect(closing).rejects.toThrow('shutdown unverified')
       expect(warning).not.toHaveBeenCalled()
     } else {
-      await expect(service.shutdown()).resolves.toBeUndefined()
-      await expect(lstat(join(paths.userData, '.pion-profile-writer.lock'))).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(closing).resolves.toBeUndefined()
       expect(warning).toHaveBeenCalledWith('[pion] shared service shutdown completed with an error:', error)
     }
+    expect(service.shutdown()).toBe(closing)
+    await expect(lstat(join(paths.userData, '.pion-profile-writer.lock'))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(stop).toHaveBeenCalledOnce()
   } finally { stop.mockRestore(); warning.mockRestore() }
 })
@@ -249,11 +275,10 @@ it.each([true, false])('retains the profile marker only for explicitly unknown b
 it('routes domain calls and fences all domain event sinks on retirement', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pion-agent-domains-')); roots.push(root)
   const sinks: HostEventSink[] = []
-  const gitBind = GitService.prototype.bind, verificationBind = VerificationService.prototype.bind, workflowBind = WorkflowManager.prototype.bind
+  const gitBind = GitService.prototype.bind, verificationBind = VerificationService.prototype.bind
   const spies = [
     vi.spyOn(GitService.prototype, 'bind').mockImplementation(function (this: GitService, sink) { sinks.push(sink); gitBind.call(this, sink) }),
-    vi.spyOn(VerificationService.prototype, 'bind').mockImplementation(function (this: VerificationService, sink) { sinks.push(sink); verificationBind.call(this, sink) }),
-    vi.spyOn(WorkflowManager.prototype, 'bind').mockImplementation(function (this: WorkflowManager, sink) { sinks.push(sink); workflowBind.call(this, sink) })
+    vi.spyOn(VerificationService.prototype, 'bind').mockImplementation(function (this: VerificationService, sink) { sinks.push(sink); verificationBind.call(this, sink) })
   ]
   const published: string[] = []
   const service = await openAgentService({ userData: join(root, 'profile'), sdkAgentDir: join(root, 'sdk'),
@@ -267,18 +292,14 @@ it('routes domain calls and fences all domain event sinks on retirement', async 
     await request('git.status', { cwd })
     await request('verification.discover', { cwd, force: true })
     expect(await request('verification.list', null)).toEqual([])
-    expect(await request('workflow.list', null)).toEqual([])
-    const created = await request('workflow.create', { cwd, goal: 'Test workflow' }) as { id: string }
-    expect(created.id).toBeTruthy()
-    expect(await request('workflow.list', { cwd })).toEqual(expect.arrayContaining([expect.objectContaining({ id: created.id })]))
-    expect(sinks).toHaveLength(3)
-    for (const [i, channel] of [IPC_EVENTS.GitSnapshot, IPC_EVENTS.VerificationRuns, IPC_EVENTS.WorkflowUpdated].entries()) {
+    expect(sinks).toHaveLength(2)
+    for (const [i, channel] of [IPC_EVENTS.GitSnapshot, IPC_EVENTS.VerificationRuns].entries()) {
       sinks[i].send(channel, {})
       expect(published).toContain(channel)
     }
     const count = published.length
     service.retire()
-    for (const sink of sinks) sink.send(IPC_EVENTS.WorkflowUpdated, {})
+    for (const sink of sinks) sink.send(IPC_EVENTS.VerificationRuns, {})
     expect(published).toHaveLength(count)
     await expect(request('verification.list', null)).rejects.toThrow()
   } finally {
@@ -291,18 +312,14 @@ it('routes start and cancel through the owned domain instances', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pion-agent-domain-routing-')); roots.push(root)
   const spies = [
     vi.spyOn(VerificationService.prototype, 'start').mockRejectedValue(new Error('verification start')),
-    vi.spyOn(VerificationService.prototype, 'cancel').mockRejectedValue(new Error('verification cancel')),
-    vi.spyOn(WorkflowManager.prototype, 'start').mockRejectedValue(new Error('workflow start')),
-    vi.spyOn(WorkflowManager.prototype, 'cancel').mockRejectedValue(new Error('workflow cancel'))
+    vi.spyOn(VerificationService.prototype, 'cancel').mockRejectedValue(new Error('verification cancel'))
   ]
   const service = await openAgentService({ userData: join(root, 'profile'), sdkAgentDir: join(root, 'sdk'),
     nodeExecutable: join(root, 'node'), runtimeEntry: join(root, 'entry') }, () => {})
   try {
     const cases = [
       { method: 'verification.start' as const, params: { cwd: root, options: { kinds: ['test'] } }, args: [root, { kinds: ['test'] }] },
-      { method: 'verification.cancel' as const, params: { runId: 'v' }, args: ['v'] },
-      { method: 'workflow.start' as const, params: { id: 'w' }, args: ['w'] },
-      { method: 'workflow.cancel' as const, params: { id: 'w' }, args: ['w'] }
+      { method: 'verification.cancel' as const, params: { runId: 'v' }, args: ['v'] }
     ]
     for (const [index, item] of cases.entries()) {
       await expect(service.request({ kind: 'request', id: index + 1, method: item.method, params: item.params })).rejects.toThrow()
@@ -311,13 +328,13 @@ it('routes start and cancel through the owned domain instances', async () => {
   } finally { await service.shutdown(); for (const spy of spies) spy.mockRestore() }
 })
 
-it('drains domain producers before store shutdown and retains the marker on unknown shutdown', async () => {
+it('drains domain producers before store shutdown and rejects unknown shutdown', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pion-agent-domain-close-')); roots.push(root)
   let release!: () => void, entered!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
   const started = new Promise<void>(resolve => { entered = resolve })
-  const original = WorkflowManager.prototype.shutdown
-  const workflow = vi.spyOn(WorkflowManager.prototype, 'shutdown').mockImplementation(async function (this: WorkflowManager) {
+  const original = VerificationService.prototype.shutdown
+  const verification = vi.spyOn(VerificationService.prototype, 'shutdown').mockImplementation(async function (this: VerificationService) {
     const done = original.call(this); entered(); await gate; await done
   })
   const store = vi.spyOn(RunStore.prototype, 'shutdown')
@@ -327,21 +344,21 @@ it('drains domain producers before store shutdown and retains the marker on unkn
     const closing = service.shutdown()
     await started
     expect(store).not.toHaveBeenCalled()
-    expect(await lstat(join(root, 'profile', '.pion-profile-writer.lock'))).toBeTruthy()
     release(); await closing
     expect(store).toHaveBeenCalledOnce()
-  } finally { release(); await service.shutdown().catch(() => {}); workflow.mockRestore(); store.mockRestore() }
+  } finally { release(); await service.shutdown().catch(() => {}); verification.mockRestore(); store.mockRestore() }
 
   const failure = vi.spyOn(VerificationService.prototype, 'shutdown').mockRejectedValue(Object.assign(new Error('unknown producer'), { closeUnknown: true }))
   const second = await openAgentService({ userData: join(root, 'second'), sdkAgentDir: join(root, 'sdk'),
     nodeExecutable: join(root, 'node'), runtimeEntry: join(root, 'entry') }, () => {})
   try {
-    await expect(second.shutdown()).rejects.toThrow()
-    expect(await lstat(join(root, 'second', '.pion-profile-writer.lock'))).toBeTruthy()
+    const closing = second.shutdown()
+    await expect(closing).rejects.toThrow('shutdown unverified')
+    expect(second.shutdown()).toBe(closing)
   } finally { failure.mockRestore() }
 })
 
-it('releases a drained profile after a settled shared-service save failure', async () => {
+it('completes shutdown after a settled shared-service save failure', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pion-agent-settled-close-')); roots.push(root)
   const failure = vi.spyOn(VerificationService.prototype, 'shutdown').mockRejectedValue(new Error('settled save failure'))
   const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -357,13 +374,15 @@ it('releases a drained profile after a settled shared-service save failure', asy
 it('accepts only the bounded domain method schemas', () => {
   const parse = (method: string, params: unknown) => parseAgentRequest(JSON.stringify({ kind: 'request', id: 1, method, params }))
   expect(parse('verification.start', { cwd: '/repo', options: { kinds: ['test'], sessionPath: '/s', repairAttempt: 0 } }).method).toBe('verification.start')
-  expect(parse('workflow.create', { cwd: '/repo', goal: 'Implement' }).method).toBe('workflow.create')
   for (const [method, params] of [
     ['git.status', { cwd: '/repo', extra: true }],
     ['verification.start', { cwd: '/repo', options: { kinds: ['shell'] } }],
     ['verification.start', { cwd: '/repo', options: { command: 'rm' } }],
     ['verification.discover', { cwd: '/repo', force: 'yes' }],
-    ['workflow.create', { cwd: '/repo', goal: 'x', shell: 'x' }],
+    ['workflow.list', null],
+    ['workflow.create', { cwd: '/repo', goal: 'Implement' }],
+    ['workflow.start', { id: 'x' }],
+    ['workflow.cancel', { id: 'x' }],
     ['workflow.merge', { id: 'x' }]
   ] as const) expect(() => parse(method, params)).toThrow()
 })

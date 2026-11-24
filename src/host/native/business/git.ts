@@ -5,7 +5,7 @@ import type { GitService } from '../../../main/git-service'
 import type { BranchInfo, GitWorkspaceSnapshot } from '../../../shared/types'
 import type { GitCommitTreeCursor } from '../../../shared/git-commit-tree'
 import { NATIVE_P4_GIT_OPERATIONS, NATIVE_GIT_FILE_LIMIT, NATIVE_GIT_DIFF_LINES, NATIVE_GIT_DIFF_BYTES,
-  parseNativeP4GitArgs, type NativeGitSource, type NativeGitDiff, type NativeGitSelectionArgs, type NativeGitMutationArgs, type NativeGitWorktreeArgs } from '../../../shared/desktop-protocol/native-p4-git'
+  parseNativeP4GitArgs, type NativeGitSource, type NativeGitDiff, type NativeGitSelectionArgs, type NativeGitMutationArgs, type NativeGitWorktreeArgs, type NativeGitWorktreeOperation } from '../../../shared/desktop-protocol/native-p4-git'
 import type { NativeBusinessContext, NativeBusinessDomain } from './types'
 
 export interface NativeP4GitPorts {
@@ -23,7 +23,7 @@ export interface NativeP4GitPorts {
   mutate?(operation: 'stage' | 'unstage' | 'commit' | 'discard', args: NativeGitMutationArgs, assertCaptured: () => void): Promise<unknown>
   applySelection?(args: NativeGitSelectionArgs, assertCaptured: () => void): Promise<unknown>
   worktreesAvailable?(cwd: string): boolean
-  mutateWorktree?(operation: 'createWorktree' | 'deleteWorktree', args: NativeGitWorktreeArgs, ownerId: number, assertCaptured: () => void): Promise<unknown>
+  mutateWorktree?(operation: NativeGitWorktreeOperation, args: NativeGitWorktreeArgs, ownerId: number, assertCaptured: () => void): Promise<unknown>
 }
 const sameSource = (a: NativeGitSource, b: NativeGitSource): boolean =>
   a.root === b.root && a.stamp === b.stamp && a.revision === b.revision
@@ -40,7 +40,7 @@ export function createNativeP4GitDomain(ports: NativeP4GitPorts): NativeBusiness
   let pending: Promise<unknown> | undefined
   // Only a successfully published review can authorize writes. Consume before
   // invoking; command failure/unknown/late completion never revives its receipt.
-  let review: { source: NativeGitSource; snapshotId: string; ownerId: number; target: string; complete: boolean } | undefined
+  let review: { source: NativeGitSource; snapshotId: string; ownerId: number; target: string; complete: boolean; registeredBranch?: string } | undefined
   let selectionReview: { args: NativeGitSelectionArgs; ownerId: number; target: string; hunks: Map<string, Set<string>> } | undefined
   const assertLive = (ctx: NativeBusinessContext): void => {
     ctx.assertCurrent()
@@ -57,6 +57,7 @@ export function createNativeP4GitDomain(ports: NativeP4GitPorts): NativeBusiness
     const before = await ports.git.getStatus(cwd); assertLive(ctx)
     if (before.root !== cwd) throw new Error('Git root differs from selected cwd')
     let result: unknown
+    let currentRegisteredBranch: string | undefined
     if (operation === 'applySelection' && 'reviewReceipt' in args) {
       const captured = selectionReview; selectionReview = undefined; review = undefined
       if (!captured || captured.ownerId !== ctx.ownerId || captured.target !== JSON.stringify(ctx.target)
@@ -70,11 +71,14 @@ export function createNativeP4GitDomain(ports: NativeP4GitPorts): NativeBusiness
       if (!ports.applySelection || !ports.mutationsAvailable?.(cwd)) throw new Error('Git selection unavailable')
       return ports.applySelection(args, () => assertLive(ctx))
     }
-    if ((operation === 'createWorktree' || operation === 'deleteWorktree') && 'branch' in args) {
+    if ((operation === 'createWorktree' || operation === 'deleteWorktree' || operation === 'renameBranch') && 'branch' in args) {
       const captured = review; review = undefined; selectionReview = undefined
       if (!captured || !captured.complete || captured.ownerId !== ctx.ownerId || captured.target !== JSON.stringify(ctx.target)
         || args.root !== cwd || args.snapshotId !== captured.snapshotId || before.snapshotId !== args.snapshotId
         || !sameSource(captured.source, source) || !sameSource(args, source)) throw new Error('Worktree review stale; refresh status')
+      if (operation === 'renameBranch' && (args.cwd !== cwd || captured.registeredBranch !== args.branch
+        || before.branch !== args.branch || !before.head
+        || before.operation !== 'none' || before.conflictCount !== 0 || before.files.length !== 0)) throw new Error('Rename requires the clean, checked-out branch of the selected registered worktree')
       if (!ports.mutateWorktree || !ports.worktreesAvailable?.(cwd)) throw new Error('Worktree lifecycle unavailable')
       return ports.mutateWorktree(operation, args, ctx.ownerId, () => assertLive(ctx))
     }
@@ -141,6 +145,8 @@ export function createNativeP4GitDomain(ports: NativeP4GitPorts): NativeBusiness
       if (!worktrees.some(w => w.cwd === cwd) || worktrees.some(w => !isAbsolute(w.cwd) || resolve(w.cwd) !== w.cwd)
         || new Set(worktrees.map(w => w.cwd)).size !== worktrees.length) throw new Error('Unverified worktree registration')
       if (worktrees.length > NATIVE_GIT_FILE_LIMIT || Buffer.byteLength(JSON.stringify(worktrees), 'utf8') > NATIVE_GIT_DIFF_BYTES) throw new Error('Worktree metadata exceeds display budget')
+      currentRegisteredBranch = worktrees.find(w => w.cwd === cwd)?.gitBranch
+      if (review) review.registeredBranch = undefined
       result = { ...source, snapshotId: before.snapshotId, worktrees, truncated: false, worktreeMutationsEnabled: Boolean(ports.worktreesAvailable?.(cwd)) }
     } else throw new Error('Unsupported Git operation')
     const after = await ports.git.getStatus(cwd); assertLive(ctx)
@@ -160,6 +166,8 @@ export function createNativeP4GitDomain(ports: NativeP4GitPorts): NativeBusiness
             patchBytes: diff.patchBytes, hunkId: null, lineIds: [] } }
       }
     }
+    if (operation === 'worktrees' && review && review.ownerId === ctx.ownerId && review.target === JSON.stringify(ctx.target)
+      && review.snapshotId === before.snapshotId && sameSource(source, review.source)) review.registeredBranch = currentRegisteredBranch
     if (operation === 'status') { selectionReview = undefined }
     if (operation === 'status') review = { source, snapshotId: before.snapshotId, ownerId: ctx.ownerId, target: JSON.stringify(ctx.target), complete: before.files.length <= NATIVE_GIT_FILE_LIMIT
       && Buffer.byteLength(JSON.stringify(before.files), 'utf8') <= NATIVE_GIT_DIFF_BYTES }

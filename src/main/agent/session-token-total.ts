@@ -411,7 +411,7 @@ async function readStableFile(
         if (!isCloseUnknown(failure) || isCloseUnknown(error)) failure = error
         failed = true
       }
-      if (isCloseUnknown(failure) && close) {
+      if (isCloseUnknown(failure)) {
         const error = new SessionUsageReadError(failure)
         let paths = unknownReads.get(filesystem)
         if (!paths) { paths = new Map(); unknownReads.set(filesystem, paths) }

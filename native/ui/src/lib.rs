@@ -2,6 +2,7 @@
 
 pub mod animation;
 pub mod scroll;
+pub mod sidebar;
 pub mod color;
 pub mod effects;
 pub mod material;

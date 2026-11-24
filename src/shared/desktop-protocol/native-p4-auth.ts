@@ -7,7 +7,22 @@ export interface NativeP4AuthChallenge {
   placeholder?: string
   options?: string[]
 }
+/** Private response to an explicit reveal; never part of an auth event or ordinary state. */
+export interface NativeP4DeviceCodeReveal {
+  operationId: string
+  deviceCodeId: string
+  userCode: string
+}
+
+export function isNativeP4UserCode(value: unknown): value is string {
+  // Reject rather than truncate or normalize: the browser expects the exact code.
+  return typeof value === 'string' && value.length > 0 && value.length <= 32
+    && !/[^0-9A-Za-z-]/.test(value) && /^[0-9A-Za-z]+(?:-[0-9A-Za-z]+)*$/.test(value)
+}
+
 export interface NativeP4AuthState {
+  /** Host sample order across both events and replies. Absent on legacy or unsupported hosts. */
+  revision?: number
   availability: 'available' | 'unsupported'
   scope: 'global'
   operationId: string | null
@@ -17,6 +32,8 @@ export interface NativeP4AuthState {
   actualPending: boolean
   message: string
   challenge: NativeP4AuthChallenge | null
+  /** Opaque ID of the current device-code source; absent on legacy hosts. */
+  deviceCodeId?: string
   links: { id: string; label: string }[]
   openUrlAvailability: 'available' | 'unsupported'
   providersAvailability?: 'available' | 'unavailable'

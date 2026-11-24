@@ -25,7 +25,7 @@ export interface NativeWorktreeHelperScope {
 /** Pure composition entry. Missing original-helper instrumentation explicitly
  * disables this capability before invoking any Bridge method or FS operation.
  * Terminal configuration is explicit; native Node currently supplies disabled.
- * Verification/Workflow/Agent/PTY services remain owned by composition. */
+ * Verification/Agent/PTY services remain owned by composition. */
 export function createNativeP4WorktreeSource(options: {
   bridge: Pick<AgentBridge, 'assertNativeGitMutationReady' | 'createBranch' | 'deleteBranch'>
   assertExternalIdle(cwd: string): void | Promise<void>
@@ -56,7 +56,9 @@ export function createNativeP4WorktreeSource(options: {
         || !request.registry.some(branch => branch.cwd === request.args.root)
         || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(request.expectedHead)
         || (request.operation === 'deleteWorktree' && !request.registry.some(branch => branch.cwd === request.args.cwd
-          && branch.gitBranch === request.args.branch && !branch.isMain))) throw new Error('Native worktree captured source identity invalid')
+          && branch.gitBranch === request.args.branch && !branch.isMain))
+        || (request.operation === 'renameBranch' && (request.args.cwd !== request.args.root || !request.args.newBranch
+          || !request.registry.some(branch => branch.cwd === request.args.root && branch.gitBranch === request.args.branch)))) throw new Error('Native worktree captured source identity invalid')
       await assertExternalIdle()
       const scopedRequest: typeof request = { ...request,
         registry: request.registry.map(branch => Object.freeze({ ...branch })),

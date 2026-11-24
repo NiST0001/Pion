@@ -116,6 +116,24 @@ describe('native remote private pipe (fake only)', () => {
     await shutdown
     expect(opener.retire).toHaveBeenCalled()
   })
+  it('separates ordinary link validation from the smaller preview budget, with no I/O', async () => {
+    const owner = {}, pipe = fakePipe()
+    const opener = { openExternal: vi.fn(async (_url: string, check: () => void) => check()),
+      retire: vi.fn(), shutdown: vi.fn(async () => {}) }
+    const service = new NativeRemoteResourceService(owner, { ...pipe, externalOpener: opener })
+    const url = 'HTTPS://example.org/' + '中'.repeat(2000) + '#section'
+    expect(() => service.preview(owner, raw(url), guard)).toThrow()
+    for (const unsafe of ['https://@example.org', 'https:///example.org', 'https://example.org/\u0085x',
+      'https://example.org\\x', 'file:///tmp/a', 'https://example.org/' + '中'.repeat(2800)]) {
+      expect(() => service.openLink(owner, raw(unsafe), guard)).toThrow()
+    }
+    expect(opener.openExternal).not.toHaveBeenCalled()
+    await expect(service.openLink(owner, raw(url), guard)).resolves.toMatchObject({ sourceUrl: url, opened: true })
+    expect(opener.openExternal).toHaveBeenCalledTimes(1)
+    expect(pipe.resolve).not.toHaveBeenCalled()
+    expect(pipe.request).not.toHaveBeenCalled()
+    await service.shutdown()
+  })
   it('on deadline requests destroy but retains the actual request/socket close barrier', async () => {
     vi.useFakeTimers()
     try {

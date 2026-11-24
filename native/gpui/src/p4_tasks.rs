@@ -1,168 +1,1247 @@
-//! Read-only task, run and child-session projections. No IO or dispatch.
+//! Read-only task, run and child-session projections and their workbench panel.
+#[path = "child_session_view.rs"]
+pub mod child_session_view;
 #[cfg(test)]
 #[path = "p4_tasks_tests.rs"]
 mod tests;
-#[path = "child_session_view.rs"]
-pub mod child_session_view;
 
-use child_session_view::{ChildProjection, ChildRow};
-use std::{collections::BTreeMap, time::{Duration, Instant}};
-use serde_json::Value;
-use crate::business_wire::BusinessScope;
+use crate::{
+    agent_wire::Response,
+    business_wire::{BusinessPanelState, BusinessRequest, BusinessScope},
+    conversation_state::ConversationTarget,
+    theme::NativePalette,
+};
+use child_session_view::{ChildProjection, ChildRow, ChildSurfaceEvent};
+use gpui::{
+    Context, Div, ElementId, EventEmitter, FocusHandle, ScrollHandle, Window, div, prelude::*, px,
+    rgb,
+};
+use gpui_base::Button;
+use serde_json::{Value, json};
+use std::{
+    cell::Cell,
+    collections::BTreeMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, Debug)]
-pub struct Task { pub title: String, pub state: String }
+pub struct Task {
+    pub title: String,
+    pub state: String,
+    pub active_form: Option<String>,
+    pub description: Option<String>,
+}
 #[derive(Clone, Debug)]
-pub struct Tool { pub name: String, pub state: String }
+pub struct Tool {
+    pub name: String,
+    pub state: String,
+}
 #[derive(Clone, Debug)]
-pub struct Run { pub id: String, pub state: String, pub total: Option<u64>, pub tools: Vec<Tool> }
+pub struct Run {
+    pub id: String,
+    pub state: String,
+    pub total: Option<u64>,
+    pub tools: Vec<Tool>,
+}
 #[derive(Clone, Debug)]
-pub struct Child { pub id: String, pub name: String, pub state: String, pub revision: u64, pub runtime: String, pub parent_tool_call: String, pub truncated: bool, pub deadline: Option<Instant> }
+pub struct Child {
+    pub id: String,
+    pub name: String,
+    pub state: String,
+    pub revision: u64,
+    pub runtime: String,
+    pub parent_tool_call: String,
+    pub truncated: bool,
+    pub deadline: Option<Instant>,
+}
 #[derive(Clone)]
-pub struct Detail { pub id: String, pub revision: u64, pub rows: Vec<ChildRow> }
-fn string(v: &Value, max: usize) -> Option<String> { v.as_str().filter(|s| s.len() <= max && !s.contains('\0')).map(str::to_owned) }
-fn number(v: &Value) -> Option<u64> { v.as_u64().filter(|n| *n <= 9_007_199_254_740_991) }
+pub struct Detail {
+    pub id: String,
+    pub revision: u64,
+    pub rows: Vec<ChildRow>,
+}
+fn string(v: &Value, max: usize) -> Option<String> {
+    v.as_str()
+        .filter(|s| s.len() <= max && !s.contains('\0'))
+        .map(str::to_owned)
+}
+fn number(v: &Value) -> Option<u64> {
+    v.as_u64().filter(|n| *n <= 9_007_199_254_740_991)
+}
 pub fn tasks(v: &Value) -> Option<Vec<Task>> {
-    v.as_array()?.iter().map(|t| {
-        let state = string(&t["status"], 32)?;
-        if !matches!(state.as_str(), "pending" | "in_progress" | "completed" | "deleted") { return None; }
-        Some(Task { title: string(&t["title"], 2048)?, state })
-    }).collect()
+    let values = v.as_array()?;
+    if values.len() > 4096 {
+        return None;
+    } // shared task-history limit
+    values
+        .iter()
+        .map(|t| {
+            let state = string(&t["status"], 32)?;
+            if !matches!(
+                state.as_str(),
+                "pending" | "in_progress" | "completed" | "deleted"
+            ) {
+                return None;
+            }
+            Some(Task {
+                title: string(&t["title"], 2048)?,
+                state,
+                active_form: string(&t["activeForm"], 2048),
+                description: string(&t["description"], 16 * 1024),
+            })
+        })
+        .collect()
 }
 pub fn runs(v: &Value) -> Option<Vec<Run>> {
-    let values = v.as_array()?; if values.len() > 50 { return None; }
-    values.iter().map(|r| {
-        let tools = r["tools"].as_array()?; if tools.len() > 200 { return None; }
-        Some(Run { id: string(&r["id"], 512)?, state: string(&r["state"], 32)?, total: number(&r["usage"]["total"]),
-            tools: tools.iter().map(|t| Some(Tool { name: string(&t["name"], 1024)?, state: string(&t["state"], 32)? })).collect::<Option<Vec<_>>>()? })
-    }).collect()
+    let values = v.as_array()?;
+    if values.len() > 50 {
+        return None;
+    }
+    values
+        .iter()
+        .map(|r| {
+            let tools = r["tools"].as_array()?;
+            if tools.len() > 200 {
+                return None;
+            }
+            Some(Run {
+                id: string(&r["id"], 512)?,
+                state: string(&r["state"], 32)?,
+                total: number(&r["usage"]["total"]),
+                tools: tools
+                    .iter()
+                    .map(|t| {
+                        Some(Tool {
+                            name: string(&t["name"], 1024)?,
+                            state: string(&t["state"], 32)?,
+                        })
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+            })
+        })
+        .collect()
 }
 
 /// Display state only. Request ownership and actual pending remain in business_wire.
 pub struct TaskState {
-    pub scope: Option<Value>, pub tasks: Option<Vec<Task>>, pub task_unknown: bool, pub runs_unknown: bool, pub runs: Vec<Run>,
-    pub persisted_tasks: Option<Vec<Task>>, pub persisted_receipt: Option<(String, Option<String>)>,
-    pub children: Vec<Child>, pub detail: Option<Detail>,
-    deadlines: BTreeMap<String, Instant>, list_revision: Option<u64>, owner: Option<BusinessScope>,
+    pub scope: Option<Value>,
+    pub tasks: Option<Vec<Task>>,
+    pub task_unknown: bool,
+    pub runs_unknown: bool,
+    pub runs: Vec<Run>,
+    pub persisted_tasks: Option<Vec<Task>>,
+    pub persisted_receipt: Option<(String, Option<String>)>,
+    pub children: Vec<Child>,
+    pub detail: Option<Detail>,
+    deadlines: BTreeMap<(String, String), Instant>,
+    list_revision: Option<u64>,
+    owner: Option<BusinessScope>,
+    last_source: Option<Value>,
 }
 impl Default for TaskState {
     fn default() -> Self {
-        Self { scope: None, tasks: None, task_unknown: true, runs_unknown: true, runs: Vec::new(), persisted_tasks: None,
-            persisted_receipt: None, children: Vec::new(), detail: None, deadlines: BTreeMap::new(), list_revision: None, owner: None }
+        Self {
+            scope: None,
+            tasks: None,
+            task_unknown: true,
+            runs_unknown: true,
+            runs: Vec::new(),
+            persisted_tasks: None,
+            persisted_receipt: None,
+            children: Vec::new(),
+            detail: None,
+            deadlines: BTreeMap::new(),
+            list_revision: None,
+            owner: None,
+            last_source: None,
+        }
     }
 }
 impl TaskState {
     pub fn scope_valid(scope: &BusinessScope, v: &Value) -> bool {
-        let Some(t) = &scope.target else { return false; };
-        v["cwd"].as_str() == Some(t.cwd.as_str()) && v["sessionPath"].as_str() == t.session_path.as_deref()
-            && v["sessionId"].as_str() == t.session_id.as_deref() && string(&v["backendId"], 512).is_some_and(|s| !s.is_empty())
+        let Some(t) = &scope.target else {
+            return false;
+        };
+        v["cwd"].as_str() == Some(t.cwd.as_str())
+            && v["sessionPath"].as_str() == t.session_path.as_deref()
+            && v["sessionId"].as_str() == t.session_id.as_deref()
+            && string(&v["backendId"], 512).is_some_and(|s| !s.is_empty())
             && number(&v["revision"]).is_some()
     }
     pub fn persisted_display(&mut self, scope: &BusinessScope, v: &Value) -> bool {
-        let Some(target) = &scope.target else { return false; };
-        if target.session_path.is_none() || target.session_id.is_none() || v.get("leafId").is_none()
-            || v["status"] != "persisted-display" || v["target"]["cwd"].as_str() != Some(target.cwd.as_str())
+        let Some(target) = &scope.target else {
+            return false;
+        };
+        if target.session_path.is_none()
+            || target.session_id.is_none()
+            || v.get("leafId").is_none()
+            || v["status"] != "persisted-display"
+            || v["target"]["cwd"].as_str() != Some(target.cwd.as_str())
             || v["target"]["sessionPath"].as_str() != target.session_path.as_deref()
             || v["target"]["sessionId"].as_str() != target.session_id.as_deref()
-            || number(&v["target"]["selectionRevision"]) != Some(scope.selection) { return false; }
-        let Some(revision) = string(&v["sourceRevision"], 68).filter(|s| s.len() == 68 && s.starts_with("nh1:") && s[4..].bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())) else { return false; };
-        let leaf = if v["leafId"].is_null() { None } else {
-            let Some(id) = string(&v["leafId"], 2048).filter(|s| !s.is_empty()) else { return false; }; Some(id)
+            || number(&v["target"]["selectionRevision"]) != Some(scope.selection)
+        {
+            return false;
+        }
+        let Some(revision) = string(&v["sourceRevision"], 68).filter(|s| {
+            s.len() == 68
+                && s.starts_with("nh1:")
+                && s[4..]
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        }) else {
+            return false;
         };
-        let Some(parsed) = tasks(&v["tasks"]) else { return false; };
-        self.persisted_tasks = Some(parsed); self.persisted_receipt = Some((revision, leaf)); true
+        let leaf = if v["leafId"].is_null() {
+            None
+        } else {
+            let Some(id) = string(&v["leafId"], 2048).filter(|s| !s.is_empty()) else {
+                return false;
+            };
+            Some(id)
+        };
+        let Some(parsed) = tasks(&v["tasks"]) else {
+            return false;
+        };
+        self.persisted_tasks = Some(parsed);
+        self.persisted_receipt = Some((revision, leaf));
+        true
     }
     pub fn persisted_snapshot(&mut self, scope: &BusinessScope, v: &Value) -> bool {
-        if !scope.active { return false; }
-        if v["status"] != "persisted-display" || v["taskState"] != "unavailable" || v["runsState"] != "unavailable"
-            || v["childrenState"] != "unavailable" || !self.persisted_display(scope, &v["persistedDisplay"]) { return false; }
-        if self.owner.as_ref().is_some_and(|old| old.target != scope.target || old.epoch != scope.epoch || old.selection != scope.selection) {
-            self.tasks = None; self.runs.clear(); self.deadlines.clear(); self.list_revision = None;
+        if !scope.active {
+            return false;
         }
-        self.task_unknown = true; self.runs_unknown = true; self.scope = None; self.detail = None; self.children.clear();
+        if v["status"] != "persisted-display"
+            || v["taskState"] != "unavailable"
+            || v["runsState"] != "unavailable"
+            || v["childrenState"] != "unavailable"
+            || !self.persisted_display(scope, &v["persistedDisplay"])
+        {
+            return false;
+        }
+        if self.owner.as_ref().is_some_and(|old| {
+            old.target != scope.target
+                || old.epoch != scope.epoch
+                || old.selection != scope.selection
+        }) {
+            self.tasks = None;
+            self.runs.clear();
+            self.deadlines.clear();
+            self.list_revision = None;
+            self.last_source = None;
+        }
+        self.suspend_live();
         self.owner = Some(scope.clone());
         true
     }
+    fn suspend_live(&mut self) {
+        self.task_unknown = true;
+        self.runs_unknown = true;
+        self.scope = None;
+        self.detail = None;
+        self.children.clear();
+    }
     pub fn snapshot(&mut self, scope: &BusinessScope, v: &Value) -> bool {
-        if !scope.active || !Self::scope_valid(scope, &v["scope"]) { return false; }
-        let Some(parsed_runs) = runs(&v["runs"]) else { return false; };
+        if !scope.active || !Self::scope_valid(scope, &v["scope"]) {
+            return false;
+        }
+        if !matches!(v["runsState"].as_str(), Some("available" | "unavailable")) {
+            return false;
+        }
+        let Some(parsed_runs) = runs(&v["runs"]) else {
+            return false;
+        };
         let parsed_tasks = if v["taskState"] == "available" {
-            let Some(parsed) = tasks(&v["tasks"]) else { return false; }; Some(parsed)
-        } else if v["taskState"] == "unavailable" { None } else { return false; };
-        let owner_changed = self.owner.as_ref().is_some_and(|old| old.target != scope.target || old.epoch != scope.epoch || old.selection != scope.selection);
-        if v.get("persistedDisplay").is_some() && !self.persisted_display(scope, &v["persistedDisplay"]) { return false; }
-        if owner_changed || self.scope.as_ref().is_some_and(|old| old["backendId"] != v["scope"]["backendId"]) {
-            self.tasks = None; self.children.clear(); self.detail = None; self.deadlines.clear(); self.list_revision = None;
-            if owner_changed {
-                self.runs.clear();
-                if v.get("persistedDisplay").is_none() { self.persisted_tasks = None; self.persisted_receipt = None; }
-            }
+            let Some(parsed) = tasks(&v["tasks"]) else {
+                return false;
+            };
+            Some(parsed)
+        } else if v["taskState"] == "unavailable" {
+            None
+        } else {
+            return false;
+        };
+        let owner_changed = self.owner.as_ref().is_some_and(|old| {
+            old.target != scope.target
+                || old.epoch != scope.epoch
+                || old.selection != scope.selection
+        });
+        if v.get("persistedDisplay").is_some()
+            && !self.persisted_display(scope, &v["persistedDisplay"])
+        {
+            return false;
+        }
+        let backend_changed = self
+            .last_source
+            .as_ref()
+            .is_none_or(|old| old["backendId"] != v["scope"]["backendId"]);
+        if owner_changed || backend_changed {
+            self.tasks = None;
+            self.children.clear();
+            self.detail = None;
+            self.deadlines.clear();
+            self.list_revision = None;
+        }
+        if owner_changed
+            || self.last_source.as_ref().is_none_or(|old| {
+                backend_changed || old["usageBackendId"] != v["scope"]["usageBackendId"]
+            })
+        {
+            self.runs.clear();
+        }
+        if owner_changed && v.get("persistedDisplay").is_none() {
+            self.persisted_tasks = None;
+            self.persisted_receipt = None;
         }
         self.owner = Some(scope.clone());
-        self.scope = Some(v["scope"].clone());
+        self.last_source = Some(v["scope"].clone());
+        self.scope = self.last_source.clone();
         self.runs_unknown = v["runsState"] != "available";
-        if !self.runs_unknown { self.runs = parsed_runs; }
+        if !self.runs_unknown {
+            self.runs = parsed_runs;
+        }
         self.task_unknown = parsed_tasks.is_none();
-        if parsed_tasks.is_some() { self.tasks = parsed_tasks; }
+        if parsed_tasks.is_some() {
+            self.tasks = parsed_tasks;
+        }
         true
     }
     fn current_scope(&self, scope: &BusinessScope, v: &Value) -> bool {
-        scope.active && self.owner.as_ref().is_some_and(|old| old.target == scope.target && old.epoch == scope.epoch && old.selection == scope.selection)
-            && Self::scope_valid(scope, &v["scope"]) && self.scope.as_ref() == Some(&v["scope"])
+        scope.active
+            && self.owner.as_ref().is_some_and(|old| {
+                old.target == scope.target
+                    && old.epoch == scope.epoch
+                    && old.selection == scope.selection
+            })
+            && Self::scope_valid(scope, &v["scope"])
+            && self.scope.as_ref() == Some(&v["scope"])
     }
     pub fn run_detail(&mut self, scope: &BusinessScope, v: &Value) -> bool {
-        if !self.current_scope(scope, v) { return false; }
-        let Some(mut parsed) = runs(&Value::Array(vec![v["run"].clone()])) else { return false; };
+        if !self.current_scope(scope, v) {
+            return false;
+        }
+        let Some(mut parsed) = runs(&Value::Array(vec![v["run"].clone()])) else {
+            return false;
+        };
         let run = parsed.remove(0);
-        if let Some(old) = self.runs.iter_mut().find(|r| r.id == run.id) { *old = run; true } else { false }
+        if let Some(old) = self.runs.iter_mut().find(|r| r.id == run.id) {
+            *old = run;
+            true
+        } else {
+            false
+        }
     }
     pub fn child_list(&mut self, scope: &BusinessScope, v: &Value, started: Instant) -> bool {
-        if !self.current_scope(scope, v) || v["readOnly"] != true { return false; }
-        let Some(revision) = number(&v["revision"]) else { return false; };
-        if self.list_revision.is_some_and(|old| revision < old) { return false; }
-        let Some(values) = v["sessions"].as_array() else { return false; }; if values.len() > 256 { return false; }
-        let mut parsed = Vec::new(); let mut deadlines = self.deadlines.clone();
-        for s in values {
-            if s["backendId"] != v["scope"]["backendId"] || s["cwd"] != v["scope"]["cwd"]
-                || s["parentSessionPath"] != v["scope"]["sessionPath"] || s["parentSessionId"] != v["scope"]["sessionId"] { return false; }
-            let (Some(id), Some(name), Some(state), Some(revision), Some(runtime)) = (string(&s["id"], 512), string(&s["name"], 1024), string(&s["status"], 32), number(&s["revision"]), string(&s["runtimeId"], 512)) else { return false; };
-            let Some(parent_tool_call) = string(&s["parentToolCallId"], 512).filter(|s| !s.is_empty()) else { return false; };
-            if parsed.iter().any(|c: &Child| c.id == id) || self.children.iter().any(|old| old.id == id && (old.runtime != runtime || old.parent_tool_call != parent_tool_call || old.revision > revision)) { return false; }
-            let key = format!("{}:{}", runtime, id);
-            let deadline = if s.get("retentionRemainingMs").is_some() {
-                let Some(ms) = s["retentionRemainingMs"].as_f64().filter(|n| n.is_finite() && *n >= 0.0 && *n <= 1_800_000.0) else { return false; };
-                let proposed = started + Duration::from_secs_f64(ms / 1000.0);
-                let deadline = deadlines.entry(key).or_insert(proposed); *deadline = (*deadline).min(proposed); Some(*deadline)
-            } else { deadlines.get(&key).copied() };
-            let Some(truncated) = s["truncated"].as_bool() else { return false; };
-            if !matches!(state.as_str(), "starting" | "running" | "cancelling" | "completed" | "failed" | "aborted") || id.is_empty() || runtime.is_empty() { return false; }
-            parsed.push(Child { id, name, state, revision, runtime, parent_tool_call, truncated, deadline });
+        if !self.current_scope(scope, v) || v["readOnly"] != true {
+            return false;
         }
-        if self.detail.as_ref().is_some_and(|d| !parsed.iter().any(|c| c.id == d.id && c.revision == d.revision)) { self.detail = None; }
-        deadlines.retain(|key, _| parsed.iter().any(|c| *key == format!("{}:{}", c.runtime, c.id)));
-        self.children = parsed; self.deadlines = deadlines; self.list_revision = Some(revision); true
+        let Some(revision) = number(&v["revision"]) else {
+            return false;
+        };
+        if self.list_revision.is_some_and(|old| revision < old) {
+            return false;
+        }
+        let Some(values) = v["sessions"].as_array() else {
+            return false;
+        };
+        if values.len() > 256 {
+            return false;
+        }
+        let mut parsed = Vec::new();
+        let mut deadlines = self.deadlines.clone();
+        for s in values {
+            if s["backendId"] != v["scope"]["backendId"]
+                || s["cwd"] != v["scope"]["cwd"]
+                || s["parentSessionPath"] != v["scope"]["sessionPath"]
+                || s["parentSessionId"] != v["scope"]["sessionId"]
+            {
+                return false;
+            }
+            let (Some(id), Some(name), Some(state), Some(revision), Some(runtime)) = (
+                string(&s["id"], 512),
+                string(&s["name"], 1024),
+                string(&s["status"], 32),
+                number(&s["revision"]),
+                string(&s["runtimeId"], 512),
+            ) else {
+                return false;
+            };
+            let Some(parent_tool_call) =
+                string(&s["parentToolCallId"], 512).filter(|s| !s.is_empty())
+            else {
+                return false;
+            };
+            if parsed.iter().any(|c: &Child| c.id == id)
+                || self.children.iter().any(|old| {
+                    old.id == id
+                        && (old.runtime != runtime
+                            || old.parent_tool_call != parent_tool_call
+                            || old.revision > revision)
+                })
+            {
+                return false;
+            }
+            let key = (runtime.clone(), id.clone());
+            let deadline = if s.get("retentionRemainingMs").is_some() {
+                let Some(ms) = s["retentionRemainingMs"]
+                    .as_f64()
+                    .filter(|n| n.is_finite() && *n >= 0.0 && *n <= 1_800_000.0)
+                else {
+                    return false;
+                };
+                let proposed = started + Duration::from_secs_f64(ms / 1000.0);
+                let deadline = deadlines.entry(key).or_insert(proposed);
+                *deadline = (*deadline).min(proposed);
+                Some(*deadline)
+            } else {
+                deadlines.get(&key).copied()
+            };
+            let Some(truncated) = s["truncated"].as_bool() else {
+                return false;
+            };
+            if !matches!(
+                state.as_str(),
+                "starting" | "running" | "cancelling" | "completed" | "failed" | "aborted"
+            ) || id.is_empty()
+                || runtime.is_empty()
+            {
+                return false;
+            }
+            parsed.push(Child {
+                id,
+                name,
+                state,
+                revision,
+                runtime,
+                parent_tool_call,
+                truncated,
+                deadline,
+            });
+        }
+        if self.detail.as_ref().is_some_and(|d| {
+            !parsed
+                .iter()
+                .any(|c| c.id == d.id && c.revision == d.revision)
+        }) {
+            self.detail = None;
+        }
+        deadlines
+            .retain(|(runtime, id), _| parsed.iter().any(|c| c.runtime == *runtime && c.id == *id));
+        self.children = parsed;
+        self.deadlines = deadlines;
+        self.list_revision = Some(revision);
+        true
     }
-    pub fn child_detail(&mut self, scope: &BusinessScope, v: &Value, requested: &Child, now: Instant) -> Option<ChildProjection> {
-        if !self.current_scope(scope, v) || v["readOnly"] != true { return None; }
+    pub fn child_detail(
+        &mut self,
+        scope: &BusinessScope,
+        v: &Value,
+        requested: &Child,
+        now: Instant,
+    ) -> Option<ChildProjection> {
+        if !self.current_scope(scope, v) || v["readOnly"] != true {
+            return None;
+        }
         let s = &v["session"];
-        let child = self.children.iter().find(|c| c.id == requested.id && c.runtime == requested.runtime && c.revision == requested.revision && s["id"].as_str() == Some(c.id.as_str()) && s["runtimeId"].as_str() == Some(c.runtime.as_str()) && number(&s["revision"]) == Some(c.revision) && c.deadline.is_none_or(|d| d > now))?;
-        if s["backendId"] != v["scope"]["backendId"] || s["cwd"] != v["scope"]["cwd"]
-            || s["parentSessionPath"] != v["scope"]["sessionPath"] || s["parentSessionId"] != v["scope"]["sessionId"]
-            || s["parentToolCallId"].as_str() != Some(child.parent_tool_call.as_str()) || s["truncated"].as_bool() != Some(child.truncated) { return None; }
-        let values = s["rows"].as_array()?; if values.len() > 200 { return None; }
-        let mut bytes = 0usize; let mut rows = Vec::new();
+        let child = self.children.iter().find(|c| {
+            c.id == requested.id
+                && c.runtime == requested.runtime
+                && c.revision == requested.revision
+                && s["id"].as_str() == Some(c.id.as_str())
+                && s["runtimeId"].as_str() == Some(c.runtime.as_str())
+                && number(&s["revision"]) == Some(c.revision)
+                && c.deadline.is_none_or(|d| d > now)
+        })?;
+        if s["backendId"] != v["scope"]["backendId"]
+            || s["cwd"] != v["scope"]["cwd"]
+            || s["parentSessionPath"] != v["scope"]["sessionPath"]
+            || s["parentSessionId"] != v["scope"]["sessionId"]
+            || s["parentToolCallId"].as_str() != Some(child.parent_tool_call.as_str())
+            || s["truncated"].as_bool() != Some(child.truncated)
+        {
+            return None;
+        }
+        let values = s["rows"].as_array()?;
+        if values.len() > 200 {
+            return None;
+        }
+        let mut bytes = 0usize;
+        let mut rows = Vec::new();
         for row in values {
             let (kind, body) = (string(&row["kind"], 16)?, string(&row["text"], 256 * 1024)?);
-            if !matches!(kind.as_str(), "assistant" | "thinking" | "tool") { return None; }
-            bytes = bytes.saturating_add(body.len()); if bytes > 256 * 1024 { return None; }
+            if !matches!(kind.as_str(), "assistant" | "thinking" | "tool") {
+                return None;
+            }
+            bytes = bytes.saturating_add(body.len());
+            if bytes > 256 * 1024 {
+                return None;
+            }
             let id = string(&row["id"], 2048).filter(|id| !id.is_empty())?;
-            if rows.iter().any(|old: &ChildRow| old.id == id) { return None; }
-            let tool_name = if row.get("toolName").is_some() { Some(string(&row["toolName"], 1024)?) } else { None };
-            let state = if row.get("state").is_some() { Some(string(&row["state"], 32).filter(|s| matches!(s.as_str(), "running" | "completed" | "failed"))?) } else { None };
-            rows.push(ChildRow { id, kind, text: body, tool_name, state });
+            if rows.iter().any(|old: &ChildRow| old.id == id) {
+                return None;
+            }
+            let tool_name = if row.get("toolName").is_some() {
+                Some(string(&row["toolName"], 1024)?)
+            } else {
+                None
+            };
+            let state = if row.get("state").is_some() {
+                Some(
+                    string(&row["state"], 32)
+                        .filter(|s| matches!(s.as_str(), "running" | "completed" | "failed"))?,
+                )
+            } else {
+                None
+            };
+            rows.push(ChildRow {
+                id,
+                kind,
+                text: body,
+                tool_name,
+                state,
+            });
         }
-        let projection = ChildProjection { scope: scope.clone(), backend: v["scope"]["backendId"].as_str()?.into(), id: child.id.clone(), runtime: child.runtime.clone(), parent_tool_call: child.parent_tool_call.clone(), revision: child.revision, name: child.name.clone(), rows: rows.clone(), truncated: child.truncated, deadline: child.deadline };
-        self.detail = Some(Detail { id: child.id.clone(), revision: child.revision, rows });
+        let projection = ChildProjection {
+            scope: scope.clone(),
+            backend: v["scope"]["backendId"].as_str()?.into(),
+            id: child.id.clone(),
+            runtime: child.runtime.clone(),
+            parent_tool_call: child.parent_tool_call.clone(),
+            revision: child.revision,
+            name: child.name.clone(),
+            rows: rows.clone(),
+            truncated: child.truncated,
+            deadline: child.deadline,
+        };
+        self.detail = Some(Detail {
+            id: child.id.clone(),
+            revision: child.revision,
+            rows,
+        });
         Some(projection)
     }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Selection {
+    Live(usize),
+    History(usize),
+    Run(String),
+}
+
+#[derive(Clone)]
+enum Read {
+    Snapshot,
+    History(ConversationTarget, Rc<()>),
+    Children,
+    Run(String),
+    Child(Child),
+}
+impl Read {
+    fn operation(&self) -> &'static str {
+        match self {
+            Self::Snapshot => "snapshot",
+            Self::History(..) => "history.read",
+            Self::Children => "subagent.list",
+            Self::Run(_) => "run.detail",
+            Self::Child(_) => "subagent.detail",
+        }
+    }
+    fn args(&self, source: Option<&Value>, selection: u64) -> Option<Value> {
+        let id = match self {
+            Self::Run(id) => id,
+            Self::Child(child) => &child.id,
+            Self::History(target, _) => return Some(json!({"historyTarget": target.wire(selection)})),
+            _ => return Some(json!({})),
+        };
+        let source = source?;
+        Some(json!({"id":id,"backendId":source["backendId"],"revision":source["revision"]}))
+    }
+}
+
+struct RowHistory {
+    target: ConversationTarget,
+    title: String,
+    generation: Rc<()>,
+    initial_pending: bool,
+    display: TaskState,
+}
+
+pub struct RustTasksPanel {
+    transport: BusinessPanelState,
+    history: Option<RowHistory>,
+    pending: Option<(u64, Instant, Read)>,
+    display: TaskState,
+    selection: Option<Selection>,
+    child: Option<ChildProjection>,
+    children_current: bool,
+    expiry: Option<gpui::Task<()>>,
+    palette: NativePalette,
+    notice: Option<&'static str>,
+    tree_scroll: ScrollHandle,
+    detail_scroll: ScrollHandle,
+    child_scroll: ScrollHandle,
+    close_focus: FocusHandle,
+    focus_child: bool,
+}
+impl EventEmitter<BusinessRequest> for RustTasksPanel {}
+impl EventEmitter<ChildSurfaceEvent> for RustTasksPanel {}
+
+impl RustTasksPanel {
+    pub fn new(tickets: Rc<Cell<u64>>, _: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            transport: BusinessPanelState::new("tasks", tickets),
+            history: None,
+            pending: None,
+            display: TaskState::default(),
+            selection: None,
+            child: None,
+            children_current: false,
+            expiry: None,
+            palette: NativePalette::default(),
+            notice: None,
+            tree_scroll: ScrollHandle::new(),
+            detail_scroll: ScrollHandle::new(),
+            child_scroll: ScrollHandle::new(),
+            close_focus: cx.focus_handle(),
+            focus_child: false,
+        }
+    }
+    pub fn can_dispatch(&self, request: &BusinessRequest) -> bool {
+        self.child.is_none() && self.transport.can_dispatch(request)
+            && self.pending.as_ref().is_some_and(|(ticket, _, read)| *ticket == request.ticket && match read {
+                Read::History(target, generation) => self.history.as_ref().is_some_and(|h|
+                    &h.target == target && Rc::ptr_eq(&h.generation, generation)),
+                _ => self.history.is_none(),
+            })
+    }
+    pub fn child_surface_open(&self) -> bool {
+        self.child.is_some()
+    }
+    pub fn set_palette(&mut self, palette: NativePalette, cx: &mut Context<Self>) {
+        self.palette = palette;
+        cx.notify();
+    }
+    pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
+        let old = self.transport.scope();
+        let changed = (old.epoch, old.selection, &old.target)
+            != (scope.epoch, scope.selection, &scope.target);
+        if changed || !scope.active {
+            self.dismiss_child(cx);
+            self.close_row_history(cx);
+        }
+        if changed {
+            self.display = TaskState::default();
+            self.selection = None;
+            self.children_current = false;
+            self.notice = None;
+            self.expiry = None;
+            self.tree_scroll = ScrollHandle::new();
+            self.detail_scroll = ScrollHandle::new();
+        }
+        self.transport.set_scope(scope);
+        cx.notify();
+    }
+    pub fn dismiss_child(&mut self, cx: &mut Context<Self>) {
+        if let Some(child) = self.child.take() {
+            self.display.detail = None;
+            self.focus_child = false;
+            cx.emit(ChildSurfaceEvent::Retired {
+                epoch: child.scope.epoch,
+                selection: child.scope.selection,
+            });
+            cx.notify();
+        }
+    }
+    /// Open the persisted branch of an exact catalog row while retaining the
+    /// active conversation scope as the workbench transport lease.
+    pub fn open_row_history(&mut self, target: ConversationTarget, title: String, cx: &mut Context<Self>) -> bool {
+        if !self.transport.scope().active
+            || self.transport.scope().target.as_ref().is_none_or(|selected| selected.cwd != target.cwd)
+            || self.child.is_some() || target.history_target().is_none() {
+            return false;
+        }
+        let initial_pending = self.transport.busy();
+        self.history = Some(RowHistory { target, title, generation: Rc::new(()), initial_pending, display: TaskState::default() });
+        self.reset_history_view();
+        if initial_pending {
+            self.notice = Some("等待上一条读取收口…");
+        } else {
+            self.refresh_row_history(cx);
+        }
+        cx.notify();
+        true
+    }
+
+    pub fn row_history_target(&self) -> Option<&ConversationTarget> {
+        self.history.as_ref().map(|history| &history.target)
+    }
+
+    pub fn retire_row_history(&mut self, cx: &mut Context<Self>) {
+        self.close_row_history(cx);
+    }
+
+    fn refresh_row_history(&mut self, cx: &mut Context<Self>) {
+        if let Some(history) = &self.history {
+            self.request(Read::History(history.target.clone(), history.generation.clone()), cx);
+        }
+    }
+
+    fn start_queued_row_history(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.transport.busy() || !self.transport.scope().active { return false; }
+        let start = self.history.as_mut().is_some_and(|history| std::mem::take(&mut history.initial_pending));
+        if start { self.refresh_row_history(cx); }
+        start
+    }
+
+    fn reset_history_view(&mut self) {
+        self.selection = None;
+        self.notice = None;
+        self.tree_scroll = ScrollHandle::new();
+        self.detail_scroll = ScrollHandle::new();
+    }
+
+    fn close_row_history(&mut self, cx: &mut Context<Self>) {
+        if self.history.take().is_some() {
+            self.reset_history_view();
+            cx.notify();
+        }
+    }
+
+    fn request(&mut self, read: Read, cx: &mut Context<Self>) {
+        if self.child.is_some() {
+            return;
+        }
+        let Some(args) = read.args(self.display.scope.as_ref(), self.transport.scope().selection) else {
+            return;
+        };
+        if let Some(request) = self.transport.request(read.operation(), args) {
+            self.pending = Some((request.ticket, Instant::now(), read));
+            self.notice = None;
+            cx.emit(request);
+            cx.notify();
+        }
+    }
+    pub fn receive(&mut self, response: &Response, cx: &mut Context<Self>) {
+        let Some(reply) = self.transport.receive(response) else {
+            return;
+        };
+        let Some((ticket, started, read)) = self.pending.take() else {
+            return;
+        };
+        if self.start_queued_row_history(cx) || !reply.current || ticket != response.ticket || read.operation() != reply.operation {
+            cx.notify();
+            return;
+        }
+        let v = &reply.payload;
+        let scope = self.transport.scope().clone();
+        if let Read::History(target, generation) = &read {
+            if let Some(history) = self.history.as_mut().filter(|h| &h.target == target && Rc::ptr_eq(&h.generation, generation)) {
+                let row_scope = BusinessScope { target: Some(target.clone()), ..scope };
+                if !reply.error && history.display.persisted_snapshot(&row_scope, v) {
+                    self.selection = None;
+                    self.notice = None;
+                } else {
+                    self.notice = Some("历史分支快照未确认；可重试。");
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if self.history.is_some() {
+            // A read from the live view can settle after the row browser opens.
+            cx.notify();
+            return;
+        }
+        if reply.error {
+            self.notice = Some("读取未确认，保留已知快照；可重试。");
+            cx.notify();
+            return;
+        }
+        if v["status"] == "unavailable" {
+            match read {
+                Read::Snapshot => {
+                    self.display.suspend_live();
+                    self.children_current = false;
+                    self.dismiss_child(cx);
+                }
+                Read::Children => {
+                    self.children_current = false;
+                }
+                _ => {}
+            }
+            self.notice = Some("所选来源当前不可用；保留已知快照。");
+            cx.notify();
+            return;
+        }
+        let accepted = match read {
+            Read::Snapshot => {
+                let accepted = if v["status"] == "persisted-display" {
+                    self.display.persisted_snapshot(&scope, v)
+                } else {
+                    self.display.snapshot(&scope, v)
+                };
+                if accepted {
+                    self.selection = None;
+                    self.children_current = false;
+                    if self.display.scope.is_some() {
+                        self.request(Read::Children, cx);
+                    }
+                }
+                accepted
+            }
+            Read::History(..) => unreachable!("handled independently above"),
+            Read::Children => {
+                let accepted = self.display.child_list(&scope, v, started);
+                self.children_current = accepted;
+                accepted
+            }
+            Read::Run(id) => {
+                v["run"]["id"].as_str() == Some(&id) && self.display.run_detail(&scope, v)
+            }
+            Read::Child(requested) => {
+                let now = Instant::now();
+                if let Some(mut child) = self.display.child_detail(&scope, v, &requested, now) {
+                    // An open snapshot is not subscribed. Even a running child may
+                    // settle immediately after this read, so bound local retention.
+                    let limit = started + Duration::from_secs(30 * 60);
+                    child.deadline = Some(child.deadline.map_or(limit, |d| d.min(limit)));
+                    if !child.current(&scope, now) {
+                        self.display.detail = None;
+                        self.notice = Some("子会话保留期限已结束。");
+                        cx.notify();
+                        return;
+                    }
+                    self.child_scroll = ScrollHandle::new();
+                    self.focus_child = true;
+                    self.child = Some(child.clone());
+                    cx.emit(ChildSurfaceEvent::Open(child));
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        self.notice = (!accepted).then_some("快照归属或格式未确认，保留已知内容。");
+        self.arm_expiry(cx);
+        cx.notify();
+    }
+    fn arm_expiry(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if self
+            .child
+            .as_ref()
+            .is_some_and(|p| !p.current(self.transport.scope(), now))
+        {
+            self.dismiss_child(cx);
+            self.notice = Some("子会话保留期限已结束。");
+        }
+        self.expiry = self
+            .display
+            .children
+            .iter()
+            .filter_map(|c| c.deadline)
+            .chain(self.child.as_ref().and_then(|c| c.deadline))
+            .filter(|d| *d > now)
+            .min()
+            .map(|deadline| {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(deadline.saturating_duration_since(Instant::now()))
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.arm_expiry(cx);
+                        cx.notify();
+                    });
+                })
+            });
+    }
+    pub fn rejected(&mut self, ticket: u64, cx: &mut Context<Self>) {
+        self.transport.rejected(ticket);
+        if self.pending.as_ref().is_some_and(|p| p.0 == ticket) {
+            if let Some((_, _, read)) = self.pending.take() {
+                let current = match read {
+                    Read::History(target, generation) => self.history.as_ref().is_some_and(|h|
+                        h.target == target && Rc::ptr_eq(&h.generation, &generation)),
+                    _ => self.history.is_none(),
+                };
+                if current { self.notice = Some("读取未送出，可重试。"); }
+                self.start_queued_row_history(cx);
+            }
+            cx.notify();
+        }
+    }
+    pub fn closed(&mut self, epoch: u64, cx: &mut Context<Self>) {
+        self.transport.owner_closed(epoch);
+        if !self.transport.busy() {
+            self.pending = None;
+        }
+        if self.transport.scope().epoch == epoch {
+            self.set_scope(
+                BusinessScope {
+                    target: None,
+                    epoch,
+                    selection: 0,
+                    active: false,
+                },
+                cx,
+            );
+        }
+        cx.notify();
+    }
+    pub fn owner_closed(&mut self, epoch: u64, cx: &mut Context<Self>) {
+        self.closed(epoch, cx);
+    }
+
+    fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        if self.child.is_some() || !self.transport.scope().active {
+            return;
+        }
+        self.detail_scroll = ScrollHandle::new();
+        self.selection = Some(selection);
+        cx.notify();
+    }
+
+    fn history_display(&self) -> &TaskState {
+        self.history.as_ref().map_or(&self.display, |h| &h.display)
+    }
+
+    fn task_group(&self, history: bool, enabled: bool, cx: &Context<Self>) -> Div {
+        let (title, tasks) = if history {
+            ("历史分支任务 · 只读", &self.history_display().persisted_tasks)
+        } else {
+            ("实时任务 · 当前后端", &self.display.tasks)
+        };
+        let colors = self.palette.colors();
+        let mut group = div().flex().flex_col().flex_shrink_0().gap_1().child(title);
+        if (!history && self.display.task_unknown) || tasks.is_none() {
+            let text = if tasks.is_some() {
+                "既有快照 · 当前状态待确认"
+            } else {
+                "快照待确认"
+            };
+            group = group.child(div().text_color(rgb(colors.muted)).child(text));
+        }
+        if let Some(tasks) = tasks {
+            let count = tasks.iter().filter(|t| t.state != "deleted").count();
+            let done = tasks.iter().filter(|t| t.state == "completed").count();
+            group = group.child(if count == 0 {
+                "无任务".into()
+            } else {
+                format!("已完成 {done}/{count}")
+            });
+            // The live list retires once all tasks settle; history stays inspectable.
+            if history || count != done {
+                for (index, task) in tasks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.state != "deleted")
+                {
+                    let selection = if history {
+                        Selection::History(index)
+                    } else {
+                        Selection::Live(index)
+                    };
+                    group = group.child(
+                        control(
+                            (if history { "history-task" } else { "live-task" }, index),
+                            format!("{} · {}", task_status(&task.state), task.title),
+                            self.palette,
+                            enabled,
+                            self.selection.as_ref() == Some(&selection),
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.select(selection.clone(), cx)),
+                        ),
+                    );
+                }
+            }
+        }
+        group
+    }
+}
+
+impl Render for RustTasksPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = self.palette.colors();
+        let now = Instant::now();
+        let root = div()
+            .id("p4-tasks")
+            .w_full()
+            .h_full()
+            .max_h(px(640.))
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .bg(rgb(colors.panel))
+            .text_color(rgb(colors.text))
+            .text_size(px(13.));
+        // Replace only this workbench panel's controls, retaining its state and list scroll.
+        if let Some(child) = &self.child {
+            if self.focus_child {
+                self.close_focus.focus(window, cx);
+                self.focus_child = false;
+            }
+            let close = control("p4-close-child", "关闭只读查看", self.palette, true, false)
+                .self_start()
+                .track_focus(&self.close_focus)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    window.blur(cx);
+                    this.dismiss_child(cx);
+                }));
+            return root
+                .child(close)
+                .child(if child.current(self.transport.scope(), now) {
+                    child_session_view::read_only_body(child, &self.child_scroll, self.palette)
+                } else {
+                    div().child("子会话保留期限已结束。")
+                });
+        }
+        let enabled = self.transport.scope().active;
+        let available = enabled && !self.transport.busy();
+        if let Some(history) = &self.history {
+            return root.child(div().flex().flex_wrap().gap_2().items_center()
+                .child(format!("任务历史 · {}", history.title))
+                .child(control("row-history-refresh", "刷新只读快照", self.palette, available, false)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_row_history(cx))))
+                .child(control("row-history-close", "返回任务与运行", self.palette, enabled, false)
+                    .on_click(cx.listener(|this, _, _, cx| this.close_row_history(cx))))
+                .when(self.transport.busy(), |d| d.child("读取中…")))
+                .when_some(self.notice, |d, notice| d.child(div().text_color(rgb(colors.warm)).child(notice)))
+                .child(div().flex_1().min_h_0().flex().gap_2()
+                    .child(div().id("row-history-tree").flex_1().min_w_0().overflow_y_scroll()
+                        .track_scroll(&self.tree_scroll).p_2().bg(rgb(colors.surface)).child(self.task_group(true, enabled, cx)))
+                    .child(div().id("row-history-detail").flex_1().min_w_0().overflow_y_scroll()
+                        .track_scroll(&self.detail_scroll).p_2().bg(rgb(colors.background)).child(self.render_detail())));
+        }
+        let refresh = control(
+            "p4-tasks-refresh",
+            "刷新只读快照",
+            self.palette,
+            available,
+            false,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.request(Read::Snapshot, cx)));
+        let mut tree = div()
+            .id("task-tree")
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.tree_scroll)
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_2()
+            .bg(rgb(colors.surface))
+            .child(self.task_group(false, enabled, cx))
+            .child(self.task_group(true, enabled, cx));
+        let mut runs = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap_1()
+            .child("运行 · 当前后端有限窗口");
+        if self.display.runs_unknown {
+            runs = runs.child("运行来源待确认");
+        } else if self.display.runs.is_empty() {
+            runs = runs.child("窗口内暂无运行");
+        }
+        for run in &self.display.runs {
+            let id = run.id.clone();
+            let selection = Selection::Run(id.clone());
+            runs = runs.child(
+                control(
+                    (
+                        ElementId::from("task-run"),
+                        gpui::SharedString::from(id.clone()),
+                    ),
+                    format!("{} · {}", run.state, run.id),
+                    self.palette,
+                    enabled,
+                    self.selection.as_ref() == Some(&selection),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.select(selection.clone(), cx);
+                    if !this.display.runs_unknown {
+                        this.request(Read::Run(id.clone()), cx);
+                    }
+                })),
+            );
+        }
+        tree = tree.child(runs);
+        let mut children = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap_1()
+            .child("子会话 · 临时只读");
+        let listed: Vec<_> = self
+            .display
+            .children
+            .iter()
+            .filter(|c| c.deadline.is_none_or(|d| d > now))
+            .collect();
+        if !self.children_current {
+            children = children.child("子会话来源待确认");
+        } else if listed.is_empty() {
+            children = children.child("暂无保留的子会话");
+        }
+        for child in listed {
+            let child = child.clone();
+            children = children.child(
+                control(
+                    (
+                        ElementId::from("task-child"),
+                        gpui::SharedString::from(child.id.clone()),
+                    ),
+                    format!("{} · {}", child.state, child.name),
+                    self.palette,
+                    available && self.children_current,
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.children_current && child.deadline.is_none_or(|d| d > Instant::now()) {
+                        this.request(Read::Child(child.clone()), cx);
+                    }
+                })),
+            );
+        }
+        tree = tree.child(children);
+        let detail = div()
+            .id("task-detail")
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.detail_scroll)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .bg(rgb(colors.background))
+            .child(self.render_detail());
+        root.child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .items_center()
+                .child("任务与运行")
+                .child(refresh)
+                .when(self.transport.busy(), |d| d.child("读取中…")),
+        )
+        .when_some(self.notice, |d, notice| {
+            d.child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(rgb(colors.warm))
+                    .child(notice),
+            )
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .flex()
+                .gap_2()
+                .child(tree)
+                .child(detail),
+        )
+    }
+}
+
+impl RustTasksPanel {
+    fn render_detail(&self) -> Div {
+        let detail = div().flex().flex_col().flex_shrink_0().gap_2();
+        match &self.selection {
+            Some(Selection::Live(i) | Selection::History(i)) => {
+                let history = matches!(self.selection, Some(Selection::History(_)));
+                let (label, tasks) = if history {
+                    ("历史任务详情 · 分支快照", &self.history_display().persisted_tasks)
+                } else if self.display.task_unknown {
+                    ("实时任务详情 · 既有快照", &self.display.tasks)
+                } else {
+                    ("实时任务详情 · 当前后端", &self.display.tasks)
+                };
+                if let Some(task) = tasks.as_ref().and_then(|t| t.get(*i)) {
+                    return detail
+                        .child(label)
+                        .child(task.title.clone())
+                        .child(task_status(&task.state))
+                        .when_some(task.active_form.clone(), |d, text| d.child(text))
+                        .when_some(task.description.clone(), |d, text| d.child(text));
+                }
+            }
+            Some(Selection::Run(id)) => {
+                if let Some(run) = self.display.runs.iter().find(|r| r.id == *id) {
+                    return detail
+                        .child(if self.display.runs_unknown {
+                            "运行详情 · 既有快照"
+                        } else {
+                            "运行详情 · 当前后端有限窗口"
+                        })
+                        .child(run.id.clone())
+                        .child(run.state.clone())
+                        .child(
+                            run.total
+                                .map_or_else(|| "Token：待确认".into(), |n| format!("Token：{n}")),
+                        )
+                        .children(
+                            run.tools.iter().map(|t| {
+                                div().child(format!("工具记录 · {} · {}", t.name, t.state))
+                            }),
+                        );
+                }
+            }
+            None => {}
+        }
+        detail.child("选择任务或运行查看详情。")
+    }
+}
+
+fn task_status(state: &str) -> &'static str {
+    match state {
+        "pending" => "待处理",
+        "in_progress" => "进行中",
+        "completed" => "已完成",
+        _ => "已删除",
+    }
+}
+
+fn control(
+    id: impl Into<ElementId>,
+    label: impl Into<gpui::SharedString>,
+    palette: NativePalette,
+    enabled: bool,
+    selected: bool,
+) -> Button {
+    let colors = palette.colors();
+    let label = label.into();
+    Button::new(id)
+        .accessibility_label(label.clone())
+        .tab_stop(enabled)
+        .disabled(!enabled)
+        .min_w_0()
+        .max_w(gpui::relative(1.))
+        .flex_shrink_0()
+        .px_2()
+        .py_1()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(rgb(if selected {
+            colors.accent
+        } else {
+            colors.border
+        }))
+        .bg(rgb(colors.panel))
+        .text_color(rgb(if enabled { colors.text } else { colors.muted }))
+        .child(div().min_w_0().truncate().child(label))
 }

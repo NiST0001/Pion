@@ -108,6 +108,18 @@ describe('branch deletion isolated mock fixtures', () => {
 
   const remove = (idle: () => void | Promise<void> = vi.fn()) => deleteWorktreeBranch(root, target, 'feature', idle)
 
+  const historicalId = '12345678-1234-1234-1234-123456789abc'
+  it.each([
+    [join(root, '.pion-workflow-worktrees', historicalId, 'implementer'), 'feature'],
+    [join(legacyTarget, 'workflow-worktrees', historicalId, 'implementer'), 'feature'],
+    [legacyTarget, 'pion/12345678/candidate']
+  ])('retains historical workflow worktree %s at branch %s', async (cwd, name) => {
+    const idle = vi.fn()
+    await expect(deleteWorktreeBranch(root, cwd, name, idle)).rejects.toThrow(/历史工作流/)
+    expect(idle).not.toHaveBeenCalled()
+    expect(mocks.git).not.toHaveBeenCalled()
+  })
+
   describe('NUL worktree deletion parser', () => {
     it('preserves space and LF paths without line parsing', () => {
       target = targetPath = resolve('/pion-tests/branches/space and\nnewline')

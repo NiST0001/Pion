@@ -25,6 +25,29 @@ export type NativeAttachmentPreviewResolver = (
  * JPEG uses only the explicitly injected private bounded process encoder.
  * The one real operation includes resolve, decode, encode, and output validation.
  */
+export async function deriveNativeAttachmentThumbnail(
+  image: ImageContent, checkedGuard: NativeAttachmentPreviewGuard,
+  encoder: NativeAttachmentPreviewEncoder = encodeNativePreviewPng,
+  encodeJpeg?: (bytes: Uint8Array, guard: NativeAttachmentPreviewGuard) => Promise<Uint8Array>
+): Promise<NativeAttachmentPreviewResponse['thumbnail']> {
+  checkedGuard()
+  if (!image || image.type !== 'image') throw new Error('Invalid native attachment preview source')
+  if (image.mimeType !== 'image/png' && image.mimeType !== 'image/jpeg') throw new Error('Native attachment preview unsupported image format')
+  if (image.mimeType === 'image/jpeg' && !encodeJpeg) throw new Error('Native attachment preview unsupported: JPEG helper unavailable')
+  const bytes = decodeImageBase64(image.data, L.sourceBytes)
+  if (!bytes) throw new Error('Invalid native attachment preview source bytes')
+  const raster = image.mimeType === 'image/png' ? scaleNativePreview(await decodeNativePreviewPng(bytes)) : undefined
+  checkedGuard()
+  const encoded = raster ? await encoder(raster) : await encodeJpeg!(bytes, checkedGuard)
+  checkedGuard()
+  if (!(encoded instanceof Uint8Array) || encoded.byteLength > L.bytes) throw new Error('Native attachment preview exceeds byte budget')
+  const snapshot = Uint8Array.from(encoded)
+  const verified = await decodeNativePreviewPng(snapshot, true)
+  checkedGuard()
+  if (raster && (verified.width !== raster.width || verified.height !== raster.height)) throw new Error('Native attachment preview dimensions changed')
+  return { mimeType: 'image/png', width: verified.width, height: verified.height, data: Buffer.from(snapshot).toString('base64') }
+}
+
 export class NativeAttachmentPreviewService {
   private retired = false
   private pending: Promise<NativeAttachmentPreviewResponse> | undefined
@@ -53,25 +76,10 @@ export class NativeAttachmentPreviewService {
     const operation = Promise.resolve().then(async () => {
       checkedGuard()
       const image = await this.resolve({ ...target }, id, checkedGuard)
-      checkedGuard()
-      if (!image || image.type !== 'image') throw new Error('Invalid native attachment preview source')
-      if (image.mimeType !== 'image/png' && image.mimeType !== 'image/jpeg') throw new Error('Native attachment preview unsupported image format')
-      if (image.mimeType === 'image/jpeg' && !this.jpegEncoder) throw new Error('Native attachment preview unsupported: JPEG helper unavailable')
-      const bytes = decodeImageBase64(image.data, L.sourceBytes)
-      if (!bytes) throw new Error('Invalid native attachment preview source bytes')
-      const raster = image.mimeType === 'image/png' ? scaleNativePreview(await decodeNativePreviewPng(bytes)) : undefined
-      checkedGuard()
-      const encoded = raster ? await this.encoder(raster) : await this.jpegEncoder!.encode(owner, bytes, checkedGuard)
-      checkedGuard()
-      if (!(encoded instanceof Uint8Array) || encoded.byteLength > L.bytes) throw new Error('Native attachment preview exceeds byte budget')
-      const snapshot = Uint8Array.from(encoded)
-      const verified = await decodeNativePreviewPng(snapshot, true)
-      checkedGuard()
-      if (raster && (verified.width !== raster.width || verified.height !== raster.height)) throw new Error('Native attachment preview dimensions changed')
-      return { target, id, thumbnail: {
-        mimeType: 'image/png' as const, width: verified.width, height: verified.height,
-        data: Buffer.from(snapshot).toString('base64')
-      } }
+      const jpeg = this.jpegEncoder
+      const thumbnail = await deriveNativeAttachmentThumbnail(image, checkedGuard, this.encoder,
+        jpeg && ((bytes, check) => jpeg.encode(owner, bytes, check)))
+      return { target, id, thumbnail }
     })
     this.pending = operation
     void operation.then(() => { if (this.pending === operation) this.pending = undefined }, () => { if (this.pending === operation) this.pending = undefined })

@@ -36,12 +36,25 @@ export function parseTurnTiming(raw: unknown): TurnTiming | undefined {
   return { startedAt, finishedAt, ...(durationMs === undefined ? {} : { durationMs }), outcome }
 }
 
-export function turnTimingFromEntry(entry: unknown): TurnTimingRecord | undefined {
+function turnTimingReceipt(entry: unknown) {
   const value = object(entry)
   if (value?.type !== 'custom' || value.customType !== PION_TURN_TIMING_TYPE) return
   const data = object(value.data)
-  if (!data || data.version !== 1 || !identity(data.userEntryId) || !identity(data.inputId)) return
+  if (data?.version === 1 && identity(data.userEntryId)) return { data, userEntryId: data.userEntryId }
+}
+
+/** Read the v1 receipt's user reference even when its timing payload is rejected. */
+export function turnTimingReceiptUser(entry: unknown): string | undefined {
+  return turnTimingReceipt(entry)?.userEntryId
+}
+
+export function turnTimingFromEntry(entry: unknown): TurnTimingRecord | undefined {
+  const receipt = turnTimingReceipt(entry)
+  if (!receipt) return
+  const { data, userEntryId } = receipt
+  const { inputId } = data
+  if (!identity(inputId)) return
   const timing = parseTurnTiming(data)
   if (!timing) return
-  return { version: 1, userEntryId: data.userEntryId, inputId: data.inputId, ...timing }
+  return { version: 1, userEntryId, inputId, ...timing }
 }

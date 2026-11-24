@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
-import { NATIVE_P4_MODEL_OPERATIONS, NATIVE_P4_MODELS_PAGE_SIZE, nativeModelText, parseNativeP4ModelsArgs, type NativeP4ModelIdentity, type NativeP4ModelOption, type NativeP4ModelsSnapshot, type NativeP4Provider } from '../../../shared/desktop-protocol/native-p4-models'
-import { validateSubagentSettings, type SubagentSettings } from '../../../shared/subagents'
+import { NATIVE_P4_MODEL_OPERATIONS, NATIVE_P4_MODELS_PAGE_SIZE, nativeModelText, parseNativeP4ModelsArgs, type NativeP4ModelIdentity, type NativeP4ModelOption, type NativeP4ModelsSnapshot, type NativeP4Provider, type NativeP4SubagentSettings } from '../../../shared/desktop-protocol/native-p4-models'
+import { SUBAGENT_LIMITS, validateSubagentSettings, type SubagentSettings } from '../../../shared/subagents'
 import type { SubagentSettingsStore } from '../../../main/subagent-settings'
 import type { NativeBusinessContext, NativeBusinessDomain } from './types'
 import type { NativeP4AuthController } from './auth'
 import { nativeBusinessLane } from './registry'
-import type { NativeP4AuthState } from '../../../shared/desktop-protocol/native-p4-auth'
+import type { NativeP4AuthState, NativeP4DeviceCodeReveal } from '../../../shared/desktop-protocol/native-p4-auth'
 import { NATIVE_MODEL_CATALOG_LIMIT, projectNativeCatalogModel, type NativeModelCatalogMetadata } from './model-catalog'
 
 /** Captured existing backend/client lease. Never adapt active-session setters here.
@@ -26,7 +26,7 @@ export interface NativeP4ModelsLease {
  * No runtime factory, auth path, ensure, getAuth/listCredentials or
  * ProviderAuthService.list* on this path.
  * Visibility adapter uses ProviderVisibilityStore, never provider enable/logout.
- * SubagentSettingsStore.get/set preserve bad-read refusal and serialized writes.
+ * Subagent settings use a field-group merge inside the serialized store slot.
  */
 export interface NativeP4ModelsPorts {
   captureExisting(target: NativeConversationTarget, context: NativeBusinessContext): NativeP4ModelsLease | null
@@ -36,7 +36,8 @@ export interface NativeP4ModelsPorts {
   readProviders(): Promise<readonly NativeP4Provider[] | null>
   readSubagentModels(): Promise<readonly { provider: string; id: string }[] | null>
   setProviderVisible(provider: string, visible: boolean, assertCurrent: () => void): Promise<void>
-  subagents: Pick<SubagentSettingsStore, 'get' | 'set'>
+  subagents: Pick<SubagentSettingsStore, 'get'>
+  setSubagentSettings(patch: NativeP4SubagentSettings | Pick<SubagentSettings, 'defaultModel' | 'defaultThinkingLevel'>, assertCurrent: () => void): Promise<SubagentSettings>
   /** One global controller per connection/document. No session selection ownership. */
   auth?: NativeP4AuthController
 }
@@ -144,12 +145,16 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
     saved = { id: randomUUID(), owner: context.ownerId, target: JSON.stringify(context.target), value }
     return page(context, { snapshotId: saved.id, provider: null, providerOffset: 0, modelOffset: 0 })
   }
-  async function run(operation: string, raw: unknown, context: NativeBusinessContext): Promise<NativeP4ModelsSnapshot | NativeP4AuthState> {
+  async function run(operation: string, raw: unknown, context: NativeBusinessContext): Promise<NativeP4ModelsSnapshot | NativeP4AuthState | NativeP4DeviceCodeReveal | SubagentSettings> {
     assertOpen(context)
     const args = parseNativeP4ModelsArgs(operation, raw)
     // Dispatch before capturing a session/backend: auth belongs to the global owner.
     if (['login', 'logout', 'cancelAuth', 'authState', 'prepareAuth', 'replyAuth', 'openAuthUrl'].includes(operation)) {
       if (context.target !== null) throw new Error('Global authentication scope required')
+      if (operation === 'authState' && typeof args.deviceCodeId === 'string') {
+        if (!ports.auth) throw new Error('Native provider authentication unsupported')
+        return ports.auth.revealDeviceCode(args.operationId as string, args.deviceCodeId)
+      }
       if (!ports.auth) {
         if (operation === 'authState') return {
           availability: 'unsupported', scope: 'global', operationId: null, provider: null, authType: null,
@@ -174,6 +179,25 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
       const lease = context.target ? ports.captureExisting(context.target, context) : null
       const refreshed = await snapshot(context, lease); assertOpen(context); lease?.assertCurrent()
       return preservePage(context, refreshed, cursor)
+    }
+    if (operation === 'setProviderVisible' && Object.hasOwn(args, 'snapshotId')) {
+      if (context.target !== null) throw new Error('Global provider visibility scope required')
+      const cursor = { snapshotId: args.snapshotId as string, provider: null, providerOffset: args.providerOffset as number, modelOffset: 0 }
+      // Authorize only the provider rows of the original global page.
+      if (!page(context, cursor).providers.some(provider => provider.id === args.provider)) throw new Error('Provider unavailable on snapshot page')
+      const assertCurrent = () => assertOpen(context)
+      await ports.setProviderVisible(args.provider as string, args.visible as boolean, assertCurrent); assertCurrent()
+      const refreshed = await snapshot(context, null); assertCurrent()
+      return preservePage(context, refreshed, cursor)
+    }
+    if (operation === 'setSubagentSettings') {
+      const patch = args as NativeP4SubagentSettings
+      const assertCurrent = () => assertOpen(context)
+      const receipt = validateSubagentSettings(await ports.setSubagentSettings(patch, assertCurrent)); assertCurrent()
+      if ((Object.keys(SUBAGENT_LIMITS) as (keyof NativeP4SubagentSettings)[]).some(key => receipt[key] !== patch[key])) throw new Error('Subagent save receipt mismatch')
+      // Catalog pages remain unchanged; their settings reflect the confirmed write.
+      if (saved) saved.value = { ...saved.value, subagents: receipt }
+      return receipt
     }
     const lease = context.target ? ports.captureExisting(context.target, context) : null
     const assertCurrent = () => { assertOpen(context); lease?.assertCurrent() }
@@ -224,8 +248,9 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
       if (!providers?.some(provider => provider.id === args.provider) && !catalog?.providers.some(provider => provider.id === args.provider)) throw new Error('Provider unavailable')
       await ports.setProviderVisible(args.provider as string, args.visible as boolean, assertCurrent); assertCurrent()
     } else if (operation === 'setSubagentDefaults') {
-      // Preserve all committed numeric settings. Source read failure leaves source intact.
-      const current = validateSubagentSettings(await ports.subagents.get()); assertCurrent()
+      // Refuse a bad source before performing the catalog lookup; the merge
+      // revalidates and preserves the current limits inside the store's slot.
+      validateSubagentSettings(await ports.subagents.get()); assertCurrent()
       const model = args.model as SubagentSettings['defaultModel']
       if (model) {
         if (lease) { await lease.read(); assertCurrent() }
@@ -233,10 +258,10 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
         const catalog = ports.readCatalog ? await ports.readCatalog() : null; assertCurrent()
         if (!subagentModelUnion(catalog?.models, available).some(item => item.provider === model.provider && item.id === model.id)) throw new Error('Subagent model unavailable')
       }
-      const next = validateSubagentSettings({ ...current, defaultModel: model, defaultThinkingLevel: args.thinking })
+      const patch = { defaultModel: model, defaultThinkingLevel: args.thinking as SubagentSettings['defaultThinkingLevel'] }
       assertCurrent()
-      const saved = await ports.subagents.set(next, assertCurrent); assertCurrent()
-      if (JSON.stringify(validateSubagentSettings(saved)) !== JSON.stringify(next)) throw new Error('Subagent save receipt mismatch')
+      const receipt = validateSubagentSettings(await ports.setSubagentSettings(patch, assertCurrent)); assertCurrent()
+      if (JSON.stringify(receipt.defaultModel) !== JSON.stringify(patch.defaultModel) || receipt.defaultThinkingLevel !== patch.defaultThinkingLevel) throw new Error('Subagent save receipt mismatch')
     }
     return snapshot(context, lease)
   }

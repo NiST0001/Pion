@@ -4,21 +4,24 @@ import { PendingRequestStore } from '../../../../src/main/agent/pending-requests
 import type { ProviderAuthOperation } from '../../../../src/main/agent/types'
 import { createNativeP4AuthSourcePorts } from '../../../../src/host/native/business/auth-source'
 import { createNativeP4AuthController } from '../../../../src/host/native/business/auth'
+import { createNativeP4ModelsDomain } from '../../../../src/host/native/business/models'
+import { createNativeBusinessService } from '../../../../src/host/native/business/registry'
 
 function fixture(autoOpenExternal: boolean | null = false) {
   const operation: ProviderAuthOperation = { id: 'original-operation', controller: new AbortController() }
   const pending = new PendingRequestStore({ pushToolPermissionRequests() {}, pushExtensionUiRequests() {} })
   const openExternal = vi.fn(async () => {})
   const sourceObserver = vi.fn()
+  let currentOperation: ProviderAuthOperation = operation
   const ui = new ProviderAuthUi({ pendingRequests: pending, getCwd: () => undefined,
-    getOperationId: () => operation.id, pushState() {}, openExternal, autoOpenExternal: autoOpenExternal ?? undefined, sourceObserver })
+    getOperation: () => currentOperation, pushState() {}, openExternal, autoOpenExternal: autoOpenExternal ?? undefined, sourceObserver })
   let finish!: () => void
   const originalPromise = new Promise<void>(resolve => { finish = resolve })
   let alive = true
   const assertOwner = () => { if (!alive) throw new Error('retired') }
   const readProviders = vi.fn(() => [{ id: 'exact', authMethods: [{ type: 'oauth', interactive: true }] }])
   const canonical = { login: vi.fn(() => originalPromise), logout: vi.fn(() => originalPromise) }
-  let currentOperation: ProviderAuthOperation = operation
+
   const ports = createNativeP4AuthSourcePorts({ assertOwner, readProviders, getCurrentOperation: () => currentOperation,
     begin(kind, provider, authType, operationId, register) {
       operation.id = operationId
@@ -31,6 +34,9 @@ function fixture(autoOpenExternal: boolean | null = false) {
   })
   return { operation, pending, ui, ports, originalPromise, finish, canonical, readProviders,
     sourceObserver, openExternal, retire: () => { alive = false },
+    replaceDeviceCode: (userCode: unknown) => ui.handleEvent(operation, 'exact', 'Display', 'oauth', {
+      type: 'device_code', verificationUri: 'https://example.invalid/device', userCode: userCode as string
+    }),
     replaceOperation: () => { currentOperation = { id: operation.id, controller: new AbortController() } } }
 }
 afterEach(() => vi.useRealTimers())
@@ -86,6 +92,55 @@ describe('native auth source uses original UI and canonical operation', () => {
     electron.ui.handleEvent(electron.operation, 'exact', 'Display', 'oauth', { type: 'auth_url', url: 'https://example.invalid/login' })
     expect(electron.openExternal).toHaveBeenCalledOnce()
     native.finish(); electron.finish()
+  })
+  it('releases only a valid user code to the explicit reveal for the live source receipt', async () => {
+    const f = fixture()
+    const controller = createNativeP4AuthController({ ...f.ports, openExternal: vi.fn(async () => {}) })
+    const { operationId } = controller.begin('login', 'exact', 'oauth')
+    f.ui.handleEvent(f.operation, 'exact', 'PRIVATE-NAME', 'oauth', {
+      type: 'auth_url', url: 'https://example.invalid/private', instructions: 'PRIVATE-TEXT'
+    })
+    // Arbitrary legacy display state and malformed raw values are ineligible.
+    f.ui.setState({ ...f.ui.getState()!, userCode: 'FAKE-LEGACY' })
+    expect(controller.read().deviceCodeId).toBeUndefined()
+    for (const invalid of ['', 'A\n', 'A\u200dB', '-ABC', 'ABC--DEF', 'A'.repeat(33), { device_code: 'PRIVATE' }]) {
+      f.replaceDeviceCode(invalid)
+      expect(controller.read().deviceCodeId).toBeUndefined()
+    }
+    f.replaceDeviceCode('Ab12-Cd34')
+    const snapshot = controller.read()
+    const opaqueId = snapshot.deviceCodeId!
+    expect(opaqueId).toBeTruthy()
+    f.ui.handleEvent(f.operation, 'exact', 'Display', 'oauth', { type: 'progress', message: 'Ab12-Cd34' })
+    expect(controller.read().deviceCodeId).toBe(opaqueId)
+    expect(JSON.stringify(f.ui.getState())).not.toContain('Ab12-Cd34')
+    expect(JSON.stringify(snapshot)).not.toMatch(/Ab12-Cd34|private|PRIVATE|FAKE-LEGACY|expires/i)
+    const domain = createNativeP4ModelsDomain({
+      auth: controller,
+      captureExisting: vi.fn(), readProviders: vi.fn(), readSubagentModels: vi.fn(),
+      setProviderVisible: vi.fn(), subagents: { get: vi.fn() }, setSubagentSettings: vi.fn()
+    })
+    const business = createNativeBusinessService({ ownerId: 1, assertCurrent() {}, assertTarget() {}, domains: [domain] })
+    let intentRevision = 0
+    const request = (args: object, target: unknown = null) => business.request(JSON.stringify({
+      domain: 'models', operation: 'authState', args, target, intentRevision: ++intentRevision
+    }))
+    const args = { operationId, deviceCodeId: opaqueId }
+    expect(JSON.stringify(await request({}))).not.toContain('Ab12-Cd34')
+    await expect(request({ operationId })).rejects.toThrow('Invalid models fields')
+    await expect(request({ ...args, userCode: 'ignored' })).rejects.toThrow('Invalid models fields')
+    await expect(request(args, { cwd: '/fixture', sessionPath: '/fixture/f.jsonl', sessionId: 'f', selectionRevision: 1 }))
+      .rejects.toThrow('Global authentication scope required')
+    await expect(request(args)).resolves.toMatchObject({ payload: { ...args, userCode: 'Ab12-Cd34' } })
+    expect(() => controller.revealDeviceCode('wrong', opaqueId)).toThrow()
+    f.replaceDeviceCode('Ab12-Cd34')
+    await expect(request(args)).rejects.toThrow('unavailable')
+    const second = controller.read().deviceCodeId!
+    expect(second).not.toBe(opaqueId)
+    f.ui.setState({ ...f.ui.getState()!, phase: 'success' })
+    expect(() => controller.revealDeviceCode(operationId!, second)).toThrow()
+    expect(controller.read().deviceCodeId).toBeUndefined()
+    f.finish(); await controller.shutdown()
   })
   it('retirement cancels original operation and retains original Promise until actual completion', async () => {
     const f = fixture()

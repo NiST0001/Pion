@@ -12,6 +12,15 @@ pub struct GlassSurface {
     pub corner_radius: f32,
 }
 
+/// Measured chat backdrop and its scroller/viewport clip in logical pixels.
+/// The clip trims visibility; it does not change the underlying rounded slab.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChatGlassSurface {
+    pub surface: GlassSurface,
+    /// `[left, top, right, bottom]`, in the same space as `surface`.
+    pub clip: [f32; 4],
+}
+
 impl GlassSurface {
     /// Returns world-space center, XY half extents and corner radius for a valid layout.
     pub(crate) fn world_geometry(self) -> Result<([f32; 2], [f32; 2], f32), &'static str> {
@@ -53,7 +62,8 @@ mod tests {
         assert_eq!(scene.set_glass_surface(surface, 0.07), Ok(false));
         assert!(scene.validate().is_ok());
         let glass = scene.primitives.iter().find(|p| p.data[3] == 3000).unwrap();
-        assert_eq!(glass.b[3], glass.a[3]);
+        assert_eq!(glass.b[3],0.07_f32.min(glass.b[0]).min(glass.b[1]).min(glass.b[2]));
+        assert!(glass.b[3]>glass.a[3],"optical edge width is independent of XY corner radius");
         surface.viewport_height = 600.0;
         assert_eq!(scene.set_glass_surface(surface, 0.07), Ok(true));
         assert!(scene.validate().is_ok());
@@ -86,13 +96,9 @@ mod tests {
         assert!((corner - 0.04).abs() < 1e-6);
         let mut scene = crate::scene::Scene::reference(true);
         scene.set_glass_surface(s, 0.015).unwrap();
-        let region = crate::hybrid_region::glass_region(&scene, (800, 500)).unwrap();
-        // Projection must enclose the logical bounds, with only the existing 2px halo
-        // and up to one pixel of floating-point rounding on each edge.
-        assert!((97..=98).contains(&region.origin.0));
-        assert!((397..=398).contains(&region.origin.1));
-        assert!((702..=703).contains(&(region.origin.0 + region.size.0)));
-        assert_eq!(region.origin.1 + region.size.1, 500);
+        let slab = scene.primitives.iter().find(|p| p.data[3] == 3000).unwrap();
+        assert_eq!(&slab.a[..2], &center[..2]);
+        assert_eq!(&slab.b[..2], &half[..2]);
         s.viewport_height = 1000.0;
         assert!((s.world_geometry().unwrap().1[0] - 0.3).abs() < 1e-6);
         s.width = 0.0;

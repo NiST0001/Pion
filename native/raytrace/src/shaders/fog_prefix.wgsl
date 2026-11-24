@@ -1,5 +1,5 @@
 // Camera-space prefix of the existing illuminated fog volume.
-struct Uniforms { viewport: vec4u, look: vec4f, background: vec4f, counts: vec4u, temporal: vec4u, reuse: vec4f, quality: vec4f, glass: vec4f, post: vec4f, fog_min: vec4f, fog_size: vec4f }
+struct Uniforms { viewport: vec4u, look: vec4f, background: vec4f, counts: vec4u, reserved0: array<vec4u,2>, quality: vec4f, reserved1: vec4u, post: vec4f, fog_min: vec4f, fog_size: vec4f }
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var field: texture_3d<f32>;
 @group(0) @binding(2) var field_sampler: sampler;

@@ -78,10 +78,10 @@ pub(crate) fn rgb(data: &[u8], width: u32, height: u32, bgra: bool) -> Result<Ve
     Ok(out)
 }
 
-pub(crate) fn write_ppm(path: &Path, width: u32, height: u32, pixels: &[u8], format: wgpu::TextureFormat, sequence: u32, samples: u32) -> Result<(), String> {
+pub(crate) fn write_ppm(path: &Path, width: u32, height: u32, pixels: &[u8], format: wgpu::TextureFormat, sequence: u64) -> Result<(), String> {
     let file = OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| format!("capture create: {e}"))?;
     let mut file = BufWriter::new(file);
-    write!(file, "P6\n# surface {format:?} sequence {sequence} samples {samples}; sRGB encoded\n{width} {height}\n255\n").and_then(|_| file.write_all(pixels)).and_then(|_| file.flush()).map_err(|e| format!("capture write (partial file retained): {e}"))?;
+    write!(file, "P6\n# surface {format:?} sequence {sequence}; sRGB encoded\n{width} {height}\n255\n").and_then(|_| file.write_all(pixels)).and_then(|_| file.flush()).map_err(|e| format!("capture write (partial file retained): {e}"))?;
     file.get_ref().sync_all().map_err(|e| format!("capture sync (file retained): {e}"))?;
     Ok(())
 }
@@ -104,11 +104,12 @@ mod tests {
         assert!(CaptureOptions::parse(Some("relative.ppm".into()), None).is_err());
         assert_eq!(CaptureOptions::parse(p, Some("1600x1000".into())).unwrap().unwrap().expected_size, Some((1600,1000)));
     }
-    #[test] fn no_overwrite() {
+    #[test] fn render_sequence_header_and_no_overwrite() {
         let path = std::env::temp_dir().join(format!("pion-capture-test-{}-{:?}.ppm", std::process::id(), std::thread::current().id()));
-        std::fs::write(&path, b"existing").unwrap();
-        assert!(write_ppm(&path, 1, 1, &[0,0,0], wgpu::TextureFormat::Rgba8Unorm, 1, 1).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+        write_ppm(&path, 1, 1, &[1,2,3], wgpu::TextureFormat::Rgba8Unorm, 4294967297).unwrap();
+        assert!(write_ppm(&path, 1, 1, &[0,0,0], wgpu::TextureFormat::Rgba8Unorm, 4294967298).is_err());
+        let bytes = std::fs::read(&path).unwrap();
         std::fs::remove_file(path).unwrap();
+        assert_eq!(bytes, b"P6\n# surface Rgba8Unorm sequence 4294967297; sRGB encoded\n1 1\n255\n\x01\x02\x03".as_slice());
     }
 }

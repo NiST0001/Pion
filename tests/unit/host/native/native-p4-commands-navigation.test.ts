@@ -14,7 +14,7 @@ function setup() {
 }
 const routes = { settings: 'settings', model: 'models', thinking: 'thinking', login: 'auth', logout: 'auth',
   new: 'new-session', resume: 'sessions', clone: 'clone-session', trust: 'trust', quit: 'quit', debug: 'debug',
-  plan: 'plan', yolo: 'yolo', verify: 'verify', agents: 'agents', stats: 'usage' }
+  plan: 'plan', yolo: 'yolo', verify: 'verify', stats: 'usage' }
 describe('native core navigation receipts', () => {
   it.each(Object.entries(routes))('consumes /%s as exact original-owner metadata without touching SDK/auth/runtime', async (name, kind) => {
     const h = setup()
@@ -22,6 +22,18 @@ describe('native core navigation receipts', () => {
     expect(value).toMatchObject({ status: 'display', navigation: { kind, target: h.context.target, ownerId: 7, intentRevision: 23 } })
     expect(value).not.toHaveProperty('acceptedRunId')
     expect(value).not.toHaveProperty('usage')
+    expect(h.ports.captureExisting).not.toHaveBeenCalled()
+    expect(h.ports.prepareExisting).not.toHaveBeenCalled()
+    expect(h.ports.executeDesktopCommand).not.toHaveBeenCalled()
+  })
+  it('consumes /agents without advertising it, navigating or capturing a backend', async () => {
+    const h = setup()
+    expect(nativeP4CommandCatalog().some(c => c.name === 'agents')).toBe(false)
+    for (const value of [await executeNativeP4ComposerCommand(h.ports, h.domain, '/AGENTS\nextra', h.context),
+      await h.domain.execute('execute', { rawSlash: '/agents' }, h.context)]) {
+      expect(value).toMatchObject({ status: 'unsupported' })
+      expect(value).not.toHaveProperty('navigation')
+    }
     expect(h.ports.captureExisting).not.toHaveBeenCalled()
     expect(h.ports.prepareExisting).not.toHaveBeenCalled()
     expect(h.ports.executeDesktopCommand).not.toHaveBeenCalled()

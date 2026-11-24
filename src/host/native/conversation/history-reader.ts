@@ -9,11 +9,17 @@ import type { NativeP4PersistedTaskDisplay } from '../../../shared/desktop-proto
 import type { TurnTiming } from '../../../shared/conversation-timing'
 import { stripComputerUseAgentImages } from '../../../shared/computer-use-agent'
 import { parseNativeHistoryParams } from '../../../shared/desktop-protocol/native-history'
+import { historyLiveEvidence } from './history-live-evidence'
+import { assistantErrorKind, historyAssistantErrors } from './assistant-error'
+import { attachHistoryUserImages, type HistoryJpegEncoder } from './history-user-images'
+import { attachHistoryFileChanges, resolveHistoryTools } from './history-file-changes'
+import { attachHistoryToolSummaries, historyToolSummary } from './tool-summary'
 import type {
   NativeHistoryIndexParams, NativeHistoryIndexResponse, NativeHistoryPageParams,
   NativeHistoryPageResponse, NativeHistoryTarget
 } from '../../../shared/desktop-protocol/native-history'
 import type { HistoryLandmark, WireContentPart, WireEntry, WireMessage, WireTextPart } from '../../../shared/types'
+import { captureSnapshotThinkingSummary } from '../../../shared/responses-display-summary'
 
 export type { NativeHistoryPageParams, NativeHistoryPageResponse, NativeHistoryIndexParams, NativeHistoryIndexResponse }
 
@@ -136,9 +142,11 @@ function verifiedEntries(bytes: Buffer, target: NativeHistoryTarget): FileEntry[
   return entries as unknown as FileEntry[]
 }
 
-function visible(entry: SessionEntry, timing?: TurnTiming): WireEntry {
+function visible(entry: SessionEntry, timing?: TurnTiming | null, displaySummary = false): WireEntry {
   // Every physical branch slot survives projection; opaque payloads stay local.
   const slot: WireEntry = { type: entry.type, id: entry.id, parentId: entry.parentId, timestamp: entry.timestamp }
+  if (entry.type === 'compaction' && (typeof entry.summary !== 'string' || !identity(entry.firstKeptEntryId)
+    || !Number.isSafeInteger(entry.tokensBefore) || entry.tokensBefore < 0)) return { ...slot, type: '_pion_omitted' }
   if (entry.type !== 'message') return slot
   const message = stripComputerUseAgentImages(entry.message)
   if (message.role !== 'user' && message.role !== 'assistant' && message.role !== 'toolResult') return slot
@@ -146,14 +154,20 @@ function visible(entry: SessionEntry, timing?: TurnTiming): WireEntry {
   if ('widgetKey' in message || 'widgetLines' in message) return slot
   if (message.role === 'toolResult' && !identity(message.toolCallId)) return slot
   const parts: WireContentPart[] = []
-  if (typeof message.content === 'string') parts.push({ type: 'text', text: message.content })
+  // Tool bodies stay local. The file card and summary have independent receipts.
+  const showText = message.role !== 'toolResult'
+  if (typeof message.content === 'string') {
+    if (showText) parts.push({ type: 'text', text: message.content })
+  }
   else if (Array.isArray(message.content)) {
     for (const part of message.content) {
       if (!record(part) || !text(part.type)) return fail()
       if ('widgetKey' in part || 'widgetLines' in part) return slot
       if (part.type === 'text') {
         if (typeof part.text !== 'string') return fail()
-        parts.push({ type: 'text', text: part.text })
+        if (showText) {
+          parts.push({ type: 'text', text: part.text })
+        }
       } else if (message.role === 'assistant' && part.type === 'toolCall') {
         if (!identity(part.id) || !identity(part.name)) continue
         // Actual SDK call identity only; arguments, details and images stay local.
@@ -163,16 +177,21 @@ function visible(entry: SessionEntry, timing?: TurnTiming): WireEntry {
   } else return fail()
   const timestamp: unknown = message.timestamp
   if (timestamp !== undefined && !clock(timestamp)) return fail()
-  // [] is an explicit empty body. Nonempty image/tool/thinking-only bodies
-  // remain unsupported slots, with no message payload or synthetic final.
-  if (!parts.length && message.content.length !== 0 && message.role !== 'toolResult') return slot
+  const summary = displaySummary && captureSnapshotThinkingSummary(message, parts)
+  // Preserve the physical assistant message if an explicit summary is its only
+  // visible field. Ambiguous thinking-only entries remain unsupported slots.
+  const failed = displaySummary && message.role === 'assistant' && message.stopReason === 'error'
+    && (!('parentToolCallId' in message) || message.parentToolCallId == null)
+  if (!failed && !(summary && (summary.text || summary.partial)) && !parts.length
+    && message.content.length !== 0 && message.role !== 'toolResult') return slot
   const projected: WireMessage = { role: message.role, content: parts, ...(timestamp === undefined ? {} : { timestamp }),
-    ...(message.role === 'user' && timing ? { _pionTurnTiming: timing } : {}),
+    ...(message.role === 'user' && timing !== undefined ? { _pionTurnTiming: timing } : {}),
     ...(message.role === 'toolResult' ? { toolCallId: message.toolCallId,
       ...(typeof message.isError === 'boolean' ? { isError: message.isError } : {}) } : {}) }
   if (message.role === 'assistant' && message.stopReason !== undefined) {
     if (!['pending', 'stop', 'length', 'toolUse', 'error', 'aborted', 'deferred'].includes(message.stopReason)) return fail()
     projected.stopReason = message.stopReason
+    if (failed) historyAssistantErrors.set(projected, assistantErrorKind(message.errorMessage))
   }
   return { ...slot, message: projected }
 }
@@ -190,7 +209,7 @@ function budget<T>(response: T): T {
   return response
 }
 interface Opened { path: string; handle: FileHandle; stamp: string; directory: boolean }
-interface Snapshot { branch: SessionEntry[]; leafId: string | null; sourceRevision: string }
+interface Snapshot { entries: FileEntry[]; branch: SessionEntry[]; leafId: string | null; sourceRevision: string }
 
 /** Explicit-root read-only v3 history. No SDK client, filesystem repair, auth,
  * model, profile writer or environment-derived root. Linux procfs anchors each
@@ -223,7 +242,8 @@ export class NativeHistoryReader {
     if (this.unknownCloses.size) throw new NativeHistoryReadError(true)
   }
 
-  page(params: NativeHistoryPageParams, assertCurrent: () => void): Promise<NativeHistoryPageResponse> {
+  page(params: NativeHistoryPageParams, assertCurrent: () => void,
+    images?: { assertSelected: () => void; jpeg?: HistoryJpegEncoder }): Promise<NativeHistoryPageResponse> {
     return this.run(async check => {
       const p = parseNativeHistoryParams('session.history.page', JSON.stringify(params))
       const snapshot = await this.snapshot(p.target, p.sourceRevision, check)
@@ -235,13 +255,36 @@ export class NativeHistoryReader {
       // Reuse the full selected-ancestry receipt validator, including version,
       // unique entry/input identity and exact SDK user clock checks. Page bounds
       // never truncate receipt lookup; abandoned branches remain excluded.
-      const timings = sessionTurnTimings(snapshot.branch)
-      const entries = snapshot.branch.slice(start, end).map(entry => visible(entry, timings.get(entry.id)))
+      const timings = sessionTurnTimings(snapshot.branch, true)
+      const window = snapshot.branch.slice(start, end)
+      const tools = resolveHistoryTools(snapshot.branch, window)
+      const summaries = new Map<object, NonNullable<ReturnType<typeof historyToolSummary>>>()
+      const entries = window.map(entry => {
+        const row = visible(entry, timings.get(entry.id), true)
+        const link = tools.get(entry.id)
+        if (row.message?.role === 'toolResult' && link) {
+          const summary = historyToolSummary(link, p.target.cwd)
+          if (summary) summaries.set(row.message, summary)
+        }
+        return row
+      })
       // mode is a compatibility display default, with no execution authority.
       const response: NativeHistoryPageResponse = { target: p.target, sourceRevision: snapshot.sourceRevision,
-        page: { entries, toolResults: [], start, end, total, leafId: snapshot.leafId, mode: 'build' } }
+        page: { entries, toolResults: [], start, end, total, leafId: snapshot.leafId, mode: 'build' },
+        ...(p.liveProbes === undefined ? {} : {
+          liveMatches: historyLiveEvidence(snapshot.entries, snapshot.branch, p.target, start, end, p.liveProbes)
+        }) }
+      budget(response)
+      attachHistoryFileChanges(response, p.target.cwd, tools, entries)
+      attachHistoryToolSummaries(response, summaries)
+      if (images) {
+        try {
+          await attachHistoryUserImages(response, snapshot.entries, snapshot.branch, window, timings,
+            () => { check(); images.assertSelected() }, images.jpeg, tools)
+        } catch { check() } // Optional media, including retired selection, leaves the base page intact.
+      }
       check()
-      return budget(response)
+      return response
     }, assertCurrent)
   }
 
@@ -403,6 +446,6 @@ export class NativeHistoryReader {
     const sourceRevision = `nh1:${createHash('sha256').update(bytes).update('\0').update(JSON.stringify(leafId)).digest('hex')}`
     if (expectedRevision !== null && sourceRevision !== expectedRevision) return fail()
     check()
-    return { branch, leafId, sourceRevision }
+    return { entries, branch, leafId, sourceRevision }
   }
 }

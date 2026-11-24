@@ -2,8 +2,7 @@ import type { AgentBridge } from '../../../main/agent/agent-bridge'
 import type { QuestionSettingsStore } from '../../../main/question-settings'
 import type { CapabilitySettingsUpdate } from '../../../shared/capability-settings'
 import type { QuestionSettings } from '../../../shared/question-settings'
-import type { ToolPermissionRules } from '../../../shared/types'
-import { NATIVE_P4_CAPABILITY_OPERATIONS, parseNativeP4CapabilityArgs, type NativeP4ModeMutationArgs } from '../../../shared/desktop-protocol/native-p4-capabilities'
+import { NATIVE_P4_CAPABILITY_OPERATIONS, parseNativeP4CapabilityArgs, type NativeP4ModeMutationArgs, type NativeP4PolicyResetArgs, type NativeP4PolicySetArgs } from '../../../shared/desktop-protocol/native-p4-capabilities'
 import type { NativeBusinessContext, NativeBusinessDomain } from './types'
 
 /** Composition supplies the already configured Bridge and its existing Store.
@@ -27,7 +26,8 @@ export interface NativeP4ModeLease {
 }
 export interface NativeP4CapabilitiesPorts {
   captureModeControl?(context: NativeBusinessContext): NativeP4ModeLease | null
-  bridge: Pick<AgentBridge, 'getCapabilitySettings' | 'updateCapabilitySettings' | 'getToolPermissionPolicy' | 'setToolPermissionPolicy'>
+  bridge: Pick<AgentBridge, 'getCapabilitySettings' | 'updateCapabilitySettings' | 'setNativeToolPermissionPolicy'>
+  readPolicy: AgentBridge['readNativeToolPermissionPolicy']
   questions?: Pick<QuestionSettingsStore, 'get' | 'set'>
 }
 export function createNativeP4CapabilitiesDomain(ports: NativeP4CapabilitiesPorts): NativeBusinessDomain {
@@ -81,9 +81,13 @@ export function createNativeP4CapabilitiesDomain(ports: NativeP4CapabilitiesPort
           case 'update': result = await ports.bridge.updateCapabilitySettings({ ...(args as Omit<CapabilitySettingsUpdate, 'cwd'>), cwd }, () => guard(ctx)); break
           // Delegate partial merges/reset to the same policy owner as approvals.
           // No per-request approval op or canRemember/risk bypass is exposed.
-          case 'policy.get': result = await ports.bridge.getToolPermissionPolicy(cwd); break
-          case 'policy.set': result = await ports.bridge.setToolPermissionPolicy(cwd, (args as { rules: Partial<ToolPermissionRules> }).rules, () => guard(ctx)); break
-          case 'policy.reset': result = await ports.bridge.setToolPermissionPolicy(cwd, null, () => guard(ctx)); break
+          case 'policy.get': result = await ports.readPolicy(cwd, () => guard(ctx)); break
+          case 'policy.set':
+          case 'policy.reset': {
+            const { expectedRevision } = args as NativeP4PolicyResetArgs
+            result = await ports.bridge.setNativeToolPermissionPolicy(cwd, operation === 'policy.reset' ? null : (args as NativeP4PolicySetArgs).rules, expectedRevision, () => guard(ctx))
+            break
+          }
           case 'question.get':
             if (!ports.questions) return { supported: false, reason: 'not-supported', operation }
             result = await ports.questions.get(); break

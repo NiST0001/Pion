@@ -28,10 +28,11 @@ fn sharpen(center: f32, original: f32, neighbors: [f32; 4], amount: f32) -> f32 
 fn aa(image: &[f32], size: usize, x: f32, y: f32, enabled: bool, strength: f32, threshold: f32, span: f32, amount: f32) -> f32 {
     let center = sample(image, size, x, y);
     let neighbors = cardinal(image, size, x, y);
-    let aa_center = aa_center(image, size, x, y, enabled, strength, threshold, span, center, neighbors);
+    let tap = |x, y| sample(image, size, x, y);
+    let aa_center = aa_center(tap, x, y, enabled, strength, threshold, span, center, neighbors);
     sharpen(aa_center, center, neighbors, amount)
 }
-fn aa_center(image: &[f32], size: usize, x: f32, y: f32, enabled: bool, strength: f32, threshold: f32, span: f32, center: f32, neighbors: [f32; 4]) -> f32 {
+fn aa_center(tap: impl Fn(f32, f32) -> f32, x: f32, y: f32, enabled: bool, strength: f32, threshold: f32, span: f32, center: f32, neighbors: [f32; 4]) -> f32 {
     let strength = strength.clamp(0.0, 1.0);
     if !enabled || strength <= 0.0 { return center; }
     let low = neighbors.iter().copied().fold(center, f32::min);
@@ -45,13 +46,30 @@ fn aa_center(image: &[f32], size: usize, x: f32, y: f32, enabled: bool, strength
     }
     let scale = span.clamp(0.5, 2.0) * 0.5 / magnitude;
     let offset = (-normal.1 * scale, normal.0 * scale);
-    let filtered = (sample(image, size, x - offset.0, y - offset.1) + sample(image, size, x + offset.0, y + offset.1)) * 0.5;
+    let filtered = (tap(x - offset.0, y - offset.1) + tap(x + offset.0, y + offset.1)) * 0.5;
     (center + (filtered - center) * strength).clamp(0.0, 1.0)
+}
+fn footprint_key(keys: &[u8], size: usize, x: f32, y: f32) -> u8 {
+    let x = x.clamp(0.0, (size - 1) as f32);
+    let y = y.clamp(0.0, (size - 1) as f32);
+    let get = |x: f32, y: f32| keys[y as usize * size + x as usize];
+    let key = get(x.floor(), y.floor());
+    if [get(x.floor(), y.ceil()), get(x.ceil(), y.floor()), get(x.ceil(), y.ceil())]
+        .into_iter().all(|donor| donor == key) { key } else { 0 }
+}
+fn geometry_aa(image: &[f32], keys: &[u8], size: usize, x: f32, y: f32, strength: f32, amount: f32) -> f32 {
+    let center = sample(image, size, x, y);
+    let key = footprint_key(keys, size, x, y);
+    if key == 0 { return center; }
+    let tap = |x, y| if footprint_key(keys, size, x, y) == key { sample(image, size, x, y) } else { center };
+    let neighbors = [tap(x, y - 1.0), tap(x, y + 1.0), tap(x + 1.0, y), tap(x - 1.0, y)];
+    let filtered = aa_center(tap, x, y, true, strength, 0.0625, 2.0, center, neighbors);
+    sharpen(filtered, center, neighbors, amount)
 }
 fn coat(mapped: f32, reflected: f32, tint: f32, opacity: f32, mask: f32) -> f32 {
     let alpha = opacity.clamp(0.0, 1.0).powi(2) * mask;
-    let protected = reflected.min(mapped);
-    ((mapped - protected) * (1.0 - alpha) + tint.clamp(0.0, 1.0) * 0.08 * alpha + protected).clamp(0.0, 1.0)
+    let coated = reflected + tint.clamp(0.0, 1.0) * 0.08;
+    (mapped * (1.0 - alpha) + coated * alpha).clamp(0.0, 1.0)
 }
 #[test]
 fn aa_bypass_flat_and_patterns() {
@@ -121,7 +139,7 @@ fn source_detail_survives_aa_center_matching_raw_neighbor_mean() {
     image[4 * size + 5] = 1.0;
     let raw = sample(&image, size, 4.0, 4.0);
     let neighbors = cardinal(&image, size, 4.0, 4.0);
-    let filtered = aa_center(&image, size, 4.0, 4.0, true, 1.0, 0.0625, 1.0, raw, neighbors);
+    let filtered = aa_center(|x,y| sample(&image, size, x, y), 4.0, 4.0, true, 1.0, 0.0625, 1.0, raw, neighbors);
     assert!((filtered - 0.4).abs() < 1e-6);
     assert!((neighbors.iter().sum::<f32>() * 0.25 - filtered).abs() < 1e-6);
     let mut previous = filtered;
@@ -142,26 +160,95 @@ fn coating_is_quadratic_display_referred_and_retains_reflection() {
     assert!((coat(0.0, 0.0, 1.0, 1.0, 1.0) - 0.08).abs() < 1e-6);
 }
 #[test]
+fn integer_hdr_taps_match_bilinear_at_pixel_centers() {
+    let size = 3;
+    let image = [-2.0, 0.25, 4.0, 1.0, -0.5, 7.0, 3.0, 0.0, 2.0];
+    let load = |x: isize, y: isize| image[y.clamp(0, 2) as usize * size + x.clamp(0, 2) as usize];
+    for y in 0..size { for x in 0..size {
+        for (dx, dy) in [(0, 0), (0, -1), (0, 1), (1, 0), (-1, 0)] {
+            assert_eq!(load(x as isize + dx, y as isize + dy),
+                sample(&image, size, x as f32 + dx as f32, y as f32 + dy as f32));
+        }
+    }}
+    assert_ne!(sample(&image, size, 0.625, 0.625), load(1, 1));
+}
+#[test]
+fn reflection_toggle_is_local_to_the_raw_rim_even_with_aa_and_sharpen() {
+    let size = 5;
+    let keys: Vec<_> = (0..size * size).map(|i| [2, 2, 0, 1, 1][i % size]).collect();
+    let off: Vec<_> = (0..size * size).map(|i| 0.2 + 0.1 * (i / size) as f32).collect();
+    let on: Vec<_> = off.iter().zip(&keys).map(|(&c, &k)| if k == 0 { c + 0.35 } else { c }).collect();
+    for (strength, amount) in [(1.0, 0.0), (0.0, 10.0), (1.0, 10.0)] {
+        let run = |image: &[f32], x, y| geometry_aa(image, &keys, size, x, y, strength, amount);
+        for x in [1.0, 3.0, 3.25] {
+            assert_eq!(run(&on, x, 2.375), run(&off, x, 2.375));
+        }
+        for x in [1.75, 2.0, 2.25] {
+            assert_eq!(run(&on, x, 2.375), sample(&on, size, x, 2.375));
+        }
+    }
+    // Coarse base RGB and R share bilinear reconstruction even in a mixed footprint.
+    let reflected: Vec<_> = on.iter().zip(&off).map(|(&a,&b)| a - b).collect();
+    let raw = sample(&on, size, 2.25, 2.0);
+    let r = sample(&reflected, size, 2.25, 2.0);
+    assert!((r - 0.2625).abs() < 1e-6);
+    assert!((coat(raw, r, 0.0, 0.5, 1.0) - (0.4 * 0.75 + r)).abs() < 1e-6);
+}
+#[test]
+fn tangent_requires_diagonal_donors_and_ignores_zero_weight_and_clamped_outside_donors() {
+    let size = 3;
+    let mut keys = [2; 9];
+    let mut image = [0.3, 0.3, 0.3, 0.3, 0.3, 0.7, 0.3, 0.7, 0.9];
+    // All cardinals match, but the AA normal points down-right: the lower-left
+    // tangent sample includes index 6, which a nearest/guide test could miss.
+    let uniform = aa(&image, size, 1.0, 1.0, true, 1.0, 0.0625, 2.0, 0.0);
+    assert!(uniform > image[4]);
+    assert_eq!(geometry_aa(&image, &keys, size, 1.0, 1.0, 1.0, 0.0), uniform);
+    assert!(geometry_aa(&image, &keys, size, 1.0, 1.0, 0.0, 10.0) < image[4]);
+    for foreign in [0, 1, 3] {
+        keys[6] = foreign;
+        let run = |image: &[f32]| geometry_aa(image, &keys, size, 1.0, 1.0, 1.0, 0.0);
+        let before = run(&image);
+        image[6] = 1.0 - image[6];
+        assert_eq!(run(&image), before);
+        assert_eq!(footprint_key(&keys, size, -0.25, 1.0), 2);
+        assert_eq!(footprint_key(&keys, size, -0.25, 1.125), 0);
+    }
+}
+#[test]
 fn shader_keeps_post_process_order_and_bounded_taps() {
-    let source = include_str!("shaders/resolve.wgsl");
-    assert!(source.contains("@binding(3) var guide"));
-    assert!(source.contains("@binding(4) var reflection"));
-    assert!(source.contains("opacity*opacity*glass_mask(uv)"));
-    assert!(source.contains("let tint = clamp(u.glass.rgb"));
+    let (_, source) = crate::renderer::material_shader_sources();
+    assert!(source.contains("@binding(2) var guide"));
+    assert!(source.contains("@binding(3) var reflection"));
+    assert!(source.contains("@binding(18) var<uniform> ui_style"));
+    assert!(source.contains("alpha = opacity*opacity*mask"));
+    assert!(source.contains("tint = clamp(appearance.coating.rgb"));
     assert!(source.contains("light*0.2"));
-    assert!(source.contains("let aa_center = antialias(in.uv,center,n,s,e,w)"));
+    assert!(source.contains("let aa_center = antialias(p,last,key,center,n,s,e,w)"));
     assert!(source.contains("mapped = sharpened(aa_center,center,n,s,e,w)"));
-    assert!(source.contains("mapped = coat(mapped,in.uv)"));
     let aa_source = source.split("fn antialias(").nth(1).unwrap().split("fn mask_load(").next().unwrap();
     assert_eq!(aa_source.matches("sharpened(").count(), 0);
     assert_eq!(aa_source.matches("display_color(").count(), 2);
     let fragment = source.split("@fragment fn fs_main").nth(1).unwrap();
-    assert_eq!(fragment.matches("display_color(").count(), 5);
-    assert_eq!(source.matches("display_color(").count(), 8); // definition + seven maximum calls
+    assert!(fragment.find("let aa_center").unwrap() < fragment.find("mapped = sharpened").unwrap());
+    assert!(fragment.find("mapped = sharpened").unwrap() < fragment.find("mapped = coat").unwrap());
+    assert!(fragment.contains("let native_pixel = all(target_extent == hdr_extent)"));
+    assert!(fragment.contains("if (native_pixel) { base = textureLoad(hdr,pixel,0); }"));
+    assert!(fragment.contains("if (key > 0.0 &&"));
+    assert_eq!(fragment.matches("hdr_sample(p,last)").count(), 1);
+    assert_eq!(fragment.matches("compatible_color(hdr_load(pixel+").count(), 4);
+    assert_eq!(fragment.matches("display_color(").count(), 4);
     assert!(aa_source.contains("strength*0.125"));
     assert!(!aa_source.contains("loop"));
     let coat_source = source.split("fn coat(").nth(1).unwrap().split("@fragment").next().unwrap();
     assert!(!coat_source.contains("bloom"));
-    assert!(!coat_source.contains("u.look.x"));
-    assert!(coat_source.contains("tone(max(textureLoad(reflection"));
+    assert!(coat_source.contains("reflected_color(p,last,native_pixel)"));
+    // The coating uses one exposure of R for either bounded display endpoint.
+    let compose = source.split("fn compose_coating(").nth(1).unwrap().split("fn coat(").next().unwrap();
+    assert_eq!(compose.matches("u.look.x").count(), 1);
+    assert!(compose.contains("tone_exposed(incident+front.tab)"));
+    assert!(compose.contains("mix(dark,lit,front.coverage)"));
+    let front = fragment.find("lens_core(").unwrap();
+    assert!(fragment.find("mapped = sharpened").unwrap() < front);
+    assert!(front < fragment.find("mapped = coat").unwrap());
 }

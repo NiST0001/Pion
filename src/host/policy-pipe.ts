@@ -2,7 +2,6 @@ import { Socket } from 'node:net'
 import { createHash } from 'node:crypto'
 import { assertGeneratedPngData } from '../main/agent/png-validation'
 import { isCodexImageRequestModel, isCodexImageRequestQuality, isCodexImageRequestSize, validateImageReferencePaths } from '../shared/image-generation'
-import { GENERATED_IMAGE_CHUNK_BYTES as IMAGE_CHUNK, GENERATED_IMAGE_TRANSFER_BYTES as IMAGE_LIMIT, type NativeGeneratedImageTransfer } from '../shared/desktop-protocol/policy-runtime'
 import { resolve } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { TextDecoder } from 'node:util'
@@ -10,7 +9,12 @@ import type { ToolPermissionStore } from '../main/tool-permissions'
 import type { ToolPermissionCategory } from '../shared/types'
 import { validateQuestionSettings, type QuestionSettings } from '../shared/question-settings'
 import { parseDesktopJson } from '../shared/desktop-protocol/handshake'
-import { parseNativeTaskRuntimeSnapshot, type NativeTaskRuntimeSnapshot, type PermissionRuntimeChannel, type PolicyExecutionRequest } from '../shared/desktop-protocol/policy-runtime'
+import {
+  GENERATED_IMAGE_CHUNK_BYTES as IMAGE_CHUNK, GENERATED_IMAGE_TRANSFER_BYTES as IMAGE_LIMIT,
+  parseNativeGeneratedImageAppendProof, parseNativeTaskRuntimeSnapshot,
+  type NativeGeneratedImageAppendProof, type NativeGeneratedImageTransfer, type NativeTaskRuntimeSnapshot,
+  type PermissionRuntimeChannel, type PolicyExecutionRequest
+} from '../shared/desktop-protocol/policy-runtime'
 import { encodeFrame, FrameDecoder } from './frame-codec'
 
 const LIMIT = 16 * 1024
@@ -49,7 +53,7 @@ function transport(stream: Duplex, receive: (value: Record<string, any>) => void
   })
   return {
     fail,
-    write(value: unknown): Promise<void> {
+    write(value: unknown, onWritten?: () => void): Promise<void> {
       if (failed) return Promise.reject(new Error('Policy pipe closed'))
       let frame: Uint8Array
       try { frame = encodeFrame(Buffer.from(JSON.stringify(value)), LIMIT) } catch { fail(); return Promise.reject(new Error('Policy output budget')) }
@@ -57,7 +61,10 @@ function transport(stream: Duplex, receive: (value: Record<string, any>) => void
       queued += frame.length
       const written = tail.then(() => new Promise<void>((done, reject) => {
         if (failed) { reject(new Error('Policy pipe closed')); return }
-        stream.write(frame, error => error ? reject(error) : done())
+        stream.write(frame, error => {
+          if (error || failed) { reject(error ?? new Error('Policy pipe closed')); return }
+          try { onWritten?.(); done() } catch (cause) { reject(cause) }
+        })
       }))
       tail = written.finally(() => { queued -= frame.length })
       void tail.catch(fail)
@@ -73,9 +80,17 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
   authorize?(request: PolicyExecutionRequest, assertPipe: () => void): Promise<() => void>
   onRetire?(): void
   /** Captures original client/backend/run/epoch before any bytes are admitted. */
-  generatedImageConsumer?(header: NativeGeneratedImageTransfer): ((bytes: Uint8Array) => Promise<void>) & { assertCurrent?(): void }
+  generatedImageConsumer?(header: NativeGeneratedImageTransfer): ((bytes: Uint8Array, transferId: number) => Promise<void>) & { assertCurrent?(): void }
+  /** Verifies the append against the original Bridge capture, after byte commit. */
+  generatedImageBind?(proof: NativeGeneratedImageAppendProof): void
 }) {
+  const { generatedImageConsumer, generatedImageBind } = options
   let retired = false, exited = false, hello = false, lastId = 0
+  let processClose: Promise<void> | undefined
+  // Bounded by the existing 512 admitted calls per pipe. Retain identity only.
+  const acknowledgedImages = new Map<number, {
+    runtimeId: string; toolCallId: string; acknowledgedAfterRequestId: number
+  }>()
   let nativeTasks: NativeTaskRuntimeSnapshot | undefined
   let nativeTaskRuntime: string | undefined
   let nativeTaskRevision = 0
@@ -83,11 +98,13 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
     if (retired) return
     retired = true
     nativeTasks = undefined
+    acknowledgedImages.clear()
     options.onRetire?.()
   }
   // A disconnected partial transaction stays held until verified process exit.
-  let image: { id: number; header: NativeGeneratedImageTransfer; bytes: Buffer; offset: number; sequence: number;
-    committing: boolean; consume: ((bytes: Uint8Array) => Promise<void>) & { assertCurrent?(): void } } | undefined
+  type ImageTransfer = { id: number; header: NativeGeneratedImageTransfer; bytes: Buffer; offset: number; sequence: number;
+    committing: boolean; consume: ReturnType<NonNullable<typeof generatedImageConsumer>> }
+  let image: ImageTransfer | undefined
   const imageCalls = new Set<string>()
   let imageSerial = 0, imageRequestInFlight = false
   const leases = new Map<string, { release(): void }>()
@@ -104,7 +121,7 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
       exact(message, ['kind', 'version'])
       if (message.kind !== 'policy-hello' || message.version !== 1) throw new Error('Policy version')
       assertCurrent(); hello = true
-      void io.write({ kind: 'policy-ready', version: 1, ...(options.generatedImageConsumer ? { generatedImages: true } : {}) }).then(readyResolve, readyReject)
+      void io.write({ kind: 'policy-ready', version: 1, ...(generatedImageConsumer ? { generatedImages: true } : {}) }).then(readyResolve, readyReject)
       return
     }
     exact(message, ['kind', 'id', 'method', 'params'])
@@ -115,6 +132,7 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
       if (imageRequestInFlight) throw new Error('Concurrent generated image transaction')
       imageRequestInFlight = true
     }
+    let commitAttempt: ImageTransfer | undefined
     const operation = Promise.resolve().then(async () => {
       if (message.method === 'execution.end') {
         const p = record(message.params); exact(p, ['leaseId'])
@@ -124,12 +142,12 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
       }
       assertCurrent()
       if (message.method === 'generatedImage.begin') {
-        if (!options.generatedImageConsumer || image) throw new Error('Generated image lane unavailable')
+        if (!generatedImageConsumer || image) throw new Error('Generated image lane unavailable')
         const p = record(message.params); exact(p, ['runtimeId', 'toolCallId', 'cwd', 'sha256', 'chunks', 'details'])
         const d = record(p.details)
         exact(d, ['version', 'provider', 'requestedModel', 'resolvedModel', 'path', 'mimeType', 'byteLength', 'width', 'height', 'previewAvailable', 'operation', 'requestedSize', 'requestedQuality', 'referenceCount'])
         if (!bounded(p.runtimeId) || !bounded(p.toolCallId) || !bounded(p.cwd) || resolve(p.cwd) !== resolve(options.cwd)
-          || imageCalls.has(`${p.runtimeId}:${p.toolCallId}`) || imageCalls.size >= 512 || typeof p.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(p.sha256)
+          || imageCalls.size >= 512 || typeof p.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(p.sha256)
           || d.version !== 2 || d.provider !== 'openai-codex' || d.resolvedModel !== null || d.mimeType !== 'image/png'
           || !isCodexImageRequestModel(d.requestedModel) || !isCodexImageRequestSize(d.requestedSize) || !isCodexImageRequestQuality(d.requestedQuality)
           || !Number.isSafeInteger(d.byteLength) || d.byteLength < 1 || d.byteLength > IMAGE_LIMIT
@@ -141,10 +159,12 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
           || p.chunks !== Math.ceil(d.byteLength / IMAGE_CHUNK)) throw new Error('Invalid generated image transfer')
         validateImageReferencePaths([d.path])
         if (!/\.png$/i.test(d.path)) throw new Error('Invalid generated image format')
+        const callKey = JSON.stringify([p.runtimeId, p.toolCallId])
+        if (imageCalls.has(callKey)) throw new Error('Generated image call already admitted')
         const header = structuredClone(p) as NativeGeneratedImageTransfer
-        const consume = options.generatedImageConsumer(header)
+        const consume = generatedImageConsumer(header)
         consume.assertCurrent?.()
-        imageCalls.add(`${p.runtimeId}:${p.toolCallId}`)
+        imageCalls.add(callKey)
         image = { id: ++imageSerial, header, consume, bytes: Buffer.alloc(d.byteLength), offset: 0, sequence: 0, committing: false }
         return { transferId: image.id }
       }
@@ -166,10 +186,23 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
           || createHash('sha256').update(transfer.bytes).digest('hex') !== transfer.header.sha256) throw new Error('Incomplete generated image')
         transfer.consume.assertCurrent?.()
         transfer.committing = true
+        commitAttempt = transfer
         assertGeneratedPngData(transfer.bytes, { width: transfer.header.details.width, height: transfer.header.details.height })
-        await transfer.consume(transfer.bytes)
+        await transfer.consume(transfer.bytes, transfer.id)
         assertCurrent()
         // Cleared only after the response callback below positively drains.
+        return null
+      }
+      if (message.method === 'generatedImage.bind') {
+        const proof = parseNativeGeneratedImageAppendProof(message.params)
+        const receipt = acknowledgedImages.get(proof.transferId)
+        if (!generatedImageBind || !receipt || message.id <= receipt.acknowledgedAfterRequestId
+          || receipt.runtimeId !== proof.runtimeId || receipt.toolCallId !== proof.toolCallId) {
+          throw new Error('Generated image has no matching acknowledged transfer')
+        }
+        // Consume before dispatch, including on an explicit Bridge rejection.
+        acknowledgedImages.delete(proof.transferId)
+        generatedImageBind(proof)
         return null
       }
       if (message.method === 'nativeTasks.publish') {
@@ -219,16 +252,22 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
     const response = operation.then(
       value => {
         if (isImageRequest) imageRequestInFlight = false
-        return io.write({ kind: 'response', id: message.id, ok: true, value }).then(() => {
-          if (message.method === 'generatedImage.commit') { image?.bytes.fill(0); image = undefined }
+        return io.write({ kind: 'response', id: message.id, ok: true, value }, () => {
+          if (commitAttempt && image === commitAttempt) {
+            const { id, header: { runtimeId, toolCallId }, bytes } = commitAttempt
+            bytes.fill(0); image = undefined
+            // A request received before this write completed cannot bind, even
+            // if its queued operation happens to run after the callback.
+            if (!retired && generatedImageBind) acknowledgedImages.set(id, { runtimeId, toolCallId, acknowledgedAfterRequestId: lastId })
+          }
         })
       },
       () => {
         if (isImageRequest) imageRequestInFlight = false
-        return io.write({ kind: 'response', id: message.id, ok: false }).then(() => {
+        return io.write({ kind: 'response', id: message.id, ok: false }, () => {
           // Explicit refusal after commit is a positive software receipt. The file
           // and provider usage already succeeded; no retry or new Images request.
-          if (message.method === 'generatedImage.commit' && image?.committing) { image.bytes.fill(0); image = undefined }
+          if (commitAttempt && image === commitAttempt) { commitAttempt.bytes.fill(0); image = undefined }
         })
       }
     ).catch(() => {})
@@ -242,14 +281,16 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
       try { assertCurrent() } catch { return undefined }
       return nativeTasks ? structuredClone(nativeTasks) : undefined
     },
-    /** Call only after stopWithProcessExit/stopForHistory has positively returned. */
-    async confirmProcessExit() {
-      retire(); exited = true
-      while (pending.size) await Promise.allSettled([...pending])
-      for (const lease of leases.values()) lease.release()
-      leases.clear()
-      image?.bytes.fill(0); image = undefined
-      stream.destroy()
+    /** Call only with captured child exit and all inherited stdio closed. */
+    confirmProcessExit(): Promise<void> {
+      return processClose ??= Promise.resolve().then(async () => {
+        retire(); exited = true
+        while (pending.size) await Promise.allSettled([...pending])
+        for (const lease of leases.values()) lease.release()
+        leases.clear()
+        image?.bytes.fill(0); image = undefined
+        stream.destroy()
+      })
     }
   }
 }
@@ -290,7 +331,8 @@ export function connectPermissionRuntimeChannel(stream: Duplex): { channel: Perm
     await ready
     if ((retired && !ending) || pending.size >= MAX_PENDING || id === Number.MAX_SAFE_INTEGER) throw new Error('Policy channel unavailable')
     const requestId = ++id
-    if (method.startsWith('generatedImage.')) imageRequestIds.add(requestId)
+    // Unknown delivery of bytes keeps the original builtin callback pending.
+    if (method.startsWith('generatedImage.') && method !== 'generatedImage.bind') imageRequestIds.add(requestId)
     const result = new Promise<any>((resolveRequest, rejectRequest) => pending.set(requestId, { resolve: resolveRequest, reject: rejectRequest }))
     void io.write({ kind: 'request', id: requestId, method, params }).catch(error => {
       if (!imageRequestIds.has(requestId)) { pending.get(requestId)?.reject(error); pending.delete(requestId) }
@@ -304,17 +346,28 @@ export function connectPermissionRuntimeChannel(stream: Duplex): { channel: Perm
       imagePending = true
       try {
         const reply = record(await request('generatedImage.begin', header)); exact(reply, ['transferId'])
-        if (!Number.isSafeInteger(reply.transferId) || reply.transferId < 1) { io.fail(); throw new Error('Invalid generated image admission') }
+        const transferId: unknown = reply.transferId
+        if (typeof transferId !== 'number' || !Number.isSafeInteger(transferId) || transferId < 1) { io.fail(); throw new Error('Invalid generated image admission') }
         for (let offset = 0, sequence = 0; offset < bytes.byteLength; offset += IMAGE_CHUNK, sequence++) {
-          const ack = await request('generatedImage.chunk', { transferId: reply.transferId, sequence,
+          const ack = await request('generatedImage.chunk', { transferId, sequence,
             data: Buffer.from(bytes.subarray(offset, offset + IMAGE_CHUNK)).toString('base64') })
           if (ack !== null) { io.fail(); throw new Error('Invalid generated image chunk ACK') }
         }
-        const ack = await request('generatedImage.commit', { transferId: reply.transferId })
+        const ack = await request('generatedImage.commit', { transferId })
         if (ack !== null) { io.fail(); throw new Error('Invalid generated image commit ACK') }
+        return transferId
       } catch (error) {
         if (retired) await new Promise<never>(() => {})
         throw error
+      } finally { imagePending = false }
+    },
+    async bindGeneratedImage(proof) {
+      if (!generatedImages || imagePending) throw new Error('Generated image channel unavailable')
+      const params = parseNativeGeneratedImageAppendProof(proof)
+      imagePending = true
+      try {
+        const ack = await request('generatedImage.bind', params)
+        if (ack !== null) { io.fail(); throw new Error('Invalid generated image bind ACK') }
       } finally { imagePending = false }
     },
     async beginExecution(input: PolicyExecutionRequest) {

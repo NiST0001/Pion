@@ -68,7 +68,10 @@ export interface ImageGenerationToolOptions extends CodexImageTransportOptions {
   /** Trusted runtime composition only; no bytes or receipt enter SDK tool results. */
   onGeneratedImage?: (receipt: object) => void | Promise<void>
 }
-const generatedImageSources = new WeakMap<object, { toolCallId: string; cwd: string; bytes: Uint8Array; details: GeneratedImageDetails }>()
+const generatedImageSources = new WeakMap<object, {
+  toolCallId: string; cwd: string; bytes: Uint8Array; details: GeneratedImageDetails;
+  result: AgentToolResult<ImageGenerationToolDetails>
+}>()
 /** Factory-minted identity, consumed once. Text, paths and tool names confer no authority. */
 export function claimBuiltinGeneratedImage(receipt: object) {
   const source = generatedImageSources.get(receipt)
@@ -484,13 +487,6 @@ export function createImageGenerationTool(options: ImageGenerationToolOptions) {
           operation: referencePaths.length ? 'edit' : 'generate', requestedSize, requestedQuality,
           referenceCount: referencePaths.length
         }
-        if (nativeSnapshot && options.onGeneratedImage) {
-          const receipt = Object.freeze({})
-          generatedImageSources.set(receipt, { toolCallId: _id, cwd, bytes: nativeSnapshot, details: { ...details } })
-          try { await options.onGeneratedImage(receipt) }
-          catch { /* private projection failure never reverses a committed image */ }
-          finally { generatedImageSources.delete(receipt) }
-        }
         const previewStatus = preview ? '' : signal.aborted ? ' 缩略图等待已中止，但原图保留。'
           : previewBusy ? ' 缩略图不可用：本进程仍有未结束的解码任务，但原图保存成功。'
           : ' 缩略图不可用，但原图保存成功。'
@@ -500,7 +496,17 @@ export function createImageGenerationTool(options: ImageGenerationToolOptions) {
           text: `原图已保存：${details.path}（PNG，${details.width} × ${details.height}，${details.byteLength} 字节）。请求型号：${requestLabel}；实际版本未报告。请求尺寸：${requestedSize}；请求质量：${requestedQuality}；${referencePaths.length ? `编辑请求，参考图 ${referencePaths.length} 张` : '文字生图请求'}。请求设置不保证服务接受或精确输出。${saved.warning ? ` ${saved.warning}` : ''}${previewStatus} 可用 read 读取原图，不要重复生成。`
         }]
         if (preview) content.push(preview)
-        return { content, details: { imageGeneration: details } }
+        // The receipt authenticates the exact execution result returned below,
+        // before SDK hooks or normalization can rewrite its content or details.
+        const result = { content, details: { imageGeneration: details } }
+        if (nativeSnapshot && options.onGeneratedImage) {
+          const receipt = Object.freeze({})
+          generatedImageSources.set(receipt, { toolCallId: _id, cwd, bytes: nativeSnapshot, details: { ...details }, result })
+          try { await options.onGeneratedImage(receipt) }
+          catch { /* private projection failure never reverses a committed image */ }
+          finally { generatedImageSources.delete(receipt); nativeSnapshot.fill(0) }
+        }
+        return result
       } finally { scope.dispose(); inFlight = false }
     }
   })

@@ -1,7 +1,7 @@
-import type { GitCommitTreeCursor, GitCommitTreePage } from '../git-commit-tree'
+import { GIT_COMMIT_TREE_PAGE_SIZE, type GitCommitTreeCursor, type GitCommitTreePage } from '../git-commit-tree'
 import type { BranchInfo, GitDiffScope, GitFileStatus, GitOperation } from '../types'
 
-export const NATIVE_P4_GIT_OPERATIONS = ['status', 'diff', 'history', 'worktrees', 'stage', 'unstage', 'commit', 'discard', 'createWorktree', 'deleteWorktree', 'applySelection'] as const
+export const NATIVE_P4_GIT_OPERATIONS = ['status', 'diff', 'history', 'worktrees', 'stage', 'unstage', 'commit', 'discard', 'createWorktree', 'deleteWorktree', 'renameBranch', 'applySelection'] as const
 export type NativeP4GitOperation = typeof NATIVE_P4_GIT_OPERATIONS[number]
 export const NATIVE_GIT_FILE_LIMIT = 512
 export const NATIVE_GIT_DIFF_LINES = 120
@@ -23,16 +23,17 @@ export interface NativeGitDiff extends NativeGitSnapshot {
 }
 export interface NativeGitHistory extends NativeGitSnapshot { page: GitCommitTreePage }
 export interface NativeGitWorktrees extends NativeGitSnapshot { worktrees: BranchInfo[]; truncated: boolean; worktreeMutationsEnabled: boolean }
+export type NativeGitWorktreeOperation = 'createWorktree' | 'deleteWorktree' | 'renameBranch'
 export interface NativeGitWorktreeArgs extends NativeGitSnapshot {
-  confirmed: true; sideEffectsConfirmed: true; branch: string; cwd: string | null
+  confirmed: true; sideEffectsConfirmed: true; branch: string; cwd: string | null; newBranch?: string
 }
 /** Exact effects receipt; failure/unknown preserves published effects, never implies rollback. */
 export interface NativeGitWorktreeResult {
-  operation: 'createWorktree' | 'deleteWorktree'
-  outcome: 'completed' | 'partial' | 'unknown'
-  cwd: string | null; branch: string
+  operation: NativeGitWorktreeOperation
+  outcome: 'completed' | 'completed-review-unavailable' | 'partial' | 'unknown'
+  cwd: string | null; branch: string; newBranch?: string
   worktree: 'created' | 'removed' | 'unchanged' | 'unknown'
-  branchState: 'created' | 'removed' | 'unchanged' | 'unknown'
+  branchState: 'created' | 'removed' | 'renamed' | 'unchanged' | 'unknown'
   refreshRequired: true
 }
 export interface NativeGitMutationArgs extends NativeGitSnapshot {
@@ -47,6 +48,11 @@ export type NativeGitArgs = NativeGitSelectionArgs | NativeGitMutationArgs | Nat
 
 function record(v: unknown): v is Record<string, unknown> { return !!v && typeof v === 'object' && !Array.isArray(v) }
 function text(v: unknown, max = 4096): v is string { return typeof v === 'string' && v.length > 0 && v.length <= max && !v.includes('\0') }
+function branchName(v: unknown): v is string {
+  return text(v, 512) && v === v.trim() && !v.startsWith('-') && !/[\x00-\x20\x7f~^:?*\[\\]/.test(v)
+    && !v.includes('..') && !v.includes('@{') && !v.endsWith('.')
+    && v.split('/').every(p => p && !p.startsWith('.') && !p.endsWith('.lock'))
+}
 export function parseNativeP4GitArgs(operation: string, args: unknown): NativeGitArgs {
   if (!record(args)) throw new Error('Invalid Git arguments')
   const keys = Object.keys(args)
@@ -65,17 +71,17 @@ export function parseNativeP4GitArgs(operation: string, args: unknown): NativeGi
       || (args.hunkId === null ? args.lineIds.length === 0 : !text(args.hunkId, 512) || args.lineIds.length !== 0)) throw new Error('Invalid Git selection intent')
     return args as unknown as NativeGitSelectionArgs
   }
-  if (operation === 'createWorktree' || operation === 'deleteWorktree') {
-    const allowed = ['snapshotId', 'stamp', 'revision', 'root', 'confirmed', 'sideEffectsConfirmed', 'branch', 'cwd']
+  if (operation === 'createWorktree' || operation === 'deleteWorktree' || operation === 'renameBranch') {
+    const rename = operation === 'renameBranch'
+    const allowed = ['snapshotId', 'stamp', 'revision', 'root', 'confirmed', 'sideEffectsConfirmed', 'branch', 'cwd', ...(rename ? ['newBranch'] : [])]
     if (keys.length !== allowed.length || !keys.every(k => allowed.includes(k)) || !text(args.root)
       || !text(args.snapshotId, 256) || !text(args.stamp, 512) || !text(args.revision, 512)
-      || args.confirmed !== true || args.sideEffectsConfirmed !== true || !text(args.branch, 512)
-      || args.branch !== args.branch.trim() || args.branch.startsWith('-') || /[\x00-\x20\x7f~^:?*\[\\]/.test(args.branch)
-      || args.branch.includes('..') || args.branch.includes('@{') || args.branch.endsWith('.')
-      || args.branch.split('/').some(p => !p || p.startsWith('.') || p.endsWith('.lock'))
-      || (operation === 'createWorktree' ? args.cwd !== null : !text(args.cwd))) throw new Error('Invalid worktree intent')
+      || args.confirmed !== true || args.sideEffectsConfirmed !== true || !branchName(args.branch)
+      || (operation === 'createWorktree' ? args.cwd !== null : !text(args.cwd))
+      || (rename && (args.cwd !== args.root || !branchName(args.newBranch) || args.newBranch === args.branch))) throw new Error('Invalid worktree intent')
     return { root: args.root, snapshotId: args.snapshotId, stamp: args.stamp, revision: args.revision,
-      confirmed: true, sideEffectsConfirmed: true, branch: args.branch, cwd: args.cwd as string | null }
+      confirmed: true, sideEffectsConfirmed: true, branch: args.branch, cwd: args.cwd as string | null,
+      ...(rename ? { newBranch: args.newBranch as string } : {}) }
   }
   if (['stage', 'unstage', 'commit', 'discard'].includes(operation)) {
     const allowed = ['snapshotId', 'stamp', 'revision', 'root', 'confirmed', 'sideEffectsConfirmed', 'paths', 'message']
@@ -94,8 +100,11 @@ export function parseNativeP4GitArgs(operation: string, args: unknown): NativeGi
   if (operation === 'history' && keys.length === 1 && keys[0] === 'cursor') {
     const c = args.cursor
     if (c === null) return { cursor: null }
-    if (record(c) && Object.keys(c).length === 2 && text(c.revision, 256)
-      && Number.isSafeInteger(c.offset) && (c.offset as number) >= 0) return { cursor: { revision: c.revision, offset: c.offset as number } }
+    if (record(c) && Object.keys(c).length === 2 && typeof c.revision === 'string'
+      && /^[0-9a-f]{64}$/.test(c.revision) && typeof c.offset === 'number' && Number.isSafeInteger(c.offset)
+      && c.offset >= 0 && c.offset <= 0x7fff_ffff - GIT_COMMIT_TREE_PAGE_SIZE) {
+      return { cursor: { revision: c.revision, offset: c.offset } }
+    }
   }
   if (operation === 'diff' && keys.length === 5 && keys.every(k => ['snapshotId', 'stamp', 'revision', 'path', 'scope'].includes(k))
     && text(args.stamp, 512) && text(args.revision, 512) && text(args.snapshotId, 256) && text(args.path) && !args.path.startsWith('/') && !args.path.includes('\\')

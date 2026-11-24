@@ -1,5 +1,7 @@
 # 原生模块导航
 
+> GPUI 与独立窗口共用确定性玻璃光学：壁纸和媒体完整留在玻璃后方，透射用单套正权重低通背景金字塔作类高斯重建，零模糊精确旁路。平坦玻璃只反射前方界面灯；倒角的反射射线命中有限后方背景且无遮挡时，采样相应壁纸或媒体。直视灯在玻璃滤镜之后、文字与 F12 之前按最终目标像素覆盖率合成于前景，共用曝光与输出转换。无全屏 Bloom、跨帧玻璃历史或预热。
+
 | 目录 | 职责 |
 | --- | --- |
 | [`ui/`](ui/README.md) | 纯 Rust 颜色、材质与场景计算；无 IO、定时器或 GPU。 |
@@ -9,7 +11,9 @@
 | [`computer-use/`](computer-use/README.md) | 独立受控的 Linux Wayland 系统 helper，负责获准的捕获与显式输入路径；其权限和生命周期独立于光追窗口。 |
 | [`licenses/`](licenses/README.md) | 原生依赖及素材许可来源、通知和审查账本归档；发行仍须核对实际构件。 |
 
-依赖方向为 `gpui → raytrace → ui`；`gpui` 也直接依赖 `ui`。实际声明见各目录 `Cargo.toml`。统一入口 [`scripts/dev-native.mjs`](../scripts/dev-native.mjs) 调用 `gpui` wrapper；原 Node 诊断、业务 owner 和关闭屏障保留，当前窗口绘制背景、光追玻璃输入框/附件按钮与 F12；纯动效归 `ui::animation`，GPUI `controls/` 与 `system/` 分持控件适配和仅本地文件选择请求，局部 UI 发光沿 `raytrace::ui_material` 进入真实反射；GPUI 提供现成输入/IME，光追沿同一设备和 surface 合成。详见[输入框接线](../docs/native/gpui-glass-composer.md)。
+依赖方向为 `gpui → raytrace → ui`；`gpui` 也直接依赖 `ui`。实际声明见各目录 `Cargo.toml`。统一入口 [`scripts/dev-native.mjs`](../scripts/dev-native.mjs) 调用 `gpui` wrapper；原 Node 诊断、业务 owner 和关闭屏障保留，当前窗口绘制背景、玻璃输入框/附件/侧栏/顶栏与 F12；纯动效归 `ui::animation`，GPUI `controls/` 与 `system/` 分持控件适配和仅本地文件选择请求，局部 UI 发光沿 `raytrace::ui_material` 进入确定性有限灯反射；GPUI 提供现成输入/IME，光追沿同一设备和 surface 合成。详见[输入框接线](../docs/native/gpui-glass-composer.md)。
+
+当前外观与帧图像准入见[渲染说明](raytrace/README.md)；历史 GPU 测量、预览与实际硬件证据按快照另记于[输入框接线](../docs/native/gpui-glass-composer.md)。
 
 ## Cargo 边界
 

@@ -18,9 +18,10 @@ impl Interaction {
     pub fn offsets(&self) -> &BTreeMap<u32, [f32; 2]> { &self.offsets }
     pub fn selected(&self) -> Option<u32> { self.selected }
     pub fn is_dragging(&self) -> bool { self.drag.is_some() }
-    pub fn begin(&mut self, scene: &Scene, point: [f32; 2], radius: f32) -> bool {
+    pub fn begin(&mut self, scene: &Scene, point: [f32; 2], radius: f32) -> bool {self.begin_filtered(scene,point,radius,[true;4])}
+    pub fn begin_filtered(&mut self, scene: &Scene, point: [f32;2],radius:f32,enabled:[bool;4])->bool {
         if self.drag.is_some() { return false; }
-        let Some(object) = scene.pick(point, radius) else { return false; };
+        let Some(object) = scene.pick_ui_filtered(point, radius, enabled) else { return false; };
         self.selected = Some(object);
         self.drag = Some(Drag { object, start: point, before: self.offsets.get(&object).copied() });
         true
@@ -53,7 +54,7 @@ impl Interaction {
     }
 }
 
-/// Same fixed orthographic projection as trace.wgsl, applied to logical UV.
+/// Same fixed orthographic projection as lens_optics.wgsl, applied to logical UV.
 pub fn world_from_uv(uv: [f32; 2], aspect: f32) -> Option<[f32; 2]> {
     if !uv.iter().all(|v| v.is_finite()) || !aspect.is_finite() || aspect <= 0.0 { return None; }
     let point = [(uv[0]-1.0)*aspect+0.8, 0.5-uv[1]];

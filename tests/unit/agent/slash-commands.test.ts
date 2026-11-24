@@ -5,6 +5,7 @@ import {
   DESKTOP_SLASH_COMMAND_NAMES,
   PENDING_PI_SLASH_COMMAND_NAMES,
   PREPARATION_SLASH_COMMAND_NAMES,
+  isRetiredSlashCommand,
   parseDesktopSlashCommand
 } from '../../../src/shared/slash-commands'
 
@@ -18,12 +19,12 @@ describe('desktop slash command catalog', () => {
   it('includes all 24 Pi core commands, diagnostics, llama and Pion commands exactly once', () => {
     expect(PI_CORE_COMMAND_NAMES).toHaveLength(24)
     expect(DESKTOP_SLASH_COMMAND_NAMES).toEqual([
-      ...PI_CORE_COMMAND_NAMES, 'debug', 'llama', 'plan', 'yolo', 'verify', 'agents', 'stats'
+      ...PI_CORE_COMMAND_NAMES, 'debug', 'llama', 'plan', 'yolo', 'verify', 'stats'
     ])
     expect(DESKTOP_SLASH_COMMAND_NAMES).toEqual(DESKTOP_SLASH_COMMANDS.map((command) => command.name))
     expect(new Set(DESKTOP_SLASH_COMMAND_NAMES).size).toBe(DESKTOP_SLASH_COMMAND_NAMES.length)
     expect(DESKTOP_SLASH_COMMANDS.filter((command) => command.source === 'pion').map((command) => command.name))
-      .toEqual(['plan', 'yolo', 'verify', 'agents', 'stats'])
+      .toEqual(['plan', 'yolo', 'verify', 'stats'])
     expect(DESKTOP_SLASH_COMMANDS.filter((command) => command.source === 'builtin')).toHaveLength(26)
     expect(BUILTIN_SLASH_COMMANDS).toBe(DESKTOP_SLASH_COMMANDS)
   })
@@ -43,11 +44,22 @@ describe('desktop slash command catalog', () => {
     for (const name of PREPARATION_SLASH_COMMAND_NAMES) expect(DESKTOP_SLASH_COMMAND_NAMES).toContain(name)
     for (const name of [
       'settings', 'resume', 'session', 'trust', 'hotkeys', 'changelog', 'debug',
-      'plan', 'yolo', 'verify', 'agents', 'stats', ...PENDING_PI_SLASH_COMMAND_NAMES
+      'plan', 'yolo', 'verify', 'stats', ...PENDING_PI_SLASH_COMMAND_NAMES
     ]) expect(PREPARATION_SLASH_COMMAND_NAMES).toContain(name)
     for (const name of ['compact', 'new', 'name', 'clone', 'model', 'thinking', 'login', 'logout', 'export', 'quit']) {
       expect(PREPARATION_SLASH_COMMAND_NAMES).not.toContain(name)
     }
+  })
+})
+
+describe('isRetiredSlashCommand', () => {
+  it.each(['/agents', ' \t/AGENTS \t', '/Agents goal', '/agents\nfirst line\nsecond line', '/agents\u2028goal'])('reserves the exact retired command %j without routing it as native', (text) => {
+    expect(isRetiredSlashCommand(text)).toBe(true)
+    expect(parseDesktopSlashCommand(text)).toBeNull()
+  })
+
+  it.each(['/agent', '/agents-extra', '/agents.md', '/agents/path', '/verify', 'Discuss /agents', 'first line\n/agents'])('leaves other text alone: %j', (text) => {
+    expect(isRetiredSlashCommand(text)).toBe(false)
   })
 })
 

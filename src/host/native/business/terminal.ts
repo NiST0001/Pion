@@ -118,7 +118,7 @@ export function createNativeP6TerminalDomain(ports: NativeP6TerminalPorts): Nati
       if (!('terminalId' in input)) return `terminal:${operation}`
       const source = ports.service.snapshot(ports.ownerId, input.terminalId)
       return `terminal:${operation}:${source.id}`
-    }
+    },
     parse(operation, args) { return parseNativeTerminalInput(operation as NativeTerminalOperation, args) },
     execute(operation, args, context) {
       live(context)

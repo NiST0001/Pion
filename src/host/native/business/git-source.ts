@@ -7,7 +7,7 @@ import type { GitService } from '../../../main/git-service'
 import { parseGitWorktrees } from '../../../main/git'
 import { withReadonlyGitRunner, type ReadonlyGitRunner, type GitProcessOptions } from '../../../main/git/process'
 import type { NativeP4GitPorts } from './git'
-import type { NativeGitMutationArgs, NativeGitWorktreeArgs, NativeGitSelectionArgs } from '../../../shared/desktop-protocol/native-p4-git'
+import type { NativeGitMutationArgs, NativeGitWorktreeArgs, NativeGitWorktreeOperation, NativeGitSelectionArgs } from '../../../shared/desktop-protocol/native-p4-git'
 import { GIT_COMMIT_TREE_PAGE_SIZE } from '../../../shared/git-commit-tree'
 import { GitMetadataCloseUnknown } from '../../../main/git/commit-tree'
 import { invokeNativeWorktreeLifecycle, type NativeWorktreeLifecyclePort } from './worktrees'
@@ -429,7 +429,7 @@ export function createNativeP4GitSource(options: {
     if (!options.worktreeLifecycle) throw new Error('Original worktree lifecycle port unavailable')
     options.worktreeLifecycle.assertReady(cwd)
   }
-  async function mutateWorktree(operation: 'createWorktree' | 'deleteWorktree', args: NativeGitWorktreeArgs, ownerId: number, assertCaptured: () => void) {
+  async function mutateWorktree(operation: NativeGitWorktreeOperation, args: NativeGitWorktreeArgs, ownerId: number, assertCaptured: () => void) {
     worktreeReady(args.root); assertCaptured()
     const source = await capture(args.root)
     if (source.stamp !== args.stamp || source.revision !== args.revision) throw new Error('Worktree source stale')
@@ -442,6 +442,9 @@ export function createNativeP4GitSource(options: {
     if (!expectedHead || !new RegExp(`^${HASH}$`).test(expectedHead)) throw new Error('Selected worktree HEAD unavailable')
     if (operation === 'deleteWorktree' && (!args.cwd || args.cwd === args.root || args.cwd === mainRoot
       || !registered.records.some(r => r.path === args.cwd && r.branch === args.branch))) throw new Error('Deletion target must match registered non-current worktree')
+    if (operation === 'renameBranch' && (args.cwd !== args.root || !args.newBranch
+      || block?.split('\0').filter(f => f === `branch refs/heads/${args.branch}`).length !== 1
+      || registered.records.filter(r => r.branch === args.branch).length !== 1)) throw new Error('Rename target must match the selected registered worktree and ref')
     const rows = registered.records.map((r, index) => ({ cwd: r.path, name: r.branch ?? '(detached)', isMain: index === 0,
       ...(r.branch ? { gitBranch: r.branch } : {}) }))
     // Fresh private identity for this lifecycle invocation, even if a caller reuses args.
@@ -481,6 +484,8 @@ export function createNativeP4GitSource(options: {
       const closed = takeNativeWorktreeClosedFailure(error, { operation, args: lifecycleArgs, ownerId })
       if (closed && !quarantined && !heldHandles.size) {
         if (!closed.writeAttempted) throw error
+        if (operation === 'renameBranch') return { operation, outcome: 'unknown' as const, cwd: args.root,
+          branch: args.branch, newBranch: args.newBranch, worktree: 'unknown' as const, branchState: 'unknown' as const, refreshRequired: true as const }
         return { operation, outcome: closed.worktreeRemoved ? 'partial' as const : 'unknown' as const,
           cwd: args.cwd ?? args.root, branch: args.branch,
           worktree: closed.worktreeRemoved ? 'removed' as const : 'unknown' as const,

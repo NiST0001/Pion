@@ -13,7 +13,7 @@
     "sdk": {
       "type": "object", "additionalProperties": false,
       "required": ["version", "hostPatchVersion"],
-      "properties": { "version": { "const": "1.4.0" }, "hostPatchVersion": { "const": 1 } }
+      "properties": { "version": { "enum": ["1.4.0", "1.5.2"] }, "hostPatchVersion": { "const": 1 } }
     },
     "pty": {
       "oneOf": [
@@ -43,7 +43,20 @@
     "release": { "const": "blocked" },
     "blockers": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
   },
+  "if": { "properties": { "sdk": { "properties": { "version": { "const": "1.4.0" } } } } },
+  "then": {
+    "properties": { "files": { "items": { "if": { "$ref": "#/$defs/piPackageIdentity" }, "then": { "properties": { "version": { "const": "1.4.0" } } } } } }
+  },
+  "else": {
+    "properties": { "files": { "items": { "if": { "$ref": "#/$defs/piPackageIdentity" }, "then": { "properties": { "version": { "const": "1.5.2" } } } } } }
+  },
   "$defs": {
+    "piPackageIdentity": {
+      "properties": {
+        "path": { "enum": ["service/node_modules/@earendil-works/pi-coding-agent/package.json", "service/node_modules/@earendil-works/pi-ai/package.json"] }
+      },
+      "required": ["path"]
+    },
     "node": {
       "type": "object", "additionalProperties": false,
       "required": ["version", "modules", "platform", "arch", "sha256"],

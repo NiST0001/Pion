@@ -1,7 +1,4 @@
 /** Build this entry as Node ESM; the maintenance CLI never executes bare TypeScript. */
-import { lstat, realpath } from 'node:fs/promises'
-import { isAbsolute, resolve } from 'node:path'
-import { ProfileWriter } from './profile-writer'
 import { createNativeDataMigration } from './native/migration/data-migration'
 import { createMigrationUsageCapture, migrationSeparate, type MigrationUsageOptions } from './native/migration/migration-usage'
 
@@ -35,28 +32,6 @@ export function createMigrationTool(options: MigrationToolOptions = {}) {
       await capture?.drain()
       await tool.drain()
     }
-  }
-}
-
-/** Explicit existing profile only. The returned cooperative lease is held until its
- * caller drains its own operations and invokes release; it is not an OS process scan. */
-const unknownInstallationGuards = new Set<ProfileWriter>()
-export async function captureInstallationGuard(userData: string): Promise<ProfileWriter> {
-  if (typeof userData !== 'string' || !isAbsolute(userData) || /[\x00-\x1f\x7f]/.test(userData) || resolve(userData) !== userData) {
-    throw new Error('Explicit normalized absolute profile path required')
-  }
-  const info = await lstat(userData)
-  if (!info.isDirectory() || info.isSymbolicLink() || await realpath(userData) !== userData) {
-    throw new Error('Existing non-aliased profile directory required')
-  }
-  const guard = await ProfileWriter.acquire(userData)
-  try {
-    if (guard.userData !== userData) throw new Error('Profile directory changed during admission; marker retained')
-    await guard.assertOwned()
-    return guard
-  } catch (cause) {
-    unknownInstallationGuards.add(guard)
-    throw Object.assign(new Error('Installation profile admission unknown; original marker retained', { cause }), { closeUnknown: true })
   }
 }
 

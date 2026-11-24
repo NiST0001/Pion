@@ -54,6 +54,41 @@ function legacyWorktreeMetadata(project: string, worktree: string, common = join
 }
 
 describe('tool permission policy resolution', () => {
+  it('distinguishes default, longest-prefix and exact policy; resets only the same local receipt', async () => {
+    const store = await storeWith({})
+    const parent = join(testUserData.dir, 'project')
+    const cwd = join(parent, 'src')
+    const guard = () => {}
+    expect(await store.readPolicySource(cwd, guard)).toMatchObject({ source: 'default', sourceCwd: null })
+    await store.setPolicy(parent, { shell: 'deny' })
+    const inherited = await store.readPolicySource(cwd, guard)
+    expect(inherited).toMatchObject({ source: 'inherited', sourceCwd: parent, policyRoot: cwd, rules: { shell: 'deny' } })
+    const bytes = await readFile(store.filePath, 'utf8')
+    await expect(store.setNativePolicy(cwd, null, inherited.revision, guard)).rejects.toThrow('本地规则')
+    expect(await readFile(store.filePath, 'utf8')).toBe(bytes)
+    const local = await store.setNativePolicy(cwd, { write: 'ask' }, inherited.revision, guard)
+    expect(local).toMatchObject({ source: 'local', sourceCwd: cwd, rules: { shell: 'deny', write: 'ask' } })
+    await expect(store.setNativePolicy(cwd, null, inherited.revision, guard)).rejects.toThrow('来源已变更')
+    let checks = 0
+    await expect(store.setNativePolicy(cwd, null, local.revision, () => {
+      if (++checks === 3) throw new Error('retired before rename')
+    })).rejects.toThrow('before commit')
+    expect(await store.readPolicySource(cwd, guard)).toEqual(local)
+    expect(await store.setNativePolicy(cwd, null, local.revision, guard)).toEqual(inherited)
+  })
+
+  it('reports the shared worktree owner as inherited even after a shared update', async () => {
+    const store = await storeWith({})
+    const project = join(testUserData.dir, 'app')
+    const worktree = join(project, '.pion-worktrees', 'feature')
+    await Promise.all([mkdir(join(project, '.git'), { recursive: true }), mkdir(worktree, { recursive: true })])
+    const guard = () => {}
+    const before = await store.readPolicySource(worktree, guard)
+    const saved = await store.setNativePolicy(worktree, { read: 'deny' }, before.revision, guard)
+    expect(saved).toMatchObject({ source: 'inherited', sourceCwd: project, policyRoot: project, rules: { read: 'deny' } })
+    await expect(store.setNativePolicy(worktree, null, saved.revision, guard)).rejects.toThrow('本地规则')
+    expect(await store.readPolicySource(project, guard)).toMatchObject({ source: 'local', rules: { read: 'deny' } })
+  })
   it('legacy external worktree sessions still inherit the base project policy', async () => {
     const store = await storeWith({})
     const project = join(testUserData.dir, 'app')

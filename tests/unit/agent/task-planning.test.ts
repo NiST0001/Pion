@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { Type } from 'typebox'
+import { Type, type TSchema } from 'typebox'
+import { Value } from 'typebox/value'
 import { randomUUID } from 'node:crypto'
 import { nativeTaskExtensionSource } from '../../../src/main/agent/task-planning'
 
@@ -39,7 +40,7 @@ type Tool = {
   name: string
   promptSnippet: string
   promptGuidelines: string[]
-  parameters: unknown
+  parameters: TSchema
   execute(id: string, params: Params): Promise<Result>
 }
 
@@ -61,11 +62,9 @@ function runtime(initialBranch: Entry[] = [], initialTools = ['read', 'pion_task
   }
   // Materialize only the bundled extension, injecting real TypeBox schemas;
   // no SDK process, global mocks, or unscoped hooks leak into coverage aggregation.
-  const install = new Function('Type', 'StringEnum', 'randomUUID', nativeTaskExtensionSource()
+  const install = new Function('Type', 'randomUUID', nativeTaskExtensionSource()
     .replace(/^import .*;\n/gm, '')
-    .replace('export default function (pi)', 'return function (pi)'))(
-    Type, (values: string[]) => Type.Union(values.map((value) => Type.Literal(value))), randomUUID
-  ) as (api: typeof pi) => void
+    .replace('export default function (pi)', 'return function (pi)'))(Type, randomUUID) as (api: typeof pi) => void
   install(pi)
   const ctx: Context = { sessionManager: { getBranch: () => branch } }
   return {
@@ -92,6 +91,19 @@ function runtime(initialBranch: Entry[] = [], initialTools = ['read', 'pion_task
 }
 
 describe('Pion native task plan continuity', () => {
+  it('publishes provider-compatible string enums and rejects invalid values', () => {
+    const { parameters } = runtime().tool
+    expect(JSON.parse(JSON.stringify(parameters)).properties).toMatchObject({
+      action: { type: 'string', enum: ['clear', 'create', 'update', 'delete', 'list', 'get'] },
+      status: { type: 'string', enum: ['pending', 'in_progress', 'completed', 'deleted'] }
+    })
+    expect(Value.Check(parameters, { action: 'list' })).toBe(true)
+    expect(Value.Check(parameters, { action: 'update', status: 'pending' })).toBe(true)
+    expect(Value.Check(parameters, { action: 'archive' })).toBe(false)
+    expect(Value.Check(parameters, { action: 'update', status: 1 })).toBe(false)
+    expect(Value.Check(parameters, { action: 'update', status: 'archived' })).toBe(false)
+  })
+
   it('commits nested mutations without toolResult and restores deleted IDs and clears', async () => {
     const h = runtime()
     await h.tool.execute('nested-create', { action: 'create', subject: 'Nested task' })

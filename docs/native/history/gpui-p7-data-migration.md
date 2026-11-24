@@ -1,5 +1,7 @@
 # P7 离线数据迁移 foundation
 
+**当前使用入口：** [#68 显式离线导入](../migration/gpui-offline-import.md)描述只读计划、确认执行和隔离文件系统验收。下文保留原基础实现历史；其中无确认字段的 import DTO 仅描述受信底层 API。**Electron 会话设置页的迁移快照面板已移除**，下文提到的面板导出仅为历史记录。CLI 仍接受此前保存的快照。
+
 ## 本轮范围与验证状态
 
 新增源码提供显式 `export → import → inspect/reconcile`，独立于业务 UI、SDK 和 Chromium。仅编写源码与纯内存 mock 回归；未运行 tests、types、build、CLI、安装、网络或 GUI，未读取真实用户 profile。现有 staged main/P4/P5/P6 保持原样。实现基础与 G7 数据/平台/回退签收分别记账。
@@ -13,7 +15,7 @@
 - `scripts/native-data-migration.mjs`：源码维护入口，要求显式本地已构建 ESM `--adapter-module /absolute/built-adapter.mjs`；stdin 输入 JSON intent。导出 `runMigrationCli` 供纯 mock。此处未启动该入口。
 - `tests/unit/native-data-migration.test.ts`：全内存 IO/参与式 marker mock，编写成功/部分失败、保源、全部默认 validator、六域坏 schema 预检、未知字段/版本、锁、源变化、usage capture pending、close unknown、共享布局转换与独立 receipt 失败回归；本轮均未执行。
 
-构件已把 `src/host/native-data-migration-entry.ts` 加入六个 NATIVE_ENTRIES，按同一 ESM batch 保留 `createMigrationTool`；实际 capture 组合位于 `host/native-migration-usage.ts`。脚本使用标准 Node ESM dynamic import，通过绝对本地 `.mjs`/`.js` 路径加载已构建模块；裸 TypeScript 没有运行承诺。加载 adapter 会执行其代码，路径属于显式受信本地维护工具输入，bundle 内无模块路径/端口配置。文件迁移仍经显式维护 CLI；旧设置页提供只读显示快照导出入口，导入后的专用显示/阅读文件已接 GPUI 支持字段恢复链。
+构件已把 `src/host/native-data-migration-entry.ts` 加入六个 NATIVE_ENTRIES，按同一 ESM batch 保留 `createMigrationTool`；实际 capture 组合位于 `host/native-migration-usage.ts`。脚本使用标准 Node ESM dynamic import，通过绝对本地 `.mjs`/`.js` 路径加载已构建模块；裸 TypeScript 没有运行承诺。加载 adapter 会执行其代码，路径属于显式受信本地维护工具输入，bundle 内无模块路径/端口配置。文件迁移仍经显式维护 CLI；当时的 Electron 会话设置页曾提供只读显示快照导出入口；导入后的专用显示/阅读文件已接 GPUI 支持字段恢复链。
 
 ## 显式路径与 intent
 
@@ -85,7 +87,7 @@ inspect 对照计划/结果、目标 bytes 及逐域正面 receipt；仅匹配 b
 
 完整 sourceSnapshot 原样备份，阅读真实 entry/offset/origin、收藏、排序和非 browser 显隐保原值；只恢复显示，不恢复业务执行。layout 条目默认复用 `src/shared/native-layout-migration.ts` 的纯 `normalizeDockLayout`，并核 entry version 与原 layout version 一致。该文件提取原 normalize 及所需叶/split/clamp 工具，不迁入 UI geometry；旧 renderer 与迁移已共用同一 normalize，原重复 helper 已移除。v1 沿原 pixel-to-ratio 换算，v2/v3 ratio 越界直接拒绝；原树始终保留。库不导入包含 localStorage 函数的 React 工具模块。原始含 browser 树保在 sourceSnapshot，独立 v3 layouts 投影沿原 converter 剪枝；五叶多面板几何、顺序、比例及显隐已映射到常驻原生 pane；隐藏分支折叠而原树不变，聊天持续显示，Git/Terminal 与工具页共用实体。局部新选择限当前内存状态，不回写导入源；真实效果继续待 UI/G7。
 
-旧设置页显式生成只读快照；导入在目标 mkdir 前预检完整投影，再分别发布 `pion-native-display.json` 与 `pion-native-reading.json`，各有 receipt。Node `display.read {}` 与 `display.collections` 组成默认第9/10个只读方法，仅当前 profile 的固定文件；read 为64 KiB metadata，collections 对最近成功 read 的冻结快照按64项/实际32 KiB JSON分页，排序大数组拆成16 KiB片，完整收齐后合并一次采用，单个超预算字段明确拒绝而源数据保留；真实主题 Store 优先于导入缓存，坏主题读拒绝且不覆写。GPUI 在所属 Ready 后每连接读取一次，隐藏 Ready 后激活补读；所有分页核同一 snapshot/offset 与原 owner/selection/visibility/UI/workbench receipt，失败保最近已采用数据，不重挂载 pane/草稿。支持五个既有主题 ID、侧栏及被动业务页显隐，聊天持续可见；完整树/比例采用到五叶几何；收藏按真实 path 标记并优先列出，session-order 按真实 cwd、项目/分支序按原 scope 与实际 projectCwd 排序，仅重排实际发现项，不生成未知行。导航间距/窗口、耗时开关及预览密度由原实体消费；费用开关显示隐藏/未知，当前历史来源无核验金额，不补查询或伪造零。末尾阅读沿原 follow；非末尾保真实 entryId/signed offset 与 `legacy-user-anchor-v1`，待真实用户索引及当前 canvas paint/无遮挡布局回执后，按当前逻辑像素视口参考线定位，跨页/重排继续守布局/手势代际。完成恢复不自动覆盖原记录，用户新阅读再按 native viewport-top 写入。真实几何/重启目视仍待 G7。
+当时的面板可显式生成只读快照；对已保存的快照，导入在目标 mkdir 前预检完整投影，再分别发布 `pion-native-display.json` 与 `pion-native-reading.json`，各有 receipt。Node `display.read {}` 与 `display.collections` 组成默认第9/10个只读方法，仅当前 profile 的固定文件；read 为64 KiB metadata，collections 对最近成功 read 的冻结快照按64项/实际32 KiB JSON分页，排序大数组拆成16 KiB片，完整收齐后合并一次采用，单个超预算字段明确拒绝而源数据保留；真实主题 Store 优先于导入缓存，坏主题读拒绝且不覆写。GPUI 在所属 Ready 后每连接读取一次，隐藏 Ready 后激活补读；所有分页核同一 snapshot/offset 与原 owner/selection/visibility/UI/workbench receipt，失败保最近已采用数据，不重挂载 pane/草稿。支持五个既有主题 ID、侧栏及被动业务页显隐，聊天持续可见；完整树/比例采用到五叶几何；收藏按真实 path 标记并优先列出，session-order 按真实 cwd、项目/分支序按原 scope 与实际 projectCwd 排序，仅重排实际发现项，不生成未知行。导航间距/窗口、耗时开关及预览密度由原实体消费；费用开关显示隐藏/未知，当前历史来源无核验金额，不补查询或伪造零。末尾阅读沿原 follow；非末尾保真实 entryId/signed offset 与 `legacy-user-anchor-v1`，待真实用户索引及当前 canvas paint/无遮挡布局回执后，按当前逻辑像素视口参考线定位，跨页/重排继续守布局/手势代际。完成恢复不自动覆盖原记录，用户新阅读再按 native viewport-top 写入。真实几何/重启目视仍待 G7。
 
 ## 账本、SDK 与排除
 
@@ -101,6 +103,6 @@ ledger 同时要求完整 schema validator 与 `captureUsage(sourceProfile, asse
 - 实际旧客户端回退仍未演练；原源保留及离线 backup 属源码机制，尚无真实恢复/回退正面收据。
 - 显式隔离 fixture 的实际文件系统/marker/目录 sync/no-replace/崩溃部分成功演练（本轮未授权执行）。
 - 平台持久化与关闭收据、旧客户端回退、安装保配置和双端 writer 停止证据。
-- 真实 UI 导出/导入/阅读/布局采用与目视；默认客户端、真实源/凭据与安装发布另行许可。
+- 原计划包含真实 UI 快照导出；随面板移除，该项仅留历史。离线导入后仍待目视验证阅读和布局恢复；默认客户端、真实源/凭据与安装发布另行许可。
 
 P7 的性能、发行、零 WebView 构件和 Electron 退役保父级独立范围；本基础源码交付未签收 G7。

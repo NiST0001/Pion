@@ -1,5 +1,5 @@
-import { readFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { readFile, stat } from 'node:fs/promises'
+import { basename, isAbsolute, join, resolve } from 'node:path'
 import { canonicalProjectCwd } from './git'
 import { settleJsonQueue, writeAtomicJson } from './atomic-json-file'
 import type { ProjectMeta } from '../shared/types'
@@ -104,6 +104,21 @@ export class ProjectStore {
         if (pending === this.mutations) return copyProjects(records)
       }
     })
+  }
+
+  /** Native startup keeps the exact registered cwd (including legacy worktree
+   * records). Grouping would discard the worktree's own session bucket. */
+  async lastAvailableCwd(): Promise<string | undefined> {
+    const records = await this.list()
+    records.sort((a, b) => b.lastUsedAt - a.lastUsedAt)
+    for (const { cwd } of records) {
+      if (!isAbsolute(cwd) || resolve(cwd) !== cwd || cwd.length > 4096 || cwd.includes('\0')) continue
+      try {
+        if ((await stat(cwd)).isDirectory()) return cwd
+      } catch (error) {
+        if (!['ENOENT', 'ENOTDIR', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+      }
+    }
   }
 
   /** Add a workspace or update its usage timestamp without changing its order. */

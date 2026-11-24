@@ -5,7 +5,7 @@ use super::{
     appearance::Appearance,
     bezier::BezierSpline,
     curve::{Curve, CurveLayer, CurveLuminance, CurveNode, CurveTrack, FlowHighlight},
-    fog::{FogCloud, FogLayer, FogPatch}, geometry::{DesignSize, Point}, light::{Flare, GlowSource},
+    fog::{FogCloud, FogLayer, FogPatch}, geometry::{DesignSize, Point}, light::LightSource,
     motion::{Cycle, Orbit, Pulse, seed},
     particle::{Particle, ParticleKind, ParticleMotion, ParticleSystem},
     ribbon_surface::RibbonSurface,
@@ -153,7 +153,7 @@ impl TidalPreset {
                     track, appearance:material(if bundle == 1 && seed(index, 2) > 0.65 { Channel::Gold } else { channel(seed(index, 2)) }),
                     width:0.40+seed(index, 4).powi(2)*1.30, opacity:0.06+0.69*seed(index, 41),
                     intensity:(0.20+seed(index, 3).powi(2)*0.75)*[1.0,1.0,0.50,0.60,0.24][bundle],
-                    light_taper:0.75, glow_spread:if index % 8 == 0 { 2.8 } else { 1.0 },
+                    light_taper:0.75,
                     highlight:Some(FlowHighlight { cycle:Cycle { period:period*1.7, phase }, depth:0.18, width:0.22 }),
                     luminance:Some(CurveLuminance {
                         contrast:0.9, cycles:light_cycles, end_fade:0.12,
@@ -166,7 +166,7 @@ impl TidalPreset {
         }
         let particles = (0..PARTICLE_COUNT).map(|i| {
             let defocused = i % 37 == 0;
-            let flare = i % 131 == 0 && !defocused;
+            let sparkle = i % 131 == 0 && !defocused;
             let depth = seed(i, 11);
             let lifetime = 170.0+seed(i, 10)*190.0;
             Particle {
@@ -174,12 +174,12 @@ impl TidalPreset {
                     track:ribbons[(seed(i,8)*STRAND_COUNT as f32) as usize].track.clone(),
                     offset:(seed(i,14)+seed(i,15)-1.0)*if i % 4 == 0 { 210.0 } else { 55.0 },
                 },
-                appearance:material(if flare { Channel::Ice } else { channel(0.20+seed(i,17)*0.80) }),
+                appearance:material(if sparkle { Channel::Ice } else { channel(0.20+seed(i,17)*0.80) }),
                 progress:seed(i,9), lifetime, fade_edges:true,
-                radius:if defocused { 1.2+depth*1.8 } else if flare { 1.1+depth*0.5 } else { 0.38+depth.powi(2)*0.98 },
+                radius:if defocused { 1.2+depth*1.8 } else if sparkle { 1.1+depth*0.5 } else { 0.38+depth.powi(2)*0.98 },
                 opacity:if defocused { 0.08+seed(i,12)*0.10 } else { 0.25+seed(i,12)*0.75 },
                 twinkle:Pulse { cycle:Cycle { period:8.0+lifetime*0.025, phase:seed(i,13)*TAU }, floor:0.44, power:4 },
-                kind:if defocused { ParticleKind::Defocused } else if flare { ParticleKind::Sparkle } else { ParticleKind::Dust },
+                kind:if defocused { ParticleKind::Defocused } else if sparkle { ParticleKind::Sparkle } else { ParticleKind::Dust },
             }
         }).collect();
         let mut fog = FogLayer::default();
@@ -206,17 +206,16 @@ impl TidalPreset {
             bundle_start += count;
         }
         let mut lights = Vec::new();
-        for (i, (x,y,radius,intensity,channel,flare)) in LIGHTS.into_iter().enumerate() {
+        for (i, (x,y,radius,intensity,channel,is_light)) in LIGHTS.into_iter().enumerate() {
             let center = Point { x:x*DESIGN_WIDTH, y:y*DESIGN_HEIGHT };
             let cycle = Cycle { period:110.0, phase:i as f32*0.7 };
             let drift = Orbit { cycle, amplitude:Point { x:3.0, y:2.0 } };
             let pulse = Pulse { cycle, floor:0.80, power:1 };
-            if flare {
-                let mut light = GlowSource::new(center, radius, material(channel));
+            if is_light {
+                let mut light = LightSource::new(center, radius, material(channel));
                 light.intensity = intensity;
                 light.drift = drift;
                 light.pulse = pulse;
-                light.flare = Some(Flare { direction:Point { x:0.80, y:-0.60 }, length:12.0+radius*0.5, width:3.5+radius*0.025, strength:0.4 });
                 lights.push(light);
             } else {
                 fog.patches.push(FogPatch { center, radius, density:intensity, appearance:material(channel), drift, pulse });

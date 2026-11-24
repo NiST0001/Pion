@@ -249,7 +249,13 @@ enum RendererState {
     Released,
 }
 
+#[cfg(not(target_family = "wasm"))]
+#[path = "frame_profile.rs"]
+mod frame_profile;
+
 pub struct WgpuRenderer {
+    #[cfg(not(target_family = "wasm"))]
+    frame_profile: Option<Box<frame_profile::Profile>>,
     /// Shared GPU context for device recovery coordination (unused on WASM).
     #[allow(dead_code)]
     context: Option<GpuContext>,
@@ -354,6 +360,7 @@ impl WgpuRenderer {
             atlas,
         )?;
         renderer.underlay_window = Some(window_handle.as_raw());
+        renderer.frame_profile = frame_profile::Profile::for_window(window_handle.as_raw());
         Ok(renderer)
     }
 
@@ -461,7 +468,7 @@ impl WgpuRenderer {
         }
 
         let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: surface_usage(&surface_caps),
             format: surface_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: clamped_width.max(1),
@@ -484,6 +491,8 @@ impl WgpuRenderer {
             context: gpu_context,
             #[cfg(not(target_family = "wasm"))]
             underlay_window: None,
+            #[cfg(not(target_family = "wasm"))]
+            frame_profile: None,
             compositor_gpu,
             state: RendererState::Ready { surface, core },
             surface_config,
@@ -537,7 +546,7 @@ impl WgpuRendererCore {
                     wgpu::BindGroupLayoutEntry {
                         binding: 2, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                         ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false, min_binding_size: NonZeroU64::new(32) }, count: None,
+                            has_dynamic_offset: false, min_binding_size: NonZeroU64::new(crate::text_outline::PARAMS_SIZE as u64) }, count: None,
                     },
                 ],
             });
@@ -1151,6 +1160,9 @@ impl WgpuRenderer {
             return false;
         };
 
+        #[cfg(not(target_family = "wasm"))]
+        let mut timing = frame_profile::Profile::begin(&mut self.frame_profile);
+
         if let Some(error) = self.last_surface_error.take().or_else(|| {
             self.device_errors
                 .observe_error(&mut self.observed_error_generation)
@@ -1175,6 +1187,8 @@ impl WgpuRenderer {
             self.failed_frame_count = 0;
         }
 
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(t) = &mut timing { t.acquire = std::time::Instant::now(); }
         let frame = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
@@ -1195,6 +1209,9 @@ impl WgpuRenderer {
                 return false;
             }
         };
+
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(t) = &mut timing { t.acquired = std::time::Instant::now(); }
 
         // The acquired texture is the authority on frame dimensions; the surface
         // configuration is only a request.
@@ -1234,8 +1251,12 @@ impl WgpuRenderer {
         let mut text_outline = None;
         #[cfg(not(target_family = "wasm"))]
         let load_underlay = if let (Some(callback), Some(context)) = (&callback, &context) {
+            if let Some(t) = &mut timing {
+                t.underlay = std::time::Instant::now();
+            }
             if let Err(error) = crate::frame_underlay::draw_phase(callback, crate::UnderlayFrame {
                 phase: crate::FramePhase::Underlay,
+                profile: timing.as_mut().map(|t| &mut t.underlay_profile),
                 text_outline: &mut text_outline,
                 context,
                 target: &frame.texture,
@@ -1246,18 +1267,25 @@ impl WgpuRenderer {
                 log::error!("frame underlay failed: {error:#}");
                 return false;
             }
+            if let Some(t) = &mut timing {
+                t.underlay_done = std::time::Instant::now();
+            }
             true
         } else { false };
         #[cfg(target_family = "wasm")]
         let load_underlay = false;
         #[cfg(not(target_family = "wasm"))]
-        core.prepare_text_outline(text_outline, [frame.texture.width(), frame.texture.height()]);
+        core.prepare_text_outline(text_outline);
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(t) = &mut timing { t.gpui = std::time::Instant::now(); }
         if let Err(error) = core.render_frame(
             scene,
             &frame_view,
             size,
             premultiplied_alpha,
             if load_underlay { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) },
+            #[cfg(not(target_family = "wasm"))]
+            timing.as_mut(),
         ) {
             #[cfg(not(target_family = "wasm"))]
             if let Some(callback) = &callback { crate::frame_underlay::report_frame_error(callback, error.to_string()); }
@@ -1269,6 +1297,7 @@ impl WgpuRenderer {
         if let (Some(callback), Some(context)) = (&callback, &context) {
             if let Err(error) = crate::frame_underlay::draw_phase(callback, crate::UnderlayFrame {
                 phase: crate::FramePhase::Overlay,
+                profile: None,
                 text_outline: &mut text_outline,
                 context,
                 target: &frame.texture,
@@ -1281,9 +1310,34 @@ impl WgpuRenderer {
             }
         }
 
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(t) = &mut timing { t.present = std::time::Instant::now(); }
         core.resources.queue.present(frame);
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(t) = timing {
+            frame_profile::Profile::finish(
+                &mut self.frame_profile,
+                t,
+                (size.width.0 as u32, size.height.0 as u32),
+                load_underlay,
+                frame_profile::SurfaceSettings {
+                    backend: core.adapter_info.backend,
+                    mode: self.surface_config.present_mode,
+                    desired_latency: self.surface_config.desired_maximum_frame_latency,
+                },
+            );
+        }
         true
     }
+}
+
+fn surface_usage(caps: &wgpu::SurfaceCapabilities) -> wgpu::TextureUsages {
+    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+    if cfg!(target_family = "wasm") { return usage; }
+    // The underlay producer can copy an already resolved colour attachment into
+    // each newly acquired target, where supported. Ordinary rendering still works
+    // with the guaranteed render-attachment usage alone.
+    usage | (caps.usages & wgpu::TextureUsages::COPY_DST)
 }
 
 impl WgpuRendererCore {
@@ -1366,7 +1420,7 @@ impl WgpuRendererCore {
             )
         };
         let text_outline_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("text-outline"), size: 32,
+            label: Some("text-outline"), size: crate::text_outline::PARAMS_SIZE as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
         });
         let globals_bind_group = Self::globals_bind_group(&device, &bind_group_layouts.globals,
@@ -1428,13 +1482,12 @@ impl WgpuRendererCore {
         })
     }
 
-    fn prepare_text_outline(&mut self, outline: Option<crate::TextOutline>, size: [u32; 2]) {
-        let outline = outline.and_then(|o| o.region.clipped(size).map(|region| crate::TextOutline { region, radius: o.radius }));
-        let (region, radius) = outline.map_or((None, 0.0), |o| (Some(o.region), o.radius));
-        let bytes = crate::text_outline::params_bytes(region, radius);
+    fn prepare_text_outline(&mut self, outline: Option<crate::TextOutline>) {
+        let bytes = crate::text_outline::params_bytes(outline);
         self.resources.queue.write_buffer(&self.resources.text_outline_buffer, 0, &bytes);
-        if bytes[16..20] != [0; 4] && !self.resources.outline_reported {
-            eprintln!("[pion-native] glyph outline: {:.2} physical px; atlas only, no backdrop copy", radius.min(4.0));
+        if bytes[..4] != [0; 4] && !self.resources.outline_reported {
+            let radius = f32::from_ne_bytes(bytes[..4].try_into().unwrap());
+            eprintln!("[pion-native] glyph outline: {radius:.2} physical px; atlas only, no backdrop copy");
             self.resources.outline_reported = true;
         }
     }
@@ -1500,6 +1553,7 @@ impl WgpuRendererCore {
         size: Size<DevicePixels>,
         premultiplied_alpha: bool,
         load_op: wgpu::LoadOp<wgpu::Color>,
+        #[cfg(not(target_family = "wasm"))] timing: Option<&mut frame_profile::Frame>,
     ) -> Result<wgpu::SubmissionIndex> {
         anyhow::ensure!(
             size.width.0 > 0 && size.height.0 > 0,
@@ -1513,7 +1567,11 @@ impl WgpuRendererCore {
         );
 
         self.atlas.before_frame();
-        self.ensure_intermediate_textures(size);
+        // Only path batches sample these full-target attachments. Allocate on
+        // first use; the size key still rebuilds them before any later path draw.
+        if !scene.paths.is_empty() {
+            self.ensure_intermediate_textures(size);
+        }
 
         let gamma_params = GammaParams {
             gamma_ratios: self.rendering_params.gamma_ratios,
@@ -1547,7 +1605,11 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&gamma_params),
         );
 
-        self.record_frame(scene, target_view, load_op)
+        self.record_frame(
+            scene, target_view, load_op,
+            #[cfg(not(target_family = "wasm"))]
+            timing,
+        )
             .inspect_err(|_| {
                 // Queue writes are staged before encoding; flush them even if the frame fails.
                 self.resources.queue.submit(std::iter::empty());
@@ -1559,6 +1621,7 @@ impl WgpuRendererCore {
         scene: &Scene,
         frame_view: &wgpu::TextureView,
         load_op: wgpu::LoadOp<wgpu::Color>,
+        #[cfg(not(target_family = "wasm"))] mut timing: Option<&mut frame_profile::Frame>,
     ) -> Result<wgpu::SubmissionIndex> {
         let mut instance_offset = 0;
         let instance_bindings = self
@@ -1669,10 +1732,13 @@ impl WgpuRendererCore {
             }
         }
 
-        let submission = self
-            .resources()
-            .queue
-            .submit(std::iter::once(encoder.finish()));
+        let queue = &self.resources().queue;
+        let commands = encoder.finish();
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(t) = &mut timing { t.submit = std::time::Instant::now(); }
+        let submission = queue.submit(std::iter::once(commands));
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(t) = timing { t.submitted = std::time::Instant::now(); }
         Ok(submission)
     }
 
@@ -2229,10 +2295,15 @@ impl WgpuRenderer {
                 anyhow::bail!("Cannot replace the surface: GPU resources have been released")
             }
         };
+        // Re-evaluate optional COPY_DST on the replacement surface.
+        let adapter = self.context.as_ref().and_then(|shared| shared.borrow().clone());
+        self.surface_config.usage = adapter.as_ref().map_or(wgpu::TextureUsages::RENDER_ATTACHMENT,
+            |context| surface_usage(&surface.get_capabilities(&context.adapter)));
         surface.configure(&core.resources.device, &self.surface_config);
         core.resources.invalidate_intermediate_textures();
         self.state = RendererState::Ready { surface, core };
         self.underlay_window = Some(window_handle.as_raw());
+        self.frame_profile = None;
 
         Ok(())
     }
@@ -2462,7 +2533,7 @@ impl WgpuHeadlessRenderer {
             .view
             .clone();
         self.core
-            .render_frame(scene, &view, size, false, wgpu::LoadOp::Clear(wgpu::Color::BLACK))?;
+            .render_frame(scene, &view, size, false, wgpu::LoadOp::Clear(wgpu::Color::BLACK), None)?;
         Ok(())
     }
 

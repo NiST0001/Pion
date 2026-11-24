@@ -66,6 +66,19 @@ it('restores exact saved model and thinking defaults in a fresh store without le
   expect(await readdir(root)).toEqual(['pion-subagents.json'])
 })
 
+it('merges each field group with the latest committed settings in the same slot', async () => {
+  const store = new SubagentSettingsStore(() => path)
+  await store.set(selected)
+  const limits = { maxParallel: 8, timeoutMinutes: 21, maxTurns: 60, maxResultChars: 2000 }
+  const guard = () => {}
+  const numeric = store.update(current => ({ ...current, ...limits }), guard)
+  const defaults = store.update(current => ({ ...current, defaultThinkingLevel: 'off' }), guard)
+  await expect(numeric).resolves.toEqual({ ...selected, ...limits })
+  await expect(defaults).resolves.toEqual({ ...selected, ...limits, defaultThinkingLevel: 'off' })
+  await store.shutdown()
+  expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ ...selected, ...limits, defaultThinkingLevel: 'off' })
+})
+
 it('retains legacy numeric values and inherits missing optional defaults without writing on read', async () => {
   const legacy = { maxParallel: 7, timeoutMinutes: 31, maxTurns: 53, maxResultChars: 18000 }
   const source = JSON.stringify(legacy)

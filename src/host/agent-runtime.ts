@@ -3,6 +3,7 @@ import { accessSync, constants, createReadStream, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { RpcClient, type RpcClientOptions } from '@earendil-works/pi-coding-agent'
+import { SdkHostPatchError } from './sdk-host-patch-error'
 
 export type HostRpcClientOptions = RpcClientOptions & { onHostPipe?: (stream: Duplex) => void }
 export interface AgentRuntimeFactory {
@@ -32,13 +33,26 @@ export function createNodeAgentRuntime(pathsOrGetter: NodeAgentRuntimePaths | ((
       const { nodeExecutable, cliPath, nodeSha256 } = getPaths()
       const client = new RpcClient({ ...options, cliPath, nodeExecutable } as RpcClientOptions)
       const start = client.start.bind(client), stop = client.stop.bind(client)
+      const getState = client.getState.bind(client)
+      client.getState = async () => {
+        const state = await getState()
+        const model = state.model
+        // Pi 1.4 exposes pi-agent-core's DEFAULT_MODEL in get_state when model
+        // resolution finds no usable model. Normalize only that sentinel before
+        // admission; errors from any invoked mutation remain delivery-unknown.
+        if (model?.id === 'unknown' && model.provider === 'unknown' && model.api === 'unknown'
+          && model.name === 'unknown' && model.baseUrl === '' && model.contextWindow === 0 && model.maxTokens === 0) {
+          return { ...state, model: undefined }
+        }
+        return state
+      }
       unspawned.add(client)
       let retired = false
       client.stop = async () => { retired = true; await stop() }
       client.start = async () => {
         if (retired) throw new Error('Agent runtime retired before start')
         if ((RpcClient as typeof RpcClient & { pionHostVersion?: number }).pionHostVersion !== 1) {
-          throw new Error('SDK RpcClient lacks Pion host capability version 1')
+          throw new SdkHostPatchError()
         }
         validateFile(nodeExecutable, 'Node executable', true)
         validateFile(cliPath, 'Agent entry', false)

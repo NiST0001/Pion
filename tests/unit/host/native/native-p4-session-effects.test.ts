@@ -5,7 +5,7 @@ import type { NativeBusinessContext } from '../../../../src/host/native/business
 const old = { cwd: '/isolated', sessionPath: '/isolated/a.jsonl', sessionId: 'a', selectionRevision: 4 }
 const fresh = { ...old, sessionPath: '/isolated/b.jsonl', sessionId: 'b', selectionRevision: 5 }
 const take = { effectId: 'effect-1', target: fresh, selectionEpoch: 9, selectionIntent: 4, viewEpoch: 9, draftRevision: 12, rootEmpty: true }
-function fixture(options: { kind?: 'new-draft'; text?: string; target?: typeof take.target | { cwd: string; sessionPath: null; sessionId: null; selectionRevision: number } } = {}) {
+function fixture(options: { kind?: 'new-draft'; text?: string; twoImages?: boolean; target?: typeof take.target | { cwd: string; sessionPath: null; sessionId: null; selectionRevision: number } } = {}) {
   const actual = options.target ?? fresh
   let selected: import('../../../../src/shared/desktop-protocol/native-conversation').NativeConversationTarget = old, payloadRetained = true, ownerLive = true, taken = false
   const order: string[] = []
@@ -22,14 +22,17 @@ function fixture(options: { kind?: 'new-draft'; text?: string; target?: typeof t
     },
     attachments: { importImages(_owner, target, effectId, images, guard) {
       guard(); expect(target).toEqual(actual); expect(effectId).toBe('effect-1'); if (!options.kind) expect(images[0].data).toBe('PRIVATE'); order.push('stage')
-      return options.kind ? [] : [{ id: 'opaque-1', name: 'Image 1', mimeType: 'image/png', width: 1, height: 1, byteLength: 8 }]
+      return images.map((image, index) => ({ id: index === 0 ? 'opaque-1' : 'opaque-0', name: `Image ${index + 1}`,
+        mimeType: image.mimeType as 'image/png' | 'image/jpeg', width: 1, height: 1, byteLength: 8 }))
     } },
     source: {
       takeEffect(request, guard, adopt) {
         if (taken) throw new Error('one use')
         expect(request.draftRevision).toBe(12); guard(); taken = true
         return adopt({ effectId: 'effect-1', ...(options.kind ? { kind: options.kind } : {}), target: actual,
-          text: options.text ?? (options.kind ? '' : 'original'), images: options.kind ? [] : [{ type: 'image', mimeType: 'image/png', data: 'PRIVATE' }] }, guard)
+          text: options.text ?? (options.kind ? '' : 'original'), images: options.kind ? [] : [
+            { type: 'image', mimeType: 'image/png', data: 'PRIVATE' },
+            ...(options.twoImages ? [{ type: 'image' as const, mimeType: 'image/jpeg', data: 'PRIVATE2' }] : [])] }, guard)
       },
       ackEffect(_id, _target, guard) { guard(); payloadRetained = false }
     }
@@ -53,6 +56,14 @@ describe('native session effect owner transaction', () => {
     expect(f.retained()).toBe(true)
     f.service.execute('effect.ack', { effectId: 'effect-1', target: actual, viewEpoch: 9, draftRevision: 12, appliedReceipt: 13 }, ackContext)
     expect(f.retained()).toBe(false)
+  })
+  it('for same-session adoption, returns text and opaque images in source order', () => {
+    const target = { ...old, selectionRevision: 5 }, f = fixture({ target, twoImages: true })
+    const result = f.service.execute('effect.take', { ...take, target }, f.context)
+    expect(result.payload).toMatchObject({ phase: 'taken', target, text: 'original',
+      attachments: [{ id: 'opaque-1', mimeType: 'image/png' }, { id: 'opaque-0', mimeType: 'image/jpeg' }] })
+    expect(JSON.stringify(result.payload)).not.toContain('PRIVATE')
+    expect(() => f.service.execute('effect.take', { ...take, target }, f.context)).toThrow()
   })
   it('rejects a second take and retired-owner publication without clearing the payload', () => {
     const f = fixture(), result = f.service.execute('effect.take', take, f.context)

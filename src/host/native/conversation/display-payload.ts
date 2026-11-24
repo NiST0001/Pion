@@ -1,4 +1,15 @@
 import { isAbsolute } from 'node:path'
+import { ASSISTANT_ERROR, historyAssistantErrors, LIVE_ASSISTANT_ERROR } from './assistant-error'
+import { NATIVE_FILE_CHANGE } from '../../../shared/desktop-protocol/native-file-change'
+import { NATIVE_TOOL_OUTPUT, NATIVE_TOOL_SUMMARY } from '../../../shared/desktop-protocol/native-tool-summary'
+import { IPC_EVENTS } from '../../../shared/ipc'
+import { NATIVE_THINKING_SUMMARY, type NativeThinkingSummary } from '../../../shared/desktop-protocol/native-thinking-summary'
+import { snapshotThinkingSummary } from '../../../shared/responses-display-summary'
+import { historyToolSummaries, liveToolSummary } from './tool-summary'
+import { FILE_CHANGE_WIRE_BYTES, fileChangeForToolResult, isFileChangeHistoryPage } from './history-file-changes'
+import { historyImages } from './history-user-images'
+import { NATIVE_TOOL_IMAGES } from '../../../shared/desktop-protocol/native-tool-images'
+import { NATIVE_USER_IMAGES } from '../../../shared/desktop-protocol/native-user-images'
 import { parseNativeConversationParams } from '../../../shared/desktop-protocol/native-conversation'
 import { parseNativeRemoteResourceParams } from '../../../shared/desktop-protocol/native-remote-resources'
 import { NATIVE_ATTACHMENT_PREVIEW_LIMITS, parseNativeAttachmentPreviewParams } from '../../../shared/desktop-protocol/native-attachment-preview'
@@ -12,18 +23,27 @@ export const NATIVE_DISPLAY_TEXT_BYTES = 96 * 1024
 export const NATIVE_DISPLAY_FIELD_BYTES = 64 * 1024
 export const NATIVE_DISPLAY_METADATA_BYTES = 192 * 1024
 export const NATIVE_DISPLAY_TRUNCATION = '_pionDisplayTruncation'
+export const NATIVE_QUEUE_DISPLAY_TRUNCATION = '_pionQueueDisplayTruncation'
+const QUEUE_SUMMARY_POINTS = 160 // Match the Rust queue summary before the ellipsis.
+const ELLIPSIS = '…'
+const ELLIPSIS_BYTES = Buffer.byteLength(ELLIPSIS, 'utf8')
+const MAX_NODES = 16000
 
 // UTF-8 bytes expanded at most sixfold by JSON quoting (including lone UTF-16
 // surrogates). Metadata includes all keys, containers, scalars and receipts.
 // Ordinary serialized output <= 192 KiB + 6 * 96 KiB = 768 KiB. A trusted
 // preview response adds <=128 KiB canonical ASCII base64: total <=896 KiB.
-// Both stay below G1's unchanged 1 MiB frame budget.
-const displayFields = new Set(['content', 'text', 'body', 'delta', 'thinking', 'errorMessage', 'snapshotMessage'])
+// A verified history page instead adds at most 128 KiB of file-change receipts
+// and 96 KiB of user/tool image projections; the resulting bound is 992 KiB.
+const displayFields = new Set(['content', 'text', 'body', 'delta', 'errorMessage', 'snapshotMessage'])
+const privateReasoningTypes = /^(?:thinking(?:_(?:start|delta|end))?|redacted_thinking|analysis|reasoning(?:_text)?|summary_text|response\.reasoning(?:_.*)?)$/
+const privateReasoningKeys = new Set(['thinking', 'thinkingSignature', 'textSignature', 'signature', 'analysis', 'reasoning', 'reasoning_content', 'encrypted_content', 'redacted_thinking'])
 const fail = (): never => { throw new Error('Native display payload budget exceeded') }
 
-function prefix(value: string, limit: number): string {
+function prefix(value: string, limit: number, points = Infinity): string {
   let bytes = 0, end = 0
   for (const point of value) {
+    if (points-- === 0) break
     const size = Buffer.byteLength(point, 'utf8')
     if (bytes + size > limit) break
     bytes += size; end += point.length
@@ -33,16 +53,76 @@ function prefix(value: string, limit: number): string {
 
 /** The second argument comes only from the actual successful request dispatch,
  * never from an event, response value, or any flag carried by the payload. */
-export function nativeDisplayPayload(value: unknown, successfulMethod?: 'attachments.preview' | 'generated.preview' | 'resources.preview'): unknown {
-  if (successfulMethod) validatePreviewResponse(value, successfulMethod)
-  let nodes = 0, metadata = 0, textRemaining = NATIVE_DISPLAY_TEXT_BYTES
+export type NativeDisplaySuccessMethod = 'attachments.preview' | 'generated.preview' | 'resources.preview' | 'session.history.page' | 'session.state' | 'session.list'
+export function nativeDisplayPayload(value: unknown, successfulMethod?: NativeDisplaySuccessMethod, includeHistoryImages = true): unknown {
+  if (objectRecord(value) && (successfulMethod === 'session.list' && value.kind === 'response' && value.ok === true
+    || value.kind === 'event' && value.channel === IPC_EVENTS.AgentSessions) && Array.isArray(value.value)) {
+    value = { ...value, value: value.value.map(sessionListRow) }
+  }
+  const preview = successfulMethod === 'attachments.preview' || successfulMethod === 'generated.preview'
+    || successfulMethod === 'resources.preview' ? successfulMethod : undefined
+  if (preview) validatePreviewResponse(value, preview)
+  const page = !preview && objectRecord(value) && value.kind === 'response' && value.ok === true
+    && objectRecord(value.value) ? value.value : undefined
+  const history = page && isFileChangeHistoryPage(page)
+  const summaries = history ? historyToolSummaries(page) : undefined
+  const liveEvent = objectRecord(value) && value.kind === 'event' && value.channel === IPC_EVENTS.AgentEvent
+    && objectRecord(value.value) ? value.value : undefined
+  const images = includeHistoryImages && successfulMethod === 'session.history.page' && page ? historyImages(page) : undefined
+  const thinking = new Map<object, NativeThinkingSummary>()
+  const errors = new Map<object, string>()
+  const addLiveError = (event: Record<string, unknown>, scope: Record<string, unknown>) => {
+    const message = event.message
+    if (event.type !== 'message_end' || event.parentToolCallId != null || privateWidget(event)
+      || !objectRecord(message) || message.role !== 'assistant' || message.stopReason !== 'error'
+      || typeof message._pionLiveMessageId !== 'string'
+      || !message._pionLiveMessageId.startsWith(`${scope.backendId}:`)
+      || message.parentToolCallId != null || privateWidget(message)
+      || (Array.isArray(message.content) && message.content.some(part => objectRecord(part) && privateWidget(part)))) return
+    const kind = (message as Record<PropertyKey, unknown>)[LIVE_ASSISTANT_ERROR]
+    if (typeof kind === 'string') errors.set(message, kind)
+  }
+  const addThinking = (message: unknown, read: (message: Record<string, unknown>) => NativeThinkingSummary | undefined) => {
+    if (!objectRecord(message) || message.role !== 'assistant') return
+    const summary = read(message)
+    if (summary) thinking.set(message, summary)
+  }
+  if (successfulMethod === 'session.history.page' && page && history && objectRecord(page.page) && Array.isArray(page.page.entries)) {
+    for (const entry of page.page.entries) if (objectRecord(entry) && entry.type === 'message') {
+      addThinking(entry.message, message => snapshotThinkingSummary(message.content))
+    }
+  }
+  const session = successfulMethod === 'session.state' ? page
+    : objectRecord(value) && value.kind === 'event' && value.channel === IPC_EVENTS.AgentState && objectRecord(value.value) ? value.value : undefined
+  if (session && validLiveScope(session.liveState) && session.sessionFile === session.liveState.sessionPath
+    && Array.isArray(session.liveState.events)) {
+    const scope = session.liveState
+    for (const event of session.liveState.events) if (objectRecord(event) && event.type === 'message_end') {
+      if (event.parentToolCallId == null) {
+        addThinking(event.message, message => messageId(message, scope) ? snapshotThinkingSummary(message.content) : undefined)
+      }
+      addLiveError(event, scope)
+    }
+  }
+  if (liveEvent?.type === 'message_end' && liveEvent.parentToolCallId == null && validLiveScope(liveEvent._pionLive)) {
+    const scope = liveEvent._pionLive
+    addThinking(liveEvent.message, message => messageId(message, scope) ? snapshotThinkingSummary(message.content) : undefined)
+    addLiveError(liveEvent, liveEvent._pionLive)
+  }
+  let nodes = 0, metadata = 0, changeBytes = 0, textRemaining = NATIVE_DISPLAY_TEXT_BYTES
+  let toolPreviewRemaining = 12 * 1024 // Inside, not in addition to, the metadata budget.
+  const optionalSummaries: Array<() => void> = []
+  const optionalToolPreviews: Array<() => void> = []
   const charge = (bytes: number) => {
     metadata += bytes
     if (metadata > NATIVE_DISPLAY_METADATA_BYTES) fail()
   }
   const keyCharge = (key: string) => charge(6 * Buffer.byteLength(key, 'utf8') + 4)
-  const visit = (input: unknown, depth: number, display = false, previewPath = -1): unknown => {
-    if (++nodes > 16000 || depth > 64) return fail()
+  const chargeNodes = (count: number) => { if ((nodes += count) > MAX_NODES) fail() }
+  const visit = (input: unknown, depth: number, display = false, previewPath = -1,
+    queueSnapshot = false, onQueueClip?: () => void, messageContent = false): unknown => {
+    chargeNodes(1)
+    if (depth > 64) return fail()
     if (typeof input === 'string') {
       if (previewPath === 3) {
         // Exactly response.value.thumbnail.data, already validated below. ASCII
@@ -66,25 +146,56 @@ export function nativeDisplayPayload(value: unknown, successfulMethod?: 'attachm
       // no truncation of membership or identity is permitted.
       // JSON arrays retain absent/undefined members as null; object optionals
       // remain omitted below. Preserve the exact indices and cardinality.
-      return Array.from(input, item => visit(item === undefined ? null : item, depth + 1))
+      return Array.from(input, item => {
+        if (onQueueClip && typeof item === 'string') {
+          let summary = prefix(item, textRemaining, QUEUE_SUMMARY_POINTS)
+          if (summary !== item) {
+            onQueueClip()
+            // An empty string plus the queue receipt retains the row when even
+            // the ellipsis does not fit.
+            summary = textRemaining >= ELLIPSIS_BYTES
+              ? prefix(summary, textRemaining - ELLIPSIS_BYTES) + ELLIPSIS : ''
+          }
+          return visit(summary, depth + 1, true)
+        }
+        if (messageContent && (!objectRecord(item) || item.redacted === true
+          || (item.type !== 'text' && item.type !== 'image' && item.type !== 'toolCall'))) {
+          return visit({ type: '_pion_omitted' }, depth + 1)
+        }
+        return visit(item === undefined ? null : item, depth + 1)
+      })
     }
     const raw = input as Record<string, unknown>
     // Receipts are minted by this projection only, even on redacted images.
-    if (Object.hasOwn(raw, NATIVE_DISPLAY_TRUNCATION)) return fail()
+    if (Object.hasOwn(raw, NATIVE_DISPLAY_TRUNCATION) || Object.hasOwn(raw, NATIVE_QUEUE_DISPLAY_TRUNCATION)) return fail()
     // Drop the whole opaque image payload, including nested/unknown properties.
     // MIME is metadata and follows the same fail-closed budget as identities.
-    const object = raw.type === 'image' ? imageSlot(raw.mimeType)
-      : raw.type === 'toolCall' ? { type: 'toolCall', id: raw.id, name: raw.name }
-        : raw.type === 'tool_execution_start' ? { type: raw.type, toolCallId: raw.toolCallId, toolName: raw.toolName,
-          ...(raw.parentToolCallId === undefined ? {} : { parentToolCallId: raw.parentToolCallId }),
-          ...(raw._pionLive === undefined ? {} : { _pionLive: raw._pionLive }) } : raw
+    const object = raw.type === 'compaction_start' || raw.type === 'compaction_end' ? compactionEventDisplay(raw)
+      : typeof raw.type === 'string' && privateReasoningTypes.test(raw.type) ? { type: '_pion_omitted' }
+      : raw.type === 'image' ? imageSlot(raw.mimeType)
+      : raw.type === 'toolCall' ? { type: 'toolCall', id: stringField(raw.id), name: stringField(raw.name) }
+        : raw.role === 'toolResult' ? toolResultDisplay(raw, chargeNodes)
+          : raw.type === 'tool_execution_start' || raw.type === 'tool_execution_end' || raw.type === 'tool_execution_update'
+            ? toolExecutionDisplay(raw, chargeNodes)
+            : raw.type === 'toolcall_start' || raw.type === 'toolcall_delta' || raw.type === 'toolcall_end'
+              ? { type: raw.type, contentIndex: numberField(raw.contentIndex), partial: raw.partial }
+              : historySlotDisplay(raw)
     charge(2)
     const output: Record<string, unknown> = {}
     const fields: string[] = []
+    const queueFields: string[] = []
+    const isQueue = (raw.type === 'queue_update' || queueSnapshot)
+      && Array.isArray(raw.steering) && Array.isArray(raw.followUp)
+    const message = raw.role === 'assistant' || raw.role === 'user'
     for (const [key, item] of Object.entries(object)) {
-      if (key === NATIVE_DISPLAY_TRUNCATION) return fail()
       // Match JSON's treatment of absent optional object properties.
-      if (item === undefined) continue
+      if (item === undefined || key === ASSISTANT_ERROR || key === 'errorMessage' || key === 'finalError'
+        || (raw.type === 'message_update' && key === 'assistantMessageEvent'
+          && objectRecord(item) && item.type === 'error')
+        || key === NATIVE_FILE_CHANGE || key === NATIVE_USER_IMAGES || key === NATIVE_TOOL_SUMMARY || key === NATIVE_TOOL_OUTPUT
+        || key === NATIVE_TOOL_IMAGES || key === NATIVE_THINKING_SUMMARY
+        || (message || raw.type === 'text') && privateReasoningKeys.has(key)
+        || key === '_pionTurnInputId' && (raw.role === 'user' || raw.role === 'assistant')) continue
       keyCharge(key)
       let projected = item
       const isText = typeof item === 'string' && displayFields.has(key)
@@ -95,16 +206,166 @@ export function nativeDisplayPayload(value: unknown, successfulMethod?: 'attachm
       const nextPath = (previewPath === 0 && key === 'value') ? 1
         : (previewPath === 1 && key === 'thumbnail') ? 2
           : (previewPath === 2 && key === 'data') ? 3 : -1
-      Object.defineProperty(output, key, { value: visit(projected, depth + 1, isText, nextPath), enumerable: true })
+      let queueClipped = false
+      const queueClip = isQueue && (key === 'steering' || key === 'followUp') ? () => { queueClipped = true } : undefined
+      Object.defineProperty(output, key, {
+        value: visit(projected, depth + 1, isText, nextPath, key === 'queuedMessages', queueClip, message && key === 'content'), enumerable: true
+      })
+      if (queueClipped) queueFields.push(key)
     }
-    if (fields.length) {
-      keyCharge(NATIVE_DISPLAY_TRUNCATION)
+    const addReceipt = (key: string, fields: string[]) => {
+      if (!fields.length) return
+      keyCharge(key)
       const receipt = { version: 1, displayOnly: true, truncated: true, fields }
-      Object.defineProperty(output, NATIVE_DISPLAY_TRUNCATION, { value: visit(receipt, depth + 1), enumerable: true })
+      Object.defineProperty(output, key, { value: visit(receipt, depth + 1), enumerable: true })
+    }
+    addReceipt(NATIVE_DISPLAY_TRUNCATION, fields)
+    // Rust's existing Live/History receipt accepts scalar display fields only.
+    addReceipt(NATIVE_QUEUE_DISPLAY_TRUNCATION, queueFields)
+    const change = history && raw.role === 'toolResult' && raw.isError === false && fileChangeForToolResult(raw)
+    if (change) {
+      // Already canonical and line-budgeted; generic text clipping would make
+      // omittedLines inaccurate. Charge the exact encoded fragment instead.
+      changeBytes += Buffer.byteLength(JSON.stringify(change), 'utf8') + NATIVE_FILE_CHANGE.length + 4
+      if (changeBytes > FILE_CHANGE_WIRE_BYTES) return fail()
+      output[NATIVE_FILE_CHANGE] = change
+    }
+    const summary = raw.role === 'toolResult' ? summaries?.get(raw) : undefined
+    const live = raw === liveEvent && raw.type === 'tool_execution_end' ? liveToolSummary(raw) : undefined
+    const text = summary?.text ?? live?.text
+    const toolOutput = (summary && successfulMethod === 'session.history.page' ? summary.output : live?.output)
+    if (text !== undefined && (!summary || raw.toolName === undefined)) {
+      // Each entry adds < 96 encoded bytes; <= 200 entries. Charge actual
+      // JSON bytes (canonical keys and generated strings, no arbitrary input).
+      // Add only after all required structure has been charged.
+      optionalSummaries.push(() => {
+        const fields = { ...(summary ? { toolName: summary.toolName } : {}), [NATIVE_TOOL_SUMMARY]: text }
+        const bytes = Buffer.byteLength(JSON.stringify(fields), 'utf8')
+        const count = summary ? 2 : 1
+        if (metadata + bytes > NATIVE_DISPLAY_METADATA_BYTES || nodes + count > MAX_NODES) return
+        charge(bytes)
+        chargeNodes(count)
+        Object.assign(output, fields)
+        if (toolOutput) optionalToolPreviews.push(() => {
+          const bytes = Buffer.byteLength(JSON.stringify({ [NATIVE_TOOL_OUTPUT]: toolOutput }), 'utf8')
+          if (bytes > toolPreviewRemaining || metadata + bytes > NATIVE_DISPLAY_METADATA_BYTES || nodes + 4 > MAX_NODES) return
+          toolPreviewRemaining -= bytes
+          charge(bytes); chargeNodes(4)
+          output[NATIVE_TOOL_OUTPUT] = toolOutput
+        })
+      })
+    }
+    const errorKind = errors.get(raw) ?? (successfulMethod === 'session.history.page' && history ? historyAssistantErrors.get(raw) : undefined)
+    if (errorKind !== undefined) optionalSummaries.push(() => {
+      const bytes = JSON.stringify({ [ASSISTANT_ERROR]: errorKind }).length + 1
+      if (metadata + bytes > NATIVE_DISPLAY_METADATA_BYTES || nodes + 1 > MAX_NODES) return
+      charge(bytes); chargeNodes(1)
+      output[ASSISTANT_ERROR] = errorKind
+    })
+    const reasoningSummary = thinking.get(raw)
+    if (reasoningSummary) optionalSummaries.push(() => {
+      // Charge the receipt structure and text independently, after ordinary
+      // answer text. If even the receipt cannot fit, omit the optional field.
+      const overhead = NATIVE_THINKING_SUMMARY.length + reasoningSummary.source.length + 48
+      if (metadata + overhead > NATIVE_DISPLAY_METADATA_BYTES || nodes + 4 > MAX_NODES) return
+      const text = prefix(reasoningSummary.text, textRemaining)
+      charge(overhead); chargeNodes(4); textRemaining -= Buffer.byteLength(text, 'utf8')
+      output[NATIVE_THINKING_SUMMARY] = { source: reasoningSummary.source, text, partial: reasoningSummary.partial || text !== reasoningSummary.text }
+    })
+    const toolImages = raw.role === 'toolResult' && images?.tools.get(raw)
+    if (toolImages) output[NATIVE_TOOL_IMAGES] = toolImages
+    const userImages = images?.rows.get(raw)
+    if (userImages) {
+      // Only the exact verified page slot can acquire this budgeted, bytes-only
+      // display receipt. Events and ordinary responses always strip the field.
+      const message = output.message ?? userImages.shell
+      if (objectRecord(message) && message.role === 'user') {
+        return { ...output, message: { ...message, [NATIVE_USER_IMAGES]: userImages.receipt } }
+      }
     }
     return output
   }
-  return visit(value, 0, false, successfulMethod ? 0 : -1)
+  const output = visit(value, 0, false, preview ? 0 : -1)
+  for (const add of optionalSummaries) add()
+  // Favor the newest results on a window with more eligible previews than room.
+  for (const add of optionalToolPreviews.reverse()) add()
+  return output
+}
+
+const objectRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+
+const messageId = (value: Record<string, unknown>, scope: Record<string, unknown>) =>
+  typeof value._pionLiveMessageId === 'string' && value._pionLiveMessageId.startsWith(`${scope.backendId}:`)
+const validLiveScope = (value: unknown): value is Record<string, unknown> => objectRecord(value)
+  && typeof value.backendId === 'string' && !!value.backendId && Number.isSafeInteger(value.revision) && (value.revision as number) >= 0
+  && typeof value.cwd === 'string' && isAbsolute(value.cwd) && typeof value.sessionPath === 'string' && isAbsolute(value.sessionPath)
+
+const stringField = (value: unknown) => typeof value === 'string' ? value : undefined
+const numberField = (value: unknown) => typeof value === 'number' ? value : undefined
+const booleanField = (value: unknown) => typeof value === 'boolean' ? value : undefined
+const privateWidget = (raw: Record<string, unknown>) => Object.hasOwn(raw, 'widgetKey') || Object.hasOwn(raw, 'widgetLines')
+
+function compactionEventDisplay(raw: Record<string, unknown>): Record<string, unknown> {
+  const { type, reason } = raw
+  return { type, _pionLive: raw._pionLive,
+    reason: reason === 'manual' || reason === 'threshold' || reason === 'overflow' ? reason : undefined,
+    aborted: booleanField(raw.aborted), willRetry: booleanField(raw.willRetry) }
+}
+
+function sessionListRow(raw: unknown): Record<string, unknown> {
+  if (!objectRecord(raw)) return fail()
+  return {
+    path: stringField(raw.path), id: stringField(raw.id), projectCwd: stringField(raw.projectCwd),
+    name: stringField(raw.name), preview: stringField(raw.preview), timestamp: stringField(raw.timestamp),
+    mtime: numberField(raw.mtime), messageCount: numberField(raw.messageCount), totalTokens: numberField(raw.totalTokens),
+    sidebarRevision: numberField(raw.sidebarRevision), optimistic: booleanField(raw.optimistic)
+  }
+}
+
+function historySlotDisplay(raw: Record<string, unknown>): Record<string, unknown> {
+  // The legacy entries adapter and forwarded append events can carry physical
+  // SDK slots, including model-only summaries and replacement context.
+  const { type, id, parentId, timestamp } = raw
+  const boundary = type === 'compaction' || type === 'branch_summary'
+  if (typeof id !== 'string' || !Object.hasOwn(raw, 'parentId') || typeof timestamp !== 'string') {
+    return boundary ? { type: '_pion_omitted' } : raw
+  }
+  const slot = { type, id, parentId: parentId === null ? null : stringField(parentId), timestamp }
+  if (boundary) return slot
+  if (type === 'context_edit') return { ...slot, targetId: stringField(raw.targetId) }
+  if (type === 'message' && objectRecord(raw.message)) {
+    const message = raw.message
+    if (privateWidget(message) || (message.role !== 'user' && message.role !== 'assistant' && message.role !== 'toolResult')) return slot
+    if (Array.isArray(message.content)) {
+      if (message.content.length > MAX_NODES) return fail()
+      if (message.content.some(part => objectRecord(part) && privateWidget(part))) return slot
+    }
+  }
+  return raw
+}
+
+function toolResultDisplay(raw: Record<string, unknown>, chargeNodes: (count: number) => void): Record<string, unknown> {
+  // Keep the compatibility body shell; only the separate receipt describes
+  // output. Account for dropped array slots without traversing private values.
+  if (Array.isArray(raw.content)) chargeNodes(raw.content.length)
+  return { role: raw.role === 'toolResult' ? raw.role : undefined,
+    toolCallId: stringField(raw.toolCallId), toolName: stringField(raw.toolName), isError: booleanField(raw.isError), timestamp: numberField(raw.timestamp),
+    _pionLiveMessageId: stringField(raw._pionLiveMessageId), _pionLiveEntryId: stringField(raw._pionLiveEntryId),
+    _pionNativeEntryId: stringField(raw._pionNativeEntryId), _pionEntryInputId: stringField(raw._pionEntryInputId),
+    _pionLiveTruncatedFields: raw._pionLiveTruncatedFields,
+    content: raw.parentToolCallId != null || privateWidget(raw) ? undefined
+      : typeof raw.content === 'string' || Array.isArray(raw.content) ? [] : undefined }
+}
+
+function toolExecutionDisplay(raw: Record<string, unknown>, chargeNodes: (count: number) => void): Record<string, unknown> {
+  const output = { type: raw.type, toolCallId: stringField(raw.toolCallId), toolName: stringField(raw.toolName),
+    parentToolCallId: stringField(raw.parentToolCallId), _pionLive: raw._pionLive }
+  const payload = (value: unknown) => objectRecord(value) && raw.parentToolCallId == null && !privateWidget(raw)
+    ? toolResultDisplay(value, chargeNodes) : undefined
+  if (raw.type === 'tool_execution_end') return { ...output, isError: booleanField(raw.isError), result: payload(raw.result) }
+  if (raw.type === 'tool_execution_update') return { ...output, partialResult: payload(raw.partialResult) }
+  return output
 }
 
 function record(value: unknown, keys: string[]): Record<string, unknown> {

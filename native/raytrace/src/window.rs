@@ -31,14 +31,13 @@ struct State {
     seat: Option<(u32, wl_seat::WlSeat)>, keyboard: Option<wl_keyboard::WlKeyboard>, focused: bool,
     pointer: Option<wl_pointer::WlPointer>, pointer_focused: bool, pointer_position: Option<(f64, f64)>,
     started: Instant, clock: MotionClock, scene_time: f64,
-    scroll_last: Instant, axis_precise: bool,
+    scroll_last: Option<Instant>, axis: VerticalAxisFrame,
     outputs: Vec<Output>, preferred_scale: Option<i32>, scale: i32,
     desired: (u32, u32), pending_size: (u32, u32), suspended: bool, pending_suspended: bool,
     configured: bool, resized: bool, dirty: bool, urgent: bool, paused: bool, callback: Option<wl_callback::WlCallback>, callback_urgent_used: bool,
     running: bool, error: Option<String>, renderer: Option<Renderer>, options: RenderOptions,
     capture: Option<CaptureOptions>, comparison: bool,
     preferences: Preferences, panel: Panel, held: HashSet<u32>,
-    diagnostic_last: Instant, diagnostic_callbacks: u32,
 }
 impl State {
     fn effective_scale(&self) -> i32 {
@@ -85,6 +84,20 @@ impl State {
     fn cancel_panel(&mut self) {
         let edit = self.panel.cancel_drag();
         self.apply_edit(edit);
+        self.scroll_last = None;
+        self.axis = VerticalAxisFrame::default();
+    }
+    fn flush_axis(&mut self) {
+        let Some((delta, precise)) = std::mem::take(&mut self.axis).finish() else { return; };
+        if !self.running || !self.configured || self.suspended || !self.focused || !self.pointer_focused { return; }
+        let Some(pos) = self.position() else { return; };
+        let direct = precise || self.preferences.reduced_motion || self.preferences.forced_colors;
+        if self.panel.scroll_smooth_at(delta, pos, self.desired, direct) {
+            if self.panel.motion_animating() { self.scroll_last.get_or_insert_with(Instant::now); }
+            else { self.scroll_last = None; }
+            self.dirty = true;
+            self.urgent = true;
+        }
     }
     fn update_scale(&mut self) {
         let scale = self.effective_scale();
@@ -92,11 +105,10 @@ impl State {
     }
     fn draw(&mut self, conn: &Connection, qh: &QueueHandle<Self>) -> Result<(), String> {
         self.settle_clock();
-        if !self.running || !self.configured || self.suspended { self.panel.cancel_scrolling(); return Ok(()); }
-        let now = Instant::now();
-        self.dirty |= self.panel.advance_scroll(now.duration_since(self.scroll_last).as_secs_f64(), self.desired,
-            !self.preferences.reduced_motion && !self.preferences.forced_colors);
-        self.scroll_last = now;
+        if !self.running || !self.configured || self.suspended {
+            self.dirty |= self.panel.settle_motion(self.desired);
+            self.scroll_last = None; return Ok(());
+        }
         let (w, h) = self.desired;
         let scale = self.scale as u32;
         let width = w.checked_mul(scale).ok_or("buffer width overflow")?;
@@ -107,21 +119,32 @@ impl State {
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN, ..wgpu::InstanceDescriptor::new_without_display_handle() });
             let handles = Arc::new(Handles { connection: conn.clone(), surface: surface.clone() });
             let gpu_surface = instance.create_surface(handles).map_err(|e| format!("Wayland GPU surface: {e}"))?;
-            let mut renderer = pollster::block_on(Renderer::new_with_diagnostics(instance, gpu_surface, width, height, self.options, self.preferences.diagnostics))?;
+            let mut renderer = pollster::block_on(Renderer::new(instance, gpu_surface, width, height, self.options))?;
             if self.comparison { renderer.apply_panel_edit(PanelEdit::scalar(Control::Glass, 0.0))?; }
             if let Some(capture) = self.capture.take() { renderer.request_capture(capture)?; }
             self.renderer = Some(renderer);
             self.resized = false;
             self.dirty = true;
         }
+        let panel_active = self.focused && self.pointer_focused;
+        if !panel_active {
+            self.dirty |= self.panel.settle_motion(self.desired);
+            self.scroll_last = None;
+        }
+        // Advance panel motion only when a frame can actually be submitted.
+        if !can_submit(self.callback.is_some(), self.urgent, self.callback_urgent_used) { return Ok(()); }
+        if panel_active {
+            let now = Instant::now();
+            let dt = self.scroll_last.take().map_or(0.0, |last| now.duration_since(last).as_secs_f64());
+            self.dirty |= self.panel.advance_scroll(dt, self.desired,
+                !self.preferences.reduced_motion && !self.preferences.forced_colors);
+            if self.panel.motion_animating() { self.scroll_last = Some(now); }
+        }
         let animating = self.animating();
         let renderer = self.renderer.as_mut().ok_or("renderer unavailable")?;
         renderer.set_scene_time(self.scene_time);
-        // Coalesce GPU resize/upload work as well as pointer motion. A pending
-        // callback permits at most one explicit urgent submission.
-        if !can_submit(self.callback.is_some(), self.urgent, self.callback_urgent_used) { return Ok(()); }
         if self.resized { renderer.resize(width, height)?; self.resized = false; self.dirty = true; }
-        if !self.dirty && !self.panel.scroll_animating() && (self.preferences.forced_colors || !renderer.needs_frame(animating)) { return Ok(()); }
+        if !self.dirty && !self.panel.motion_animating() && (self.preferences.forced_colors || !renderer.needs_frame(animating)) { return Ok(()); }
         // Integer buffer scale follows actual output events/preferred scale. Fractional-scale
         // and viewporter are deliberately unbound; compositor fractional resampling may blur.
         if surface.version() >= 3 { surface.set_buffer_scale(self.scale); }
@@ -133,7 +156,7 @@ impl State {
         let panel = self.panel.draw(self.desired, &values, self.preferences.forced_colors);
         renderer.render(animating, &panel, self.scale as f32, self.preferences.forced_colors)?;
         self.dirty = false; self.urgent = false;
-        if let Some(top) = &self.top { top.set_title(format!("Pion Raytrace Lab — F12 {} — {} [anim: {}]", if self.panel.is_open() { "panel open" } else { "controls" }, renderer.status(), if self.paused { "paused" } else if animating { "running" } else { "frozen" })); }
+        if let Some(top) = &self.top { top.set_title(format!("Pion Raytrace Lab — F12 {} — {}", if self.panel.is_open() { "panel open" } else { "controls" }, if self.paused { "paused" } else if animating { "running" } else { "frozen" })); }
         Ok(())
     }
     fn key(&mut self, key: u32) {
@@ -176,9 +199,42 @@ fn can_submit(callback_pending: bool, urgent: bool, urgent_used: bool) -> bool {
     !callback_pending || (urgent && !urgent_used)
 }
 
+/// Wayland sends one logical scroll as a group. A detent marker qualifies
+/// the pixel axis in that group; it does not add a second scroll delta.
+#[derive(Default)]
+struct VerticalAxisFrame {
+    source: Option<wl_pointer::AxisSource>,
+    pixels: Option<f64>,
+    discrete: Option<i32>,
+    value120: Option<i32>,
+}
+impl VerticalAxisFrame {
+    fn finish(self) -> Option<(f32, bool)> {
+        let wheel = matches!(self.source, Some(wl_pointer::AxisSource::Wheel | wl_pointer::AxisSource::WheelTilt))
+            || self.discrete.is_some() || self.value120.is_some();
+        let value = self.pixels
+            .or_else(|| self.value120.map(|v| f64::from(v) * 20.0 / 120.0))
+            .or_else(|| self.discrete.map(|v| f64::from(v) * 20.0))? as f32;
+        (value.is_finite() && value != 0.0).then_some((value, !wheel))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{can_submit, completion_result, parse_comparison, CloseGuard};
+    use super::{can_submit, completion_result, parse_comparison, CloseGuard, VerticalAxisFrame};
+    use wayland_client::protocol::wl_pointer::AxisSource;
+
+    #[test]
+    fn axis_frame_classifies_each_packet_without_double_counting_or_sticky_source() {
+        let wheel = VerticalAxisFrame { pixels: Some(14.0), discrete: Some(1), ..Default::default() };
+        assert_eq!(wheel.finish(), Some((14.0, false)));
+        let tilt = VerticalAxisFrame { pixels: Some(-15.0), source: Some(AxisSource::WheelTilt), ..Default::default() };
+        assert_eq!(tilt.finish(), Some((-15.0, false)));
+        let touch = VerticalAxisFrame { pixels: Some(2.5), source: Some(AxisSource::Finger), ..Default::default() };
+        assert_eq!(touch.finish(), Some((2.5, true)));
+        assert_eq!(VerticalAxisFrame { value120: Some(30), ..Default::default() }.finish(), Some((5.0, false)));
+        assert_eq!(VerticalAxisFrame::default().finish(), None);
+    }
     use std::cell::Cell;
     #[test]
     fn comparison_fixture_is_strict_and_opt_in() {
@@ -241,7 +297,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, on
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
     let registry = conn.display().get_registry(&qh, ());
-    let mut s = State { compositor: None, wm: None, surface: None, xdg: None, top: None, seat: None, keyboard: None, focused: false, pointer: None, pointer_focused: false, pointer_position: None, started: Instant::now(), clock: MotionClock::default(), scene_time: 0.0, scroll_last: Instant::now(), axis_precise: false, outputs: Vec::new(), preferred_scale: None, scale: 1, desired, pending_size: desired, suspended: false, pending_suspended: false, configured: false, resized: false, dirty: true, urgent: true, paused: comparison, callback: None, callback_urgent_used: false, running: true, error: None, renderer: None, options, capture, comparison, preferences, panel: Panel::default(), held: HashSet::new(), diagnostic_last: Instant::now(), diagnostic_callbacks: 0 };
+    let mut s = State { compositor: None, wm: None, surface: None, xdg: None, top: None, seat: None, keyboard: None, focused: false, pointer: None, pointer_focused: false, pointer_position: None, started: Instant::now(), clock: MotionClock::default(), scene_time: 0.0, scroll_last: None, axis: VerticalAxisFrame::default(), outputs: Vec::new(), preferred_scale: None, scale: 1, desired, pending_size: desired, suspended: false, pending_suspended: false, configured: false, resized: false, dirty: true, urgent: true, paused: comparison, callback: None, callback_urgent_used: false, running: true, error: None, renderer: None, options, capture, comparison, preferences, panel: Panel::default(), held: HashSet::new() };
     let result = (|| -> Result<(), String> {
         queue.roundtrip(&mut s).map_err(|e| format!("Wayland registry: {e}"))?;
         let compositor = s.compositor.as_ref().ok_or("Wayland compositor unavailable")?;
@@ -307,7 +363,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
             wl_registry::Event::Global { name, interface, version } => match interface.as_str() {
                 "wl_compositor" if s.compositor.is_none() => s.compositor = Some(r.bind(name, version.min(6), q, ())),
                 "xdg_wm_base" if s.wm.is_none() => s.wm = Some(r.bind(name, version.min(6), q, ())),
-                "wl_seat" if s.seat.is_none() => s.seat = Some((name, r.bind(name, version.min(5), q, ()))),
+                "wl_seat" if s.seat.is_none() => s.seat = Some((name, r.bind(name, version.min(8), q, ()))),
                 "wl_output" => s.outputs.push(Output { name, proxy: r.bind(name, version.min(3), q, ()), scale: 1, entered: false }),
                 _ => {}
             },
@@ -378,14 +434,6 @@ impl Dispatch<wl_callback::WlCallback, ()> for State {
     fn event(s: &mut Self, cb: &wl_callback::WlCallback, e: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if matches!(e, wl_callback::Event::Done { .. }) && s.callback.as_ref() == Some(cb) {
             s.callback = None; s.callback_urgent_used = false;
-            if s.preferences.diagnostics {
-                s.diagnostic_callbacks = s.diagnostic_callbacks.saturating_add(1);
-                let elapsed = s.diagnostic_last.elapsed();
-                if elapsed.as_secs() >= 5 {
-                    eprintln!("[pion-raytrace] CPU frame callbacks: {} in {:.1}s", s.diagnostic_callbacks, elapsed.as_secs_f32());
-                    s.diagnostic_callbacks = 0; s.diagnostic_last = Instant::now();
-                }
-            }
         }
     }
 }
@@ -451,17 +499,22 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     _ => {}
                 }
             }
-            wl_pointer::Event::AxisSource { axis_source: WEnum::Value(source) } => {
-                s.axis_precise = !matches!(source, wl_pointer::AxisSource::Wheel | wl_pointer::AxisSource::WheelTilt);
+            wl_pointer::Event::AxisSource { axis_source: WEnum::Value(source) } => s.axis.source = Some(source),
+            wl_pointer::Event::AxisDiscrete { axis: WEnum::Value(wl_pointer::Axis::VerticalScroll), discrete } => {
+                s.axis.discrete = Some(s.axis.discrete.unwrap_or(0).saturating_add(discrete));
             }
-            wl_pointer::Event::Axis { axis: WEnum::Value(wl_pointer::Axis::VerticalScroll), value, .. } if s.pointer_focused => {
-                if let Some(pos) = s.position() {
-                    let precise = s.axis_precise || s.preferences.reduced_motion || s.preferences.forced_colors;
-                    if s.panel.contains(pos, s.desired) && s.panel.scroll_smooth_at(value as f32, pos, s.desired, precise) {
-                        s.scroll_last = Instant::now(); s.dirty = true; s.urgent = true;
-                    }
+            wl_pointer::Event::AxisValue120 { axis: WEnum::Value(wl_pointer::Axis::VerticalScroll), value120 } => {
+                s.axis.value120 = Some(s.axis.value120.unwrap_or(0).saturating_add(value120));
+            }
+            wl_pointer::Event::Axis { axis: WEnum::Value(wl_pointer::Axis::VerticalScroll), value, .. } => {
+                *s.axis.pixels.get_or_insert(0.0) += value;
+                if pointer.version() < 5 {
+                    // Legacy pointers report axis immediately, with no source or frame.
+                    s.axis.source = Some(wl_pointer::AxisSource::Wheel);
+                    s.flush_axis();
                 }
             }
+            wl_pointer::Event::Frame => s.flush_axis(),
             _ => {}
         }
     }

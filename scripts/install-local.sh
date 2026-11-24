@@ -63,7 +63,12 @@ echo "[install] 安装应用到 $APP_DIR ..."
 mkdir -p "$APP_DIR/out"
 PREFIX="$(cd "$PREFIX" && pwd -P)"
 APP_DIR="$(cd "$APP_DIR" && pwd -P)"
-rsync -a --delete out/ "$APP_DIR/out/"
+# Only electron-vite's three output trees belong here. Remove stale copies of
+# excluded artifacts from installed out/ without touching other app directories.
+rsync -a --delete-excluded --safe-links --no-devices --no-specials \
+  --exclude='.pion-native-build-*' \
+  --include='/main/***' --include='/preload/***' --include='/renderer/***' \
+  --exclude='*' out/ "$APP_DIR/out/"
 cp package.json "$APP_DIR/package.json"
 
 echo "[install] 同步运行时依赖（剔除开发依赖）..."

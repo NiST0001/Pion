@@ -18,6 +18,30 @@ export interface NativeGeneratedImageTransfer {
 export const GENERATED_IMAGE_CHUNK_BYTES = 6 * 1024
 export const GENERATED_IMAGE_TRANSFER_BYTES = 16 * 1024 * 1024
 
+/** FD3-only proof for a positively acknowledged byte transfer on the same pipe. */
+export interface NativeGeneratedImageAppendProof {
+  transferId: number
+  runtimeId: string
+  toolCallId: string
+  sessionPath: string
+  sessionId: string
+  assistantEntryId: string
+  toolResultEntryId: string
+}
+
+export function parseNativeGeneratedImageAppendProof(input: unknown): NativeGeneratedImageAppendProof {
+  const proof = input as NativeGeneratedImageAppendProof
+  const textKeys = ['runtimeId', 'toolCallId', 'sessionPath', 'sessionId', 'assistantEntryId', 'toolResultEntryId'] as const
+  if (!proof || typeof proof !== 'object' || Array.isArray(proof)
+    || Object.keys(proof).length !== textKeys.length + 1 || !Object.hasOwn(proof, 'transferId')
+    || !Number.isSafeInteger(proof.transferId) || proof.transferId < 1
+    || textKeys.some(key => {
+      const value = proof[key]
+      return !Object.hasOwn(proof, key) || typeof value !== 'string' || value.length === 0 || value.length > 4096 || value.includes('\0')
+    }) || proof.assistantEntryId === proof.toolResultEntryId) throw new Error('Invalid generated image append proof')
+  return { ...proof }
+}
+
 /** Full selected SDK branch, emitted only by the owned factory callback. */
 export interface NativeTaskRuntimeSnapshot {
   runtimeId: string
@@ -68,7 +92,9 @@ export interface PermissionRuntimeChannel {
   publishNativeTasks?(snapshot: NativeTaskRuntimeSnapshot | null): Promise<void>
   /** Available only when the captured native owner explicitly enables it. */
   generatedImagesEnabled?: boolean
-  publishGeneratedImage?(header: NativeGeneratedImageTransfer, bytes: Uint8Array): Promise<void>
+  /** Resolves to the admitted transfer ID after the commit ACK. */
+  publishGeneratedImage?(header: NativeGeneratedImageTransfer, bytes: Uint8Array): Promise<number>
+  bindGeneratedImage?(proof: NativeGeneratedImageAppendProof): Promise<void>
   retire(): void
   shutdown(): Promise<void>
 }

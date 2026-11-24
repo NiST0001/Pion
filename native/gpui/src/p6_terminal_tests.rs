@@ -26,7 +26,8 @@ fn parser_keeps_ansi_wide_combining_and_alternate_screen() {
     assert!(grid.rows[0][0].flags.contains(Flags::WIDE_CHAR));
     assert!(grid.rows[0][1].flags.contains(Flags::WIDE_CHAR_SPACER));
     assert_eq!(grid.rows[0][2].zerowidth(), Some(&['\u{301}'][..]));
-    assert!(v.output(output(2, "\x1b[?1049hALT")));
+    // Full-screen programs explicitly position the alternate-screen cursor.
+    assert!(v.output(output(2, "\x1b[?1049h\x1b[HALT")));
     assert_eq!(v.grid().rows[0][0].c, 'A');
     assert!(v.output(output(3, "\x1b[?1049l")));
     assert_eq!(v.grid().rows[0][0].c, '中');

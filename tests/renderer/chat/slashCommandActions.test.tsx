@@ -149,7 +149,7 @@ function deferred<T>() {
 const knownNames = [
   'settings', 'model', 'thinking', 'scoped-models', 'login', 'logout', 'new', 'resume', 'name',
   'session', 'tree', 'fork', 'clone', 'compact', 'import', 'copy', 'export', 'share', 'bug', 'trust',
-  'reload', 'hotkeys', 'changelog', 'quit', 'debug', 'llama', 'plan', 'yolo', 'verify', 'agents', 'stats'
+  'reload', 'hotkeys', 'changelog', 'quit', 'debug', 'llama', 'plan', 'yolo', 'verify', 'stats'
 ]
 
 describe('native slash command interception', () => {
@@ -422,7 +422,7 @@ describe('native navigation and existing application controllers', () => {
   })
 
   it.each([
-    ['/verify', 'verification'], ['/agents', 'agents'], ['/stats', 'stats']
+    ['/verify', 'verification'], ['/stats', 'stats']
   ] as const)('opens the existing operations panel for %s', async (text, kind) => {
     const h = harness()
     await execute(h, text)

@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { NATIVE_ENTRIES, RELEASE_BLOCKERS } from '../../scripts/native-package.mjs'
+import { NATIVE_ENTRIES, RELEASE_BLOCKERS, requiredSdkFiles } from '../../scripts/native-package.mjs'
 import { launchNativeCandidate, nativeLaunchCommand, nativeLaunchEnvironment, planNativeInstallation,
   planNativeUninstall, prepareNativeLaunch } from '../../scripts/native-launch.mjs'
 import { nativeLaunchCli, parseNativeLaunchArgs } from '../../scripts/native-launch-cli.mjs'
@@ -10,15 +10,14 @@ import { nativeLaunchCli, parseNativeLaunchArgs } from '../../scripts/native-lau
 const roots = { candidate: '/synthetic/candidate', userData: '/synthetic/native-profile',
   sdkAgentDir: '/synthetic/native-sdk', legacyRoot: '/synthetic/legacy', mode: 'read-only' }
 const environment = { WAYLAND_DISPLAY: 'wayland-fixture', XDG_RUNTIME_DIR: '/synthetic/runtime' }
-function manifestFixture({ pty = false, ai = false } = {}) {
+function manifestFixture({ pty = false, sdkVersion = '1.4.0' } = {}) {
   const node = { version: 'v24.1.0', modules: '137', platform: 'linux', arch: 'x64', sha256: 'a'.repeat(64) }
   const paths = [['bin/pion-native', 'gpui'], ['node/bin/node', 'node'],
     ...Object.keys(NATIVE_ENTRIES).map(name => [`service/${name}.mjs`, 'service']),
-    ...['package.json', 'dist/modes/rpc/rpc-client.js', 'dist/modes/rpc/rpc-client.d.ts'].map(file => [`service/node_modules/@earendil-works/pi-coding-agent/${file}`, 'sdk']),
+    ...requiredSdkFiles(sdkVersion).map(path => [path, 'sdk']),
     ...['node-probe.json', 'bundle-receipt.json', 'production-dependencies.json', 'rust-dependencies.json', 'license-evidence.json'].map(file => [`metadata/${file}`, 'metadata']),
-    ...(pty ? [['native-modules/node-pty/manifest.json', 'native-module']] : []),
-    ...(ai ? [['service/node_modules/@earendil-works/pi-ai/package.json', 'sdk']] : [])]
-  return { schemaVersion: 2, platform: 'linux', arch: 'x64', node, sdk: { version: '1.4.0', hostPatchVersion: 1 },
+    ...(pty ? [['native-modules/node-pty/manifest.json', 'native-module']] : [])]
+  return { schemaVersion: 2, platform: 'linux', arch: 'x64', node, sdk: { version: sdkVersion, hostPatchVersion: 1 },
     pty: pty ? { status: 'candidate', root: 'native-modules/node-pty' } : { status: 'unavailable' },
     entries: Object.fromEntries(Object.keys(NATIVE_ENTRIES).map(name => [name, `service/${name}.mjs`])),
     files: paths.map(([path, component]) => ({ path, component, version: component === 'node' ? node.version : '1.4.0',
@@ -58,7 +57,7 @@ test('CLI has unique explicit action and no make-default/install/fallback surfac
 })
 
 test('argv uses checked package identities, paired library roots and independent config root', () => {
-  const command = nativeLaunchCommand(prepareNativeLaunch({ ...roots, cwd: '/synthetic/project with spaces' }), manifestFixture({ ai: true, pty: true }))
+  const command = nativeLaunchCommand(prepareNativeLaunch({ ...roots, cwd: '/synthetic/project with spaces' }), manifestFixture({ sdkVersion: '1.5.2', pty: true }))
   assert.equal(command.executable, '/synthetic/candidate/bin/pion-native')
   for (const name of ['agent-sidecar', 'profile-sidecar', 'diagnostic-sidecar', 'agent-runtime', 'policy-client', 'data-migration']) assert.equal(command.layout.entries[name], `/synthetic/candidate/service/${name}.mjs`)
   assert.equal(command.layout.manifest, '/synthetic/candidate/native-runtime.manifest.json')
@@ -67,7 +66,9 @@ test('argv uses checked package identities, paired library roots and independent
   assert.ok(command.argv.includes('--catalog-coding-root')); assert.ok(command.argv.includes('--catalog-ai-root'))
   assert.ok(!command.argv.includes('--interactive')); assert.ok(!command.argv.includes('--node-pty-root'))
   assert.ok(!command.argv.includes('--notification-executable'))
-  assert.ok(!nativeLaunchCommand(prepareNativeLaunch(roots), manifestFixture()).argv.includes('--catalog-ai-root'))
+  const incomplete = manifestFixture()
+  incomplete.files = incomplete.files.filter(file => !file.path.endsWith('/pi-ai/package.json'))
+  assert.throws(() => nativeLaunchCommand(prepareNativeLaunch(roots), incomplete), /Missing explicit.*pi-ai\/package\.json/)
 })
 
 test('interactive helpers require explicit mode, candidate P6 identity and helper path', () => {

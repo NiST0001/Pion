@@ -1,0 +1,77 @@
+//! Private UI optics and coating uniform shared by the lens and resolve.
+use crate::{scene::{GLASS_REFLECTANCE_DEFAULT, GLASS_ROUGHNESS_DEFAULT}, ui_material::UiLightSpans};
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct GpuUiAppearance {
+    /// Linear RGB coating tint and display opacity.
+    pub coating: [f32; 4],
+    /// Reflection strength, reflection roughness, transmission blur sigma, enabled (0 or 1).
+    pub optical: [f32; 4],
+    /// Transmission gain, render pixels per logical pixel on the receiver, two reserved.
+    pub extra: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct GpuUiStyle {
+    /// Primitive indices for slots 2 and 3 (sidebar and topbar); u32::MAX means absent.
+    /// Z is the resolve light span width (0 = full table); W is reserved.
+    pub indices: [u32; 4],
+    light_span_bounds: [[f32; 4]; 4],
+    /// Composer, attachment, sidebar, topbar (IDs 3000..=3003).
+    pub appearances: [GpuUiAppearance; 4],
+    /// Linear Cross RGB and reciprocal logical viewport height.
+    pub emission_color: [f32; 4],
+}
+impl GpuUiStyle {
+    pub(crate) fn new(sidebar_idx: u32, topbar_idx: u32) -> Self {
+        Self {
+            indices: [sidebar_idx, topbar_idx, 0, 0],
+            light_span_bounds: [[0.0; 4]; 4],
+            appearances: [GpuUiAppearance {
+                coating: [1.0, 1.0, 1.0, 0.0],
+                optical: [GLASS_REFLECTANCE_DEFAULT, GLASS_ROUGHNESS_DEFAULT, 0.0, 1.0],
+                extra: [1.0, 1.0, 0.0, 0.0],
+            }; 4],
+            emission_color: [1.0; 4],
+        }
+    }
+
+    pub(crate) fn set_light_spans(&mut self, spans: UiLightSpans) {
+        self.indices[2] = spans.width;
+        self.light_span_bounds = spans.bounds;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::{offset_of, size_of};
+
+    #[test]
+    fn optical_layout_matches_shared_wgsl() {
+        assert_eq!(size_of::<GpuUiAppearance>(), 48);
+        assert_eq!(size_of::<GpuUiStyle>(), 288);
+        assert_eq!(offset_of!(GpuUiStyle, indices), 0);
+        assert_eq!(offset_of!(GpuUiStyle, light_span_bounds), 16);
+        assert_eq!(offset_of!(GpuUiStyle, appearances), 80);
+        assert_eq!(offset_of!(GpuUiStyle, emission_color), 272);
+    }
+
+    #[test]
+    fn indices_and_appearances_are_independent() {
+        let mut style = GpuUiStyle::new(17, u32::MAX);
+        assert_eq!(style.indices, [17, u32::MAX, 0, 0]);
+        assert_eq!(GpuUiStyle::new(u32::MAX, 23).indices, [u32::MAX, 23, 0, 0]);
+        assert_eq!(style.light_span_bounds, [[0.0; 4]; 4]);
+        let spans = UiLightSpans { width: 3, bounds: [[-1.0, -2.0, 3.0, 4.0]; 4] };
+        style.set_light_spans(spans);
+        assert_eq!(style.indices, [17, u32::MAX, 3, 0]);
+        assert_eq!(style.light_span_bounds, spans.bounds);
+        assert_eq!(style.appearances[0].optical, [0.4, 0.1, 0.0, 1.0]);
+        style.appearances[2].extra[0] = 2.0;
+        assert_eq!(style.appearances[3].extra, [1.0, 1.0, 0.0, 0.0]);
+        assert_eq!(style.emission_color, [1.0; 4]);
+    }
+}

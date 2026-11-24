@@ -6,7 +6,8 @@ P5 浏览器退出、原生商店与外链已交付实现，尚未执行新 type
 
 ## 口径
 
-- 固定范围：八业务域、全局认证及既有 P3 承接项，依据 `feature-contracts.md` 与 `gpui-migration-plan.md`。P5 原生商店、P6 PTY/系统剪贴板、P7 复杂几何/发行门保持原阶段；SDK/auth/收费/真实 Git 与工作流试运行继续单独授权。
+- **#86 范围变更**：Electron 与 GPUI 均退役独立 `/agents` 工作流；固定矩阵中的 Workflows 行与旧收据保留原范围，该域退出后续验收。普通子代理、任务历史及 `/verify` 保留，旧工作流数据原地保留。
+- 原固定范围：八业务域、全局认证及既有 P3 承接项，依据 `feature-contracts.md` 与 `gpui-migration-plan.md`。P5 原生商店、P6 PTY/系统剪贴板、P7 复杂几何/发行门保持原阶段；SDK/auth/收费/真实 Git 与工作流试运行继续单独授权。
 - 下列 `source-only` 标记记录原源码盘点状态；当前已增加统一离线和限定实际进程/GUI 证据，具体覆盖以[工作台证据表](../history/gpui-p4-business-workbench.md#当前集中证据与失败历史)为准，逐域完整签收仍待完成。
 - 当前完整 coverage 为383 files/8142 tests 全通过，三套 types0、native MJS5 files/13 passed；Rust all-target build0/test0、311 passed/7 ignored，outer owner rc 未捕获。Node 原 compile 成功/builder scanner1、独立 postpublication qualification0 及测试辅助构件分开记账。旧76/1461、Rust305/7、v15b publication/fullDeps seal 与 v7–v19 收据保历史快照；精确路径集中见工作台。本文仅静态 read/diff，无新 types/build/tests/GUI/SDK。
 - 剩余范围保留在独立 G4 验收任务；用户已决定先完结 P4 实现，后续随 UI 迭代联合验收。接口、mock 和按钮存在仅记录源码事实。

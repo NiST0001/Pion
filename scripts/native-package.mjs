@@ -4,6 +4,8 @@ import { constants } from 'node:fs'
 import { lstat, mkdir, open, readdir, realpath, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { builtinModules } from 'node:module'
+import { checkSdkPatch, isSupportedSdkVersion } from './apply-sdk-patches.mjs'
+import { checkSdkCatalog } from '../src/host/native/business/sdk-catalog-pins.mjs'
 import { verifyNativeLicenseEvidence } from './native-license.mjs'
 import { checkNativeNodePty, validateNodePtyIdentity } from './native-node-pty.mjs'
 
@@ -15,6 +17,27 @@ export const NATIVE_ENTRIES = Object.freeze({
   'data-migration': 'src/host/native-data-migration-entry.ts',
   'diagnostic-sidecar': 'src/host/dev-sidecar.mjs'
 })
+const SDK_ROOT = 'service/node_modules/@earendil-works/pi-coding-agent'
+const AI_ROOT = 'service/node_modules/@earendil-works/pi-ai'
+const TYPEBOX_ROOT = 'service/node_modules/typebox'
+// Pinned package entry points, Pi cold catalog sources, and files read at runtime.
+// This is the known minimum, not a transitive/dynamic loader inventory.
+export const REQUIRED_SDK_FILES = Object.freeze([
+  ...['package.json', 'CHANGELOG.md', 'dist/index.js', 'dist/cli.js', 'dist/bundle/cli.js',
+    'dist/bundle/rpc-entry.js', 'dist/modes/rpc/rpc-client.js', 'dist/modes/rpc/rpc-client.d.ts',
+    'dist/core/model-config.js', 'dist/core/provider-composer.js', 'dist/utils/json.js', 'dist/utils/text.js',
+    ...['template.html', 'template.css', 'template.js', 'vendor/marked.min.js',
+      'vendor/marked-cjk-friendly.min.js', 'vendor/highlight.min.js'].map(name => `dist/core/export-html/${name}`)
+  ].map(name => `${SDK_ROOT}/${name}`),
+  ...['package.json', 'dist/index.js', 'dist/providers/all.js', 'dist/providers/compat-schema.js',
+    'dist/providers/model-schema.js'].map(name => `${AI_ROOT}/${name}`),
+  ...['package.json', 'build/index.mjs', 'build/compile/index.mjs'].map(name => `${TYPEBOX_ROOT}/${name}`)
+])
+export function requiredSdkFiles(version) {
+  if (!isSupportedSdkVersion(version)) fail('Pinned SDK version required')
+  return version === '1.5.2' ? [...REQUIRED_SDK_FILES, `${SDK_ROOT}/dist/core/pi-ai-schemas.js`] : REQUIRED_SDK_FILES
+}
+const MANIFEST = 'native-runtime.manifest.json'
 export const RELEASE_BLOCKERS = Object.freeze([
   'G4/G5/G6 UI acceptance', 'target-platform Node ABI/PTY/DLL and GPU verification',
   'dependency licenses, assets/fonts and provenance/signatures',
@@ -34,7 +57,8 @@ export function absolutePath(value) {
 }
 export function packagePath(value) {
   if (!text(value) || value.includes('\\') || value.includes(':') || value.includes('\0') ||
-    value.split('/').some(part => !part || part === '.' || part === '..') || isAbsolute(value)) fail('Invalid candidate relative path')
+    value.split('/').some(part => !part || /[. ]$|[\x00-\x1f\x7f<>"|?*]/.test(part) ||
+      /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part)) || isAbsolute(value)) fail('Invalid candidate relative path')
   return value
 }
 export function forbiddenComponent(value) {
@@ -53,54 +77,76 @@ export function buildNativeArtifactLayout({ root, platform, pty = false }) {
 }
 
 function sensitivePath(value) {
-  return /(?:^|\/)(?:auth\.json|credentials(?:\.json)?|settings\.json|\.env(?:\..*)?|\.ssh|\.pion|\.pi|home|userData|profile|sessions)(?:\/|$)/i.test(value)
+  return /(?:^|\/)(?:auth\.json|credentials(?:\.json)?|settings\.json|\.env(?:\..*)?|\.npmrc|\.ssh|\.pion(?:-native-dev)?|\.pi|userData|profiles?|sdk-agent|sessions|ui-preferences\.local\.json|pion-[^/]+\.json|\.pion-native-build-[^/]*)(?:\/|$)/i.test(value)
 }
-const inside = (root, path) => { const rel = relative(root, path); return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel)) }
+const excludedHostPath = path => {
+  const normalized = resolve(path).replaceAll('\\', '/')
+  return sensitivePath(normalized) || /(?:^|\/)out(?:\/|$)|\.(?:tmp|orig|bak|swp)$/i.test(normalized)
+}
+const inside = (root, path) => {
+  const rel = relative(root, path)
+  return rel === '' || (rel !== '..' && !/^\.\.[\\/]/.test(rel) && !isAbsolute(rel))
+}
 
 /** Metadata-only validation; caller facts remain supplied claims, never target-runtime proof. */
 export function inspectNativePlan(plan) {
   if (plan?.schemaVersion !== 2 || !['linux', 'darwin', 'win32'].includes(plan.platform) || !['x64', 'arm64'].includes(plan.arch)) fail('Candidate schemaVersion 2/platform/arch required')
   absolutePath(plan.output)
+  if (plan.output !== resolve(plan.output)) fail('Normalized candidate output required')
+  if (excludedHostPath(plan.output)) fail('Output overlaps excluded staging/profile path')
   validateNodePtyIdentity(plan.node)
   if (plan.node.platform !== plan.platform || plan.node.arch !== plan.arch) fail('Node target mismatch')
-  if (!keys(plan.sdk, ['version', 'hostPatchVersion']) || plan.sdk.version !== '1.4.0' || plan.sdk.hostPatchVersion !== 1) fail('Pinned SDK/host patch required')
+  checkSdkManifest(plan.sdk)
+  const sdkFiles = requiredSdkFiles(plan.sdk.version)
   if (!Array.isArray(plan.files) || !plan.files.length) fail('Explicit file allowlist required')
-  const paths = new Set()
+  const foldedPaths = new Map()
+  const paths = new Map()
   for (const file of plan.files) {
     if (!keys(file, ['source', 'path', 'size', 'sha256', 'executable', 'component', 'version', 'license', 'provenance'], ['node'])) fail('Unknown/missing file metadata')
     absolutePath(file.source)
     packagePath(file.path)
-    if (paths.has(file.path.toLowerCase())) fail('Duplicate/case-colliding candidate path')
-    paths.add(file.path.toLowerCase())
+    if (paths.has(file.path)) fail('Duplicate/case-colliding candidate path')
+    paths.set(file.path, file)
+    const parts = file.path.split('/')
+    for (let i = 1; i <= parts.length; i++) {
+      const path = parts.slice(0, i).join('/')
+      const folded = path.toLowerCase()
+      const kind = i === parts.length ? 'file' : 'directory'
+      const prior = foldedPaths.get(folded)
+      if (prior && (prior.path !== path || prior.kind !== kind)) fail('Case-colliding candidate path/directory')
+      foldedPaths.set(folded, { path, kind })
+    }
     if (!Number.isSafeInteger(file.size) || file.size < 0 || !hash(file.sha256) ||
       !actual(file.version) || !actual(file.license) || !actual(file.provenance) || typeof file.executable !== 'boolean' ||
       !['gpui', 'node', 'sdk', 'service', 'native-module', 'license', 'metadata', 'asset'].includes(file.component)) fail('Actual version/hash/license/provenance/file metadata required')
-    if (forbiddenComponent(file.path) || sensitivePath(file.path)) fail(`Excluded runtime component/data: ${file.path}`)
+    if (forbiddenComponent(file.path) || sensitivePath(file.path) || excludedHostPath(file.source) ||
+      /(?:^|\/)(?:out|tmp|temp|home)(?:\/|$)|\.(?:tmp|orig|bak|swp)$/i.test(file.path)) fail(`Excluded runtime component/data: ${file.path}`)
     if (inside(dirname(resolve(file.source)), resolve(plan.output))) fail('Output must exclude every source directory')
     const prefix = { gpui: 'bin/', node: 'node/', sdk: 'service/node_modules/', service: 'service/',
       'native-module': 'native-modules/', license: 'licenses/', metadata: 'metadata/', asset: 'assets/' }[file.component]
     if (!file.path.startsWith(prefix)) fail('Component outside controlled layout')
     if (file.path.startsWith('service/node_modules/') && file.component !== 'sdk') fail('Package code must retain SDK component identity')
-    if (file.path === 'native-runtime.manifest.json') fail('Reserved manifest path')
     if (/\.node$/i.test(file.path)) validateNodePtyIdentity(file.node, plan.node)
   }
   const required = ['bin/' + (plan.platform === 'win32' ? 'pion-native.exe' : 'pion-native'),
     plan.platform === 'win32' ? 'node/node.exe' : 'node/bin/node',
     ...Object.keys(NATIVE_ENTRIES).map(name => `service/${name}.mjs`),
-    'service/node_modules/@earendil-works/pi-coding-agent/package.json',
-    'service/node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-client.js',
-    'service/node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-client.d.ts',
+    ...sdkFiles,
     'metadata/node-probe.json', 'metadata/bundle-receipt.json', 'metadata/production-dependencies.json',
     'metadata/rust-dependencies.json', 'metadata/license-evidence.json']
-  if (required.some(path => !paths.has(path.toLowerCase()))) fail('Missing explicit candidate entry/receipt/SDK file')
-  const nodeFile = plan.files.find(file => file.path === required[1])
+  for (const path of required) {
+    if (!paths.get(path)?.size) fail(`Missing explicit candidate entry/receipt/SDK file: ${path}`)
+  }
+  if (paths.get(required[0]).component !== 'gpui' || !paths.get(required[0]).executable ||
+    sdkFiles.some(path => paths.get(path).component !== 'sdk')) fail('Required runtime component identity mismatch')
+  const nodeFile = paths.get(required[1])
   if (nodeFile.component !== 'node' || nodeFile.sha256 !== plan.node.sha256 || nodeFile.version !== plan.node.version || !nodeFile.executable) fail('Supplied Node identity mismatch')
   if (!['unavailable', 'candidate'].includes(plan.pty?.status) ||
     !keys(plan.pty, plan.pty.status === 'candidate' ? ['status', 'root'] : ['status'])) fail('Explicit PTY status required')
   if (plan.pty.status === 'candidate') {
     if (plan.pty.root !== 'native-modules/node-pty') fail('Private P6 artifact root required')
     if (!paths.has(`${plan.pty.root}/manifest.json`)) fail('P6 artifact manifest required')
-  }
+  } else if (plan.files.some(file => file.path.toLowerCase().startsWith('native-modules/node-pty/'))) fail('Unexpected PTY artifact')
   return { schemaVersion: 2, mode: 'inspect-plan', status: 'pending', platform: plan.platform, arch: plan.arch,
     files: plan.files.map(({ source, path, size, sha256 }) => ({ source, path, size, sha256 })),
     pty: plan.pty.status, release: 'blocked', blockers: [...RELEASE_BLOCKERS],
@@ -122,35 +168,26 @@ export async function readCandidateFile(path) {
     const bytes = await fd.readFile()
     if (!same(await fd.stat()) || !same(await lstat(path)) || bytes.length !== before.size) fail('Candidate changed during read')
     return bytes
-  } finally { await fd.close() }
+  } finally { await closeCandidate(fd) }
 }
 
-// Keep the published preimage and exact patch in sync with apply-sdk-patches.mjs.
-const sdkPatches = [
-  ['rpc-client.js', '6cbb7d183db13468af61af733013a97ee6f5547ccd44edb1f85647f8bd6f218c', [
-    ['export class RpcClient {\n', 'export class RpcClient {\n    static pionHostVersion = 1;\n'],
-    ['const childProcess = spawn("node", [cliPath, ...args], {', 'const childProcess = spawn(this.options.nodeExecutable === undefined ? "node" : this.options.nodeExecutable, [cliPath, ...args], {'],
-    ['            stdio: ["pipe", "pipe", "pipe"],\n', '            stdio: this.options.onHostPipe === undefined ? ["pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe", "pipe"],\n            shell: false,\n'],
-    ['        // Set up strict JSONL reader for stdout.\n', '        if (this.options.onHostPipe !== undefined) {\n            const hostPipe = childProcess.stdio[3];\n            if (!hostPipe)\n                throw new Error("Agent host pipe missing");\n            this.options.onHostPipe(hostPipe);\n        }\n        // Set up strict JSONL reader for stdout.\n']
-  ]],
-  ['rpc-client.d.ts', '85ec53b3f019e0176bdbb8f843a213d8ae8aa0bba937dce40291e1315b762b1b', [
-    ['import type { AgentMessage, ThinkingLevel }', 'import type { Duplex } from "node:stream";\nimport type { AgentMessage, ThinkingLevel }'],
-    ['    cliPath?: string;\n', '    cliPath?: string;\n    /** Node executable (default: resolves "node" via the inherited PATH) */\n    nodeExecutable?: string;\n    /** Receives the private fourth stdio pipe when explicitly requested. */\n    onHostPipe?: (stream: Duplex) => void;\n'],
-    ['export declare class RpcClient {\n', 'export declare class RpcClient {\n    static readonly pionHostVersion = 1;\n']
-  ]]
-]
-export function verifySdkPatch(snapshots) {
-  const prefix = 'service/node_modules/@earendil-works/pi-coding-agent/'
-  const pkg = JSON.parse(snapshots.get(prefix + 'package.json').toString('utf8'))
-  if (pkg.name !== '@earendil-works/pi-coding-agent' || pkg.version !== '1.4.0') fail('Actual SDK identity mismatch')
-  for (const [name, expected, edits] of sdkPatches) {
-    let source = snapshots.get(prefix + 'dist/modes/rpc/' + name).toString('utf8')
-    for (const [before, after] of edits) {
-      if (source.split(after).length !== 2) fail('SDK host patch missing/mixed')
-      source = source.replace(after, before)
-    }
-    if (sha256(source) !== expected) fail('SDK patch preimage differs from pinned published bytes')
+function checkSdkManifest(sdk) {
+  if (!keys(sdk, ['version', 'hostPatchVersion']) || !isSupportedSdkVersion(sdk.version) || sdk.hostPatchVersion !== 1) fail('Pinned SDK/host patch required')
+}
+
+export async function verifySdkPatch(snapshots, sdk) {
+  checkSdkManifest(sdk)
+  // Shared verifiers read only bytes already bound to the candidate plan.
+  const readBytes = path => {
+    const key = path.replaceAll('\\', '/')
+    const bytes = snapshots.get(key)
+    if (!bytes) fail(`Missing explicit candidate SDK file: ${key}`)
+    return bytes
   }
+  await checkSdkPatch(SDK_ROOT, sdk.version, readBytes)
+  await checkSdkCatalog({ codingRoot: SDK_ROOT, aiRoot: AI_ROOT }, sdk.version, readBytes)
+  const typebox = JSON.parse(readBytes(`${TYPEBOX_ROOT}/package.json`).toString('utf8'))
+  if (typebox?.name !== 'typebox' || typebox.version !== '1.3.7') fail('Actual SDK/dependency identity mismatch')
 }
 
 export function verifyNativeBundle(snapshots) {
@@ -165,6 +202,8 @@ export function verifyNativeBundle(snapshots) {
   const outputPaths = new Set()
   for (const output of receipt.outputs) {
     packagePath(output.path)
+    if (!Object.keys(NATIVE_ENTRIES).some(name => output.path === `${name}.mjs`) &&
+      !/^chunks\/chunk-[A-Z0-9]+\.mjs$/.test(output.path)) fail('Unexpected bundle output path')
     const bytes = snapshots.get(`service/${output.path}`)
     if (!bytes || sha256(bytes) !== output.sha256 || outputPaths.has(output.path)) fail('Bundle output hash/identity mismatch')
     outputPaths.add(output.path)
@@ -173,11 +212,12 @@ export function verifyNativeBundle(snapshots) {
     if (path.startsWith('service/') && !path.startsWith('service/node_modules/') && !outputPaths.has(path.slice(8))) fail('Service code outside shared batch')
   }
   const migration = receipt.metafile.outputs['service/data-migration.mjs']
-  if (!Array.isArray(migration?.exports) || ['createMigrationTool', 'captureInstallationGuard'].some(name => !migration.exports.includes(name))) fail('Migration/maintenance factory exports stripped')
+  if (!Array.isArray(migration?.exports) || ['createMigrationTool', 'createNativeDataMigration'].some(name => !migration.exports.includes(name))) fail('Migration factory exports stripped')
   const policy = receipt.metafile.outputs['service/policy-client.mjs']
   if (!Array.isArray(policy?.exports) || ['recordPermissionIntent', 'takePermissionIntent'].some(name => !policy.exports.includes(name))) fail('policy-client exports stripped')
+  if (Object.keys(receipt.metafile.outputs).length !== outputPaths.size) fail('Bundle receipt output set mismatch')
   for (const [path, meta] of Object.entries(receipt.metafile.outputs)) {
-    if (!outputPaths.has(path.replace(/^service\//, ''))) fail('Unlisted build output')
+    if (!path.startsWith('service/') || !outputPaths.has(path.slice(8))) fail('Unlisted build output')
     for (const imported of meta.imports ?? []) {
       if (!imported.external && !receipt.metafile.outputs[imported.path]) fail('Missing shared chunk')
       if (forbiddenComponent(imported.path)) fail('Forbidden bundle dependency')
@@ -221,7 +261,7 @@ async function snapshotPlan(plan) {
   }
   const probe = JSON.parse(snapshots.get('metadata/node-probe.json').toString('utf8'))
   validateNodePtyIdentity(probe, plan.node)
-  verifySdkPatch(snapshots)
+  await verifySdkPatch(snapshots, plan.sdk)
   verifyNativeBundle(snapshots)
   verifyNativeLicenseEvidence(plan, snapshots, { sha256, packagePath })
   const deps = JSON.parse(snapshots.get('metadata/production-dependencies.json').toString('utf8'))
@@ -265,7 +305,8 @@ export async function prepareNativeCandidate(plan) {
   const manifest = { schemaVersion: 2, platform: plan.platform, arch: plan.arch, node: plan.node, sdk: plan.sdk,
     pty: plan.pty, entries: Object.fromEntries(Object.keys(NATIVE_ENTRIES).map(name => [name, `service/${name}.mjs`])),
     files: plan.files.map(({ source: _source, ...file }) => file), release: 'blocked', blockers: [...RELEASE_BLOCKERS] }
-  await writeCandidate(join(plan.output, 'native-runtime.manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
+  const manifestBytes = JSON.stringify(manifest, null, 2) + '\n'
+  await writeCandidate(join(plan.output, MANIFEST), manifestBytes)
   const directories = new Set([plan.output])
   for (const file of plan.files) {
     for (let directory = dirname(join(plan.output, file.path)); inside(plan.output, directory); directory = dirname(directory)) {
@@ -274,7 +315,7 @@ export async function prepareNativeCandidate(plan) {
   }
   for (const directory of [...directories].sort((a, b) => b.length - a.length)) await syncCandidateDirectory(directory)
   await syncCandidateDirectory(dirname(plan.output))
-  return { output: plan.output, manifest, status: 'candidate-only', release: 'blocked' }
+  return { output: plan.output, manifest, manifestSha256: sha256(manifestBytes), status: 'candidate-only', release: 'blocked' }
 }
 
 export function validateNativeManifest(manifest) {
@@ -283,40 +324,49 @@ export function validateNativeManifest(manifest) {
     !Array.isArray(manifest.blockers) || RELEASE_BLOCKERS.some(blocker => !manifest.blockers.includes(blocker)) ||
     !keys(manifest.entries, Object.keys(NATIVE_ENTRIES)) ||
     Object.keys(NATIVE_ENTRIES).some(name => manifest.entries[name] !== `service/${name}.mjs`)) fail('Invalid schemaVersion 2 candidate manifest')
-  // Full semantic fields are checked by inspectNativePlan after sources are injected.
+  checkSdkManifest(manifest.sdk)
+  // Full file/target semantics are checked by inspectNativePlan after sources are injected.
   for (const file of manifest.files) {
     if (!keys(file, ['path', 'size', 'sha256', 'executable', 'component', 'version', 'license', 'provenance'], ['node'])) fail('Invalid manifest file fields')
   }
   return manifest
 }
 
-export async function checkNativeCandidate(root) {
+export async function checkNativeCandidate(root, { expectedManifestSha256 } = {}) {
   absolutePath(root)
-  const manifest = JSON.parse((await readCandidateFile(join(root, 'native-runtime.manifest.json'))).toString('utf8'))
-  validateNativeManifest(manifest)
-  const listed = new Set(manifest.files.map(file => packagePath(file.path)))
-  const actual = []
-  const directories = new Set([...listed].flatMap(path => path.split('/').slice(0, -1).map((_, index) => path.split('/').slice(0, index + 1).join('/'))))
+  if (root !== resolve(root) || await realpath(root) !== root) fail('Canonical candidate root required')
+  const manifestPath = join(root, MANIFEST)
+  const bytes = await readCandidateFile(manifestPath)
+  const manifestSha256 = sha256(bytes)
+  if (expectedManifestSha256 !== undefined && (!hash(expectedManifestSha256) || manifestSha256 !== expectedManifestSha256)) fail('Candidate manifest digest mismatch')
+  const manifest = validateNativeManifest(JSON.parse(bytes.toString('utf8')))
+  // Check performs no writes; reconstruct the source allowlist from this exact root.
+  const plan = { ...manifest, output: join(dirname(root), '.native-check-unused'),
+    files: manifest.files.map(file => ({ ...file, source: join(root, packagePath(file.path)) })) }
+  inspectNativePlan(plan)
+  const listed = new Map(manifest.files.map(file => [file.path, file]))
+  const actual = new Set()
+  const directories = new Set([...listed.keys()].flatMap(path => path.split('/').slice(0, -1).map((_, index) => path.split('/').slice(0, index + 1).join('/'))))
   async function walk(directory, prefix = '') {
     for (const item of await readdir(directory, { withFileTypes: true })) {
       const name = prefix + item.name
       if (item.isDirectory() && directories.has(name)) await walk(join(directory, item.name), name + '/')
-      else if (!item.isFile() || (name !== 'native-runtime.manifest.json' && !listed.has(name))) fail(`Unlisted file/symlink: ${name}`)
+      else if (!item.isFile() || (name !== MANIFEST && !listed.has(name))) fail(`Unlisted file/symlink: ${name}`)
       else {
-        const file = manifest.files.find(file => file.path === name)
-        if (file?.executable && manifest.platform !== 'win32' && ((await lstat(join(directory, item.name))).mode & 0o111) === 0) fail('Missing executable mode')
-        actual.push(name)
+        const file = listed.get(name)
+        if (manifest.platform !== 'win32' && Boolean((await lstat(join(directory, item.name))).mode & 0o111) !== (file?.executable ?? false)) fail(`Candidate executable mode mismatch: ${name}`)
+        actual.add(name)
       }
     }
   }
   await walk(root)
-  if (manifest.files.some(file => !actual.includes(file.path))) fail('Missing candidate file')
-  // Reuse full validation with a fictional separate new output; check performs no writes.
-  const plan = { ...manifest, output: join(dirname(root), '.native-check-unused'),
-    files: manifest.files.map(file => ({ ...file, source: join(root, file.path) })) }
+  if (!actual.has(MANIFEST) || manifest.files.some(file => !actual.has(file.path))) fail('Missing candidate file')
   await snapshotPlan(plan)
   if (manifest.pty.status === 'candidate') await checkNativeNodePty({ addonRoot: join(root, manifest.pty.root), identity: manifest.node })
-  return { status: 'candidate-bytes-checked', release: 'blocked', manifest,
+  actual.clear()
+  await walk(root)
+  if (actual.size !== listed.size + 1 || !(await readCandidateFile(manifestPath)).equals(bytes)) fail('Candidate tree/manifest changed during check')
+  return { status: 'candidate-bytes-checked', release: 'blocked', root, manifestSha256, manifest,
     uncovered: ['supplied probe authenticity/actual ABI', 'dynamic/packed modules', 'platform execution', 'full G7 receipt'] }
 }
 

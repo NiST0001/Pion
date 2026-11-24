@@ -15,7 +15,6 @@ import { useVerification } from './hooks/useVerification'
 import { isSessionInteractionRequest, useAppInteractionState } from './hooks/useAppInteractionState'
 import { useConversationNavigation } from './hooks/useConversationNavigation'
 import { useConversationOverlays } from './hooks/useConversationOverlays'
-import { useWorkflows } from './hooks/useWorkflows'
 import { useGitWorkspace } from './hooks/useGitWorkspace'
 import { usePanelLayout } from './hooks/usePanelLayout'
 import { useWindowEffects } from './hooks/useWindowEffects'
@@ -173,11 +172,6 @@ export function App(): ReactElement {
     hasBridge,
     enabled: operationResourcesEnabled && operationsPanel === 'verification',
     sessionPath: resourceSessionPath,
-    cwd: resourceCwd
-  })
-  const workflows = useWorkflows({
-    hasBridge,
-    enabled: operationResourcesEnabled && operationsPanel === 'agents',
     cwd: resourceCwd
   })
   const [prefill, setPrefill] = useState('')
@@ -1288,24 +1282,6 @@ export function App(): ReactElement {
           kind: operationsPanel,
           onClose: closeOperationsPanel,
           usage: { mounted: usageOverviewMounted, api: hasBridge ? window.pion : undefined },
-          workflow: {
-            cwd: state.status.cwd,
-            workflows: workflows.workflows,
-            selected: workflows.selected,
-            loading: workflows.loading,
-            busy: workflows.busy,
-            error: workflows.error,
-            onSelect: workflows.select,
-            onCreate: workflows.create,
-            onStart: workflows.start,
-            onApprovePlan: workflows.approvePlan,
-            onRepair: workflows.repair,
-            onWaiveTests: workflows.waiveTests,
-            onResume: workflows.resume,
-            onCancel: workflows.cancel,
-            onMerge: workflows.merge,
-            onCleanup: workflows.cleanup
-          },
           verification: {
             plan: verification.plan,
             policy: verification.policy,

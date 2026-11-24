@@ -18,6 +18,7 @@ export interface NativeHistoryPageParams {
   before: number | null
   limit: number
   sourceRevision: string | null
+  liveProbes?: string[]
 }
 
 export interface NativeHistoryIndexParams {
@@ -38,10 +39,19 @@ export interface NativeHistoryPageResponse {
   sourceRevision: string
   /** Message timestamps are the SDK message clock, separate from entry.timestamp.
    * User-only message._pionTurnTiming is validated against the complete selected
-   * ancestry, even when its custom receipt lies beyond this page. Missing fields
-   * carry no clock/ending evidence and never authorize execution or billing.
+   * ancestry, even when its custom receipt lies beyond this page. Explicit null
+   * retires ending evidence for that SDK user; omission leaves it unknown.
+   * Timing fields never authorize execution or billing. At G1 serialization,
+   * verified toolResult rows may carry `_pionFileChange` (NativeCapturedFileChange).
+   * The private Agent pipe may also serialize `_pionUserImages` (NativeUserImages)
+   * on verified, currently selected user rows. It never carries original bytes.
+   * Verified ordinary toolResult messages may also carry exact `toolName` and
+   * `_pionToolSummary` (NativeToolSummary). Their content shell carries no output.
+   * Selected toolResult rows may carry `_pionToolImages` (NativeToolImages)
+   * outside that shell, sharing the derived-image budget with user rows.
    */
   page: SessionEntriesPage
+  liveMatches?: Array<{ entryId: string; position: number | null; inputId?: string }>
 }
 
 export interface NativeHistoryIndexResponse {
@@ -76,10 +86,21 @@ export function parseNativeHistoryParams<M extends NativeHistoryMethod>(method: 
   const p = parsed.ok ? parsed.value : undefined
   const page = method === 'session.history.page'
   if ((!page && method !== 'session.history.index')
-    || !fields(p, page ? ['target', 'before', 'limit', 'sourceRevision'] : ['target', 'sourceRevision'])
+    || !fields(p, page ? (p && typeof p === 'object' && Object.hasOwn(p, 'liveProbes')
+      ? ['target', 'before', 'limit', 'sourceRevision', 'liveProbes']
+      : ['target', 'before', 'limit', 'sourceRevision']) : ['target', 'sourceRevision'])
     || !target(p.target) || !sourceRevision(p.sourceRevision)
     || (page && !((p.before === null || unsigned(p.before)) && unsigned(p.limit) && p.limit >= 1 && p.limit <= 200))) {
     throw new Error('Invalid native history parameters')
+  }
+  if (Object.hasOwn(p, 'liveProbes')) {
+    const probes = p.liveProbes
+    if (!Array.isArray(probes) || probes.length > 256 || new Set(probes).size !== probes.length
+      || new TextEncoder().encode(JSON.stringify(probes)).length > 30_002
+      || !probes.every(item => typeof item === 'string' && (item.startsWith('sdk:')
+        ? text(item.slice(4), 512) : item.startsWith('input:') && text(item.slice(6), 512)))) {
+      throw new Error('Invalid native history live probes')
+    }
   }
   return p as unknown as NativeHistoryParameters[M]
 }

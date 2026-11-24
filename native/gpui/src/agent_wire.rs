@@ -103,13 +103,13 @@ impl FrameDecoder {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentMethod {
-    Status, Sessions, State, Entries, Permissions, Questions, HistoryPage, HistoryIndex, DisplayRead, DisplayCollections,
-    ClipboardAck, BusinessRequest, DraftsLoad, DraftsBind, DraftsSave, DraftsClear, DraftsList,
+    Status, Sessions, State, Entries, Permissions, Questions, HistoryPage, HistoryIndex, DisplayRead, DisplayCollections, DisplayFavoriteSet, DisplayLayoutSet,
+    PendingTarget, ClipboardAck, BusinessRequest, DraftsLoad, DraftsBind, DraftsSave, DraftsClear, DraftsList,
     Start, Stop, Send, Abort, SwitchSession, NewSession, TrustGet, TrustSet, PolicyGet, PolicySet,
     PermissionResolve, QuestionResolve, CapabilityGet, CapabilityUpdate,
-    ProjectList, ProjectWorktrees, ConversationSelect, ConversationSend, ConversationAbort, ReadingGet, ReadingSet,
+    ProjectList, ProjectWorktrees, ProjectAdd, ProjectRemove, ProjectSelect, ConversationSelect, ConversationStart, ConversationResume, ConversationSend, ConversationAbort, ReadingGet, ReadingSet,
     GeneratedList, GeneratedPreview, GeneratedReference, RemotePreview, RemoteOpen,
-    AttachmentsPrepare, AttachmentsRelease, AttachmentsPreview, QueueRemove, QueueEdit, QueueSend, ReferencesList, ReferencesPrepare, ReferencesRelease,
+    AttachmentsPrepare, AttachmentsImportClipboard, AttachmentsRelease, AttachmentsPreview, QueueRemove, QueueEdit, QueueSend, ReferencesList, ReferencesPrepare, ReferencesRelease, ReferencesPreview,
 }
 pub type ReadMethod = AgentMethod;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,10 +122,13 @@ impl AgentMethod {
     pub fn name(self) -> &'static str {
         match self {
             Self::DraftsBind => "drafts.bind", Self::DraftsLoad => "drafts.load", Self::DraftsSave => "drafts.save", Self::DraftsClear => "drafts.clear", Self::DraftsList => "drafts.list",
+            Self::PendingTarget => "pending.target",
             Self::BusinessRequest => "business.request", Self::ClipboardAck => "clipboard.ack",
             Self::Status => "control.status", Self::Sessions => "session.list", Self::State => "session.state",
             Self::Entries => "session.entries", Self::Permissions => "permission.pending", Self::Questions => "question.pending",
             Self::HistoryPage => "session.history.page", Self::HistoryIndex => "session.history.index", Self::DisplayRead => "display.read", Self::DisplayCollections => "display.collections",
+            Self::DisplayLayoutSet => "display.layout.set",
+            Self::DisplayFavoriteSet => "display.favorite.set",
             Self::Start => "agent.start", Self::Stop => "agent.stop", Self::Send => "agent.send", Self::Abort => "agent.abort",
             Self::SwitchSession => "session.switch", Self::NewSession => "session.new",
             Self::TrustGet => "project.trust.get", Self::TrustSet => "project.trust.set",
@@ -133,12 +136,15 @@ impl AgentMethod {
             Self::PermissionResolve => "permission.resolve", Self::QuestionResolve => "question.resolve",
             Self::CapabilityGet => "capability.get", Self::CapabilityUpdate => "capability.update",
             Self::ProjectList => "project.list", Self::ProjectWorktrees => "project.worktrees",
-            Self::ConversationSelect => "conversation.select", Self::ConversationSend => "conversation.send",
+            Self::ProjectAdd => "project.add", Self::ProjectRemove => "project.remove", Self::ProjectSelect => "project.select",
+            Self::ConversationSelect => "conversation.select", Self::ConversationStart => "conversation.start",
+            Self::ConversationResume => "conversation.resume",
+            Self::ConversationSend => "conversation.send",
             Self::ConversationAbort => "conversation.abort", Self::ReadingGet => "reading.get", Self::ReadingSet => "reading.set",
-            Self::AttachmentsPrepare => "attachments.prepare", Self::AttachmentsRelease => "attachments.release",
+            Self::AttachmentsPrepare => "attachments.prepare", Self::AttachmentsImportClipboard => "attachments.importClipboard", Self::AttachmentsRelease => "attachments.release",
             Self::QueueRemove => "queue.remove", Self::QueueEdit => "queue.edit", Self::QueueSend => "queue.send",
             Self::ReferencesList => "references.list", Self::ReferencesPrepare => "references.prepare",
-            Self::ReferencesRelease => "references.release", Self::AttachmentsPreview => "attachments.preview",
+            Self::ReferencesRelease => "references.release", Self::ReferencesPreview => "references.preview", Self::AttachmentsPreview => "attachments.preview",
             Self::GeneratedList => "generated.list", Self::GeneratedPreview => "generated.preview", Self::GeneratedReference => "generated.reference",
             Self::RemotePreview => "resources.preview", Self::RemoteOpen => "resources.open",
         }
@@ -164,9 +170,22 @@ fn exact(value: &Value, keys: &[&str]) -> bool {
 }
 fn history_params(method: ReadMethod, params: &Value) -> bool {
     let page = method == ReadMethod::HistoryPage;
-    if !exact(params, if page { &["target", "before", "limit", "sourceRevision"] } else { &["target", "sourceRevision"] }) { return false; }
+    let keys: &[&str] = if page && params.get("liveProbes").is_some() {
+        &["target", "before", "limit", "sourceRevision", "liveProbes"]
+    } else if page { &["target", "before", "limit", "sourceRevision"] }
+    else { &["target", "sourceRevision"] };
+    if !exact(params, keys) { return false; }
     let text = |value: &Value, limit| value.as_str().is_some_and(|s| !s.is_empty()
         && !s.contains('\0') && s.encode_utf16().count() <= limit);
+    if let Some(value) = params.get("liveProbes") {
+        let Some(probes) = value.as_array().filter(|items| items.len() <= 256) else { return false; };
+        let mut seen = std::collections::BTreeSet::new();
+        if serde_json::to_vec(value).map_or(true, |bytes| bytes.len() > 30_002)
+            || !probes.iter().all(|probe| probe.as_str().is_some_and(|key| {
+                key.strip_prefix("sdk:").or_else(|| key.strip_prefix("input:")).is_some_and(|id|
+                    !id.is_empty() && !id.contains('\0') && id.encode_utf16().count() <= 512 && seen.insert(key))
+            })) { return false; }
+    }
     let target = &params["target"];
     let valid = exact(target, &["cwd", "sessionPath", "sessionId", "selectionRevision"])
         && text(&target["cwd"], 4096) && text(&target["sessionPath"], 4096) && text(&target["sessionId"], 512)
@@ -183,25 +202,40 @@ fn text(value: &Value, limit: usize) -> bool {
 pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> WireResult<()> {
     if !method.allowed(mode) { return Err("read-only method rejected"); }
     let cwd = || exact(p, &["cwd"]) && text(&p["cwd"], 4096);
+    let snapshot_id = || p["snapshotId"].as_str().is_some_and(|id| id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'));
+    let display_path = |value: &Value| text(value, 4096) && value.as_str().is_some_and(|s|
+        std::path::Path::new(s).is_absolute() && !s.chars().any(|c| c < '\u{20}'));
     let valid = match method {
-        AgentMethod::Status | AgentMethod::State | AgentMethod::Entries | AgentMethod::Permissions
+        AgentMethod::Status => p.is_null() || (exact(p, &["startupProject"]) && p["startupProject"] == true),
+        AgentMethod::State | AgentMethod::Entries | AgentMethod::Permissions
         | AgentMethod::Questions | AgentMethod::Stop | AgentMethod::Abort | AgentMethod::NewSession => p.is_null(),
         AgentMethod::DraftsLoad | AgentMethod::DraftsBind | AgentMethod::DraftsSave | AgentMethod::DraftsClear | AgentMethod::DraftsList => crate::draft_persistence::valid_params(method, p),
         AgentMethod::BusinessRequest => business_params(p),
         AgentMethod::DisplayRead => exact(p, &[]),
+        AgentMethod::DisplayLayoutSet => exact(p, &["expected", "next"]) && p["expected"].is_object() && p["next"].is_object()
+            && serde_json::to_vec(p).is_ok_and(|bytes| bytes.len() <= 8192),
+        AgentMethod::DisplayFavoriteSet => exact(p, &["cwd", "sessionPath", "favorite", "snapshotId"])
+            && display_path(&p["cwd"]) && display_path(&p["sessionPath"]) && p["favorite"].is_boolean() && snapshot_id(),
         AgentMethod::DisplayCollections => {
-            if p["kind"] == "snapshot" { exact(p, &["kind"]) }
-            else { exact(p, &["kind", "snapshotId", "offset", "limit"])
-                && matches!(p["kind"].as_str(), Some("favorites" | "sort"))
-                && p["snapshotId"].as_str().is_some_and(|id| id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
-                && p["offset"].as_u64().is_some_and(|n| n <= 9_007_199_254_740_991)
-                && p["limit"].as_u64().is_some_and(|n| (1..=64).contains(&n)) }
+            let cursor = || snapshot_id() && p["offset"].as_u64().is_some_and(|n| n <= SAFE_INTEGER)
+                && p["limit"].as_u64().is_some_and(|n| (1..=64).contains(&n));
+            match p["kind"].as_str() {
+                Some("snapshot") => exact(p, &["kind"]),
+                Some("favorite-snapshot") => exact(p, &["kind", "cwd"]) && display_path(&p["cwd"]),
+                Some("favorite-paths") => exact(p, &["kind", "cwd", "snapshotId", "offset", "limit"]) && display_path(&p["cwd"]) && cursor(),
+                Some("favorites" | "sort") => exact(p, &["kind", "snapshotId", "offset", "limit"]) && cursor(),
+                _ => false,
+            }
         }
         AgentMethod::ClipboardAck => crate::native_clipboard::valid_ack(p),
+        AgentMethod::PendingTarget => exact(p, &["kind", "requestId", "cwd", "sessionPath"])
+            && matches!(p["kind"].as_str(), Some("permission" | "question")) && text(&p["requestId"], 512)
+            && text(&p["cwd"], 4096) && text(&p["sessionPath"], 4096),
         AgentMethod::Sessions | AgentMethod::CapabilityGet => p.is_null() || cwd(),
         AgentMethod::HistoryPage | AgentMethod::HistoryIndex => history_params(method, p),
         AgentMethod::Start | AgentMethod::TrustGet | AgentMethod::PolicyGet => cwd(),
-        AgentMethod::Send => exact(p, &["message"]) && text(&p["message"], 12000),
+        AgentMethod::Send => exact(p, &["message"]) && text(&p["message"], 12000)
+            && p["message"].as_str().is_some_and(|s| !crate::conversation_state::retired_slash_command(s)),
         AgentMethod::SwitchSession => exact(p, &["sessionPath"]) && text(&p["sessionPath"], 4096),
         AgentMethod::TrustSet => exact(p, &["cwd", "trusted"]) && text(&p["cwd"], 4096)
             && (p["trusted"].is_boolean() || p["trusted"].is_null()),
@@ -223,6 +257,15 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
         AgentMethod::ProjectList => exact(p, &["selectionRevision"]) && id(&p["selectionRevision"]).is_ok(),
         AgentMethod::ProjectWorktrees => exact(p, &["cwd", "selectionRevision"]) && text(&p["cwd"], 4096)
             && id(&p["selectionRevision"]).is_ok(),
+        AgentMethod::ProjectAdd | AgentMethod::ProjectRemove => exact(p, &["cwd"]) && project_path(&p["cwd"]),
+        AgentMethod::ProjectSelect => exact(p, &["target", "viewEpoch"]) && id(&p["viewEpoch"]).is_ok()
+            && conversation_target(&p["target"], true) && p["target"]["sessionPath"].is_null()
+            && project_path(&p["target"]["cwd"]),
+        AgentMethod::ConversationStart => exact(p, &["target", "mode"])
+            && conversation_target(&p["target"], true) && p["target"]["sessionPath"].is_null()
+            && matches!(p["mode"].as_str(), Some("build" | "plan")),
+        AgentMethod::ConversationResume => (exact(p, &["target"]) || (exact(p, &["target", "expectedLeafId"])
+            && (p["expectedLeafId"].is_null() || text(&p["expectedLeafId"], 512)))) && conversation_target(&p["target"], false),
         AgentMethod::ConversationSelect | AgentMethod::ConversationAbort | AgentMethod::ConversationSend => {
             let target = &p["target"];
             let send = method == AgentMethod::ConversationSend;
@@ -244,7 +287,8 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
                 && text(&target["cwd"], 4096) && id(&target["selectionRevision"]).is_ok()
                 && ((target["sessionPath"].is_null() && target["sessionId"].is_null())
                     || (text(&target["sessionPath"], 4096) && text(&target["sessionId"], 512)))
-                && (!send || (p["message"].as_str().is_some_and(|s| !s.contains('\0') && s.encode_utf16().count() <= 12000)
+                && (!send || (p["message"].as_str().is_some_and(|s| !s.contains('\0') && s.encode_utf16().count() <= 12000
+                    && !crate::conversation_state::retired_slash_command(s))
                     && matches!(p["kind"].as_str(), Some("send" | "queue")) && matches!(p["mode"].as_str(), Some("build" | "plan"))))
         },
         AgentMethod::ReferencesList => exact(p, &["target", "query", "limit"]) && conversation_target(&p["target"], true)
@@ -257,12 +301,38 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
                 && if prepare { reference_path(&p["path"]) } else { reference_ids(&p["ids"]) }
         },
         AgentMethod::RemotePreview | AgentMethod::RemoteOpen => exact(p, &["target", "url"]) && conversation_target(&p["target"], false)
-            && p["url"].as_str().is_some_and(crate::history_projection::resource_url),
-        AgentMethod::GeneratedList => exact(p, &["target"]) && conversation_target(&p["target"], false),
-        AgentMethod::GeneratedPreview | AgentMethod::GeneratedReference => exact(p, &["target", "id"])
-            && conversation_target(&p["target"], false) && p["id"].as_str().is_some_and(generated_image_id),
+            && p["url"].as_str().is_some_and(if method == AgentMethod::RemoteOpen {
+                crate::history_projection::external_url
+            } else { crate::history_projection::resource_url }),
+        AgentMethod::GeneratedList | AgentMethod::GeneratedPreview | AgentMethod::GeneratedReference => {
+            let bound = p.get("binding").is_some();
+            let keys: &[&str] = match (method, bound) {
+                (AgentMethod::GeneratedList, false) => &["target"],
+                (AgentMethod::GeneratedList, true) => &["target", "binding"],
+                (AgentMethod::GeneratedPreview, true) => &["target", "id", "binding"],
+                (AgentMethod::GeneratedReference, true) => return Err("invalid method parameters"),
+                _ => &["target", "id"],
+            };
+            exact(p, keys) && conversation_target(&p["target"], false)
+                && (method == AgentMethod::GeneratedList || p["id"].as_str().is_some_and(generated_image_id))
+                && (!bound || GeneratedImageBinding::parse(&p["binding"]).is_some())
+        },
+        AgentMethod::ReferencesPreview => exact(p, &["target", "id"]) && conversation_target(&p["target"], true)
+            && reference_ids(&json!([p["id"]])),
         AgentMethod::AttachmentsPreview => exact(p, &["target", "id"]) && conversation_target(&p["target"], true)
             && attachment_ids(&json!([p["id"]])),
+        AgentMethod::AttachmentsImportClipboard => {
+            let transfer = &p["transfer"];
+            exact(p, &["target", "transfer"]) && conversation_target(&p["target"], true)
+                && exact(transfer, &["nonce", "sequence", "byteLength", "mimeType", "identity"])
+                && id(&transfer["sequence"]).is_ok()
+                && transfer["byteLength"].as_u64().is_some_and(|n| (1..=crate::clipboard_transfer::MAX_BYTES as u64).contains(&n))
+                && matches!(transfer["mimeType"].as_str(), Some("image/png" | "image/jpeg"))
+                && transfer["nonce"].as_str().is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+                && transfer["identity"].as_str().and_then(|s| s.split_once(':')).is_some_and(|(a, b)| {
+                    [a, b].into_iter().all(|n| (1..=20).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+                })
+        },
         AgentMethod::AttachmentsPrepare | AgentMethod::AttachmentsRelease => {
             let prepare = method == AgentMethod::AttachmentsPrepare;
             exact(p, if prepare { &["target", "path"] } else { &["target", "ids"] })
@@ -314,7 +384,56 @@ fn business_params(p: &Value) -> bool {
         }
     }
     exact(p, &["domain", "operation", "target", "args", "intentRevision"])
-        && matches!(p["domain"].as_str(), Some("models" | "capabilities" | "tasks" | "git" | "workflows" | "sessions" | "usage" | "commands"))
+        && match p["domain"].as_str() {
+            Some("plugins") => p["target"].is_null() && matches!(p["operation"].as_str(),
+                Some("snapshot" | "catalog" | "installed" | "prepare" | "apply" | "operation" | "open")),
+            Some("terminal") => p["target"].is_null() && matches!(p["operation"].as_str(),
+                Some("snapshot" | "open" | "read" | "write" | "resize" | "close")),
+            Some("notifications") => p["target"].is_null() && match p["operation"].as_str() {
+                Some("settings") => exact(&p["args"], &[]),
+                Some("completion.set") => exact(&p["args"], &["enabled"]) && p["args"]["enabled"].is_boolean(),
+                _ => false,
+            },
+            Some(crate::p4_verification::DOMAIN) => verification_params(p),
+            Some("commands") if p["operation"] == "diagnostics" => !p["target"].is_null() && exact(&p["args"], &[]),
+            Some("commands") => !p["args"]["rawSlash"].as_str().is_some_and(crate::conversation_state::retired_slash_command),
+            Some("sessions") => match p["operation"].as_str() {
+                Some("revert") => false,
+                Some("revert.prepare") => {
+                    let args = &p["args"];
+                    saved_rewind_target(&p["target"])
+                        && exact(args, &["entryId", "expectedLeafId", "selectionEpoch", "selectionIntent", "expectedDraftRevision"])
+                        && text(&args["entryId"], 200) && text(&args["expectedLeafId"], 200)
+                        && id(&args["selectionEpoch"]).is_ok() && args["selectionIntent"] == p["target"]["selectionRevision"]
+                        && args["expectedDraftRevision"].as_u64().is_some_and(|v| v < SAFE_INTEGER)
+                }
+                Some("revert.commit") => saved_rewind_target(&p["target"])
+                    && exact(&p["args"], &["ticket", "confirmed"]) && p["args"]["confirmed"] == true
+                    && p["args"]["ticket"].as_str().is_some_and(crate::draft_persistence::uuid_v4),
+                Some("revert.status") => saved_rewind_target(&p["target"]) && exact(&p["args"], &[]),
+                Some("revert.recover") => saved_rewind_target(&p["target"])
+                    && exact(&p["args"], &["ticket", "expectedDraftRevision", "confirmed"])
+                    && p["args"]["confirmed"] == true
+                    && p["args"]["ticket"].as_str().is_some_and(crate::draft_persistence::uuid_v4)
+                    && p["args"]["expectedDraftRevision"].as_u64().is_some_and(|v| v < SAFE_INTEGER),
+                Some("revert.cancel") => saved_rewind_target(&p["target"])
+                    && exact(&p["args"], &["ticket"])
+                    && p["args"]["ticket"].as_str().is_some_and(crate::draft_persistence::uuid_v4),
+                Some(op) if op.starts_with("revert.") => false,
+                _ => true,
+            },
+            Some("git") if p["operation"] == "history" => {
+                let args = &p["args"];
+                let cursor = &args["cursor"];
+                exact(args, &["cursor"]) && (cursor.is_null()
+                    || (exact(cursor, &["revision", "offset"])
+                        && cursor["revision"].as_str().is_some_and(|s| s.len() == 64
+                            && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+                        && cursor["offset"].as_u64().is_some_and(|n| n <= 0x7fff_ffff - 200)))
+            }
+            Some("models" | "capabilities" | "tasks" | "git" | "usage") => true,
+            _ => false,
+        }
         && p["operation"].as_str().is_some_and(|s| !s.is_empty() && s.len() <= 64
             && s.as_bytes()[0].is_ascii_lowercase() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'))
         && id(&p["intentRevision"]).is_ok()
@@ -322,9 +441,58 @@ fn business_params(p: &Value) -> bool {
         && bounded(p, 1, &mut 0)
         && serde_json::to_vec(p).is_ok_and(|bytes| bytes.len() <= 96 * 1024)
 }
-fn conversation_target(t: &Value, new_allowed: bool) -> bool {
+// `workflows` is the legacy wire domain for standalone verification only.
+// Mirror native-p4-verification.ts; the host still owns canonical paths and run identity.
+fn verification_params(p: &Value) -> bool {
+    fn nonblank(v: &Value, limit: usize) -> bool {
+        text(v, limit) && v.as_str().is_some_and(|s| s.chars().any(|c| !matches!(c,
+            '\u{0009}'..='\u{000d}' | ' ' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
+            | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')))
+    }
+    fn kinds(v: &Value) -> bool {
+        v.as_array().is_some_and(|items| (1..=4).contains(&items.len())
+            && items.iter().enumerate().all(|(i, item)|
+                matches!(item.as_str(), Some("typecheck" | "lint" | "test" | "build")) && !items[..i].contains(item)))
+    }
+    let target = &p["target"];
+    if target.is_null() { return false; }
+    let args = &p["args"];
+    let confirmed_cwd = || nonblank(&args["confirmedCwd"], 4096) && args["confirmedCwd"] == target["cwd"];
+    let run_source = || nonblank(&args["id"], 256)
+        && args["expectedRevision"].as_u64().is_some_and(|n| n <= SAFE_INTEGER);
+    let operation = p["operation"].as_str();
+    match operation {
+        Some("verification.discover" | "verification.list" | "verification.policy.get") => exact(args, &[]),
+        Some("verification.detail") => exact(args, &["id", "expectedRevision"]) && run_source(),
+        Some("verification.start") => exact(args, &["confirmedCwd", "kinds"]) && confirmed_cwd() && kinds(&args["kinds"]),
+        Some("verification.cancel" | "verification.repair") => {
+            exact(args, &["id", "expectedRevision", "confirmedCwd", "confirmedTargetId"])
+                && confirmed_cwd() && run_source() && args["confirmedTargetId"] == args["id"]
+                && (operation != Some("verification.repair") || !target["sessionPath"].is_null())
+        }
+        Some("verification.policy.set") => confirmed_cwd() && args.as_object().is_some_and(|patch| {
+            patch.len() > 1 && patch.iter().all(|(key, value)| match key.as_str() {
+                "confirmedCwd" => true,
+                "autoRun" | "autoRepair" => value.is_boolean(),
+                "maxRepairAttempts" => value.as_u64().is_some_and(|n| n <= 3),
+                "selectedKinds" => kinds(value),
+                _ => false,
+            })
+        }),
+        _ => false,
+    }
+}
+fn saved_rewind_target(t: &Value) -> bool {
+    conversation_target(t, false) && text(&t["sessionId"], 200)
+        && ["cwd", "sessionPath"].into_iter().all(|k| t[k].as_str().is_some_and(|s| s.starts_with('/')))
+        && serde_json::to_vec(t).is_ok_and(|bytes| bytes.len() <= 12 * 1024)
+}
+pub(crate) fn conversation_target(t: &Value, new_allowed: bool) -> bool {
     exact(t, &["cwd", "sessionPath", "sessionId", "selectionRevision"]) && text(&t["cwd"], 4096) && id(&t["selectionRevision"]).is_ok()
         && ((new_allowed && t["sessionPath"].is_null() && t["sessionId"].is_null()) || (text(&t["sessionPath"], 4096) && text(&t["sessionId"], 512)))
+}
+fn project_path(value: &Value) -> bool {
+    text(value, 4096) && value.as_str().is_some_and(|cwd| std::path::Path::new(cwd).is_absolute())
 }
 fn reference_path(value: &Value) -> bool {
     value.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 4096
@@ -347,6 +515,41 @@ fn opaque_ids(value: &Value, prefix: &str) -> bool {
 fn id(value: &Value) -> WireResult<u64> {
     value.as_u64().filter(|v| *v > 0 && *v <= SAFE_INTEGER).ok_or("unsafe identity")
 }
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GeneratedImageBinding {
+    assistant: Option<String>,
+    call: String,
+    result: String,
+}
+impl GeneratedImageBinding {
+    pub fn new(assistant: Option<&str>, call: &str, result: &str) -> Option<Self> {
+        fn valid(id: &str) -> bool {
+            (1..=256).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_graphic())
+        }
+        if !valid(call) || !valid(result) || assistant.is_some_and(|id| !valid(id) || id == result) {
+            return None;
+        }
+        Some(Self { assistant: assistant.map(str::to_owned), call: call.into(), result: result.into() })
+    }
+
+    pub fn parse(value: &Value) -> Option<Self> {
+        let assistant = if value.get("assistantEntryId").is_some() {
+            if !exact(value, &["assistantEntryId", "toolCallId", "resultEntryId"]) { return None; }
+            Some(value["assistantEntryId"].as_str()?)
+        } else {
+            if !exact(value, &["toolCallId", "resultEntryId"]) { return None; }
+            None
+        };
+        Self::new(assistant, value["toolCallId"].as_str()?, value["resultEntryId"].as_str()?)
+    }
+
+    pub fn wire(&self) -> Value {
+        let mut binding = json!({"toolCallId": self.call, "resultEntryId": self.result});
+        if let Some(assistant) = &self.assistant { binding["assistantEntryId"] = json!(assistant); }
+        binding
+    }
+}
+
 pub fn generated_image_id(id: &str) -> bool {
     let b = id.as_bytes();
     b.len() == 36 && b.iter().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { *c == b'-' }
@@ -358,7 +561,7 @@ fn channel_allowed(channel: &str) -> bool {
         | "pion:agent-run-telemetry" | "pion:agent-state" | "pion:agent-sessions"
         | "pion:agent-running-sessions" | "pion:agent-unread-sessions" | "pion:agent-tree"
         | "pion:tool-permission-requests" | "pion:extension-ui-requests" | "pion:git-snapshot"
-        | "pion:verification-runs" | "pion:verification-log" | "pion:workflow-updated"
+        | "pion:verification-runs" | "pion:verification-log"
         | "pion:model-provider-auth-state" | "pion:native-generated-image" | "pion:native-clipboard")
 }
 impl Session {
@@ -559,6 +762,7 @@ mod tests {
         for (method, params) in [
             (AgentMethod::ReferencesPrepare, json!({"target":target,"path":"src/main.ts"})),
             (AgentMethod::ReferencesRelease, json!({"target":target,"ids":[reference]})),
+            (AgentMethod::ReferencesPreview, json!({"target":target,"id":reference})),
             (AgentMethod::AttachmentsPreview, json!({"target":target,"id":attachment})),
             (AgentMethod::ConversationSend, json!({"target":target,"message":"", "kind":"send", "mode":"build",
                 "attachmentIds":[attachment], "referenceIds":[reference]})),
@@ -575,11 +779,56 @@ mod tests {
                 "referenceIds":[reference, reference]})).is_err());
     }
     #[test]
+    fn session_rewind_wire_has_no_legacy_dispatch() {
+        let mut p = json!({"domain":"sessions", "operation":"revert.prepare", "intentRevision":9,
+            "target":{"cwd":"/work", "sessionPath":"/sdk/a.jsonl", "sessionId":"a", "selectionRevision":4},
+            "args":{"entryId":"user", "expectedLeafId":"leaf", "selectionEpoch":1, "selectionIntent":4, "expectedDraftRevision":0}});
+        assert!(business_params(&p));
+        p["args"]["selectionIntent"] = json!(3);
+        assert!(!business_params(&p));
+        p["operation"] = json!("revert.commit");
+        p["args"] = json!({"ticket":"0e2dbdc5-ce4b-4af9-b94c-fbf240625791", "confirmed":true});
+        assert!(business_params(&p));
+        p["args"]["confirmed"] = json!(false);
+        assert!(!business_params(&p));
+        p["operation"] = json!("revert");
+        assert!(!business_params(&p));
+    }
+
+    #[test]
+    fn rewind_recovery_wire_requires_saved_target_and_exact_interactive_args() {
+        let check = |mode, p: &Value| validate_request(mode, AgentMethod::BusinessRequest, p).is_ok();
+        let mut p = json!({"domain":"sessions", "operation":"revert.status", "intentRevision":9,
+            "target":{"cwd":"/work", "sessionPath":"/sdk/a.jsonl", "sessionId":"a", "selectionRevision":4},
+            "args":{}});
+        assert!(check(AgentMode::Interactive, &p));
+        assert!(!check(AgentMode::ReadOnly, &p));
+        p["args"] = json!({"extra":true});
+        assert!(!check(AgentMode::Interactive, &p));
+        p["operation"] = json!("revert.recover");
+        p["args"] = json!({"ticket":"0e2dbdc5-ce4b-4af9-b94c-fbf240625791", "expectedDraftRevision":0, "confirmed":true});
+        assert!(check(AgentMode::Interactive, &p));
+        assert!(!check(AgentMode::ReadOnly, &p));
+        for (key, bad) in [("ticket", json!("not-a-ticket")), ("expectedDraftRevision", json!(SAFE_INTEGER)),
+            ("confirmed", json!(false)), ("extra", json!(true))] {
+            let mut invalid = p.clone();
+            invalid["args"][key] = bad;
+            assert!(!check(AgentMode::Interactive, &invalid));
+        }
+        p["target"]["sessionPath"] = Value::Null;
+        p["target"]["sessionId"] = Value::Null;
+        assert!(!check(AgentMode::Interactive, &p));
+        p["operation"] = json!("revert.status");
+        p["args"] = json!({});
+        assert!(!check(AgentMode::Interactive, &p));
+    }
+
+    #[test]
     fn business_request_has_exact_bounded_envelope_and_stays_interactive() {
         let validate = |p: &Value| validate_request(AgentMode::Interactive, AgentMethod::BusinessRequest, p);
         let base = json!({"domain":"models", "operation":"snapshot", "target":null, "args":{}, "intentRevision":1});
         assert_eq!(AgentMethod::BusinessRequest.name(), "business.request");
-        for domain in ["models", "capabilities", "tasks", "git", "workflows", "sessions", "usage", "commands"] {
+        for domain in ["models", "capabilities", "tasks", "git", "sessions", "usage", "commands"] {
             let mut p = base.clone(); p["domain"] = json!(domain); assert!(validate(&p).is_ok());
             assert!(validate_request(AgentMode::ReadOnly, AgentMethod::BusinessRequest, &p).is_err());
         }
@@ -602,6 +851,179 @@ mod tests {
         let mut session = ready();
         let (_, frame) = session.request(AgentMethod::BusinessRequest, base, 88).unwrap();
         assert_eq!(parse_json(&frame[4..]).unwrap()["method"], "business.request");
+    }
+    #[test]
+    fn verification_business_wire_admits_only_exact_scoped_routes() {
+        let check = |mode, p: &Value| validate_request(mode, AgentMethod::BusinessRequest, p).is_ok();
+        let project = json!({"cwd":"/project", "sessionPath":null, "sessionId":null, "selectionRevision":1});
+        let saved = json!({"cwd":"/project", "sessionPath":"/sdk/session.jsonl", "sessionId":"session", "selectionRevision":2});
+        let run = json!({"id":"run", "expectedRevision":SAFE_INTEGER, "confirmedCwd":"/project", "confirmedTargetId":"run"});
+        let request = |op: &str, target: &Value, args: Value| json!({
+            "domain":"workflows", "operation":op, "target":target, "args":args, "intentRevision":3
+        });
+        let mut session = ready();
+        for (op, target, args) in [
+            ("verification.discover", &project, json!({})),
+            ("verification.list", &project, json!({})),
+            ("verification.detail", &project, json!({"id":"run", "expectedRevision":0})),
+            ("verification.start", &project, json!({"confirmedCwd":"/project", "kinds":["test"]})),
+            ("verification.cancel", &project, run.clone()),
+            ("verification.policy.get", &project, json!({})),
+            ("verification.policy.set", &project, json!({"confirmedCwd":"/project", "autoRun":false})),
+            ("verification.policy.set", &saved, json!({"confirmedCwd":"/project", "autoRepair":true,
+                "maxRepairAttempts":3, "selectedKinds":["typecheck", "lint", "test", "build"]})),
+            ("verification.repair", &saved, run.clone()),
+        ] {
+            let p = request(op, target, args);
+            assert!(check(AgentMode::Interactive, &p), "{op}");
+            assert!(!check(AgentMode::ReadOnly, &p), "{op}");
+            let (_, frame) = session.request(AgentMethod::BusinessRequest, p.clone(), 88).unwrap();
+            let decoded = parse_json(&frame[4..]).unwrap();
+            assert_eq!(decoded["method"], "business.request");
+            assert_eq!(decoded["params"], p);
+            let mut invalid = p.clone();
+            invalid["args"]["extra"] = Value::Null;
+            assert!(!check(AgentMode::Interactive, &invalid), "{op} extra arg");
+            invalid = p;
+            invalid["target"] = Value::Null;
+            assert!(!check(AgentMode::Interactive, &invalid), "{op} missing scope");
+        }
+        for op in ["snapshot", "verification.policy", "workflow.list", "workflow.detail", "workflow.create",
+            "workflow.start", "workflow.cancel", "workflow.cleanup", "workflow.recreateRole", "workflow.approvePlan",
+            "workflow.repair", "workflow.waiveTests", "workflow.resume", "workflow.merge"] {
+            assert!(!check(AgentMode::Interactive, &request(op, &saved, json!({}))), "{op}");
+            assert!(!check(AgentMode::Interactive, &request(op, &saved, run.clone())), "{op}");
+        }
+        for args in [json!({}), json!({"confirmedCwd":"/project"}), json!({"autoRun":true}),
+            json!({"confirmedCwd":"/other", "autoRun":true}), json!({"confirmedCwd":"/project", "autoRun":"true"}),
+            json!({"confirmedCwd":"/project", "autoRepair":null}), json!({"confirmedCwd":"/project", "maxRepairAttempts":4}),
+            json!({"confirmedCwd":"/project", "selectedKinds":[]}), json!({"confirmedCwd":"/project", "selectedKinds":["test", "test"]}),
+            json!({"confirmedCwd":"/project", "selectedKinds":["deploy"]})] {
+            assert!(!check(AgentMode::Interactive, &request("verification.policy.set", &project, args)));
+        }
+        assert!(!check(AgentMode::Interactive, &request("verification.policy.get", &project, Value::Null)));
+        assert!(!check(AgentMode::Interactive, &request("verification.repair", &project, run.clone())));
+        for key in ["id", "expectedRevision", "confirmedCwd", "confirmedTargetId"] {
+            let mut args = run.clone();
+            args.as_object_mut().unwrap().remove(key);
+            assert!(!check(AgentMode::Interactive, &request("verification.repair", &saved, args)), "missing {key}");
+        }
+        for (key, bad) in [("id", json!(" \u{feff}")), ("expectedRevision", json!(SAFE_INTEGER + 1)),
+            ("expectedRevision", json!(1.5)), ("confirmedCwd", json!("/other")), ("confirmedTargetId", json!("other"))] {
+            let mut args = run.clone();
+            args[key] = bad;
+            if key == "id" { args["confirmedTargetId"] = args["id"].clone(); }
+            assert!(!check(AgentMode::Interactive, &request("verification.repair", &saved, args)), "invalid {key}");
+        }
+    }
+    #[test]
+    fn retired_slash_admission() {
+        let validate = |method, p: &Value| validate_request(AgentMode::Interactive, method, p);
+        let target = json!({"cwd":"/project", "sessionPath":null, "sessionId":null, "selectionRevision":1});
+        let stale = " \u{feff}/AGENTS\nold goal";
+        for kind in ["send", "queue"] {
+            let mut params = json!({"target":target, "message":stale, "kind":kind, "mode":"build"});
+            assert!(validate(AgentMethod::ConversationSend, &params).is_err());
+            params["message"] = json!("/agents-extra");
+            assert!(validate(AgentMethod::ConversationSend, &params).is_ok());
+        }
+        assert!(validate(AgentMethod::Send, &json!({"message":stale})).is_err());
+        assert!(validate(AgentMethod::BusinessRequest, &json!({"domain":"commands", "operation":"execute",
+            "target":target, "args":{"rawSlash":stale}, "intentRevision":1})).is_err());
+    }
+    #[test]
+    #[ignore = "requires explicit PION_WIRE_TEST_NODE; uses a stdio-only peer"]
+    fn global_domains_and_system_link_cross_real_owner_wire() {
+        use crate::{agent_client::ReadOnlyPaths, read_only_owner::{OwnerEvent, OwnerState, ReadOnlyOwner}};
+        use std::{fs, path::PathBuf, thread, time::{Duration, Instant, SystemTime}};
+
+        // The peer echoes decoded frames. It has no plugin/terminal/notification/opener ports.
+        let node = PathBuf::from(std::env::var_os("PION_WIRE_TEST_NODE").expect("explicit Node"));
+        let root = std::env::temp_dir().join(format!("pion-wire-{}-{}", std::process::id(),
+            SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        let entry = root.join("peer.cjs");
+        fs::write(&entry, r#"
+const fs = require('node:fs');
+function read(n) {
+  const buf = Buffer.alloc(n);
+  for (let i = 0; i < n;) {
+    const count = fs.readSync(0, buf, i, n - i);
+    if (!count) process.exit(1);
+    i += count;
+  }
+  return buf;
+}
+function write(value) {
+  const body = Buffer.from(JSON.stringify(value)), head = Buffer.alloc(4);
+  head.writeUInt32BE(body.length);
+  fs.writeSync(1, head); fs.writeSync(1, body);
+}
+const readOnly = process.argv.includes('--read-only');
+for (;;) {
+  const frame = JSON.parse(read(read(4).readUInt32BE()));
+  switch (frame.kind) {
+    case 'desktop-hello':
+      write(frame);
+      write({kind:'desktop-selected',major:1,minor:0,families:['agent','control']}); break;
+    case 'desktop-accept':
+      write(readOnly ? {kind:'ready',agentEnabled:false,readOnly:true} : {kind:'ready',agentEnabled:true}); break;
+    case 'request': write({kind:'response',id:frame.id,ok:true,value:frame}); break;
+    case 'shutdown': write({kind:'stopped'}); process.exit(0);
+    default: process.exit(1);
+  }
+}
+"#).unwrap();
+        let paths = ReadOnlyPaths { node, entry: entry.clone(), user_data: root.clone(), sdk_agent_dir: root.clone(),
+            runtime_entry: entry, catalog_coding_root: None, catalog_ai_root: None, preview_executable: None,
+            external_opener: None, node_pty_root: None, notification_executable: None };
+        let target = json!({"cwd":"/project","sessionPath":"/project/s.jsonl","sessionId":"s","selectionRevision":1});
+        let cases = [
+            (AgentMethod::BusinessRequest, json!({"domain":"plugins","operation":"snapshot","target":null,"args":{},"intentRevision":1})),
+            (AgentMethod::BusinessRequest, json!({"domain":"terminal","operation":"open","target":null,"args":{"cwd":"/project","cols":80,"rows":24},"intentRevision":2})),
+            (AgentMethod::BusinessRequest, json!({"domain":"notifications","operation":"settings","target":null,"args":{},"intentRevision":3})),
+            (AgentMethod::BusinessRequest, json!({"domain":"notifications","operation":"completion.set","target":null,"args":{"enabled":true},"intentRevision":4})),
+            (AgentMethod::RemoteOpen, json!({"target":target,"url":"https://example.invalid/docs"})),
+        ];
+        for read_only in [false, true] {
+            let mut owner = if read_only { ReadOnlyOwner::new(7) } else { ReadOnlyOwner::new_interactive(7) };
+            owner.connect(paths.clone()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let wait = |owner: &mut ReadOnlyOwner, predicate: &dyn Fn(&OwnerEvent) -> bool| {
+                loop {
+                    let events = owner.poll();
+                    assert_ne!(owner.state(), OwnerState::Failed, "{events:?}");
+                    if let Some(event) = events.into_iter().find(predicate) { break event; }
+                    assert!(Instant::now() < deadline, "owner wait exhausted");
+                    thread::sleep(Duration::from_millis(5));
+                }
+            };
+            wait(&mut owner, &|e| matches!(e, OwnerEvent::Ready { epoch: 7 }));
+            let mut next_id = 1;
+            for (method, params) in cases.iter().cloned().chain([(AgentMethod::Status, Value::Null)]) {
+                let ticket = 90 + next_id;
+                if method == AgentMethod::BusinessRequest {
+                    let mut bad = params.clone(); bad["target"] = target.clone();
+                    assert!(owner.request(method, bad.clone(), ticket).is_err());
+                    bad.as_object_mut().unwrap().remove("target");
+                    assert!(owner.request(method, bad, ticket).is_err());
+                    let mut bad = params.clone(); bad["operation"] = json!("unknown");
+                    assert!(owner.request(method, bad, ticket).is_err());
+                } else if method == AgentMethod::RemoteOpen {
+                    let mut bad = params.clone(); bad["url"] = json!("https://user@example.invalid/");
+                    assert!(owner.request(method, bad, ticket).is_err());
+                }
+                let result = owner.request(method, params.clone(), ticket);
+                if read_only && method != AgentMethod::Status { assert!(result.is_err()); continue; }
+                result.unwrap();
+                let OwnerEvent::Response(response) = wait(&mut owner, &|e| matches!(e, OwnerEvent::Response(_))) else { unreachable!() };
+                assert_eq!((response.connection_epoch, response.ticket, response.method), (7, ticket, method));
+                assert_eq!(response.result.unwrap(), json!({"kind":"request","id":next_id,"method":method.name(),"params":params}));
+                next_id += 1;
+            }
+            owner.finish_blocking().unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn interactive_methods_are_strict_and_read_only_admission_is_unchanged() {
@@ -635,6 +1057,58 @@ mod tests {
         let mut s=Session::new_interactive(3).unwrap();s.hello().unwrap();s.receive(HELLO.as_bytes()).unwrap();
         s.receive(br#"{"kind":"desktop-selected","major":1,"minor":0,"families":["agent","control"]}"#).unwrap();s.accept().unwrap();
         assert!(s.receive(br#"{"kind":"ready","agentEnabled":false,"readOnly":true}"#).is_err());
+    }
+    #[test]
+    fn conversation_start_admits_only_explicit_draft_mode_and_preserves_the_reply() {
+        let method = AgentMethod::ConversationStart;
+        let target = json!({"cwd":"/p","sessionPath":null,"sessionId":null,"selectionRevision":1});
+        let mut wire = ready();
+        for mode in ["build", "plan"] {
+            let params = json!({"target":target,"mode":mode});
+            assert_eq!(validate_request(AgentMode::ReadOnly, method, &params), Err("read-only method rejected"));
+            let (id, bytes) = wire.request(method, params.clone(), 7).unwrap();
+            assert_eq!(parse_json(&bytes[4..]).unwrap(), json!({"kind":"request","id":id,"method":"conversation.start","params":params}));
+            let value = json!({"phase":"accepted","target":target,"info":{
+                "sessionId":"new","isStreaming":false,"messageCount":0
+            }});
+            let response = json!({"kind":"response","id":id,"ok":true,"value":value});
+            let Incoming::Response(reply) = wire.receive(&serde_json::to_vec(&response).unwrap()).unwrap() else {
+                panic!("expected conversation.start response");
+            };
+            assert_eq!((reply.method, reply.ticket, reply.result), (method, 7, Ok(value)));
+        }
+        let saved = json!({"cwd":"/p","sessionPath":"/s","sessionId":"s","selectionRevision":1});
+        for bad in [json!({"target":target}), json!({"target":target,"mode":"auto"}),
+            json!({"target":target,"mode":"build","message":""}), json!({"target":saved,"mode":"plan"}),
+            json!({"target":{"cwd":"/p","sessionPath":null,"sessionId":"s","selectionRevision":1},"mode":"build"})] {
+            assert!(validate_request(AgentMode::Interactive, method, &bad).is_err(), "accepted {bad}");
+        }
+    }
+    #[test]
+    fn conversation_resume_requires_exact_existing_target_and_interactive_mode() {
+        let method = AgentMethod::ConversationResume;
+        let p = json!({"target":{"cwd":"/p","sessionPath":"/p/./s","sessionId":"s","selectionRevision":1}});
+        assert_eq!(method.name(), "conversation.resume");
+        let validate = |p: &Value| validate_request(AgentMode::Interactive, method, p);
+        assert!(validate(&p).is_ok());
+        assert_eq!(validate_request(AgentMode::ReadOnly, method, &p), Err("read-only method rejected"));
+        assert!(validate(&p["target"]).is_err());
+        let mut extra = p.clone();
+        extra["viewEpoch"] = json!(1);
+        assert!(validate(&extra).is_err());
+        let mut extra = p.clone();
+        extra["target"]["mode"] = json!("build");
+        assert!(validate(&extra).is_err());
+        for (key, value) in [("sessionPath", Value::Null), ("sessionId", Value::Null),
+            ("sessionId", json!("")), ("selectionRevision", json!(0))] {
+            let mut bad = p.clone();
+            bad["target"][key] = value;
+            assert!(validate(&bad).is_err(), "accepted invalid {key}");
+        }
+        let mut fresh = p;
+        fresh["target"]["sessionPath"] = Value::Null;
+        fresh["target"]["sessionId"] = Value::Null;
+        assert!(validate(&fresh).is_err());
     }
     #[test]
     fn remote_preview_requires_exact_interactive_target_and_http_url() {
@@ -677,6 +1151,33 @@ mod tests {
             assert!(validate_request(AgentMode::Interactive, method, &p).is_err());
         }
         assert!(!generated_image_id("out.png")); assert!(!generated_image_id("12345678-1234-1234-8234-123456789abc"));
+    }
+    #[test]
+    fn generated_tool_bindings_are_exact_and_only_supported_by_list_and_preview() {
+        let target = json!({"cwd":"/p","sessionPath":"/s","sessionId":"s","selectionRevision":1});
+        let id = "12345678-1234-4234-8234-123456789abc";
+        let binding = json!({"toolCallId":"call","resultEntryId":"result","assistantEntryId":"assistant"});
+        let partial = json!({"toolCallId":"call","resultEntryId":"result"});
+        let validate = |method, p: &Value| validate_request(AgentMode::Interactive, method, p);
+        for method in [AgentMethod::GeneratedList, AgentMethod::GeneratedPreview] {
+            let mut p = json!({"target":target,"binding":binding});
+            if method == AgentMethod::GeneratedPreview { p["id"] = json!(id); }
+            assert!(validate(method, &p).is_ok());
+            assert!(validate_request(AgentMode::ReadOnly, method, &p).is_err());
+            p["binding"] = partial.clone();
+            assert!(validate(method, &p).is_ok());
+            for bad in [Value::Null, json!({"toolCallId":"call"}),
+                json!({"toolCallId":"call","resultEntryId":"result","assistantEntryId":null}),
+                json!({"toolCallId":"call","resultEntryId":"result","assistantEntryId":"result"}),
+                json!({"toolCallId":"call","resultEntryId":"result","source":{}}),
+                json!({"toolCallId":"with space","resultEntryId":"result"}),
+                json!({"toolCallId":"call","resultEntryId":"é"}),
+                json!({"toolCallId":"call","resultEntryId":"x".repeat(257)})] {
+                p["binding"] = bad;
+                assert!(validate(method, &p).is_err());
+            }
+        }
+        assert!(validate(AgentMethod::GeneratedReference, &json!({"target":target,"id":id,"binding":binding})).is_err());
     }
     #[test]
     fn reading_metadata_budget_schema_and_readonly_gate_are_closed() {

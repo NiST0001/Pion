@@ -4,7 +4,7 @@ mod frame_underlay;
 mod wgpu_atlas;
 mod wgpu_context;
 mod text_outline;
-pub use text_outline::{TextOutline, TextOutlineRegion};
+pub use text_outline::{TextOutline, TitleGlow};
 mod wgpu_renderer;
 
 pub use cosmic_text_system::*;

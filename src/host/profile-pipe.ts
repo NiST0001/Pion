@@ -96,7 +96,7 @@ export async function serveProfilePipe(input: Readable, output: Writable, userDa
     clearTimeout(timeout)
     retire()
     input.destroy()
-    // An unknown store/FD close rejects here and retains the participating writer marker.
+    // An unknown store/FD close rejects here; the pipe never acknowledges an unverified drain.
     try { await service?.shutdown() } finally {
       if (state !== 'stopped') output.destroy()
       input.off('end', disconnected); input.off('close', disconnected); input.off('error', retire)

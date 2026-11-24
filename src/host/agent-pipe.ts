@@ -6,7 +6,8 @@ import { negotiateDesktopHello } from '../shared/desktop-protocol/handshake'
 import { AGENT_HELLO, isAgentAccept, parseAgentRequest } from '../shared/desktop-protocol/agent'
 import { isDesktopShutdown } from '../shared/desktop-protocol/profile'
 import { agentReadOnlyMode, isAgentReadOnlyMethod } from './agent-read-only'
-import { nativeDisplayPayload } from './native/conversation/display-payload'
+import { nativeDisplayPayload, type NativeDisplaySuccessMethod } from './native/conversation/display-payload'
+import { historyImages } from './native/conversation/history-user-images'
 
 export const AGENT_FRAME_BYTES = 1024 * 1024
 const OUTPUT_BUDGET = 4 * AGENT_FRAME_BYTES
@@ -33,19 +34,39 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
   const timeout = setTimeout(() => { retire() }, 5000)
   input.on('end', disconnected); input.on('close', disconnected); input.on('error', retire)
   output.on('error', retire); output.on('close', disconnected)
-  const enqueue = (value: unknown, successfulMethod?: 'attachments.preview' | 'generated.preview' | 'resources.preview'): Promise<void> => {
+  const enqueue = (value: unknown, successfulMethod?: NativeDisplaySuccessMethod, viewReadId?: number): Promise<void> => {
     if (!alive) return Promise.reject(new Error('Transport retired'))
+    const page = successfulMethod === 'session.history.page' && value && typeof value === 'object' && 'value' in value
+      && value.value && typeof value.value === 'object' ? value.value : undefined
+    let withImages = !!(page && historyImages(page))
+    const serialize = (includeHistoryImages: boolean) =>
+      Buffer.from(JSON.stringify(nativeDisplayPayload(value, successfulMethod, includeHistoryImages)))
     let frame: Uint8Array
-    try { frame = encodeFrame(Buffer.from(JSON.stringify(nativeDisplayPayload(value, successfulMethod))), AGENT_FRAME_BYTES) }
-    catch (error) { retire(); return Promise.reject(error) }
-    if (outputBytes + frame.byteLength > OUTPUT_BUDGET) { retire(); return Promise.reject(new Error('Output budget exceeded')) }
-    outputBytes += frame.byteLength
+    try {
+      let payload = serialize(withImages)
+      if (withImages && (payload.byteLength > AGENT_FRAME_BYTES || outputBytes + payload.byteLength + 4 > OUTPUT_BUDGET)) {
+        // Preserve the original history projection, including file-change receipts.
+        withImages = false
+        payload = serialize(false)
+      }
+      frame = encodeFrame(payload, AGENT_FRAME_BYTES)
+    } catch (error) {
+      // These retained views handle a rejected read without losing their current page.
+      // Apply this only to projection/encoding failure, not to transport failure.
+      if (viewReadId !== undefined) return enqueue({ kind: 'response', id: viewReadId, ok: false, error: 'operation-failed' })
+      retire(); return Promise.reject(error)
+    }
+    const reserved = frame.byteLength
+    if (outputBytes + reserved > OUTPUT_BUDGET) { retire(); return Promise.reject(new Error('Output budget exceeded')) }
+    outputBytes += reserved
     const written = tail.then(async () => {
       if (!alive) throw new Error('Transport retired')
+      // A prior write may have held the queue across a selection retirement.
+      if (withImages && page && !historyImages(page)) frame = encodeFrame(serialize(false), AGENT_FRAME_BYTES)
       await new Promise<void>((resolve, reject) => output.write(frame, error => error ? reject(error) : resolve()))
       if (!alive) throw new Error('Transport retired')
     })
-    tail = written.finally(() => { outputBytes -= frame.byteLength })
+    tail = written.finally(() => { outputBytes -= reserved })
     // A failed output always retires; the stored chain remains rejected to block further writes.
     void tail.catch(retire)
     return tail
@@ -72,10 +93,13 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
           state = 'accept'
         } else if (state === 'accept') {
           if (!isAgentAccept(text)) throw new Error('Version acknowledgement failed')
+          // This deadline covers the peer handshake, not loading an existing profile.
+          // Startup and its drain retain the actual service/lock until settled.
+          clearTimeout(timeout)
           service = await openService(paths, publish)
           if (!alive) throw new Error('Transport retired')
           await enqueue(readOnly ? { kind: 'ready', agentEnabled: false, readOnly: true } : { kind: 'ready', agentEnabled: true })
-          clearTimeout(timeout); state = 'ready'
+          state = 'ready'
         } else if (state === 'ready' || state === 'stopping') {
           if (state === 'ready' && isDesktopShutdown(text)) {
             if (offset !== chunk.byteLength) throw new Error('Trailing shutdown input')
@@ -111,10 +135,19 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
             continue
           }
           inFlight++
+          const business = request.method === 'business.request' ? request.params as { domain: string; operation: string } : undefined
+          const viewReadId = request.method === 'project.list' || (business?.domain === 'git' && business.operation === 'history') ? request.id : undefined
           void service!.request(request).then(
             value => (state === 'ready' || state === 'stopping' && request.method === 'clipboard.ack') && alive ? enqueue({ kind: 'response', id: request.id, ok: true, value: value ?? null },
-              request.method === 'attachments.preview' || request.method === 'generated.preview' || request.method === 'resources.preview' ? request.method : undefined) : undefined,
-            () => (state === 'ready' || state === 'stopping' && request.method === 'clipboard.ack') && alive ? enqueue({ kind: 'response', id: request.id, ok: false, error: 'operation-failed' }) : undefined
+              request.method === 'attachments.preview' || request.method === 'generated.preview' || request.method === 'resources.preview'
+                || request.method === 'session.history.page' || request.method === 'session.state' || request.method === 'session.list'
+                ? request.method : undefined,
+              viewReadId) : undefined,
+            (error: unknown) => (state === 'ready' || state === 'stopping' && request.method === 'clipboard.ack') && alive ? enqueue({
+              kind: 'response', id: request.id, ok: false,
+              error: request.method === 'attachments.importClipboard' && (error as { closeUnknown?: boolean } | null)?.closeUnknown === true
+                ? 'operation-close-unknown' : 'operation-failed'
+            }) : undefined
           ).catch(retire).finally(() => { inFlight-- })
         } else throw new Error('Connection stopping')
       }

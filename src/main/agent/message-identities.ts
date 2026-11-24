@@ -19,7 +19,13 @@ function uniqueEntry(branch: SessionEntry[], id: string, message: object, entry:
 }
 
 /** Per actual SDK runtime. Metadata stays outside model context and never alters SDK messages. */
-export function createMessageIdentities(runtimeId: string): { extension: ExtensionFactory; attach(session: AgentSession): void } {
+export function createMessageIdentities(runtimeId: string): {
+  extension: ExtensionFactory
+  attach(session: AgentSession): void
+  getCurrentAppend(message: object): MessageEntry | undefined
+  /** Qualify the next real append of this exact object at the persistence boundary. */
+  expectAppend(message: object, validate: () => boolean): () => MessageEntry | undefined
+} {
   let sequence = 0, generation = 0
   let active = true, disposed = false
   let owner: AgentSession | undefined
@@ -27,11 +33,12 @@ export function createMessageIdentities(runtimeId: string): { extension: Extensi
   let attempted = new WeakSet<object>()
   let retired = new WeakSet<object>()
   type Source = { manager: ExtensionContext['sessionManager']; sessionId: string; sessionPath: string | undefined; cwd: string; generation: number }
-  type Receipt = Source & { inputId: string; entryId: string; entry: MessageEntry }
+  type Receipt = Source & { inputId: string; entryId: string; entry: MessageEntry; witness?: () => boolean }
   const pending = new Map<object, Receipt>()
+  let expected = new WeakMap<object, () => boolean>()
   // Private display receipts retain original append objects, never text matches.
   const confirmed = new Map<string, Receipt>()
-  const reset = () => { generation++; pending.clear(); confirmed.clear(); tokens = new WeakMap(); attempted = new WeakSet(); retired = new WeakSet() }
+  const reset = () => { generation++; pending.clear(); confirmed.clear(); tokens = new WeakMap(); attempted = new WeakSet(); retired = new WeakSet(); expected = new WeakMap() }
   const token = (message: { role: string }) => {
     if (!active || !supported(message) || retired.has(message)) return
     let id = tokens.get(message)
@@ -70,7 +77,22 @@ export function createMessageIdentities(runtimeId: string): { extension: Extensi
       }
     })
   }
-  return { extension, attach(session) {
+  const getCurrentAppend = (message: object) => {
+    const receipt = pending.get(message)
+    if (!receipt || !active || retired.has(message) || receipt.generation !== generation) return
+    const { manager, entryId, entry } = receipt
+    if (owner?.sessionManager !== manager || receipt.sessionId !== manager.getSessionId()
+      || receipt.sessionPath !== manager.getSessionFile() || receipt.cwd !== manager.getCwd()
+      || entry.id !== entryId || entry.message !== message || manager.getEntry(entryId) !== entry) return
+    return entry
+  }
+  return { extension, getCurrentAppend, expectAppend(message, validate) {
+    if (active && !attempted.has(message)) expected.set(message, validate)
+    return () => {
+      const entry = pending.get(message)?.witness === validate ? getCurrentAppend(message) : undefined
+      return entry && validate() ? entry : undefined
+    }
+  }, attach(session) {
     if (owner || disposed) return
     owner = session
     const manager = session.sessionManager
@@ -82,12 +104,17 @@ export function createMessageIdentities(runtimeId: string): { extension: Extensi
     const append: typeof manager.appendMessage = function (this: typeof manager, message) {
       let source: Source | undefined
       let inputId: string | undefined
-      if (observing && active && supported(message)) {
+      let witness: (() => boolean) | undefined
+      if (this === manager && observing && active && supported(message)) {
         if (attempted.has(message)) retire(message)
         attempted.add(message)
         inputId = token(message)
         try { source = { manager, sessionId: manager.getSessionId(), sessionPath: manager.getSessionFile(), cwd: manager.getCwd(), generation } }
         catch { /* Preserve the actual SDK call even when metadata is unavailable. */ }
+        const validate = expected.get(message)
+        expected.delete(message)
+        try { if (source && validate?.()) witness = validate }
+        catch { /* Invalid private evidence does not affect the SDK append. */ }
       }
       let id: string
       try { id = originalAppend.call(this, message) }
@@ -100,7 +127,8 @@ export function createMessageIdentities(runtimeId: string): { extension: Extensi
           if (entry?.type === 'message' && entry.id === id && entry.message === message
             && uniqueEntry(manager.getBranch(), id, message, entry)) {
             const receipt = { ...source, inputId, entryId: id, entry }
-            pending.set(message, receipt)
+            // Keep the private condition out of the long-lived display receipts.
+            pending.set(message, witness ? { ...receipt, witness } : receipt)
             confirmed.set(inputId, receipt)
             if (confirmed.size > 2048) confirmed.delete(confirmed.keys().next().value!)
           }

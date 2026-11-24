@@ -5,7 +5,6 @@ import type { ModelOption, SessionInfo } from '../../../../shared/types'
 import { PageHeading } from './SettingsPageHeading'
 import { SubagentSettings } from './SubagentSettings'
 import { QuestionSettings } from './QuestionSettings'
-import { NativeMigrationSnapshot } from './NativeMigrationSnapshot'
 import { SESSION_PREVIEW_OPTIONS } from '../../utils/sessionPreview'
 import type { SessionPreviewDensity } from '../../utils/sessionPreview'
 
@@ -78,7 +77,6 @@ export function SessionPage({
 }: SessionPageProps): ReactElement {
   return (
     <section key="session" className="settings-page">
-      <NativeMigrationSnapshot />
       <PageHeading
         kicker="SESSION"
         title="会话"

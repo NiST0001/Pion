@@ -29,7 +29,6 @@ const mockModules = [
   '../../../src/renderer/src/hooks/useSessionResourceStage',
   '../../../src/renderer/src/hooks/useRunTelemetry',
   '../../../src/renderer/src/hooks/useVerification',
-  '../../../src/renderer/src/hooks/useWorkflows',
   '../../../src/renderer/src/hooks/useGitWorkspace',
   '../../../src/renderer/src/hooks/usePanelLayout',
   '../../../src/renderer/src/hooks/useDockLayout',
@@ -137,7 +136,6 @@ describe('App readonly subagent conversation in the ordinary chat surface', () =
     vi.doMock('../../../src/renderer/src/hooks/useSessionResourceStage', () => ({ useSessionResourceStage: () => 0 }))
     vi.doMock('../../../src/renderer/src/hooks/useRunTelemetry', () => ({ useRunTelemetry: () => ({ runs: [], activeRun: null, latestRun: null }) }))
     vi.doMock('../../../src/renderer/src/hooks/useVerification', () => ({ useVerification: () => ({}) }))
-    vi.doMock('../../../src/renderer/src/hooks/useWorkflows', () => ({ useWorkflows: () => ({ workflows: [] }) }))
     vi.doMock('../../../src/renderer/src/hooks/useGitWorkspace', () => ({ useGitWorkspace: () => ({ snapshot: null }) }))
     vi.doMock('../../../src/renderer/src/hooks/usePanelLayout', async () => {
       const { useState } = await import('react')

@@ -1,7 +1,26 @@
+import { isAbsolute, resolve } from 'node:path'
 import { parseDesktopJson } from './handshake'
 export type { NativeDisplayResponse } from '../native-display-settings'
 export type NativeDisplayReadParams = Record<string, never>
-export type NativeDisplayCollectionsParams = { kind: 'snapshot' } | { kind: 'favorites' | 'sort'; snapshotId: string; offset: number; limit: number }
+export type NativeDisplayCollectionsParams = { kind: 'snapshot' }
+  | { kind: 'favorites' | 'sort'; snapshotId: string; offset: number; limit: number }
+  | { kind: 'favorite-snapshot'; cwd: string }
+  | { kind: 'favorite-paths'; cwd: string; snapshotId: string; offset: number; limit: number }
+export type NativeDisplayFavoriteTarget = { cwd: string; sessionPath: string }
+export type NativeDisplayFavoriteSetParams = NativeDisplayFavoriteTarget & { snapshotId: string; favorite: boolean }
+const snapshotId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value)
+export const isNativeDisplayPath = (value: unknown): value is string => typeof value === 'string' && value.length <= 4096
+  && !/[\u0000-\u001f]/.test(value) && isAbsolute(value) && resolve(value) === value
+
+export function parseNativeDisplayFavoriteSetParams(raw: unknown): NativeDisplayFavoriteSetParams {
+  const parsed = parseDesktopJson(raw, 32 * 1024)
+  const v = parsed.ok ? parsed.value : undefined
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('Invalid display.favorite.set parameters')
+  const p = v as Record<string, unknown>
+  if (Object.keys(p).length !== 4 || !snapshotId(p.snapshotId) || !isNativeDisplayPath(p.cwd)
+    || !isNativeDisplayPath(p.sessionPath) || typeof p.favorite !== 'boolean') throw new Error('Invalid display.favorite.set parameters')
+  return { snapshotId: p.snapshotId, cwd: p.cwd, sessionPath: p.sessionPath, favorite: p.favorite }
+}
 export function parseNativeDisplayCollectionsParams(raw: unknown): NativeDisplayCollectionsParams {
   if (typeof raw !== 'string') throw new Error('Invalid display.collections parameters')
   const parsed = parseDesktopJson(raw, 32 * 1024)
@@ -9,8 +28,10 @@ export function parseNativeDisplayCollectionsParams(raw: unknown): NativeDisplay
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('Invalid display.collections parameters')
   const p = v as Record<string, unknown>, keys = Object.keys(p)
   if (p.kind === 'snapshot' && keys.length === 1) return { kind: 'snapshot' }
-  if ((p.kind === 'favorites' || p.kind === 'sort') && keys.length === 4 && keys.every(k => ['kind', 'snapshotId', 'offset', 'limit'].includes(k))
-    && typeof p.snapshotId === 'string' && /^[0-9a-f-]{36}$/.test(p.snapshotId)
+  if (p.kind === 'favorite-snapshot' && keys.length === 2 && isNativeDisplayPath(p.cwd)) return { kind: p.kind, cwd: p.cwd }
+  if (((p.kind === 'favorites' || p.kind === 'sort') && keys.length === 4
+      || p.kind === 'favorite-paths' && keys.length === 5 && isNativeDisplayPath(p.cwd))
+    && snapshotId(p.snapshotId)
     && Number.isSafeInteger(p.offset) && (p.offset as number) >= 0 && Number.isSafeInteger(p.limit) && (p.limit as number) >= 1 && (p.limit as number) <= 64) return p as unknown as NativeDisplayCollectionsParams
   throw new Error('Invalid display.collections parameters')
 }

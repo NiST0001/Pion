@@ -24,7 +24,7 @@ fn ui_glass_topology_pose_edges_and_validation() {
     assert!(distance < 1.0e-7);
     assert!((z - (button.b[2] - button.b[3])).abs() < 2.0e-4, "diagonal follows the true ellipse perimeter");
     assert!(glass_shape::ellipse_projected([half[0], half[1]], [half[0], half[1], button.b[2]], button.b[3]).0 > 0.0);
-    assert_eq!(button.data[1], main.data[1]);
+    assert_ne!(button.data[1], main.data[1]);
     assert_eq!(scene.materials.len(), materials);
     assert!((button.a[2] - button.b[2] - 0.325).abs() < 1e-6);
     assert!((button.a[2] + button.b[2] - 0.475).abs() < 1e-6);
@@ -37,7 +37,7 @@ fn ui_glass_topology_pose_edges_and_validation() {
     assert_eq!(scene.primitives[index].b, scene.rest_primitives[index].b);
     assert_eq!(scene.primitives[index].b, scene.baseline_primitives[index].b);
     assert!(scene.set_glass_reflectance(0.2));
-    assert!(scene.set_glass_roughness(0.1));
+    assert!(scene.set_glass_roughness(0.2));
     assert_eq!(scene.materials[button.data[1] as usize].optical[3], 0.2);
     assert!(scene.validate().is_ok());
     scene.rest_primitives[index].a[0] += 1.0;
@@ -60,6 +60,167 @@ fn ui_glass_topology_pose_edges_and_validation() {
     let mut disabled = Scene::reference(false);
     assert!(disabled.set_ui_glass(Some(surface), GLASS_EDGE_WIDTH_DEFAULT).is_err());
     assert_eq!(disabled.set_ui_glass(None, GLASS_EDGE_WIDTH_DEFAULT), Ok(false));
+}
+
+#[test]
+fn topbar_glass_preserves_other_panels_and_pose() {
+    let mut scene=Scene::reference(true);
+    let bar=crate::glass_surface::GlassSurface {x:120.0,y:12.0,width:600.0,height:52.0,viewport_width:800.0,viewport_height:600.0,corner_radius:12.0};
+    assert!(scene.set_topbar_glass(Some(bar),GLASS_EDGE_WIDTH_DEFAULT).unwrap());
+    scene.validate().unwrap();
+    let before=*scene.primitives.iter().find(|p|p.data[3]==3003).unwrap();
+    assert!(!scene.set_topbar_glass(Some(bar),GLASS_EDGE_WIDTH_DEFAULT).unwrap());
+    scene.set_pose(3.0,&std::collections::BTreeMap::new());
+    let after=scene.primitives.iter().find(|p|p.data[3]==3003).unwrap();
+    assert_eq!(before.a,after.a); assert_eq!(before.b,after.b);
+    assert!(scene.set_topbar_glass(None,GLASS_EDGE_WIDTH_DEFAULT).unwrap());
+    assert!(scene.primitives.iter().any(|p|p.data[3]==3000));
+    scene.validate().unwrap();
+}
+
+#[test]
+fn square_panel_bevel_and_small_surface_limits() {
+    use crate::glass_surface::GlassSurface;
+    let panel = GlassSurface { x: 0.0, y: 0.0, width: 120.0, height: 500.0,
+        viewport_width: 800.0, viewport_height: 500.0, corner_radius: 0.0 };
+    let mut scene = Scene::reference(true);
+    scene.set_sidebar_glass(Some(panel), GLASS_EDGE_WIDTH_DEFAULT).unwrap();
+    scene.set_topbar_glass(Some(GlassSurface { width: 800.0, height: 52.0, ..panel }), GLASS_EDGE_WIDTH_DEFAULT).unwrap();
+    for id in [3002, 3003] {
+        let p = *scene.primitives.iter().find(|p| p.data[3] == id).unwrap();
+        assert_eq!(p.a[3], 0.0);
+        assert_eq!(p.b[3], GLASS_EDGE_WIDTH_DEFAULT);
+        assert_eq!(p.b[2] * 2.0, GLASS_FULL_THICKNESS);
+        let half = [p.b[0], p.b[1], p.b[2]];
+        let center = glass_shape::projected([0.0, 0.0], half, 0.0, p.b[3]).1;
+        let near = glass_shape::projected([half[0] - p.b[3] * 0.5, 0.0], half, 0.0, p.b[3]).1;
+        let side = glass_shape::projected([half[0], 0.0], half, 0.0, p.b[3]).1;
+        assert!(center > near && near > side);
+        assert!(glass_shape::distance([half[0] - p.b[3] * 0.5, 0.0, near], half, 0.0, p.b[3]).abs() < 2e-6);
+    }
+    scene.validate().unwrap();
+    let tiny = GlassSurface { width: 2.0, height: 4.0, ..panel };
+    scene.set_glass_surface(tiny, 0.07).unwrap();
+    scene.set_sidebar_glass(Some(tiny), 0.07).unwrap();
+    for id in [3000, 3002] {
+        let p = scene.primitives.iter().find(|p| p.data[3] == id).unwrap();
+        assert_eq!(p.b[3], p.b[0].min(p.b[1]));
+    }
+    scene.set_glass_edge_width(0.05);
+    scene.set_ui_appearance(3002, 0.03, 0.1, 0.4).unwrap();
+    scene.validate().unwrap();
+    let i = scene.primitives.iter().position(|p| p.data[3] == 3000).unwrap();
+    assert_eq!(scene.primitives[i].b[3], scene.primitives[i].b[0]);
+    scene.primitives[i].b[3] = scene.primitives[i].b[0] + 0.001;
+    assert_eq!(scene.validate().unwrap_err(), "invalid shape");
+}
+
+#[test]
+fn square_bevel_distance_is_bounded_and_projection_matches_surface() {
+    let half = [0.16, 0.12, 0.075];
+    let edge = 0.025;
+    let d = |p| glass_shape::distance(p, half, 0.0, edge);
+    for xy in [[0.0, 0.0], [0.15, 0.0], [0.15, 0.11], [0.16, 0.12]] {
+        let (outline, z) = glass_shape::projected(xy, half, 0.0, edge);
+        assert_eq!(outline, 0.0);
+        assert!(d([xy[0], xy[1], z]).abs() < 2e-6);
+    }
+    for p in [[0.15, 0.11, 0.06], [0.16, 0.12, 0.05], [0.0, 0.0, 0.0]] {
+        for delta in [[0.001, 0.0, 0.0], [0.0, -0.002, 0.0], [0.001, 0.001, 0.001]] {
+            let q = std::array::from_fn(|i| p[i] + delta[i]);
+            let length = delta.iter().map(|v| v * v).sum::<f32>().sqrt();
+            assert!((d(p) - d(q)).abs() <= length + 1e-6);
+        }
+    }
+}
+
+#[test]
+fn sidebar_glass_lifecycle_and_validation() {
+    use crate::glass_surface::GlassSurface;
+    let surface = GlassSurface { x: 10.0, y: 20.0, width: 120.0, height: 400.0,
+        viewport_width: 800.0, viewport_height: 500.0, corner_radius: 12.0 };
+    let mut scene = Scene::reference(true);
+    assert_eq!(scene.set_sidebar_glass(Some(surface), GLASS_EDGE_WIDTH_DEFAULT), Ok(true));
+    assert_eq!(scene.set_sidebar_glass(Some(surface), GLASS_EDGE_WIDTH_DEFAULT), Ok(false));
+    let index = scene.primitives.iter().position(|p| p.data[3] == 3002).unwrap();
+    let sidebar = scene.primitives[index];
+    let main = scene.primitives.iter().find(|p| p.data[3] == 3000).unwrap();
+    assert_eq!(sidebar.data[0], ROUNDED_BOX);
+    assert_ne!(sidebar.data[1], main.data[1]);
+    assert_eq!(sidebar.a[2], GLASS_FRONT_Z - GLASS_FULL_THICKNESS * 0.5);
+    assert!(scene.validate().is_ok());
+    scene.set_pose(1.0, &BTreeMap::from([(3002, [0.2, 0.0])]));
+    assert_eq!(scene.primitives[index].a, sidebar.a);
+    scene.rest_primitives[index].a[0] += 1.0;
+    assert!(scene.validate().is_err());
+    scene.rest_primitives[index] = sidebar;
+    assert_eq!(scene.set_sidebar_glass(None, GLASS_EDGE_WIDTH_DEFAULT), Ok(true));
+    assert_eq!(scene.set_sidebar_glass(None, GLASS_EDGE_WIDTH_DEFAULT), Ok(false));
+    assert!(!scene.rest_primitives.iter().any(|p| p.data[3] == 3002));
+    assert!(!scene.baseline_primitives.iter().any(|p| p.data[3] == 3002));
+    assert!(scene.validate().is_ok());
+}
+
+#[test]
+fn ui_appearance_preserves_posed_and_rest_geometry() {
+    let mut scene = Scene::reference(true);
+    let index = scene.primitives.iter().position(|p| p.data[3] == 3000).unwrap();
+    let offsets = BTreeMap::from([(3000, [0.08, -0.04])]);
+    assert!(scene.set_pose(0.0, &offsets));
+    let before = [scene.primitives[index], scene.rest_primitives[index], scene.baseline_primitives[index]];
+    assert_ne!(before[0].a[..2], before[1].a[..2]);
+    assert_eq!(scene.set_ui_appearance(3000, 0.02, 0.2, 0.4), Ok((true, true)));
+    let after = [scene.primitives[index], scene.rest_primitives[index], scene.baseline_primitives[index]];
+    for (old, new) in before.iter().zip(&after) {
+        assert_eq!(old.a, new.a);
+        assert_eq!(old.data, new.data);
+        assert_eq!(old.b[..3], new.b[..3]);
+        assert_eq!(new.b[3], 0.02);
+    }
+    assert!(!scene.set_pose(0.0, &offsets));
+    assert!(scene.validate().is_ok());
+
+    scene.rest_primitives[index].data[1] += 1;
+    assert!(scene.set_ui_appearance(3000, 0.03, 0.3, 0.4).is_err());
+    assert_eq!(scene.primitives[index].b[3], 0.02);
+    assert_eq!(scene.materials[scene.ui_materials[0]].base[3], 0.2);
+}
+
+#[test]
+fn independent_ui_appearance_slots_and_validation() {
+    let surface = crate::glass_surface::GlassSurface { x: 10.0, y: 20.0, width: 80.0, height: 40.0,
+        viewport_width: 800.0, viewport_height: 500.0, corner_radius: 10.0 };
+    let mut scene = Scene::reference(true);
+    let count = scene.materials.len();
+    scene.set_ui_glass(Some(surface), GLASS_EDGE_WIDTH_DEFAULT).unwrap();
+    scene.set_sidebar_glass(Some(surface), GLASS_EDGE_WIDTH_DEFAULT).unwrap();
+    scene.set_topbar_glass(Some(surface), GLASS_EDGE_WIDTH_DEFAULT).unwrap();
+    let slots: Vec<_> = (3000..=3003).map(|id| scene.primitives.iter().find(|p| p.data[3] == id).unwrap().data[1] as usize).collect();
+    assert_eq!(slots.iter().copied().collect::<BTreeSet<_>>().len(), 4);
+    assert_eq!(scene.set_ui_appearance(3002, 0.07, 0.3, 3.0), Ok((true, true)));
+    let index = scene.primitives.iter().position(|p| p.data[3] == 3002).unwrap();
+    assert_eq!(scene.primitives[index].b[3], scene.primitives[index].b[0].min(scene.primitives[index].b[1]).min(scene.primitives[index].b[2]));
+    assert_eq!(scene.primitives[index].b, scene.rest_primitives[index].b);
+    assert_eq!(scene.primitives[index].b, scene.baseline_primitives[index].b);
+    assert_eq!(scene.materials[slots[2]].optical[3], 3.0);
+    for &slot in &[slots[0], slots[1], slots[3]] { assert_eq!(scene.materials[slot].optical[3], GLASS_REFLECTANCE_DEFAULT); }
+    assert_eq!(scene.set_ui_appearance(3002, 0.07, 0.3, 3.0), Ok((false, false)));
+    assert!(scene.set_ui_appearance(3004, 0.01, 0.1, 0.4).is_err());
+    assert!(scene.set_ui_appearance(3000, f32::NAN, 0.1, 0.4).is_err());
+    assert!(scene.set_ui_appearance(3000, 0.01, 0.36, 0.4).is_err());
+    assert!(scene.validate().is_ok());
+    scene.materials[slots[1]].base[3] = 0.36;
+    assert!(scene.validate().is_err());
+    scene.materials[slots[1]].base[3] = GLASS_ROUGHNESS_DEFAULT;
+    let background = scene.primitives.iter().find(|p| p.data[0] == SPHERE).unwrap().data[1] as usize;
+    scene.materials[background].optical[3] = 1.1;
+    assert!(scene.validate().is_err());
+    scene.materials[background].optical[3] = 0.0;
+    scene.set_sidebar_glass(None, GLASS_EDGE_WIDTH_DEFAULT).unwrap();
+    scene.set_sidebar_glass(Some(surface), GLASS_EDGE_WIDTH_DEFAULT).unwrap();
+    assert_eq!(scene.primitives.iter().find(|p| p.data[3] == 3002).unwrap().data[1] as usize, slots[2]);
+    assert_eq!(scene.materials.len(), count);
+    assert!(scene.validate().is_ok());
 }
 
 #[test]
@@ -186,7 +347,7 @@ fn scene_parameters_preserve_baselines_pose_and_lights() {
     let topology: Vec<_> = scene.nodes.iter().map(|n| n.meta).collect();
     assert!(!scene.set_parameters(SceneParameters::default()));
     assert!(scene.set_glass_reflectance(0.2));
-    assert!(scene.set_glass_roughness(0.1));
+    assert!(scene.set_glass_roughness(0.2));
     assert!(scene.set_glass_edge_width(0.02));
     let mut offsets = BTreeMap::new(); offsets.insert(1000, [0.1, -0.05]);
     scene.set_pose(12.0, &offsets);
@@ -243,7 +404,7 @@ fn scene_ramps_are_id_stable_and_restore_pose_lights_and_glass() {
     assert!(!scene.set_ramps(SceneRamps::default()));
     assert!(scene.set_glass_edge_width(0.02));
     assert!(scene.set_glass_reflectance(0.2));
-    assert!(scene.set_glass_roughness(0.1));
+    assert!(scene.set_glass_roughness(0.2));
     let mut offsets = BTreeMap::new(); offsets.insert(1000, [0.1, -0.05]);
     scene.set_pose(12.0, &offsets);
     let posed = scene.primitives.clone();
@@ -464,7 +625,7 @@ fn glass_surface_profile_and_projection() {
     assert!(glass_shape::distance([h[0], 0.0, h[2]], h, c, 0.0).abs() < 1e-6);
     // The fourth-power profile joins the planar face with vanishing slope and curvature.
     let x = h[0] - e;
-    let step = 0.001;
+    let step = e * 0.05;
     let f0 = d([x, 0.0, h[2]]);
     let f1 = d([x + step, 0.0, h[2]]);
     let f2 = d([x + 2.0 * step, 0.0, h[2]]);
@@ -512,7 +673,7 @@ fn glass_parameters_validate_independently_and_pick_real_front() {
     assert!(scene.validate().is_err());
     scene.primitives[index].a[3] = 0.01;
     scene.primitives[index].b[3] = 0.011;
-    assert!(scene.validate().is_err());
+    assert!(scene.validate().is_ok());
     scene.primitives[index] = original;
     scene.primitives = vec![original];
     let outside = [original.a[0] + original.b[0], original.a[1] + original.b[1]];
@@ -686,6 +847,98 @@ fn stable_ids_and_projection_picking() {
 }
 
 #[test]
+fn registered_ui_panels_pick_independently_and_clear_on_removal() {
+    use crate::glass_surface::GlassSurface;
+    let sidebar = GlassSurface { x: 0.0, y: 4.0, width: 16.0, height: 56.0,
+        viewport_width: 128.0, viewport_height: 64.0, corner_radius: 3.0 };
+    let topbar = GlassSurface { x: 24.0, y: 0.0, width: 100.0, height: 10.0, ..sidebar };
+    let attachment = GlassSurface { x: 72.0, y: 24.0, width: 32.0, height: 32.0,
+        corner_radius: 8.0, ..sidebar };
+    let mut scene = Scene::reference(true);
+    let edge = GLASS_EDGE_WIDTH_DEFAULT;
+    assert!(scene.set_sidebar_glass(Some(sidebar), edge).unwrap());
+    assert!(scene.set_topbar_glass(Some(topbar), edge).unwrap());
+    assert!(scene.set_ui_glass(Some(attachment), edge).unwrap());
+    let world = |x: f32, y: f32| [0.8 + (x - 128.0) / 64.0, 0.5 - y / 64.0];
+    let probes = [(world(8.0, 40.0), 3002), (world(80.0, 5.0), 3003), (world(88.0, 40.0), 3001)];
+    for (at, id) in probes {
+        assert_eq!(scene.pick(at, 0.0), Some(id));
+    }
+    assert!(!scene.set_sidebar_glass(Some(sidebar), edge).unwrap());
+    assert!(!scene.set_topbar_glass(Some(topbar), edge).unwrap());
+    assert!(scene.set_sidebar_glass(None, edge).unwrap());
+    assert!(scene.set_topbar_glass(None, edge).unwrap());
+    assert!(scene.set_ui_glass(None, edge).unwrap());
+    for (at, id) in probes {
+        assert_ne!(scene.pick(at, 0.0), Some(id));
+    }
+    scene.validate().unwrap();
+}
+
+#[test]
+fn measured_seam_has_a_square_cut_and_independent_depth() {
+    use crate::glass_surface::GlassSurface;
+    let mut scene = Scene::reference(true);
+    for (w, h, width, edge) in [(1920., 1382., 117.33_f32, 0.054), (1920., 1382., 416., 0.054), (1280., 800., 117.33, 0.005)] {
+        let world = |x: f32, y: f32| [0.8 + (x - w) / h, 0.5 - y / h];
+        let rail = GlassSurface { x: 0.0, y: 0.0, width, height: h,
+            viewport_width: w, viewport_height: h, corner_radius: 0.0 };
+        let bar = GlassSurface { x: width, width: w - width, height: 91.0, corner_radius: 0.0, ..rail };
+        scene.set_sidebar_glass(Some(rail), edge).unwrap();
+        scene.set_topbar_glass(Some(bar), edge).unwrap();
+        let [r, b] = scene.joined_panels().unwrap();
+        assert_eq!(r.a, scene.primitives.iter().find(|p| p.data[3] == 3002).unwrap().a);
+        let lip = r.a[2] + (r.b[2] - r.b[3]);
+        assert!((lip - (b.a[2] + b.b[2])).abs() < 3.0e-7);
+        assert!(b.a[2] - b.b[2] > 0.0);
+        let cut = (r.a[0] + r.b[0]) - b.a[0];
+        let project_bar = |x, y| {
+            let at = world(x, y);
+            glass_shape::projected_cut([at[0] - b.a[0], at[1] - b.a[1]],
+                [b.b[0], b.b[1], b.b[2]], b.a[3], b.b[3], Some(cut))
+        };
+        for y in [0.1, 12.0, 45.5, 79.0, 90.9] {
+            assert!(project_bar(width - 0.1, y).0 > 0.0);
+            assert_eq!(project_bar(width + 0.1, y), project_bar(width + 10.0, y));
+            assert_eq!(scene.pick(world(width - 0.1, y), 0.0), Some(3002));
+            assert_eq!(scene.pick(world(width + 0.1, y), 0.0), Some(3003));
+            assert_ne!(scene.pick_ui_filtered(world(width - 0.1, y), 0.0, [true, true, false, true]), Some(3003));
+        }
+        assert!(project_bar(width + 0.1, 90.9).1 < b.b[2]);
+        scene.validate().unwrap();
+
+        for dx in [0.02, -0.02, -60.0] {
+            scene.set_topbar_glass(Some(GlassSurface { x: width + dx, ..bar }), edge).unwrap();
+            assert!(scene.joined_panels().is_none(), "a measured gap or flight overlap is not the butt joint");
+        }
+        scene.set_topbar_glass(Some(bar), edge).unwrap();
+        assert!(scene.joined_panels().is_some());
+        scene.set_sidebar_glass(None, edge).unwrap();
+        assert!(scene.joined_panels().is_none());
+        scene.validate().unwrap();
+    }
+}
+
+#[test]
+fn disabled_ui_glass_does_not_block_objects_behind_it() {
+    let mut scene = Scene::reference(true);
+    let main = *scene.primitives.iter().find(|p| p.data[3] == 3000).unwrap();
+    let xy = [main.a[0], main.a[1]];
+    let mut background = sphere([xy[0], xy[1], main.a[2] - 0.2], 0.01, 0, false);
+    background.data[3] = 1000;
+    for id in 3000..=3003 {
+        let mut front = main;
+        front.data[3] = id;
+        scene.primitives = vec![front, background];
+        assert_eq!(scene.pick(xy, 0.0), Some(id));
+        let mut enabled = [true; 4];
+        enabled[(id - 3000) as usize] = false;
+        assert_eq!(scene.pick_ui_filtered(xy, 0.0, enabled), Some(1000));
+        assert_eq!(scene.pick_ui_filtered(xy, 0.0, [true; 4]), Some(id));
+    }
+}
+
+#[test]
 fn actual_hit_precedes_front_tolerance_and_actual_overlap_uses_depth() {
     let mut scene = Scene::reference(true);
     let mut back = sphere([0.0, 0.0, 0.0], 0.01, 0, false);
@@ -733,7 +986,7 @@ fn glass_switch_and_reordered_light_indices() {
     assert!(curve_counts.iter().all(|&count| count == 128));
     assert_eq!(on.primitives.len(), 168 * 128 + 3600 + 1);
     assert_eq!(off.primitives.len() + 1, on.primitives.len());
-    assert_eq!(on.materials.len(), on.primitives.len());
+    assert_eq!(on.materials.len(), on.primitives.len() + 3);
     assert!(!on.primitives.iter().any(|p| (2000..3000).contains(&p.data[3])));
     let emitting = particles.iter().filter(|p| on.materials[p.data[1] as usize].emission[..3].iter().any(|v| *v > 0.0)).count();
     assert!(emitting > 0);
@@ -949,14 +1202,14 @@ fn particle_curve_ownership_and_pose_follow_source_tracks() {
 }
 
 #[test]
-fn glass_default_is_neutral_dielectric() {
+fn glass_defaults_match_material() {
     let scene = Scene::reference(true);
     let primitive = scene.primitives.iter().find(|p| p.data[3] == 3000).unwrap();
     let glass = scene.materials[primitive.data[1] as usize];
     assert_eq!(GLASS_EDGE_WIDTH_DEFAULT, 0.005);
     assert_eq!(primitive.b[3], GLASS_EDGE_WIDTH_DEFAULT);
-    assert_eq!(GLASS_ROUGHNESS_DEFAULT, 0.0);
-    assert_eq!(glass.base, [0.94, 0.98, 1.0, 0.0]);
+    assert_eq!(GLASS_ROUGHNESS_DEFAULT, 0.1);
+    assert_eq!(glass.base, [0.94, 0.98, 1.0, GLASS_ROUGHNESS_DEFAULT]);
     assert_eq!(glass.optical, [0.0, 1.0, 1.5, GLASS_REFLECTANCE_DEFAULT]);
     assert_eq!(glass.absorption, [0.24, 0.09, 0.04, 0.0]);
     assert_eq!(glass.emission, [0.0; 4]);
@@ -967,20 +1220,20 @@ fn glass_default_is_neutral_dielectric() {
 #[test]
 fn glass_reflectance_clamps_and_preserves_other_lanes() {
     let mut scene = Scene::reference(true);
-    let index = scene.primitives.iter().find(|p| p.data[3] == 3000).unwrap().data[1] as usize;
     let mut expected = scene.materials.clone();
-    assert_eq!((GLASS_REFLECTANCE_DEFAULT, GLASS_REFLECTANCE_MIN, GLASS_REFLECTANCE_MAX), (0.04, 0.04, 0.40));
+    assert_eq!((GLASS_REFLECTANCE_DEFAULT, GLASS_REFLECTANCE_MIN, GLASS_REFLECTANCE_MAX), (0.4, 0.0, 4.0));
     assert!(!scene.set_glass_reflectance(f32::NAN));
     assert!(!scene.set_glass_reflectance(f32::INFINITY));
-    assert!(!scene.set_glass_reflectance(-1.0));
+    assert!(scene.set_glass_reflectance(-1.0));
     assert!(scene.set_glass_reflectance(0.20));
     assert!(!scene.set_glass_reflectance(0.20));
-    assert!(scene.set_glass_reflectance(1.0));
-    assert!(!scene.set_glass_reflectance(1.0));
-    expected[index].optical[3] = GLASS_REFLECTANCE_MAX;
+    assert!(scene.set_glass_reflectance(5.0));
+    assert!(!scene.set_glass_reflectance(5.0));
+    for &slot in &scene.ui_materials { expected[slot].optical[3] = GLASS_REFLECTANCE_MAX; }
     assert_eq!(bytemuck::cast_slice::<_, u8>(&scene.materials), bytemuck::cast_slice::<_, u8>(&expected));
+    assert!(scene.validate().is_ok());
     assert!(scene.set_glass_reflectance(-1.0));
-    expected[index].optical[3] = GLASS_REFLECTANCE_MIN;
+    for &slot in &scene.ui_materials { expected[slot].optical[3] = GLASS_REFLECTANCE_MIN; }
     assert_eq!(bytemuck::cast_slice::<_, u8>(&scene.materials), bytemuck::cast_slice::<_, u8>(&expected));
     let mut off = Scene::reference(false);
     assert!(!off.set_glass_reflectance(GLASS_REFLECTANCE_MAX));
@@ -1000,7 +1253,7 @@ fn glass_roughness_is_clamped_and_only_updates_its_material() {
     assert_eq!(GLASS_ROUGHNESS_MIN, 0.0);
     assert_eq!(GLASS_ROUGHNESS_MAX, 0.35);
     assert!(!scene.set_glass_roughness(GLASS_ROUGHNESS_DEFAULT));
-    assert!(!scene.set_glass_roughness(-1.0));
+    assert!(scene.set_glass_roughness(-1.0));
     assert_eq!(scene.materials[glass_index].base[3], GLASS_ROUGHNESS_MIN);
     assert!(!scene.set_glass_roughness(f32::NAN));
     assert!(!scene.set_glass_roughness(f32::INFINITY));
@@ -1011,7 +1264,7 @@ fn glass_roughness_is_clamped_and_only_updates_its_material() {
     assert!(scene.set_glass_roughness(1.0));
     assert_eq!(scene.materials[glass_index].base[3], GLASS_ROUGHNESS_MAX);
     assert!(!scene.set_glass_roughness(1.0));
-    expected[glass_index].base[3] = GLASS_ROUGHNESS_MAX;
+    for &slot in &scene.ui_materials { expected[slot].base[3] = GLASS_ROUGHNESS_MAX; }
     assert_eq!(bytemuck::cast_slice::<_, u8>(&scene.materials), bytemuck::cast_slice::<_, u8>(&expected));
     assert_eq!(bytemuck::cast_slice::<_, u8>(&scene.primitives), bytemuck::cast_slice::<_, u8>(&primitives));
     assert_eq!(bytemuck::cast_slice::<_, u8>(&scene.rest_primitives), bytemuck::cast_slice::<_, u8>(&rest));

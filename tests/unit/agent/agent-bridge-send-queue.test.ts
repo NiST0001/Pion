@@ -27,11 +27,13 @@ interface BridgeHarness {
   queue(message: string, images?: ImageContent[]): Promise<void>
   resumeRun(runId: string): Promise<RunOperation>
   startVerificationRepair(sessionPath: string, cwd: string, message: string): Promise<RunOperation | null>
-  sendQueuedMessage(request: QueuedMessageEditRequest, ownerId: number): Promise<void>
+  sendQueuedMessage(request: QueuedMessageEditRequest, ownerId: number,
+    nativeGuard?: { sessionId: string; assertCurrent: () => void }): Promise<void>
   removeQueuedMessage(request: QueuedMessageEditRequest, ownerId: number): Promise<void>
   editQueuedMessage(request: QueuedMessageEditRequest, ownerId: number): QueuedMessageEditResult
   dispatchNextLocalFollowUp(backend: BackendRecord): void
   projectedQueueSnapshot(backend: BackendRecord): QueuedMessagesSnapshot
+  pushQueueSnapshot(backend: BackendRecord): void
   restoreQueuedRuns(backend: BackendRecord): void
   prepareQueuedRunForDispatch(backend: BackendRecord, runId: string): void
   createRun(backend: BackendRecord, state: null, message: string, images: [], kind: 'follow-up', phase: 'queued'): RunOperation
@@ -105,6 +107,50 @@ function deferred<T>() {
 async function dispatchGap() {
   for (let index = 0; index < 12; index += 1) await Promise.resolve()
 }
+
+describe('AgentBridge inactive queue publication', () => {
+  it('publishes local removal with the next SDK queue revision and the inactive backend scope', async () => {
+    const h = await harness()
+    const sessionPath = join(h.backend.cwd, 'background.jsonl')
+    h.backend.sessionPath = sessionPath
+    const run = h.addQueued('remove me')
+    const remaining = h.addQueued('keep me')
+    Object.assign(h.bridge, { host: { nativeScopedEvents: true }, activeKey: 'backend-B',
+      activeCwd: join(h.backend.cwd, 'other'), activeSessionPath: join(h.backend.cwd, 'other.jsonl') })
+    h.emit('queue_update', { steering: [], followUp: [] })
+    const before = h.wireSend.mock.calls[0][1] as QueuedMessagesSnapshot
+    const scope = before.queueScope!
+    expect(scope).toMatchObject({ backendId: h.backend.liveState!.backendId, cwd: h.backend.cwd, sessionPath })
+    await h.bridge.removeQueuedMessage({ cwd: scope.cwd, sessionFile: sessionPath, runId: run.id,
+      backendId: scope.backendId, queueRevision: scope.revision }, 7)
+    expect(h.wireSend).toHaveBeenCalledTimes(2)
+    expect(h.wireSend.mock.calls[1]).toEqual([nativeEventChannel, {
+      type: 'queue_update', steering: [], followUp: ['keep me'], followUpRunIds: [remaining.id],
+      nativeFollowUpCount: 0, admissionErrors: [], queueScope: { ...scope, revision: scope.revision + 1 }
+    }])
+    expect(h.bridge.activeKey).toBe('backend-B')
+    expect(h.ensureActiveBackend).not.toHaveBeenCalled()
+    expect(h.getState).not.toHaveBeenCalled()
+    await h.runStore.shutdown()
+  })
+
+  it.each(['Electron', 'readonly', 'closing', 'foreign client', 'retired backend'] as const)(
+    'keeps an inactive local snapshot private for %s', async condition => {
+      const h = await harness()
+      h.backend.sessionPath = join(h.backend.cwd, 'background.jsonl')
+      const before = h.bridge.projectedQueueSnapshot(h.backend)
+      h.bridge.activeKey = 'backend-B'
+      if (condition !== 'Electron') Object.assign(h.bridge, { host: { nativeScopedEvents: condition !== 'readonly' } })
+      if (condition === 'closing') Object.assign(h.bridge, { hostServicesClosing: true })
+      if (condition === 'foreign client') h.backend.client = {} as BackendRecord['client']
+      if (condition === 'retired backend') h.pool.delete(h.backend.key)
+      h.bridge.pushQueueSnapshot(h.backend)
+      expect(h.wireSend).not.toHaveBeenCalled()
+      expect(h.backend.queueRevision).toBe(before.queueScope!.revision)
+      await h.runStore.shutdown()
+    }
+  )
+})
 
 describe('AgentBridge queue draft retrieval', () => {
   it('fences native edits by backend/revision, permits exact retained-run recovery, and rejects future revisions', async () => {
@@ -303,6 +349,91 @@ describe.each(['sendQueuedMessage', 'removeQueuedMessage'] as const)('AgentBridg
     expect(h.getState).not.toHaveBeenCalled()
     expect(h.prompt).not.toHaveBeenCalled()
     expect(h.steer).not.toHaveBeenCalled()
+    await h.runStore.flush()
+  })
+})
+
+describe('AgentBridge guarded native queue send', () => {
+  async function setup() {
+    const h = await harness()
+    const sessionFile = h.backend.sessionPath = join(h.backend.cwd, 'session.jsonl')
+    h.bridge.activeSessionPath = sessionFile
+    const state = { ...h.state, sessionFile, model: { id: 'fake-model', provider: 'fake-provider' } }
+    h.getState.mockResolvedValue(state)
+    Object.assign(h.bridge, { getProjectTrust: () => ({ decision: 'trusted' }) })
+    const first = h.addQueued('first'), selected = h.addQueued('selected'), last = h.addQueued('last')
+    const scope = h.bridge.projectedQueueSnapshot(h.backend).queueScope!
+    const request = { runId: selected.id, cwd: h.backend.cwd, sessionFile,
+      backendId: scope.backendId, queueRevision: scope.revision }
+    const guard = { sessionId: state.sessionId, assertCurrent: vi.fn() }
+    return { ...h, state, first, selected, last, request, guard }
+  }
+
+  it('rejects retired authority after a streaming state read without steering', async () => {
+    const h = await setup()
+    h.backend.busy = true
+    const reading = deferred<typeof h.state>()
+    h.getState.mockReturnValueOnce(reading.promise)
+    const sending = h.bridge.sendQueuedMessage(h.request, 7, h.guard)
+    const rejected = expect(sending).rejects.toThrow('selection retired')
+    h.guard.assertCurrent.mockImplementation(() => { throw new Error('selection retired') })
+    reading.resolve({ ...h.state, isStreaming: true })
+    await rejected
+    expect(h.steer).not.toHaveBeenCalled()
+    expect(h.prompt).not.toHaveBeenCalled()
+    expect(h.runStore.get(h.selected.id)).toEqual(h.selected)
+    expect(h.backend.localFollowUps?.map(item => item.runId)).toEqual([h.first.id, h.selected.id, h.last.id])
+    await h.runStore.flush()
+  })
+
+  it('rechecks revoked authority after awaited mode preparation without sending the row', async () => {
+    const h = await setup()
+    h.backend.modePrimed = 'plan'
+    const mode = deferred<Disposition>()
+    h.prompt.mockReturnValueOnce(mode.promise)
+    const sending = h.bridge.sendQueuedMessage(h.request, 7, h.guard)
+    const rejected = expect(sending).rejects.toThrow('selection retired')
+    await dispatchGap()
+    expect(h.prompt).toHaveBeenCalledExactlyOnceWith('/plan exit')
+    h.guard.assertCurrent.mockImplementation(() => { throw new Error('selection retired') })
+    mode.resolve('handled')
+    await rejected
+    expect(h.prompt).toHaveBeenCalledTimes(1)
+    expect(h.steer).not.toHaveBeenCalled()
+    expect(h.backend.localFollowUps?.map(item => item.runId)).toEqual([h.first.id, h.selected.id, h.last.id])
+    expect(h.runStore.get(h.selected.id)).toMatchObject({ state: 'queued' })
+    expect(h.runStore.get(h.selected.id)?.dispatchedAt).toBeUndefined()
+    await h.runStore.flush()
+  })
+
+  it.each(['sessionId', 'sessionFile', 'model'] as const)('rejects invalid live %s before invoking anything', async field => {
+    const h = await setup()
+    const state = field === 'model' ? { ...h.state, model: undefined } : { ...h.state, [field]: 'other' }
+    h.getState.mockResolvedValueOnce(state)
+    await expect(h.bridge.sendQueuedMessage(h.request, 7, h.guard)).rejects.toThrow(
+      field === 'model' ? 'live model' : 'session identity')
+    expect(h.prompt).not.toHaveBeenCalled()
+    expect(h.steer).not.toHaveBeenCalled()
+    expect(h.runStore.get(h.selected.id)).toEqual(h.selected)
+    expect(h.backend.pendingRunIds).toEqual([h.first.id, h.selected.id, h.last.id])
+    await h.runStore.flush()
+  })
+
+  it('keeps the selected row in FIFO when automatic dispatch wins the state-read race', async () => {
+    const h = await setup()
+    const reading = deferred<typeof h.state>()
+    h.getState.mockReturnValueOnce(reading.promise)
+    const sending = h.bridge.sendQueuedMessage(h.request, 7, h.guard)
+    const rejected = expect(sending).rejects.toThrow()
+    h.bridge.dispatchNextLocalFollowUp(h.backend)
+    await h.backend.localQueueDispatchPromise
+    const appended = h.addQueued('appended')
+    reading.resolve(h.state)
+    await rejected
+    expect(h.prompt).toHaveBeenCalledExactlyOnceWith('first', [])
+    expect(h.backend.localFollowUps?.map(item => item.runId)).toEqual([h.selected.id, h.last.id, appended.id])
+    expect(h.backend.pendingRunIds).toEqual([h.selected.id, h.last.id, appended.id])
+    expect(h.runStore.get(h.selected.id)).toEqual(h.selected)
     await h.runStore.flush()
   })
 })

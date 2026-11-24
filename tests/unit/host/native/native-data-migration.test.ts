@@ -1,5 +1,4 @@
-import { describe, expect, it } from 'vitest'
-import type * as fs from 'node:fs/promises'
+import { describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { createNativeDataMigration, type NativeDataMigrationPorts } from '../../../../src/host/native/migration/data-migration'
 import type { MigrationConfigFile, MigrationExportIntent, MigrationImportIntent } from '../../../../src/shared/native-data-migration'
@@ -26,7 +25,7 @@ function fixture() {
   for (const path of ['/source', '/exports', '/targets']) put(path, '', true)
   put('/source/pion-theme.json', '"division-dark"\n')
   const io = {
-    async realpath(path: string) { get(path); return path },
+    realpath: vi.fn(async (path: string) => { get(path); return path }),
     async lstat(path: string) { return stat(get(path)) },
     async readdir(path: string) { get(path); return [...nodes.keys()].filter((key) => key.startsWith(path + '/') && !key.slice(path.length + 1).includes('/')).map((key) => key.slice(path.length + 1)) },
     async mkdir(path: string) { if (nodes.has(path)) throw error('EEXIST'); put(path, '', true) },
@@ -54,15 +53,16 @@ function fixture() {
         async close() { calls.push(`close:${path}`); if (closeFailure && path.includes(closeFailure)) throw error('CLOSE_UNKNOWN') }
       }
     }
-  } as unknown as typeof fs
+  }
   const acquireProfile: NativeDataMigrationPorts['acquireProfile'] = async (root) => {
     if (nodes.has(root + '/.pion-profile-writer.lock')) throw error('EEXIST')
     acquired.push(root)
     put(root + '/.pion-profile-writer.lock', 'owned')
     return { userData: root, async assertOwned() {}, async release(after) { await after(); released.push(root); nodes.delete(root + '/.pion-profile-writer.lock') } }
   }
-  const ports = { io, acquireProfile }
-  return { nodes, calls, acquired, released, put, ports,
+  // The fixture implements only the filesystem calls and overloads migration uses.
+  const ports = { io: io as unknown as NonNullable<NativeDataMigrationPorts['io']>, acquireProfile }
+  return { nodes, calls, acquired, released, put, ports, realpath: io.realpath,
     failLink: (suffix: string) => { failLink = suffix }, failClose: (part: string) => { closeFailure = part },
     gateSync: (gate: Promise<void>) => { syncGate = gate } }
 }
@@ -129,6 +129,8 @@ describe('offline data migration foundation (pure mock)', () => {
     expect(f.nodes.get('/targets/native/pion-theme.json')!.data).toEqual(source)
     const before = f.calls.filter((call) => call.startsWith('link:')).length
     const inspection = await tool.inspect({ ...importing, operation: 'reconcile' })
+    expect(result.resourceState).toBe('closed')
+    expect(inspection.manifest.resourceState).toBe('unknown')
     expect(inspection.observations.every((item) => item.observed === 'published')).toBe(true)
     expect(f.calls.filter((call) => call.startsWith('link:'))).toHaveLength(before)
     await tool.drain()
@@ -152,11 +154,11 @@ describe('offline data migration foundation (pure mock)', () => {
     f.nodes.delete('/source/unknown.lock')
     await expect(tool.exportData({ ...exporting, files: ['auth.json' as never] })).rejects.toThrow('selection')
     await expect(tool.exportData({ ...exporting, bundlePath: '/source/export.json' })).rejects.toThrow('overlap')
-    const symlink = createNativeDataMigration({ ...f.ports, io: { ...f.ports.io, realpath: async () => '/aliased' } as typeof fs })
-    await expect(symlink.exportData(exporting)).rejects.toThrow('Symlink')
+    f.realpath.mockResolvedValueOnce('/aliased')
+    await expect(tool.exportData(exporting)).rejects.toThrow('Symlink')
     await tool.exportData(exporting)
     f.put('/targets/native', '', true)
-    await expect(tool.importData(importing)).rejects.toThrow('EEXIST')
+    await expect(tool.importData(importing)).rejects.toThrow('existing target preserved')
     expect(f.nodes.has('/targets/native/pion-theme.json')).toBe(false)
   })
 
@@ -178,7 +180,7 @@ describe('offline data migration foundation (pure mock)', () => {
     expect(f.nodes.has('/targets/native/.pion-migration-source-bundle.json')).toBe(true)
     expect(f.nodes.has('/source/pion-theme.json')).toBe(true)
     expect(result.error).toBeDefined()
-    await expect(tool.importData(importing)).rejects.toThrow('EEXIST') // target remains present; no implicit retry/merge
+    await expect(tool.importData(importing)).rejects.toThrow('existing target preserved') // no implicit retry/merge
   })
 
   it('blocks usage without a positive capture port; never copies ledger by a bundle claim alone', async () => {
@@ -258,7 +260,7 @@ describe('offline data migration foundation (pure mock)', () => {
     expect((await tool.inspect({ ...importing, operation: 'inspect' })).observations.every(item => item.observed === 'published')).toBe(true)
   })
 
-  it('preserves non-end reference metadata without creating an incompatible native reading file', async () => {
+  it('preserves non-end reference metadata in the native reading file and source snapshot', async () => {
     const f = fixture(), tool = createNativeDataMigration(f.ports)
     const rendererSnapshot = { version: 1 as const, origin: 'file://old', entries: [
       { key: 'pion:conversation-reading-v1:' + JSON.stringify(['/cwd', '/session']), version: 1, kind: 'reading' as const,
@@ -266,10 +268,13 @@ describe('offline data migration foundation (pure mock)', () => {
     ] }
     await tool.exportData({ ...exporting, rendererSnapshot })
     await tool.importData(importing)
-    expect(f.nodes.has('/targets/native/pion-native-reading.json')).toBe(false)
+    expect(JSON.parse(f.nodes.get('/targets/native/pion-native-reading.json')!.data.toString())).toEqual({ version: 1,
+      records: [{ cwd: '/cwd', sessionPath: '/session', position: {
+        follow: false, entryId: 'real-entry', offset: -42.5, reference: 'legacy-user-anchor-v1'
+      } }] })
     const display = JSON.parse(f.nodes.get('/targets/native/pion-native-display.json')!.data.toString())
     expect(display.sourceSnapshot).toEqual(rendererSnapshot)
-    expect(display.unsupported).toContain('legacy-reading-reference')
+    expect(display.unsupported).not.toContain('legacy-reading-reference')
   })
 
   it('completes projection preflight before target mkdir or any publication, including late invalid metadata', async () => {

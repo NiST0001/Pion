@@ -19,20 +19,20 @@ describe('native host-derived cancellation lanes', () => {
   it('admits cancel during the original start Promise and preserves its guard/high water and shutdown slot', async () => {
     const start = deferred(), entered = deferred()
     let original!: NativeBusinessContext
-    const adapter: NativeBusinessDomain = { domain: 'workflows', operations: ['workflow.start', 'workflow.cancel', 'workflow.list'],
+    const adapter: NativeBusinessDomain = { domain: 'workflows', operations: ['verification.start', 'verification.cancel', 'verification.list'],
       parse: (_op, args) => args,
       execute: vi.fn(async (op, _args, context) => {
-        if (op === 'workflow.start') { original = context; entered.resolve(); await start.promise; context.assertCurrent() }
+        if (op === 'verification.start') { original = context; entered.resolve(); await start.promise; context.assertCurrent() }
         return { accepted: op }
       }) }
     const service = compose([adapter])
-    const running = service.request(request('workflows', 'workflow.start', 10))
+    const running = service.request(request('workflows', 'verification.start', 10))
     await entered.promise
-    await expect(service.request(request('workflows', 'workflow.cancel', 11, { id: 'run', expectedRevision: 1 }))).resolves.toMatchObject({ payload: { accepted: 'workflow.cancel' } })
+    await expect(service.request(request('workflows', 'verification.cancel', 11, { id: 'run', expectedRevision: 1 }))).resolves.toMatchObject({ payload: { accepted: 'verification.cancel' } })
     // Control high water never retires the original start scope.
     expect(() => original.assertCurrent()).not.toThrow()
-    expect(() => service.request(request('workflows', 'workflow.list', 12))).toThrow('pending')
-    expect(() => service.request(request('workflows', 'workflow.cancel', 11))).toThrow('Stale')
+    expect(() => service.request(request('workflows', 'verification.list', 12))).toThrow('pending')
+    expect(() => service.request(request('workflows', 'verification.cancel', 11))).toThrow('Stale')
     expect(service.operationPending).toBe(true)
     start.resolve(); await running
     await service.shutdown()
@@ -49,7 +49,7 @@ describe('native host-derived cancellation lanes', () => {
           setModel: async () => {}, setThinking: async () => {} }
       },
       readProviders: async () => null, readSubagentModels: async () => null, setProviderVisible: async () => {},
-      subagents: { get: async () => ({ ...DEFAULT_SUBAGENT_SETTINGS }), set: async settings => settings as typeof DEFAULT_SUBAGENT_SETTINGS }
+      subagents: { get: async () => ({ ...DEFAULT_SUBAGENT_SETTINGS }) }, setSubagentSettings: async patch => ({ ...DEFAULT_SUBAGENT_SETTINGS, ...patch })
     })
     const service = compose([models])
     const reading = service.request(request('models', 'snapshot', 1))
@@ -76,7 +76,7 @@ describe('native host-derived cancellation lanes', () => {
       } })
     const models = createNativeP4ModelsDomain({ auth, captureExisting: () => null, readProviders: async () => null,
       readSubagentModels: async () => null, setProviderVisible: async () => {},
-      subagents: { get: async () => ({ ...DEFAULT_SUBAGENT_SETTINGS }), set: async settings => settings as typeof DEFAULT_SUBAGENT_SETTINGS } })
+      subagents: { get: async () => ({ ...DEFAULT_SUBAGENT_SETTINGS }) }, setSubagentSettings: async patch => ({ ...DEFAULT_SUBAGENT_SETTINGS, ...patch }) })
     const service = compose([models])
     const send = (operation: string, n: number, args: unknown = {}) => service.request(request('models', operation, n, args, null))
     const login = await send('login', 1, { provider: 'provider', authType: 'oauth' })

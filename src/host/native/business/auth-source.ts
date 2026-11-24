@@ -1,5 +1,6 @@
 import type { ProviderAuthUi } from '../../../main/agent/provider-auth-ui'
 import type { ProviderAuthOperation } from '../../../main/agent/types'
+import { isNativeP4UserCode } from '../../../shared/desktop-protocol/native-p4-auth'
 import type { NativeP4AuthPorts, NativeP4AuthSource } from './auth'
 
 export interface BridgeProviderAuthBinding {
@@ -65,8 +66,15 @@ export function createNativeP4AuthSourcePorts(bridge: BridgeProviderAuthPort): N
         read() {
           const { ui, operation: original } = binding()
           const challenge = ui.getChallengeReceipt(original.id)
+          const state = ui.getState()
+          // Never infer a code from legacy display state, prompt/string parsing,
+          // or a same-ID operation. Only the original device_code receipt qualifies.
+          const device = operation === 'login' && state?.phase === 'waiting' && !challenge
+            && !original.controller.signal.aborted ? ui.getDeviceCodeReceipt(original) : null
           return {
-            receipt: ui.getSourceReceipt(), state: ui.getState(),
+            receipt: ui.getSourceReceipt(), state,
+            deviceCode: device && isNativeP4UserCode(device.userCode)
+              ? { receipt: device.receipt, userCode: device.userCode } : null,
             challenge: challenge && (challenge.request.method === 'input' || challenge.request.method === 'select') ? {
               receipt: challenge.receipt, requestId: challenge.request.id,
               method: challenge.request.method, title: challenge.request.title,

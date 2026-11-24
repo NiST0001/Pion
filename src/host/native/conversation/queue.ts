@@ -6,7 +6,7 @@ import {
   type NativeQueueEditPayload, type NativeQueueResponse
 } from '../../../shared/desktop-protocol/native-queue'
 
-/** Passed intact to existing AgentRemoveQueued/EditQueued/SendQueued handlers.
+/** Passed intact to Bridge via the existing queue handlers or native send port.
  * Bridge must compare backendId/queueRevision synchronously in queuedMessageTarget. */
 export interface NativeQueueBridgeRequest {
   cwd: string
@@ -15,11 +15,16 @@ export interface NativeQueueBridgeRequest {
   backendId: string
   queueRevision: number
 }
+export interface NativeQueueSendGuard {
+  sessionId: string
+  assertCurrent(): void
+}
 export interface NativeQueueDependencies {
-  invoke(method: NativeQueueMethod, request: NativeQueueBridgeRequest): Promise<unknown>
-  /** Synchronously checks owner AND exact cwd/path/sessionId/selectionRevision.
-   * An observed retired selection stays retired across A→B→A. No SDK/state query. */
+  invoke(method: NativeQueueMethod, request: NativeQueueBridgeRequest, sendGuard?: NativeQueueSendGuard): Promise<unknown>
+  /** Synchronously checks owner AND exact cwd/path/sessionId/selectionRevision. No SDK/state query. */
   assertCurrent(target: NativeQueueTarget): void
+  /** Captures the exact selection and cancellation generation for the entire send. */
+  captureSendSelection(target: NativeQueueTarget): () => void
   /** Retain original run payload before consulting guard for GUI publication.
    * Even if guard throws after take, keep this run recoverable by exact runId.
    * Repeated queue-edited retrieval must reuse retention, preserving image order.
@@ -39,12 +44,12 @@ export function createNativeQueueService(deps: NativeQueueDependencies) {
     if (retired) throw new Error('Queue owner retired')
     deps.assertCurrent(target)
   }
-  const publishable = (target: NativeQueueTarget) => {
-    try { current(target); return true } catch { return false }
+  const publishable = (target: NativeQueueTarget, assertSendCurrent?: () => void) => {
+    try { (assertSendCurrent ?? (() => current(target)))(); return true } catch { return false }
   }
   const response = (p: NativeQueueParameters, phase: NativeQueueResponse['phase'],
-    errorCode?: NativeQueueResponse['errorCode'], payload?: NativeQueueEditPayload): NativeQueueResponse => {
-    const publish = publishable(p.target)
+    errorCode?: NativeQueueResponse['errorCode'], payload?: NativeQueueEditPayload, assertSendCurrent?: () => void): NativeQueueResponse => {
+    const publish = publishable(p.target, assertSendCurrent)
     return { target: p.target, runId: p.queue.runId, phase, publishable: publish,
       ...(errorCode ? { errorCode } : {}), ...(payload ? { payload } : {}) }
   }
@@ -53,19 +58,21 @@ export function createNativeQueueService(deps: NativeQueueDependencies) {
     && a.target.sessionId === b.target.sessionId && a.queue.backendId === b.queue.backendId
     && a.queue.runId === b.queue.runId && a.queue.revision === b.queue.revision
 
-  async function execute(method: NativeQueueMethod, p: NativeQueueParameters): Promise<NativeQueueResponse> {
+  async function execute(method: NativeQueueMethod, p: NativeQueueParameters, sendGuard?: NativeQueueSendGuard): Promise<NativeQueueResponse> {
+    const reply = (phase: NativeQueueResponse['phase'], errorCode?: NativeQueueResponse['errorCode'], payload?: NativeQueueEditPayload) =>
+      response(p, phase, errorCode, payload, sendGuard?.assertCurrent)
     const request: NativeQueueBridgeRequest = Object.freeze({ cwd: p.target.cwd,
       sessionFile: p.target.sessionPath, runId: p.queue.runId,
       backendId: p.queue.backendId, queueRevision: p.queue.revision })
     // No await between the selection guard and the existing atomic Bridge target fence.
-    try { current(p.target) } catch { return response(p, 'rejected', 'stale-owner') }
+    try { if (sendGuard) sendGuard.assertCurrent(); else current(p.target) } catch { return reply('rejected', 'stale-owner') }
     const recovering = unresolvedEdit !== undefined
     if (method === 'queue.edit' && !recovering) unresolvedEdit = p
     let bridgeCompleted = false
     try {
-      const result = await deps.invoke(method, request)
+      const result = await (sendGuard ? deps.invoke(method, request, sendGuard) : deps.invoke(method, request))
       bridgeCompleted = true
-      if (method !== 'queue.edit') return response(p, method === 'queue.remove' ? 'removed' : 'accepted')
+      if (method !== 'queue.edit') return reply(method === 'queue.remove' ? 'removed' : 'accepted')
       const edit = result as QueuedMessageEditResult | null
       if (!edit || edit.runId !== p.queue.runId || typeof edit.text !== 'string' || !Array.isArray(edit.images)) {
         throw new Error('Unverified queue edit result')
@@ -74,15 +81,15 @@ export function createNativeQueueService(deps: NativeQueueDependencies) {
       // Bridge's queue-edited record also remains the source for exact-run recovery.
       const payload = projectNativeQueueEdit(await deps.retainEdit(edit, p.target, () => current(p.target)))
       unresolvedEdit = undefined
-      return response(p, 'edited', undefined, payload)
+      return reply('edited', undefined, payload)
     } catch (error) {
       if (!bridgeCompleted && error instanceof QueuedMessageTargetError) {
         // A negative retry is no proof about the original unknown take.
         if (method === 'queue.edit' && !recovering) unresolvedEdit = undefined
-        return response(p, 'rejected', 'scope-unverified')
+        return reply('rejected', 'scope-unverified')
       }
       // Invoked throws (including synchronous ones) may follow a real mutation.
-      return response(p, 'unknown', 'operation-unknown')
+      return reply('unknown', 'operation-unknown')
     }
   }
 
@@ -97,8 +104,18 @@ export function createNativeQueueService(deps: NativeQueueDependencies) {
       if (unresolvedEdit && (method !== 'queue.edit' || !sameEdit(unresolvedEdit, p))) {
         return Promise.resolve(response(p, 'rejected', 'edit-recovery-pending'))
       }
-      // Install the slot before external callbacks can reenter the adapter.
-      const actual = Promise.resolve().then(() => execute(method, p))
+      let sendGuard: NativeQueueSendGuard | undefined
+      if (method === 'queue.send') {
+        try {
+          const assertSelected = deps.captureSendSelection(p.target)
+          sendGuard = Object.freeze({ sessionId: p.target.sessionId, assertCurrent: () => {
+            if (retired) throw new Error('Queue owner retired')
+            assertSelected()
+          } })
+        } catch { return Promise.resolve(response(p, 'rejected', 'stale-owner')) }
+      }
+      // Install the slot before invoking any mutation.
+      const actual = Promise.resolve().then(() => execute(method, p, sendGuard))
       // finally is part of the retained Promise; retire/drain never clears it early.
       pending = actual.finally(() => { pending = undefined })
       return pending

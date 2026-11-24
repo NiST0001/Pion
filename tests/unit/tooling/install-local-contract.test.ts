@@ -21,8 +21,11 @@ describe('local installation contracts', () => {
   })
 
   it('limits replacement/deletion to generated output and dependencies', () => {
-    expect(install.match(/^\s*rsync .*--delete.*$/gm)?.map(line => line.trim())).toEqual([
-      'rsync -a --delete out/ "$APP_DIR/out/"',
+    const commands = install.replace(/\\\n[ \t]*/g, '')
+    expect(commands.match(/^[ \t]*rsync .*--delete.*$/gm)?.map(line => line.trim())).toEqual([
+      'rsync -a --delete-excluded --safe-links --no-devices --no-specials ' +
+        "--exclude='.pion-native-build-*' --include='/main/***' --include='/preload/***' --include='/renderer/***' " +
+        '--exclude=\'*\' out/ "$APP_DIR/out/"',
       'rsync -a --delete node_modules/ "$APP_DIR/node_modules/"'
     ])
     expect(install.match(/^\s*rm -rf .*$/gm)?.map(line => line.trim())).toEqual([

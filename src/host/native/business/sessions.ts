@@ -6,11 +6,13 @@ import {
 } from '../../../shared/session-organization'
 import {
   NATIVE_P4_SESSIONS_OPERATIONS, parseNativeP4SessionsArgs,
-  isNativeP4SessionMutation, NATIVE_P4_SESSION_MUTATIONS,
+  isNativeP4SessionMutation, isNativeP4RevertOperation, NATIVE_P4_SESSION_MUTATIONS,
+  type NativeP4RevertArgs, type NativeP4RevertReceipt,
   type NativeP4SessionMutation, type NativeP4SessionMutationArgs, type NativeP4SessionMutationReceipt,
   type NativeP4SessionForkPoints, type NativeP4SessionRow, type NativeP4SessionsPatch, type NativeP4SessionsSnapshot
 } from '../../../shared/desktop-protocol/native-p4-sessions'
 import type { NativeBusinessContext, NativeBusinessDomain } from './types'
+import type { createNativeSessionRewind } from './session-rewind'
 
 /** Composition captures exact backend/client/selection generation before any await.
  * invoke reuses Bridge nativeIntent and its ledger/stop/writer barriers. A lease
@@ -39,12 +41,24 @@ export interface NativeP4SessionSourcePort {
 }
 export interface NativeP4SessionsPorts {
   /** Inject the composition-owned singleton; shutdown remains with its owner. */
-  organization: Pick<SessionOrganizationStore, 'get' | 'update'>
+  organization: Pick<SessionOrganizationStore, 'get'> & {
+    update(change: SessionOrganizationChange, assertCurrent: () => void, expectedRevision: number): Promise<SessionOrganization>
+  }
   /** Existing header-verified exact-cwd discovery; no SDK open, credentials or fallback scan. */
   listSessions(cwd: string): Promise<readonly NativeP4SessionRow[]>
   source?: NativeP4SessionSourcePort
+  rewind?: ReturnType<typeof createNativeSessionRewind>
   /** Registered ProjectStore/Git worktrees only; never a text-path input. */
   listDestinations?(assertCurrent: () => void): Promise<readonly { cwd: string; title?: string }[]>
+}
+const fileResults = new WeakSet<object>()
+/** Selected file outcomes may cross a retired selection as facts only.
+ * Registry still requires the original live connection owner. */
+export function retireNativeSessionFileResult(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object' || !fileResults.has(payload)) return false
+  const receipt = payload as NativeP4SessionMutationReceipt
+  receipt.displayCurrent = false
+  return true
 }
 function exactPath(value: unknown): value is string {
   return typeof value === 'string' && !value.includes('\0') && isAbsolute(value) && resolve(value) === value
@@ -66,11 +80,18 @@ function scopedChange(change: SessionOrganizationChange, organization: SessionOr
   if ('cwd' in change && change.cwd !== cwd) throw new Error('Cross-worktree organization change rejected')
   if ('id' in change && change.type !== 'createFolder'
     && !organization.folders.some(folder => folder.id === change.id && folder.cwd === cwd)) throw new Error('Unknown scoped folder')
-  if (change.type === 'setSession' && !rows.some(row => row.path === change.path)) throw new Error('Unknown scoped session path')
+  if (change.type === 'setSession') {
+    const row = rows.find(item => item.path === change.path)
+    const restoreMissing = !row && change.archived === false && !('folderId' in change) && !('title' in change)
+      && organization.sessions.some(item => item.cwd === cwd && item.path === change.path && item.archived === true)
+    if (!restoreMissing && (!row || row.temporary || row.deleting)) throw new Error('Unknown or unavailable scoped session path')
+  }
   if (change.type === 'reorderItems') {
     const expected = new Set(orderedSessionOrganizationItems(organization, cwd, change.parentId, rows.map(row => row.path)).map(sessionOrganizationItemKey))
     const requested = change.items.map(sessionOrganizationItemKey)
     if (expected.size !== requested.length || requested.some(key => !expected.has(key))) throw new Error('Complete current sibling list required')
+    const blocked = new Set(rows.filter(row => row.temporary || row.deleting).map(row => row.path))
+    if (change.items.some(item => item.kind === 'session' && blocked.has(item.path))) throw new Error('Sibling session unavailable')
   }
   // Reuse the original complete-graph validator before calling the real Store.
   applySessionOrganizationChange(organization, change)
@@ -89,26 +110,32 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
   let retired = false
   let pending: Promise<unknown> | undefined
   let unknownMutation = false
-  const mutations = NATIVE_P4_SESSION_MUTATIONS.filter(op => ports.source?.mutations.includes(op))
+  const mutations = NATIVE_P4_SESSION_MUTATIONS.filter(op => (op !== 'revert' || !!ports.rewind) && ports.source?.mutations.includes(op))
   return {
     domain: 'sessions', operations: NATIVE_P4_SESSIONS_OPERATIONS,
     parse: parseNativeP4SessionsArgs,
-    execute(operation: string, input: unknown, context: NativeBusinessContext): Promise<NativeP4SessionsSnapshot | NativeP4SessionMutationReceipt | NativeP4SessionForkPoints> {
+    execute(operation: string, input: unknown, context: NativeBusinessContext): Promise<NativeP4SessionsSnapshot | NativeP4SessionMutationReceipt | NativeP4SessionForkPoints | NativeP4RevertReceipt> {
       if (retired || pending) return Promise.reject(new Error('Sessions domain closed or operation pending'))
       const args = parseNativeP4SessionsArgs(operation, input)
       const assertCurrent = (): void => { if (retired) throw new Error('Sessions owner retired'); context.assertCurrent() }
-      const work = async (): Promise<NativeP4SessionsSnapshot | NativeP4SessionMutationReceipt | NativeP4SessionForkPoints> => {
+      const work = async (): Promise<NativeP4SessionsSnapshot | NativeP4SessionMutationReceipt | NativeP4SessionForkPoints | NativeP4RevertReceipt> => {
         assertCurrent()
         const target = context.target
         if (!target || !exactPath(target.cwd)
           || (target.sessionPath !== null && !exactPath(target.sessionPath))) throw new Error('Explicit native session scope required')
+        if (isNativeP4RevertOperation(operation)) {
+          if (!ports.rewind || (unknownMutation && (operation === 'revert.prepare' || operation === 'revert.commit'))) throw new Error('Native rewind unavailable')
+          return ports.rewind.execute(operation, args as NativeP4RevertArgs, context, assertCurrent)
+        }
         const cwd = target.cwd
         const organization = validateSessionOrganization(await ports.organization.get())
         assertCurrent()
         const sessions = rowsFor(cwd, await ports.listSessions(cwd))
         assertCurrent()
         if (target.sessionPath !== null && !sessions.some(row => row.path === target.sessionPath)) throw new Error('Selected session is absent from exact-cwd discovery')
-        const sourceAvailable = ports.source?.availableMutations?.(context, assertCurrent) ?? mutations
+        const selected = sessions.find(row => row.path === target.sessionPath && !row.temporary && !row.deleting
+          && (row.sessionId === undefined || row.sessionId === target.sessionId))
+        const sourceAvailable = selected ? (ports.source?.availableMutations?.(context, assertCurrent) ?? mutations) : []
         const available = unknownMutation ? [] : mutations.filter(op => sourceAvailable.includes(op) && (op !== 'migrate' || !!ports.listDestinations))
         assertCurrent()
         if (operation === 'snapshot') {
@@ -126,7 +153,7 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
           return result
         }
         if (operation === 'forkPoints') {
-          if (!ports.source || target.sessionPath === null) throw new Error('Session source unavailable')
+          if (!ports.source || !selected || !available.some(op => op === 'fork' || op === 'revert')) throw new Error('Session source unavailable')
           const points = await ports.source.forkPoints(context, assertCurrent)
           assertCurrent()
           const ids = new Set<string>()
@@ -142,6 +169,7 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
           if (!ports.source || !available.includes(operation) || unknownMutation || target.sessionPath === null) throw new Error('Session mutation disabled or unknown')
           const intent = args as NativeP4SessionMutationArgs
           if (intent.selectionIntent !== target.selectionRevision) throw new Error('Stale selection generation')
+          if (operation === 'delete' || operation === 'migrate') await ports.rewind?.assertNoRecovery(target, assertCurrent)
           assertCurrent()
           const lease = ports.source.capture(operation, Object.freeze({ ...intent }), context, assertCurrent)
           assertCurrent()
@@ -159,13 +187,16 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
             unknownMutation = true
             receipt.displayCurrent = false
           }
+          if ((operation === 'copy' || operation === 'fork') && receipt.phase === 'accepted' && !receipt.partial && receipt.effect) {
+            fileResults.add(receipt)
+          }
           return receipt
         }
         const { expectedRevision, change } = args as NativeP4SessionsPatch
         if (expectedRevision !== organization.revision) throw new Error('Organization changed; refresh before saving')
         scopedChange(change, organization, cwd, sessions)
         assertCurrent()
-        const next = validateSessionOrganization(await ports.organization.update(change, assertCurrent))
+        const next = validateSessionOrganization(await ports.organization.update(change, assertCurrent, expectedRevision))
         assertCurrent()
         return snapshot(cwd, next, sessions, available)
       }
@@ -174,7 +205,7 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
       void result.then(() => { if (pending === result) pending = undefined }, () => { if (pending === result) pending = undefined })
       return result
     },
-    retire() { retired = true },
-    async shutdown() { retired = true; await pending?.then(() => undefined, () => undefined) }
+    retire() { retired = true; ports.rewind?.retire() },
+    async shutdown() { retired = true; ports.rewind?.retire(); await pending?.then(() => undefined, () => undefined) }
   }
 }

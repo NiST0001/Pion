@@ -1,7 +1,9 @@
 # Coding-agent platform upgrades
 
 This document defines the ownership and safety boundaries for Pion's verification,
-Git workflow, run recovery, observability, and multi-agent features.
+Git workflow, run recovery, observability, and the former isolated multi-agent workflow.
+
+> **#86 retirement:** Electron and GPUI have removed Pion’s isolated `/agents` workflow. Workflow-specific design below describes the pre-retirement snapshot only. Ordinary subagents, task history, and `/verify` remain; legacy workflow files and worktrees stay in place. See the [current contract](feature-contracts.md#86-独立多-agent-工作流退役).
 
 ## Architectural rules
 
@@ -112,7 +114,7 @@ rejected and refreshed.
 - Conflicts: expose base/ours/theirs and operation-specific continue/abort. Labels are
   operation aware; Pion never silently resolves a conflict.
 
-## Multi-agent workflow
+## Multi-agent workflow (historical design)
 
 The renderer-owned `/agents` command opens the workflow surface on demand; it does not
 send a prompt to Pi and no workflow bar remains docked above the composer.

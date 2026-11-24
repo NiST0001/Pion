@@ -1,9 +1,88 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { nativeBuildRuntime, nativeCatalogArguments, nativeRuntimeConfig, nativeWorkspaceArguments } from '../../scripts/native-dev-runtime.mjs'
+
+const workspaceArgs = [
+  '--read-only-entry', '/artifacts with spaces/agent-sidecar.mjs',
+  '--read-only-user-data', '/isolated/./profile',
+  '--read-only-sdk-agent-dir', '/isolated/sdk',
+  '--read-only-runtime-entry', '/artifacts with spaces/agent-runtime.mjs'
+]
+
+test('complete explicit paths select read-only; interactive forwards the opt-in and system helpers', () => {
+  const config = { nodePtyRoot: '/helpers/pty', notificationExecutable: '/helpers/notify', uiPreferences: '/local/ui.json' }
+  const uiArgs = ['--ui-preferences', '/local/ui.json']
+  const binary = '/local build/pion-native-dev'
+  assert.deepEqual(nativeWorkspaceArguments(['--binary', binary], config), {
+    mode: 'diagnostics', binary, probe: false, argv: uiArgs
+  })
+  assert.deepEqual(nativeWorkspaceArguments(workspaceArgs, config), {
+    mode: 'read-only', binary: undefined, probe: false, argv: [...workspaceArgs, ...uiArgs]
+  })
+  const cwd = ['--read-only-cwd', '/work/../fixture']
+  assert.deepEqual(nativeWorkspaceArguments(['--interactive', ...workspaceArgs, ...cwd, '--binary', binary], config), {
+    mode: 'interactive', binary, probe: false,
+    argv: ['--interactive', ...workspaceArgs, ...cwd, ...uiArgs, '--node-pty-root', '/helpers/pty', '--notification-executable', '/helpers/notify']
+  })
+  assert.deepEqual(nativeWorkspaceArguments(['--probe-only', '--binary', binary], config), {
+    mode: 'probe', binary, probe: true, argv: ['--probe-only']
+  })
+})
+
+test('no business roots or artifacts are inferred; invalid opt-ins fail closed', () => {
+  for (const args of [['--interactive'], ['--read-only-cwd', '/work'], workspaceArgs.slice(0, -2)]) {
+    assert.throws(() => nativeWorkspaceArguments(args), /missing .*--read-only-runtime-entry/)
+  }
+  assert.throws(() => nativeWorkspaceArguments(['--probe-only', ...workspaceArgs]), /excludes business paths/)
+  assert.throws(() => nativeWorkspaceArguments(['--probe-only', '--interactive']), /excludes business paths/)
+  assert.throws(() => nativeWorkspaceArguments([...workspaceArgs, ...workspaceArgs.slice(0, 2)]), /duplicate/)
+  for (const cwd of ['relative', '/work\0']) {
+    assert.throws(() => nativeWorkspaceArguments([...workspaceArgs, '--read-only-cwd', cwd]), /absolute path/)
+  }
+})
+
+test('regular Linux Pion and actual Pi SDK paths resolve without initializing state', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'pion-directory-fixture-'))
+  try {
+    const runtime = new URL('../../scripts/native-dev-runtime.mjs', import.meta.url).href
+    const sdk = new URL('../../node_modules/@earendil-works/pi-coding-agent/dist/config.js', import.meta.url).href
+    const command = `import { nativePionDirectories } from ${JSON.stringify(runtime)}
+import { getAgentDir } from ${JSON.stringify(sdk)}
+console.log(JSON.stringify(nativePionDirectories(getAgentDir)))`
+    const directories = (env = {}) => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', command], {
+      cwd: home, env: { HOME: home, ...env }, encoding: 'utf8'
+    }))
+    const defaults = { userData: join(home, '.config/pion'), sdkAgentDir: join(home, '.pi/agent') }
+    assert.deepEqual(directories(), defaults)
+    assert.deepEqual(directories({ XDG_DATA_HOME: '/installer-only', XDG_CONFIG_HOME: 'relative', PION_USER_DATA_DIR: '  ' }), defaults)
+    assert.deepEqual(directories({ XDG_CONFIG_HOME: join(home, 'custom config'), PI_CODING_AGENT_DIR: '~/.pion/agent' }), {
+      userData: join(home, 'custom config/pion'), sdkAgentDir: join(home, '.pion/agent')
+    })
+    assert.deepEqual(directories({ XDG_CONFIG_HOME: '/unused', PION_USER_DATA_DIR: ' override ', PI_CODING_AGENT_DIR: pathToFileURL(join(home, 'my agent')).href }), {
+      userData: join(home, 'override'), sdkAgentDir: join(home, 'my agent')
+    })
+    assert.deepEqual(await readdir(home), [])
+    await mkdir(defaults.userData, { recursive: true })
+    await symlink(join(home, 'does not exist'), join(defaults.userData, '.pion-profile-writer.lock'))
+    assert.deepEqual(directories(), defaults)
+    assert.deepEqual(await readdir(defaults.userData), ['.pion-profile-writer.lock'])
+  } finally { await rm(home, { recursive: true, force: true }) }
+})
+
+test('UI preferences use explicit absolute paths and stay outside probe', () => {
+  const config = { uiPreferences: '/local/ui.json' }
+  assert.deepEqual(nativeWorkspaceArguments([], config).argv, ['--ui-preferences', '/local/ui.json'])
+  assert.deepEqual(nativeWorkspaceArguments(['--ui-preferences', '/override.json'], config).argv, ['--ui-preferences', '/override.json'])
+  assert.deepEqual(nativeWorkspaceArguments(['--probe-only'], config).argv, ['--probe-only'])
+  assert.throws(() => nativeWorkspaceArguments(['--probe-only', '--ui-preferences', '/ui.json']))
+  assert.throws(() => nativeWorkspaceArguments([], { uiPreferences: 'relative' }))
+  assert.throws(() => nativeWorkspaceArguments(['--ui-preferences', '/a', '--ui-preferences', '/b']))
+})
 
 test('background image is explicit local UI configuration and excluded from probe', () => {
   const config = { backgroundImage: '/local images/preview.png' }

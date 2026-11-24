@@ -21,8 +21,8 @@ export function migrationSeparate(a: string, b: string): void {
   if (contains(a, b) || contains(b, a)) throw new Error('Migration capture paths overlap')
 }
 
-/** Zero-IO construction. The actual profile owner supplies the live marker proof at capture.
- * SDK JSONL is sampled as data only; independent CLI writers remain outside that marker.
+/** Zero-IO construction. The offline migration owner supplies its cooperative lease check.
+ * SDK JSONL is sampled as data only; the operator must also stop independent session writers.
  */
 export function createMigrationUsageCapture(options: MigrationUsageOptions) {
   const { captureSourceProfile: sourceProfile, captureSessionsRoot: sessionRoot } = options
@@ -35,7 +35,7 @@ export function createMigrationUsageCapture(options: MigrationUsageOptions) {
 
   async function captureUsage(root: string, assertCurrent?: () => Promise<void>) {
     if (root !== sourceProfile) throw new Error('Usage capture source profile mismatch')
-    if (typeof assertCurrent !== 'function') throw new Error('Usage capture requires live profile marker proof')
+    if (typeof assertCurrent !== 'function') throw new Error('Usage capture requires a cooperative migration lease check')
     if (closeUnknown) throw closeUnknown
     if (pending) throw new Error('Usage capture already pending')
     const operation = (async () => {

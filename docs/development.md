@@ -1,6 +1,6 @@
 # 开发
 
-> **当前源码优先说明：** 统一入口由 GPUI 承载本地输入框，底板复用光追玻璃材质，并保 F12 同 surface 面板；业务后端休眠；Node 后端与 GPUI 业务纯库/主题/clipboard 适配保留。历史构件和窗口收据守原快照；v555 艺术反射已被用户拒绝，旧反射回退快照已有获准离线构件、定向回归及新窗口映射；先前 Ramp 快照已有获准限定离线构件、定向回归和新窗口收据；锐化、分类面板及辉光亮度修正已有获准离线构件、定向回归及所属新窗收据，这些收据限所属历史快照；本轮三维雾与透明曲线已有离线构件、定向回归及所属 surface 截图收据，视觉与完整性能待验。详见[背景记录](gpui-ui-background-reset.md)。
+> **当前源码优先说明：** `./dev.sh` 按工作树布局启动当前源码：有 `native/gpui/` 则启动 GPUI，否则启动 Electron；GPUI 失败无静默回退，功能对齐仍待完成。GPUI 底板复用确定性玻璃光学，并保 F12 同 surface 面板；诊断预览的业务后端休眠；Node 后端与 GPUI 业务纯库/主题/clipboard 适配保留。历史构件和窗口收据守原快照；v555 艺术反射已被用户拒绝，旧反射回退快照已有获准离线构件、定向回归及新窗口映射；先前 Ramp 快照已有获准限定离线构件、定向回归和新窗口收据；锐化、分类面板及辉光亮度修正已有获准离线构件、定向回归及所属新窗收据，这些收据限所属历史快照；三维雾与透明曲线的离线构件、定向回归及 surface 截图收据亦限所属历史快照。详见[背景记录](gpui-ui-background-reset.md)。
 
 历史快照的 main→GPUI 及 narrow 修复已完成源码与非 GUI 集中验证收敛：当时完整 coverage、三套 types、Rust all-target 构建/测试、限定 Node 构件与实际进程已有分层收据，累计工作树快照已按用户要求提交。精确范围及失败历史见[同步验证记录](native/history/gpui-main-sync-review.md#9-同步后集中验证与源码收敛)与[P4 集中证据](native/history/gpui-p4-business-workbench.md#同步后当前源码与非-gui-集中收敛)。按用户最新决定，P4 实现任务 #5 已完成，G4 留待后续 UI 迭代联合验收；安装、发行与真实服务保持独立门。旧二进制/收据仅覆盖各自快照；命令示例需取得对应运行授权后使用。
 
@@ -10,37 +10,40 @@
 
 临时背景可用 `node scripts/dev-native.mjs --background-image /absolute/path/to/image.png`，或在忽略的 `native/gpui/dev-runtime.local.json` 增加绝对路径 `backgroundImage`。支持按内容识别 PNG/JPEG、居中等比铺满，玻璃共读该图；清除配置并重启恢复程序化背景。媒体只作本地开发资源，无上传或捆绑；`--probe-only` 跳过本地媒体及 helper。视频可用 `node scripts/dev-native.mjs --background-video /absolute/path/clip.mp4 --ffmpeg /absolute/path/ffmpeg --ffprobe /absolute/path/ffprobe`，或配置 `backgroundVideo`、`ffmpegPath`、`ffprobePath`；图片/视频本地配置互斥，CLI 明确媒体可覆盖另一种本地默认源。当前视频限明确 SDR BT.709/sRGB、固定尺寸无旋转的本地 flat 容器，静音一次播放，EOF 保末帧；默认曝光 EV 0。
 
-统一入口 `scripts/dev-native.mjs` → `native/gpui` 的 `pion-native-dev` 调用 `glass_window::run_with_preferences`，GPUI 管理窗口和现成输入组件，`Renderer::new_shared/render_into/render_overlay` 复用同一设备与 surface。独立 bin 沿 `raytrace::window::run_with_preferences` 使用同一 renderer；[输入框接线与验证](native/gpui-glass-composer.md)。用户签收的 soft glass 330 形状与历史窗口收据限各自快照；旧反射回退快照已有离线构件、定向回归和新窗口收据；先前 Ramp 快照已有限定离线构件、定向回归和新窗口收据；本轮锐化与分类面板已有离线构件、定向回归与所属新窗收据，视觉及性能继续待验。详见[光追说明](../native/raytrace/README.md)。
+GPUI 工作树的 `./dev.sh` 经 `scripts/dev-native.mjs` → `native/gpui` 的 `pion-native-dev` 调用 `glass_window::run_with_preferences`，GPUI 管理窗口和现成输入组件，`Renderer::new_shared/render_into/render_overlay` 复用同一设备与 surface。独立 bin 沿 `raytrace::window::run_with_preferences` 使用同一 renderer；[输入框接线与验证](native/gpui-glass-composer.md)。用户签收的 soft glass 330 形状与历史窗口收据限各自快照；旧反射回退快照已有离线构件、定向回归和新窗口收据；先前 Ramp 快照已有限定离线构件、定向回归和新窗口收据；旧锐化与分类面板快照已有离线构件、定向回归与所属新窗收据，视觉及性能继续待验。详见[光追说明](../native/raytrace/README.md)。
 
-F12 反射 F0 范围 0.04–0.40、默认 0.04；边宽 0.004–0.070、默认 0.015，固定全厚 0.15。玻璃 tint 在 tone、AA 和最终锐化后按不透明度平方及 guide 软掩码混合，保护真实反射，独立于曝光扩白及 Bloom；毛玻璃模糊透射显示分量。锐化范围 0–10、默认 2，零值精确旁路；AA 后从其中心输出，以原始中心高频作有界亮度增益，同一 RGB 缩放守色相，暗侧最多减少中心亮度 20%，亮侧受 RGB headroom 与局部对比预算限制。玻璃路径预算 1–512、默认 40，RR 默认开启、起始反弹 1，方差抑制默认 0。高预算成本及孤立亮点另行验收。
+壁纸和媒体完整留在玻璃后方，原图居中 cover；媒体先做 sRGB 解码。透射用单套正权重低通背景金字塔作类高斯重建，零模糊精确旁路。最近玻璃的平面和倒角共用有限面 GGX，无页签或斜边附加浅瓣。倒角透射按有限实体求出射和有界内反射，磨砂方差随实际弦长累计。后方倒影 W 在像素足迹内积分倒角覆盖：保留分离、有限且无遮挡的背景路径，以及侧栏→透明接合顶栏或输入框→后壁的一段真实有限穿玻璃弦段及首界面响应。不透明或未获几何认证的路径为暗；窄角向核心保留随背景运动出现的亮峰，无壁纸亮部提取。平面磨砂透射保持。无全屏 Bloom 或跨帧玻璃历史。反射强度 0–4、默认 0.4，边宽 0.004–0.070、默认 0.005，独立板全厚 0.15；顶栏与侧栏接合时按[光追说明](../native/raytrace/README.md)处理相对深度与单层透射。玻璃 tint 在 tone、AA、锐化后混合并保护反射；玻璃滤镜完成后，直视灯按最终目标像素覆盖率合成于前景，共用曝光与输出转换，再绘文字与 F12。锐化 0–10、默认 2，零值精确旁路。[接线记录](native/gpui-glass-composer.md)的验证仅覆盖所属快照。
 
-Node 诊断 sidecar 与显式业务路径校验、休眠 owner、诊断和业务双关闭屏障继续保留；JPEG worker 前置分流，probe 无 GPU/字体初始化。输入框仅本地编辑，业务后端保持休眠，显式 `--interactive` 仍要求完整隔离路径。
+内部命令 `node scripts/dev-native.mjs --diagnostics` 打开诊断预览，输入框仅本地编辑；原生业务入口见下文。Node 诊断与业务的独立关闭屏障继续保留；JPEG worker 前置分流，probe 无 GPU/字体初始化。当前 GPUI：全帧字形黑描边（forced-colors 等例外）、22px 页签标签及无框键盘焦点、下底贴齐顶栏的单个 48/80×5.5 logical px 圆角梯形灯（基准功率 1.87）；单灯面的 Z 向间距随实测座面与外露下倒角调整，源功率保持，SDR 直视独立按物理像素积分。Bot 基色蓝金交替，出线沿用起点色。Ctrl+Tab 往返 Bot 与普通会话，单独 Tab 仍循环顶栏页签；会话树保留可折叠项目，使用 20/28/21px 标题、项目与条目字号。悬停蓝环渐变，选中金环整周闭合并随时间起伏。树、聊天详情、F12 参数组复用双向 `Disclosure` 和宿主帧回调。状态页头随玻璃升降，阶段标签横向布局保持；完整详情视口固定在 Composer 上方，折展仅改详情裁剪与透明度。金波沿阶段滑动，独立蓝波随局部指针；两波均在固定导线上方，基准功率各为原基线的 2 倍。波与导线间的一张预裁剪有限微发光薄膜参与 GGX 反射与直视合成。键盘、减少动效、forced-colors、真实 picker 静态回执和 IME 门沿原宿主；启动只读，兼容页签顺序仅在有效拖放提交并成功写入后跨启动恢复。见[功能约束](feature-contracts.md#界面与主题)；实窗交互、观感及性能待验。
+
+脏帧按当前输入精确渲染并直接 resolve；光学命中跳过 dispatch，静态壁纸满足复制与预算门时可复用已接纳且未变输入的底图。`PION_FRAME_PROFILE=1` 为 Wayland GPUI 宿主的有界 CPU 采样，固定目标尺寸，设预热、样本上限和期限；计时止于宿主 `present` 返回，显示延迟另需合成器反馈。
 
 ```bash
-./dev.sh --branch                          # 选择 GPUI 分支/工作树后编译并启动
-./dev.sh                                   # 当前 GPUI 工作树直接启动
+./dev.sh --branch                          # 选择分支/工作树并启动其中的当前源码
+./dev.sh                                   # GPUI 工作树直接编译并启动开发版
 ./dev.sh --probe-only                      # 验证真实 sidecar 握手及退出，无 GUI
-./dev.sh --binary /绝对路径/pion-native-dev # 使用已有开发二进制
+./dev.sh --binary /绝对路径/pion-native-dev # 复用已有 Rust 开发二进制
+node scripts/dev-native.mjs --diagnostics   # 内部诊断预览，不加载业务
 node --test tests/native/dev-sidecar.test.mjs
 ```
 
-统一入口为 `./dev.sh --branch`：完成分支/工作树选择后，按所选工作树是否存在 `native/gpui/` 自动选择原生或 Electron。当前工作树直接 `./dev.sh` 也按此规则启动，原生分流先于 Electron 安装和缓存处理。原生布局损坏时明确报错。`scripts/dev-native.mjs` 仅承担原生构建/进程装配；`npm run dev:native` 为该统一入口的别名。原生模式拒绝 Electron 专用参数，不执行 Electron 依赖安装。
+`--branch` 沿用既有分支/工作树选择，并交给所选工作树自己的 `dev.sh`。存在 `native/gpui/` 时，在 Electron 安装和缓存处理前交由 `scripts/dev-native.mjs`，无需额外参数；无原生布局时沿用 Electron 流程。原生入口缺失、参数无效或启动失败时明确报错，不回退 Electron 或诊断预览。原生模式拒绝 Electron 专用参数，不安装依赖。
 
-启动器会读取当前工作树 Git 忽略的 `native/gpui/dev-runtime.local.json`，仅支持绝对路径 `CARGO_HOME`、`RUSTUP_HOME`、`CARGO_TARGET_DIR`，显式环境变量优先。锁定依赖经授权恢复到持久隔离缓存 `$HOME/.cache/pion/gpui-migration/rust/`，本机配置已指向其 cargo-home/target，复用已装 Rust 工具链。构建保持离线并关闭 rustup 自动安装；缓存缺失或配置损坏会报错，需单独准备依赖，不自动联网补装。缓存被清理后须另行获准恢复并更新本机配置。
+启动器会读取当前工作树 Git 忽略的 `native/gpui/dev-runtime.local.json`，Rust 缓存路径 `CARGO_HOME`、`RUSTUP_HOME`、`CARGO_TARGET_DIR` 须为绝对路径，显式环境变量优先。媒体与外观路径也须为绝对路径：本地 `backgroundVideo`、`ffmpegPath`、`ffprobePath` 分别对应 `--background-video`、`--ffmpeg`、`--ffprobe`，视频与图片互斥；`uiPreferences` 对应 `--ui-preferences`。锁定依赖经授权恢复到持久隔离缓存 `$HOME/.cache/pion/gpui-migration/rust/`，本机配置已指向其 cargo-home/target，复用已装 Rust 工具链。构建保持离线并关闭 rustup 自动安装；缓存缺失或配置损坏会报错，需单独准备依赖，不自动联网补装。缓存被清理后须另行获准恢复并更新本机配置。
 
 P2 历史验证使用的二进制位于 `/tmp/pion-gpui-p2.wdZF0c/target/debug/pion-native-dev`；该路径及构件本轮未核验，也未包含本次同步结果。临时目录清理后需另行获准重编译，旧隔离 Rust 缓存编译示例如下：
 
 ```bash
 r=/tmp/pion-gpui-p2.wdZF0c
 CARGO_HOME="$r/cargo" RUSTUP_HOME="$HOME/.rustup" CARGO_TARGET_DIR="$r/target" \
-  ./dev.sh
+  node scripts/dev-native.mjs --diagnostics
 ```
 
 需要有效的 `WAYLAND_DISPLAY`，相对名称同时需要绝对 `XDG_RUNTIME_DIR`；连接失败直接报告，保持 Wayland-only。仅 `WAYLAND_SOCKET` 的入口与 Windows/macOS 开发运行尚待接入。关闭按钮或正常关闭窗口后，宿主要求 sidecar 的 stopped、stdout EOF、实际进程退出；未知时报告错误，诊断进程失败按其精确 child 终止并等待，失败不自动重启。该策略限于无业务副作用的诊断端点，不适用于未来 Agent/存储 writer。强制终止、合成器丢失及崩溃恢复尚未验收。
 
 已有本机离线构建、真实管道探针和一次 Wayland 窗口验证：用户确认显示正常并点击关闭，日志观察到 sidecar 实际退出及 stdout 关闭。协议定向测试覆盖半包/粘包、错误版本、重复字段、非法 UTF-8/长度与截断 EOF。这些早期窗口证据覆盖诊断纵切；后续 P2/G2 本机定向交互、GPU 和像素证据见 P2 记录，其他平台继续保留。P1/G1 的纯 Node 业务验收见下节。
 
-本轮背景使用左右 Bezier 导向面生成 168 条透明曲线及 3600 粒子；曲线独立 opacity，光源功率在线性 RGB 相加并照亮三维密度场，路径使用 Beer 与有界单散射近似。源光阴影、全局 GI、多重散射与完整性能待验，39 项控件和 7 个 Ramp 保持，opacity 暂无独立控件。详细范围及资源账目见[光追说明](../native/raytrace/README.md)。
+本轮背景使用左右 Bezier 导向面生成 168 条透明曲线及 3600 粒子；曲线独立 opacity，光源功率在线性 RGB 相加并照亮三维密度场，路径使用 Beer 与有界单散射近似。源光阴影、全局 GI、多重散射与完整性能待验，opacity 暂无独立控件。详细范围及资源账目见[光追说明](../native/raytrace/README.md)。
 
 比较 fixture 使用 `PION_NATIVE_BACKGROUND_REFERENCE=1`；获准的所属 surface 截图以 `PION_NATIVE_CAPTURE_PPM` 指定绝对新 PPM 路径，`PION_NATIVE_CAPTURE_SIZE` 可指定 `WIDTHxHEIGHT`。GPU 完成未知时保留原资源；剪贴板及系统输入各守独立授权。
 
@@ -48,9 +51,38 @@ CARGO_HOME="$r/cargo" RUSTUP_HOME="$HOME/.rustup" CARGO_TARGET_DIR="$r/target" \
 
 `native/ui/` 提供纯 color/material/ValueRange/ScalarRamp/effects/Tidal/Bezier/Track/Arc，库无 IO、timer 或 GPU；旧 GPUI renderer、Slider 和 gizmo 已退出。[库说明](../native/ui/README.md)与[历史性能记录](gpui-ui-background-reset.md#背景性能优化)分账。
 
-F12 开合光追同 surface 面板，tone map 后绘制，隔离 HDR 历史及 Bloom；关闭保确认值、重启默认。旧全局 Space/R/G/B/N/T/J/K、`[]`、`,.`、`;'`、`+-` 调参退出；面板焦点 Tab/方向/Home/End/Enter/Space 保留。对象左拖松开确认、右键/Esc 回滚；真实焦点/几何/seat 变化取消捕获。反射粗糙度 0–0.35、默认 0；毛玻璃粗糙度控制透射显示分量的模糊。曲线/粒子亮度、宽度/大小、饱和度与运动速度沿固定基线调整；AA 默认开启，primary 分层采样默认 8、范围 1–16，局部边缘方向 AA 默认强度 0.75、阈值 0.0625、半径 1。面板右侧六分类两行排列，默认 Render；13 个可折叠分组覆盖全部 39 项，分类滚动、分组展开与参数仅在窗口内存保存。Tab 只遍历可见项，Enter/Space 切分类或分组，隐藏项先取消捕获及退休焦点。7 个 Ramp 入口按需打开共用编辑器，完成或切分类/折叠所属分组时关闭并保确认值；宽度/大小基于各组原半径范围，亮度/饱和度按对象 ID 稳定采样，Glow 按曝光前的相对线性亮度控制 Bloom 提取，横轴左侧为高亮、右侧为暗，空间模糊保持 Gaussian；修改保采样历史。编辑器内部与下方列表各自滚动，取消回滚原快照。详细交互、范围、历史重置与采样预算见[光追说明](../native/raytrace/README.md)。
+F12 开合同 surface 外观面板，在 tone map 后叠加。旧全局调参键退出；面板保 Tab/方向/Home/End/Enter/Space，Tab 仅遍历可见项，隐藏前取消捕获及退休焦点。拖动实时预览、松开确认，右键/Esc 回滚；真实焦点/几何/seat 变化取消捕获。右侧五分类两行排列、默认 Render，分类滚动和分组展开仅内存；六条 Scene Ramp 共用编辑器并独立滚动，完成或切分类/折叠所属分组时关闭并保确认值。侧栏会话/设置、溢出输入区与 F12/Ramp 的离散轮滚沿宿主帧平滑；精确输入、减少动效和 forced-colors 即时，输入区保原 caret/IME 并在 marked text 时停用平滑。当前回归与实际窗口验证待验。外观沿显式配置恢复，启动始终只读，确认保存才清已知旧传输键，未知字段保留。详见[渲染说明](../native/raytrace/README.md)及[外观存储说明](../native/gpui/README.md#外观设置)。
 
-`PION_NATIVE_REDUCED_MOTION`、`PION_NATIVE_FORCED_COLORS`、`PION_NATIVE_BACKGROUND_DIAGNOSTICS` 严格接受 0/1；减少动效冻结、强制色彩黑底高对比 UI，诊断为所属 CPU cadence，GPU/present 另测。`cosmic-text` 0.19 直接依赖及离线锁更新获准，仅运行时系统字体，无字体捆绑、上传或联网；G7 发行许可/构件保门。
+`PION_NATIVE_REDUCED_MOTION` 与 `PION_NATIVE_FORCED_COLORS` 严格接受 0/1；减少动效冻结、强制色彩黑底高对比 UI。独立 bin 支持 `--render-scale 0.25..1`（默认 1）；比较 fixture 与 PPM 取证亦限独立入口。`cosmic-text` 0.19 直接依赖及离线锁更新获准，仅运行时系统字体，无字体捆绑、上传或联网；G7 发行许可/构件保门。
+
+复现宽倒角问题时使用隔离 fixture：边宽 `.054`、反射粗糙度 `.05`、毛玻璃粗糙度 `.4`（R.05/T.4），详见[接线记录](native/gpui-glass-composer.md#状态前景与宽倒角源码及隔离收据)。这些值仅用于复现；保留真实偏好文件及用户此后的独立修改，勿用 fixture 覆写或回退。
+
+### 当前玻璃工作区显式业务入口
+
+玻璃会话的「提供商登录管理」默认只查看缓存。开发时如需浏览器授权，可在交互启动前将 `PION_NATIVE_EXTERNAL_OPENER` 设为可信本机 URL 打开程序的绝对路径；未设置时 OAuth 登录保持关闭。目录准备、登录、打开链接及登出分别由用户点击。
+
+GPUI 工作树的 `./dev.sh` 从当前源码离线增量编译 Rust；可加 `--binary ABS_NATIVE_BIN` 显式复用已有 Rust 二进制。默认业务启动先只读核验工作树内锁定 Pi SDK 的两份 RPC 文件和 Pion 宿主补丁；发现原版、混合补丁或缺依赖时直接提示对应恢复方式。预检通过后并行准备 Rust 与 Node 后端。Rust 每次由 Cargo 检查当前 `pion-native-dev` 目标，日志区分增量命中和重新构建，只采用本次 Cargo 报告的可执行文件。多个工作树并发开发时应分别配置 `CARGO_TARGET_DIR`，可共享依赖缓存和工具链。
+
+Node 每次按当前工作树的 electron-vite 主进程配置构建 `agent-sidecar`、`agent-runtime`、`policy-client` 及其共享块，省略 Electron 窗口入口、profile-sidecar、preload 和 renderer。每次使用独立的 `out/.pion-native-build-…`，无需预建 `out/main`，不安装依赖。启动器报告各阶段进度；构建失败或收到 SIGINT/SIGTERM 时停止本次在途构建，只有暂存区写入方已退出，且应用未启动或正常退出时才清理本次暂存区。退出未确认时保留暂存区，其他启动的暂存区不动。
+
+普通启动复用 Linux Electron 安装的 Pion profile：`PION_USER_DATA_DIR` 显式覆盖优先，否则取绝对 `$XDG_CONFIG_HOME/pion`，再回退 `~/.config/pion`。目录名为小写 `pion`：`scripts/install-local.sh` 用 Electron 启动 npm 包（`package.json` 的 `name` 为 `pion`），`electron-builder.yml` 的 `productName: Pion` 用于产品展示；`XDG_DATA_HOME` 用于安装文件，和 profile 根分开。Pi 根由本工作树的 SDK 路径助手解析，支持 `PI_CODING_AGENT_DIR`，默认 `~/.pi/agent`。日常启动直接读取原 profile。GPUI、设置服务及 Electron 均忽略旧 `.pion-profile-writer.lock`，无需清理文件或另建配置。同时用多个实例编辑同一份设置，较晚的保存可能覆盖较早的修改。
+
+工作树只决定构建来源和应用进程的启动目录；普通启动不传 `--read-only-cwd`。初始项目由业务侧从该 profile 的项目登记选择最近可用目录，缺少可用登记时使用主目录。临时 HOME/XDG/Pi 及 fixture 可执行文件回归覆盖启动器参数；真实 GUI 和提供商未验证。
+
+`./dev.sh --probe-only`、内部 `node scripts/dev-native.mjs --diagnostics` 及完整显式业务路径覆盖均跳过默认 Node 构建和状态装配；直接运行 Rust 二进制仍默认诊断。
+
+手动覆盖开发路径时，直接用内部启动器 `node scripts/dev-native.mjs` 传齐四项绝对路径，默认只读，显式加 `--interactive` 才写入：
+
+- `--read-only-entry ABS_BUSINESS_ENTRY`
+- `--read-only-user-data ABS_ISOLATED_PROFILE`
+- `--read-only-sdk-agent-dir ABS_ISOLATED_SDK`
+- `--read-only-runtime-entry ABS_RUNTIME_ENTRY`
+
+手动覆盖可另传 `--read-only-cwd ABS_CWD` 固定初始项目；省略时同样由业务侧发现。profile 与 SDK 根仍由调用者显式指定。成功提交首帧后单次启动业务 sidecar，失败或退休后无自动重启；`--probe-only` 拒绝业务配置。
+
+**提供商环境限制。** 启动器给 GPUI 传固定的平台、渲染与无障碍变量；普通模式额外传 XDG 用户根、`TMPDIR`、`SHELL` 及内部模式标记。Rust 为业务 sidecar 清空继承环境并注入 `PI_CODING_AGENT_DIR` 与私有 `HOME`；普通交互模式仅额外保留绝对的 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`、`TMPDIR`、`SHELL` 及 `PATH` 的绝对条目。显式通知 helper 沿现有 Linux 会话/locale 窄通道。`NODE_OPTIONS`、内建提供商 API key、云认证变量以及自定义 `models.json` 中引用的 shell 凭据或 header 变量均不从启动 shell 注入。普通模式沿原 SDK 凭据与模型配置路径工作；仅使用 shell 环境变量的提供商仍有兼容性缺口。锁定 SDK 未提供覆盖所有认证及 header 路径的实例级环境注入；注入共享 `process.env` 会扩大 Git、PTY 或 SDK 执行的外部命令可见范围，因此保留现状。
+
+四条路径启用只读工作区，源码已接真实会话列表与所选会话的最新历史；再加 `--interactive` 才开放显式文本发送、流式回复、停止及所属会话的权限和提问卡片。列表、选择与历史读取无隐式 SDK 启动。新会话须明确选计划或构建模式，且取得目录信任与策略回执才可发送；已有会话可先读取历史；点「继续会话」才恢复所属运行时，随后等待同一后端的空闲与模式回执。续聊已通过定向离线回归；重启后真实进程与 GUI 路径待验。发送走既有 Bridge。新会话需点「新建会话」、选择模式、明确信任当前项目；需要真实回复时，所选 SDK 根还须已有可用的模型配置。玻璃斜杠菜单支持 `/new`、`/resume`（继续当前所选会话）、`/plan`（发送前的新会话）、`/hotkeys`、`/name` 与 `/session`（已恢复的空闲会话）。`/model` 与 `/thinking` 现阶段回显导航提示，选择页待接。此前聊天基线的离线构建、定向回归和隔离开窗各守所属快照。全功能范围见[迁移清单](native/migration/gpui-glass-feature-parity.md)。真实模型与认证独立验收。
 
 ### 以下旧原生 UI 操作与收据限历史快照
 
@@ -63,7 +95,7 @@ F12 开合光追同 surface 面板，tone map 后绘制，隔离 HDR 历史及 B
 开发样本可显式选择，均保持业务关闭：
 
 ```bash
-PION_NATIVE_DEV_FIXTURE=controls PION_NATIVE_DEV_PALETTE=contrast ./dev.sh
+PION_NATIVE_DEV_FIXTURE=controls PION_NATIVE_DEV_PALETTE=contrast node scripts/dev-native.mjs --diagnostics
 # FIXTURE: draft/content/controls/terminal/chat/readonly；PALETTE: tidal/pearl/contrast
 ```
 
@@ -75,17 +107,17 @@ PION_NATIVE_DEV_FIXTURE=controls PION_NATIVE_DEV_PALETTE=contrast ./dev.sh
 
 新增内部 `p3-readonly-probe`，所有 Node/entry/userData/SDK root/runtime entry 均显式提供，只在新隔离 profile 验证；默认开发窗口继续走诊断入口。服务端 `--read-only` 与永久拒 client 创建工厂独立门控，原始业务模块会加载、SDK client/认证/模型保持关闭。具体参数、真实进程证据及未验范围见 [P3 只读管道](native/history/gpui-p3-readonly-pipe.md)。内部探针与正式发行保持独立。新增 GUI 只读页复用相同 owner，默认缺路径时停用连接；页面选择、构造及状态读取均无自动业务启动；正常宿主首帧 hook 是独立单次启动入口。
 
-### 显式只读 GUI 源码入口
+### 历史：P3 只读与交互 GUI 源码入口
 
-`PION_NATIVE_DEV_FIXTURE=readonly` 选择“历史”页；`chat` 选择“合成”页，两者分别走真实只读管道与内存样本。内部 `pion-native-dev` 二进制保原 `--node ABS_NODE --sidecar ABS_DIAGNOSTIC_ENTRY`，可同时附四项 `--read-only-entry ABS_BUSINESS_ENTRY --read-only-user-data ABS_FRESH_PROFILE --read-only-sdk-agent-dir ABS_ISOLATED_SDK --read-only-runtime-entry ABS_RUNTIME_ENTRY`，可选 `--read-only-cwd ABS_CWD`。这些参数限定显式隔离测试根；正式 profile/认证源保持原样。默认维持只读；内部二进制额外提供 `--interactive` 才开放业务意图，元数据选择仍不启动 SDK，显式发送才进入已有 Bridge。隔离补丁 SDK/faux 的进程和本机交互、跨重启阅读收据见[业务纵切](native/history/gpui-p3-conversation.md)，冻结范围 G3 已签收，真实模型/认证与完整产品矩阵仍另行验收。开发 launcher 当前未自动装配业务路径；内部二进制普通工作区的首帧会单次启动已显式配置的本机 child，缺配置仅提示。失败/退休无自动重启，probe-only 拒绝上述 GUI 配置。
+`PION_NATIVE_DEV_FIXTURE=readonly` 选择“历史”页；`chat` 选择“合成”页，两者分别走真实只读管道与内存样本。内部 `pion-native-dev` 二进制保原 `--node ABS_NODE --sidecar ABS_DIAGNOSTIC_ENTRY`，可同时附四项 `--read-only-entry ABS_BUSINESS_ENTRY --read-only-user-data ABS_FRESH_PROFILE --read-only-sdk-agent-dir ABS_ISOLATED_SDK --read-only-runtime-entry ABS_RUNTIME_ENTRY`，可选 `--read-only-cwd ABS_CWD`。这些参数限定显式隔离测试根；正式 profile/认证源保持原样。该历史入口有完整路径时采用只读；内部二进制额外提供 `--interactive` 才开放业务意图，元数据选择仍不启动 SDK，显式发送才进入已有 Bridge。隔离补丁 SDK/faux 的进程和本机交互、跨重启阅读收据见[业务纵切](native/history/gpui-p3-conversation.md)，冻结范围 G3 已签收，真实模型/认证与完整产品矩阵仍另行验收。开发 launcher 当前未自动装配业务路径；内部二进制普通工作区的首帧会单次启动已显式配置的本机 child，缺配置仅提示。失败/退休无自动重启，probe-only 拒绝上述 GUI 配置。
 
-交互源码另接原生文件选择、顺序图片文字 chip/删除确认及队列移除/编辑/单项发送；Node 私有保原图，UI 仅获 opaque 收据，G1 显示投影剥离 `image.data`，SDK 原始输入沿既有 Bridge。附件 ID 与文字/图片合并预算在 SDK 启动前预验，明确调用前失败保原 UI target、草稿/图片；Stop 仅读既有 backend，不 prepare/open SDK。后续 `references.list` 显式点击菜单、ReferencePanel 受控插入及 `NativeTextReferenceStore` 私有快照 prepare/release 已接源码；prepare 只传 metadata，Send 的 referenceIds 在 SDK 启动前解析并核合并预算，拼接后的 SDK 用户文本沿有界 G1 显示。附件/队列已有离线及隔离 SDK/faux 进程证据，附件顺序与 Tab/队列取回已有本机分层定向 GUI 证据，图片预览、未知取回恢复 UI 与跨后台复杂矩阵继续保留，详见[阶段证据](native/history/gpui-p3-conversation.md#附件与队列阶段证据含定向-gui)。GUI 启动须继续采用另行获准的新隔离根。后续 PNG 私有快照预览（Root clip 外常驻 Dialog、Node 完整 CPU 解码/单次重编码、Rust CRC/实际解码）、真实用户/branch 轮末计时、unknown 原 ticket 链恢复及跨现存后台控制也已接源码。后续最新源码已完成离线构建、types、定向回归、实际 SDK/faux 与集中 GUI/正常重开验收，按冻结三门签收 P3/G3，见[签收记录](native/history/gpui-p3-g3-acceptance.md)。interactive Node 的 host-owned `nativeScopedEvents` 发布已有后台的 scoped 事件，逐次核 owner/backend/client/capability，保 Electron/默认/只读行为。JPEG 发送原样支持、预览明确 unsupported；图片双击编号引用及完整矩阵移交 P4/P7。失败收据与成功重验分层保存，无本轮新增后台实例。
+交互源码另接原生文件选择、顺序图片文字 chip/删除确认及队列移除/编辑/单项发送；Node 私有保原图，UI 仅获 opaque 收据，G1 显示投影剥离 `image.data`，SDK 原始输入沿既有 Bridge。附件 ID 与文字/图片合并预算在 SDK 启动前预验，明确调用前失败保原 UI target、草稿/图片；Stop 仅读既有 backend，不 prepare/open SDK。后续 `references.list` 显式点击菜单、ReferencePanel 受控插入及 `NativeTextReferenceStore` 私有快照 prepare/release 已接源码；prepare 只传 metadata，Send 的 referenceIds 在 SDK 启动前解析并核合并预算，拼接后的 SDK 用户文本沿有界 G1 显示。附件/队列已有离线及隔离 SDK/faux 进程证据，附件顺序与 Tab/队列取回已有本机分层定向 GUI 证据，图片预览、未知取回恢复 UI 与跨后台复杂矩阵继续保留，详见[阶段证据](native/history/gpui-p3-conversation.md#附件与队列阶段证据含定向-gui)。GUI 启动须继续采用另行获准的新隔离根。后续 PNG 私有快照预览（Root clip 外常驻 Dialog、Node 完整 CPU 解码/单次重编码、Rust CRC/实际解码）、真实用户/branch 轮末计时、unknown 原 ticket 链恢复及跨现存后台控制也已接源码。P3 冻结快照已完成离线构建、types、定向回归、实际 SDK/faux 与集中 GUI/正常重开验收，按冻结三门签收 P3/G3，见[签收记录](native/history/gpui-p3-g3-acceptance.md)。interactive Node 的 host-owned `nativeScopedEvents` 发布已有后台的 scoped 事件，逐次核 owner/backend/client/capability，保 Electron/默认/只读行为。JPEG 发送原样支持、预览明确 unsupported；图片双击编号引用及完整矩阵移交 P4/P7。失败收据与成功重验分层保存，无本轮新增后台实例。
 
 该页已接 status/list、历史 page/index 与独立会话正文，本机只读服务随普通工作区首帧启动，Ready 后自动读取并选会话；普通界面使用紧凑用户导航及手势触边分页，手动刷新、分组、翻页调试控件仅开发模式保留。隐藏继续排空真实请求；只读模式阅读位置限进程内，显式交互模式经 profile 保存并已验同根恢复。用户已确认两条实际 SDK 文件元数据和长正文加载；截图发现的多行索引摘要重叠已修复，使用单行裁剪、独立分组控件及固定索引视口；重新离线构建/回归与本机用户定向复测通过，实例正常退出。quit hook 发出退休意图，App.run 返回后强 owner 等待真实收口，独立于框架限时 hook。本机隔离窗口的索引滚动/跳转、分页与会话阅读保持已有用户反馈及退出收据；基本阅读持久化已验收，冻结 G3 已签收；复杂交互沿 P4/P7 加固。预算与分层证据见[只读记录](native/history/gpui-p3-readonly-pipe.md)及[真实历史 GUI 进展](native/history/gpui-p3-history-browser.md)。
 
 ### P4 常驻业务工作台（集中证据已记录，G4 待签收）
 
-显式交互入口已接八域 Workbench：Models / Capabilities / Tasks / Git / Workflows / Sessions / Usage / Commands。toolbar 切换只改投影，保聊天 Entity、草稿与阅读；当前可见 tab 仅明确 Refresh 才查询。`business.request` 经 strict schema、owner/exact target captured guard、domain 实际 pending 与 intent 高水位；默认只读八方法继续拒绝该入口。
+显式交互入口已接 Workbench：Models / Capabilities / Tasks / Git / Sessions / Usage / Commands。#86 退役后，Electron 和 GPUI 均无独立 `/agents` 工作流页；普通子代理、任务历史和 `/verify` 保留。下文旧八域收据只覆盖退役前快照。toolbar 切换只改投影，保聊天 Entity、草稿与阅读；当前可见 tab 仅明确 Refresh 才查询。`business.request` 经 strict schema、owner/exact target captured guard、domain 实际 pending 与 intent 高水位；默认只读八方法继续拒绝该入口。
 
 P4 源码与当前非 GUI 集中验证已收敛，完整 coverage/三套 types/Rust/Node 构件收据见工作台；限定实际进程与 GUI 证据见 [工作台记录](native/history/gpui-p4-business-workbench.md#当前集中证据与失败历史)，G4 待逐域签收。新增 active backend plan/YOLO、owned task append/FD3 权威缓存、完整 session mutation/effects、commands Send 拦截、Git 写/原工作树生命周期、独立 Auth 与异步 OS helper、显式 binary JPEG worker 已中央接源码；optional Store guard 贯穿 precommit，真实未知 FS/child 保原调用/Bridge/策略槽。离线回归仅覆盖所属快照，完整业务/窗口矩阵保持待验。混合拖排 full-members CAS、私有草稿 blob/journal/分页与活窗口 flush、图片原子恢复/双击编号、生图私有链、受控远程资源、Markdown owned block/leaf 高亮/真实 paint 渐显均已接源码。JPEG 8-bit sequential/progressive/multi-scan 为严格有界子集，预算与兼容性限制见[固定矩阵](native/migration/gpui-p4-final-matrix.md)。prepareAuth/登录/登出、SDK/网络/收费及业务副作用仍独立许可。上轮基础接线有定向离线构建/tests/types 结果，各域真实 Store/source 与 unsupported、unavailable、disabled 边界及持久缓存日志见 [P4 记录](native/history/gpui-p4-business-workbench.md)。combined 首失败日志与修后 final 复验分别保留，旧子代理日志按各自源码快照记录；当前 canonical 完整回归与旧定向回归分层。
 
@@ -93,26 +125,26 @@ Usage 完整分布 UI 分页/月起始日原子偏好/interactive 默认后台�
 
 当前 freeze 的完整回归、构件 qualification、Git/Workflow 维护与 partial cleanup、Session effects/active-delete/CAS/Root2 重启、目录/设置和 checkpoint/steer/listener 三 gate 单项 FIFO 证据集中见工作台。新辅助 sourceExports 仅供测试 fixture，production inputs 不变；原 builder scanner1、旧 v15b、source04、原 harness false 与未知 marker 各保原 scope。当前 main 子代理最佳努力 starting、真实来源及实际 child read/write 正面与 gen0→1 fixture 误断言 false 分层，stale/foreign 负例未执行；TTL 实际过期/非零计费去重/GUI 父 inert 待验。各新 qualified 实例依所属 close 收据记账，旧未知实例持续持槽。real crash、已绑定 Store write 故障及完整八域 UI 仍沿原门。项目内 picker PNG/JPEG 反馈、v3 草稿落盘后关闭挂起与单独获准 SIGTERM、修后 restore-display 正常关闭均保原历史；退出通过仅签退出。用户明确继续暂停 GUI，A/B/JPEG 目视恢复、完整八域/混合拖排与 P4/G4/#5 继续待签收。
 
-最新恢复窗口仅许可五种实际 Git metadata argv 与 JPEG，使用软件 llvmpipe，无 Portal proxy/D-Bus/截图/远程输入。controlledFileChooser proxy 尚缺精确 onlyFileChooser 边界、未启用；产品系统 picker 支持性另评估。原认证、登录/真实模型与收费、新网络/Git/工作流副作用分别准入；合成仓库写与隔离 SDK/faux 只归所属实际驱动许可。保原 auth、显式隔离根与 profile marker，复用已有集中收据，避免重复验证。
+最新恢复窗口仅许可五种实际 Git metadata argv 与 JPEG，使用软件 llvmpipe，无 Portal proxy/D-Bus/截图/远程输入。controlledFileChooser proxy 尚缺精确 onlyFileChooser 边界、未启用；产品系统 picker 支持性另评估。原认证、登录/真实模型与收费、新网络/Git 副作用分别准入；合成仓库写与隔离 SDK/faux 只归所属实际驱动许可。保原 auth、显式隔离根与 profile marker，复用已有集中收据，避免重复验证。
 
 ### 内部设置域 sidecar
 
-`src/host/profile-sidecar.ts` 已加入构建输入，目标为 `out/main/profile-sidecar.mjs`；仅显式 profile、私有管道和主题/提问设置协议，无 SDK/Agent。统一原生启动器保持诊断入口，此内部目标尚未接真实产品 profile。Electron 组合入口已共用该 lease：领域加载前取得准入，退出先排空 producer、启动/IPC 与 Store，最后释放。参与该 lease 的实例拒绝已有 `.pion-profile-writer.lock`，异常标记须另行诊断，勿按 PID/年龄删除；正式 GUI/跨平台退出仍待验收。设置域及后续业务验收见 [P1/G1 证据](native/history/gpui-p1-profile-sidecar-evidence.md)。
+`src/host/profile-sidecar.ts` 已加入构建输入，目标为 `out/main/profile-sidecar.mjs`；仅显式 profile、私有管道和主题/提问设置协议，无 SDK/Agent。此内部目标与原生诊断入口独立，尚未接真实产品 profile。Electron 和业务 sidecar 的日常启动直接加载配置，退出仍等实际 IPC、后台工作与 Store 写入收尾；正式 GUI/跨平台退出仍待验收。设置域及后续业务验收见 [P1/G1 证据](native/history/gpui-p1-profile-sidecar-evidence.md)。
 
 ### 内部 Agent 业务 sidecar（G1）
 
-`src/host/agent-sidecar.ts` 构建为 `agent-sidecar.mjs`，仅接受私有管道及四个显式参数：`--user-data`、`--sdk-agent-dir`、`--node`、`--runtime-entry`。业务协议见 `src/shared/desktop-protocol/agent.ts`，复用 AgentBridge/Git/Verification/Workflow 及原 Store。统一原生 launcher 保持诊断模式；业务入口由可信组合宿主装配，开发与验证使用独立 profile。
+`src/host/agent-sidecar.ts` 构建为 `agent-sidecar.mjs`，仅接受私有管道及四个显式参数：`--user-data`、`--sdk-agent-dir`、`--node`、`--runtime-entry`。业务协议见 `src/shared/desktop-protocol/agent.ts`，复用 AgentBridge/Git/Verification 及原 Store。原生诊断模式不加载业务入口；业务入口由可信组合宿主装配，开发与验证使用独立 profile。
 
 SDK host patch 通过 `scripts/apply-sdk-patches.mjs` 的版本/内容预检接入 postinstall；显式 Node 与第四条继承 pipe 为实际执行权限及提问提供同一 owner。开发 Node 优先取启动时的 `PION_NODE_EXECUTABLE`，其次为 npm 启动器的绝对 `npm_node_execpath`；其他启动器须显式提供路径。随包路径固定为 `resources/node/bin/node`（Windows 为 `resources/node/node.exe`），入口、`policy-client.mjs` 与共享块解包，policy-client 保留动态导出。
 
 `scripts/prepare-node-runtime.mjs` 仅在提供显式来源、目标及预期 manifest/摘要时暂存构件，支持只读 `--check`。`node-runtime-before-pack.mjs` 按实际目标平台/架构核摘要并配置 `extraResources`；缺构件拒绝打包，准备流程无下载。本轮仅临时副本与合成构件验证，真实依赖保持原样；正式 Node 来源、签名/许可、prepackaged 路径及最终产品包继续保留发行门。
 
-G1 已验证本机无网 Node/SDK fixture 的启动、权限、实际工具、事件、落盘及关闭/重开，Workflow 角色工具上限和实际 Verification 命令均有进程证据。GUI、跨平台、真实 provider/计费与 PTY 深层边界沿各自后续门验收。
+退役前的 G1 快照已验证本机无网 Node/SDK fixture 的启动、权限、实际工具、事件、落盘及关闭/重开，Workflow 角色工具上限和实际 Verification 命令均有进程证据。GUI、跨平台、真实 provider/计费与 PTY 深层边界沿各自后续门验收。
 
 ## Electron 开发入口
 
 ```bash
-./dev.sh                 # 所选旧工作树使用 Electron；GPUI 工作树自动走原生入口
+./dev.sh                 # 在无 native/gpui/ 布局的工作树沿既有流程启动 Electron
 ./dev.sh --x11           # 经 XWayland 运行（规避 wayland+vulkan 告警）
 ./dev.sh --debug-port 9333  # 附带 CDP 调试端口（配 scripts/gui-inspect.mjs）
 ./dev.sh --branch         # 交互选择本地分支后启动；目标分支已在其他 worktree 检出时自动转到该 worktree 启动
@@ -144,7 +176,7 @@ GPUI 原生前端迁移见 [实施计划](native/migration/gpui-migration-plan.m
 
 ## 优化与共享基础设施
 
-后续优化拆分与验收边界见 [优化路线](optimization-roadmap.md)。已有基础设施优先复用：`ipc/owner.ts` 校验活主窗口/主帧；`atomic-json-file.ts` 供应用、项目、主题、提问、子代理、能力、提供商显示及会话组织配置复用，调用 Store 成功后提交内存并在退出等待；`process-exit.ts` 为工作流、初始化失败及历史撤销统一核真实 stop/exit/stdio，无期限真实屏障与有界 UI 等待分开，迟到成功仅回收所属实例，已启动且缺捕获屏障的 null writer 继续拒绝；`shared/capability-item.ts` 统一纯条目解析；`features/session/session-folder-projection.ts` 统一目录与同级索引。
+后续优化拆分与验收边界见 [优化路线](optimization-roadmap.md)。已有基础设施优先复用：`ipc/owner.ts` 校验活主窗口/主帧；`atomic-json-file.ts` 供应用、项目、主题、提问、子代理、能力、提供商显示及会话组织配置复用，调用 Store 成功后提交内存并在退出等待；`process-exit.ts` 为初始化失败及历史撤销统一核真实 stop/exit/stdio，无期限真实屏障与有界 UI 等待分开，迟到成功仅回收所属实例，已启动且缺捕获屏障的 null writer 继续拒绝；`shared/capability-item.ts` 统一纯条目解析；`features/session/session-folder-projection.ts` 统一目录与同级索引。
 
 `SessionDiscovery` 流式投影只读列表，元数据缓存用一次路径 stamp 命中；单文件故障保其已核身份旧值，健康文件继续更新，目录故障保旧列表。`SessionTokenCache` 已核成功快照以一次路径 stamp 命中，变化后经 no-follow FD/header 完整重读并核 FD 前后/最终路径快照。普通 close 已收口拒绝仅本次读取失败，后续可显式重读；真实 pending 继续持读槽。两者只服务侧栏，账本独立完整解析。Token owner 在准入时捕获普通字段快照；侧栏省略与用量无关的显示元数据 schema，继续校验 entry 身份、已知类型和 usage，账本保完整来源校验。Markdown 按实例最新正文/管线缓存纯解析与高亮树，逐次克隆后执行渐显及安全转换；工具组按真实调用 ID 线性匹配原组身份。内建生图由 transport 私有完整验证后直接交工具，注入输出先复制快照再完整验证。调用计数与实机耗时/帧率分别记录。
 
@@ -210,7 +242,7 @@ AI提问等待设置独立保存到 userData/pion-questions.json，默认10分�
 
 会话后端运行编译产物 `out/main/agent-runtime.mjs`：通过 SDK runtime factory 在启动、新会话、恢复、fork 时注册内置工具，再使用上游 `runRpcMode`，继续复用现有请求 ID、会话所属关系、交互队列和 React 对话框。协议虽然沿用上游的 `extension_ui_request/response` 名称，但工具本身是 SDK 工具而不是插件。计划模式仅额外放行 SDK 来源的 `pion_ask_user`；问答不创建写入检查点，也不替代后续写入的权限检查。
 
-私有入口只接收 Pion 发送的 RPC、项目批准、扩展路径及会话路径参数，不作为完整 pi CLI 对外使用。跨项目替换必须由主进程重新核对目标项目信任并选择对应后端，不能把原项目批准直接带入另一目录。独立验证/工作流继续使用原有 pi CLI。
+私有入口只接收 Pion 发送的 RPC、项目批准、扩展路径及会话路径参数，不作为完整 pi CLI 对外使用。跨项目替换必须由主进程重新核对目标项目信任并选择对应后端，不能把原项目批准直接带入另一目录。独立项目验证仍按原命令发现和派发机制执行。
 
 Vite 同时构建 Electron 主入口与 SDK 子进程入口，共享块使用 `.mjs`；打包时 `out/main/**/*` 与依赖一起解出 asar，以便系统 Node 在 Windows/Linux 上读取。这里新增运行时接入需要构建、RPC 回归和打包验证；只改源码不会更新正在运行的安装版。
 
@@ -341,7 +373,7 @@ codemode、MCP 工具及 MCP resource 的图片结果在输出边界做 fail-clo
 
 RPC `prompt` / `steer` / `followUp` 的返回值表示输入接受、排队或被扩展消费，不表示模型运行完成。`handled` 不保证有 `agent_settled`：`AgentBridge` 按 backend、运行、派发 token 与事件 generation 只释放没有新事件的自身预留；扩展启动的新运行不能被迟到回复收尾。队列更新按本次派发的精确账本归属，不用相同文本清除其他消息。
 
-独立工作流 runner 在权限扩展准备与启动前注册取消闸门和总期限，在发送 prompt 前注册监听；每个副作用前及等待后检查终态，阻止取消后的构造/启动/派发。既保留快速终态，也处理无运行的 `handled`；已观察到扩展运行时仍等待 `agent_settled`。`agent_end` 不是最终完成证明，`message_end` 的文字和错误终态优先，空终态也不能回退到旧输出。取消、超时及失败退休本次显示等待并请求停止子进程；原准备/RPC、SDK stop、真实 exit/stdio 屏障继续持 worker 容量与所属 cwd，迟到真收口再回收。工作流 `exitConfirmed` 单列资源收尾，任务 interrupted/cancelled 与进程结束分别持久化；旧未知记录保留，只有原 runner 可补本实例迟到凭证。工作流 shutdown 共享实际 pending/成功结果，失败收口后可显式重核原 runner，准入持续关闭。验证/工作流按相关 cwd 检查在途，互不牵连项目继续可用，角色登记目录继续归工作流管理。renderer 同样以最终助手内容为准，真正空 final 会移除旧 streaming 草稿。
+renderer 以最终助手内容为准，真正空 final 会移除旧 streaming 草稿。验证按相关 cwd 检查实际在途，互不牵连的项目继续可用。
 
 会话可从首条用户消息开始持久化，不应等待助手回复才承认会话文件。分支回退仍保留独立 `usage`、`context_edit`、retain-none 压缩边界、真实退出屏障与路径隔离；`process-exit.ts` 对私有 `RpcClient.process` 的适配须随锁定 SDK 复核，`stop-for-history.ts` 只保有界等待入口；写入许可仍取真实 stop/exit/stdio 屏障。
 
@@ -383,9 +415,9 @@ typed IPC 校验主窗口、主帧、会话 ID/路径及预期叶节点。`Agent
 
 ## 内置子代理
 
-输入框内的「子代理」开关控制 `pion_subagents` SDK 工具，默认开启；构建模式下可关闭，运行中关闭会中止当前子任务。开关属于对应的后端会话，切换项目不会操作另一个后端；重建后端或重启应用后恢复默认开启，不自动恢复正在运行的并行任务。独立的 `/agents` 工作流仍由用户手动启动，不受此开关控制。
+输入框内的「子代理」开关控制 `pion_subagents` SDK 工具，默认开启；构建模式下可关闭，运行中关闭会中止当前子任务。开关属于对应的后端会话，切换项目不会操作另一个后端；重建后端或重启应用后恢复默认开启，不自动恢复正在运行的并行任务。#86 退役独立 `/agents` 工作流，不改变此开关。
 
-开启后，在工具可用且参数可读时，系统提示要求主 AI 先评估复杂任务的独立工作流，有安全拆分时主动调用 `pion_subagents`，不必等用户再次要求；简单任务、强依赖工作及冲突修改仍直接处理。当至少两个独立任务已就绪且上限允许时，应在一次调用的 `tasks` 数组中组成 2 至当前上限的有效任务批次，避免连续发起多个单任务调用；各主要阶段重新评估并行机会，依赖任务等前置完成再派发，不为填满上限虚构工作。上限为 1 或只有一个有效子任务时仍允许单任务。运行时 `executionMode: sequential` 串行化的是批次，批次内通过 `Promise.all` 并发执行，不能误改为允许重叠批次以绕过限制。开关本身不启动模型任务，实际委派以工具调用为准；提示策略不保证每次回复都会使用子代理，也不替代工具授权。若其他模式隐藏了工具或参数读取失败，提示不委派，不能为满足协作偏好重新激活受限工具。
+开启后，在工具可用且参数可读时，系统提示要求主 AI 先评估复杂任务的独立子任务，有安全拆分时主动调用 `pion_subagents`，不必等用户再次要求；简单任务、强依赖工作及冲突修改仍直接处理。当至少两个独立任务已就绪且上限允许时，应在一次调用的 `tasks` 数组中组成 2 至当前上限的有效任务批次，避免连续发起多个单任务调用；各主要阶段重新评估并行机会，依赖任务等前置完成再派发，不为填满上限虚构工作。上限为 1 或只有一个有效子任务时仍允许单任务。运行时 `executionMode: sequential` 串行化的是批次，批次内通过 `Promise.all` 并发执行，不能误改为允许重叠批次以绕过限制。开关本身不启动模型任务，实际委派以工具调用为准；提示策略不保证每次回复都会使用子代理，也不替代工具授权。若其他模式隐藏了工具或参数读取失败，提示不委派，不能为满足协作偏好重新激活受限工具。
 
 `src/main/agent/subagents.ts` 使用 SDK customTools 和编译内联控制命令，不安装第三方插件。设置 → 会话提供全局默认参数：每批最大子代理数 1–100（默认 3）、超时 1–300 分钟（默认 10）、每个子代理最多 1–1000 轮（默认 24）、结果正文 1000–32000 字符（默认 16000）。每批任务数量不能超过配置的并行上限，超出会明确拒绝。模型选择按逐任务 `model: { provider, id }` > 全局 `defaultModel` > 父模型生效；逐任务 `model: null` 明确继承父模型，省略则用批次默认。设置 → 会话的“默认子代理模型”通过独立 `getSubagentModels` typed IPC 沿所属 `ProviderAuthService` 读取 SDK 本地 `getAvailableSnapshot()`（现有 `allowModelNetwork:false` factory），不依赖主会话候选刷新或 Pion 提供商显示过滤，不发起登录或模型请求、不启动后端或切换主模型。目录至多 4096 项，页面等待期限 10 秒，保留 owner/generation 与主帧/窗口身份隔离；超时只停止页面等待，不宣称中止 SDK 初始化；bridge 将普通目录读取共享为单槽至 Promise 真正收口，重开页面或替换窗口沿用 pending；遇既有提供商 mutation 先等其真实收口，避免发布中间目录。提供商配置强失效退休外层旧槽，旧 Promise 继续观察，旧结果拒绝发布且仅清理所属槽。空目录或失败明确提示，保留原选择，不冒充只有继承候选。旧设置缺 `defaultModel` 规范化为 null，恢复默认值也回到继承。用户未指定子代理模型时主 AI 必须省略 `task.model`，使用设置默认，未设置才继承父模型；仅用户明确指定时才逐任务覆盖，不自主选择或使用 null 绕过默认，SDK 提供商 ID 与模型 ID 精确匹配，不按 API 类型或展示名猜测，未知/当前不可用只使对应子任务失败，不静默回退或自行登录/修改凭据。运行时只读所属已有 `ModelRuntime.getModel/getAvailableSnapshot`，提示候选至多 64 项/8 KiB UTF-8，扫描有界且标记部分目录；可用快照不保证远程请求成功，不同模型可能产生不同费用。子会话使用选定模型及经 SDK 按模型能力限制的思考等级（设置默认优先，null/旧缺字段继承父会话）、父级系统规则、最近用户约束和相同项目目录，独立内存上下文，并在父会话下显示一个只读临时子会话；最终摘要与模型回复用量仍随父级工具结果保存。结果正文按该批配置限制，超出另附明确截断标记。子模型回复用量计入累计计费统计，不改写父会话上下文占用。
 
@@ -405,7 +437,7 @@ typed IPC 校验主窗口、主帧、会话 ID/路径及预期叶节点。`Agent
 
 独立设置复用串行读写与 `atomic-json-file.ts`，保各自 schema/预算及 owner 发布门。已收口读取失败可显式重读，坏源拒普通覆盖；保存失败保草稿供显式重试，页面关闭/超时仅退休显示回调，真实操作继续在退出 drain 内。普通已收口保存或 FD close 失败仅本次失败，可显式重读/重试；进程等资源 owner 显式报告的 `closeUnknown` 仍保留隔离，实际 pending 继续等待。
 
-shell 高风险关键词仅在详情提示，审批依 shell 策略及既有命令 network 识别；目录外/敏感路径等真实风险继续单次确认并由后端拒绝长期记住。权限局部修改/reset与批准的读源、继承合并、owner 定位及发布全程共用单一队列，原子发布成功才提交内存并通知。Store 的实际读取持槽至收口，失败后可显式重读修复源；校验成功才解除该故障，坏源继续 deny/禁覆盖。工作流/验证保坏读写隔离；启动恢复的普通已收口保存失败只 warn，保已读状态并继续打开工作台，后续显式保存可重试，实际 pending 继续等待且显式 closeUnknown 保留隔离；验证策略合并、快照计算与 runs 保存共队列，原子发布成功才提交策略，失败保原 autoRun/autoRepair；普通已收口保存错误保原错误，后续显式操作可重试，避免失败路径补写掩盖首次错误；实际 pending/显式 closeUnknown 继续保留。
+shell 高风险关键词仅在详情提示，审批依 shell 策略及既有命令 network 识别；目录外/敏感路径等真实风险继续单次确认并由后端拒绝长期记住。权限局部修改/reset与批准的读源、继承合并、owner 定位及发布全程共用单一队列，原子发布成功才提交内存并通知。Store 的实际读取持槽至收口，失败后可显式重读修复源；校验成功才解除该故障，坏源继续 deny/禁覆盖。验证保坏读写隔离；启动恢复的普通已收口保存失败只 warn，保已读状态并继续打开工作台，后续显式保存可重试，实际 pending 继续等待且显式 closeUnknown 保留隔离；验证策略合并、快照计算与 runs 保存共队列，原子发布成功才提交策略，失败保原 autoRun/autoRepair；普通已收口保存错误保原错误，后续显式操作可重试，避免失败路径补写掩盖首次错误；实际 pending/显式 closeUnknown 继续保留。
 
 官方插件目录共享同一实际 pending；20 秒期限请求 abort，待 fetch/正文/cancel 实际收口再释放，成功后开始缓存期限。响应最多 4 MiB、2000 项，字段、链接与安装源有界校验；错误保旧成功缓存，安装仍须显式用户操作。
 
@@ -436,9 +468,9 @@ shell 高风险关键词仅在详情提示，审批依 shell 策略及既有命�
 
 新建 worktree 使用 `<主项目>/.pion-worktrees/<清洗分支名>/`（重名加后缀），即使从关联工作树创建也放到主项目内，但仍从请求工作树的 HEAD 开始。创建前保留原内容地追加 Git 本地 `info/exclude` 根锚定规则，并检查忽略确实生效，不改项目 `.gitignore`；特殊路径通过 NUL 登记解析。已有外部 worktree 不自动搬迁。分支菜单的项目内删除仅放行管理目录的真实直接子工作树，其余目录与生命周期安全门不放宽。
 
-多 Agent 工作流的所有新增角色使用 `<主项目>/.pion-workflow-worktrees/<UUID>/<角色>/`，共用主根定位与本地排除；工作流 JSON 和角色权限配置仍在原应用数据目录。已有工作流目录和历史不搬迁，缺失角色只在项目内创建。角色重建/清理只接受精确路径、真实登记及目录身份；非 force 移除，保留 dirty（含 ignored）和无分支/标签保护的 detached 提交，部分成功保留失败路径与提示，不标记全部清理完成。
+#86 退役仅移除功能源码。旧 `.pion-workflow-worktrees/` 等角色目录、登记、分支、`pion-workflows.json`、角色权限及历史原地保留，不迁移或自动清理。
 
-普通分支权限继续继承主项目：新布局不误用同名子目录策略，旧 flat 路径沿标准 Git 管理文件与回指确认主根，而不拆分项目/分支名称猜测。非标准外置 Git 元数据不推断归属；不迁移权限配置，独立工作流目录保留角色策略。
+普通分支权限继续继承主项目：新布局不误用同名子目录策略，旧 flat 路径沿标准 Git 管理文件与回指确认主根，而不拆分项目/分支名称猜测。非标准外置 Git 元数据不推断归属；不迁移权限配置。
 
 ### 提交图（GitCommitTree）
 
@@ -450,7 +482,7 @@ shell 高风险关键词仅在详情提示，审批依 shell 策略及既有命�
 
 分支操作菜单保留重命名，并提供“删除分支与工作树”的路径确认；会话历史不删除。当前选中工作树须先切走，主工作树不可删除。主进程验证主帧/所属窗口，持全程生命周期门：Git 无副作用预检确认规范真实路径、登记及分支、无修改/未跟踪/忽略文件、目标提交已合入主工作树 HEAD；目标空闲后端通过实际进程退出屏障收口后，仍使用预检捕获的身份与提交再次校验，再执行非 force `git worktree remove` 和 `git branch -d`。
 
-运行、排队、权限等待、压缩/收尾、活跃终端、验证及工作流均阻断；终端按初始绑定目录检查，不追踪 shell 后续 cd。工作流登记目录不因 completed/cancelled 自动释放；这些目录不能通过分支菜单删除。旧 Agent/终端/命令退出尚未确认时保留所属 cwd 占用，迟到原真实收尾后回收；真正未知继续隔离，目录别名、映射未知同样拒绝。后端停止只为安全收口，不删除或迁移会话记录。
+运行、排队、权限等待、压缩/收尾、活跃终端及验证均阻断；终端按初始绑定目录检查，不追踪 shell 后续 cd。退役的角色目录原地保留。旧 Agent/终端/命令退出尚未确认时保留所属 cwd 占用，迟到原真实收尾后回收；真正未知继续隔离，目录别名、映射未知同样拒绝。后端停止只为安全收口，不删除或迁移会话记录。
 
 两个 Git 操作不是原子事务：工作树移除后分支删除失败返回部分成功及提示；列表刷新失败不改写已完成的删除，不自动重新执行。Git 命令报错/超时亦不证明磁盘没有部分变化，需用户检查。所有检查是应用策略，不能阻止外部 Git/进程并发修改，不是 OS 沙箱。列表 bootstrap 与 create/rename/delete 共用按 API/cwd 隔离的有界 revision fence，迟到读取不能复活已移除投影。
 
@@ -526,8 +558,6 @@ src/
 │   │   ├── process.ts
 │   │   ├── parsers.ts
 │   │   └── constants.ts
-│   ├── workflow-manager.ts # 隔离多 Agent 状态机、合并与清理
-│   ├── workflow/         # worker runner、验证 runner 与工作流契约
 │   │   ├── runners.ts
 │   │   ├── types.ts
 │   │   ├── constants.ts
@@ -545,7 +575,6 @@ src/
 │   ├── tool-images.ts    # 有界 PNG/JPEG 预览与原图结构/尺寸准入
 │   ├── terminal.ts       # 终端 IPC 数据契约
 │   ├── browser.ts        # 旧版纯 URL 辅助，无 partition
-│   ├── workflows.ts      # 多 Agent 状态机投影
 │   └── ipc.ts            # IPC 频道一事实来源
 └── renderer/
     ├── index.html
@@ -572,7 +601,6 @@ src/
         │   ├── useGitWorkspace.ts
         │   ├── useRunTelemetry.ts
         │   ├── useVerification.ts
-        │   └── useWorkflows.ts
         ├── utils/                # renderer 纯工具与持久化辅助
         ├── styles/               # 按领域组织的基础、面板和动效样式
         │   ├── settings/          # 设置基础、模型与主题样式
@@ -585,7 +613,7 @@ src/
             ├── project/          # 项目、分支和信任状态
             ├── review/           # 审查编排、独立文件树与纯树模型、Diff
             ├── terminal/         # xterm.js 交互式终端
-            ├── operations/       # 验证、工作流、权限和运行状态
+            ├── operations/       # 验证、权限和运行状态
             ├── settings/         # 稳定设置宿主、受控页面、标题和工具权限配置
             ├── capabilities/   # 插件、技能与工具中心
             ├── chrome/          # 标题栏与窗口级 UI
@@ -596,7 +624,7 @@ src/
 
 旧 components 与主进程 re-export 空壳已移除。
 
-- `src/main/ipc/` 只注册通过参数传入的同一服务实例，保留 handler 的参数、返回值、错误及既有主帧/owner 校验；全局设置、验证/工作流、项目列表等其余路由仍由 `src/main/index.ts` 注册。这是职责拆分，不代表全部 IPC 已补齐窗口归属校验，也不改 SDK 子进程入口或 asar 解包边界。
+- `src/main/ipc/` 只注册通过参数传入的同一服务实例，保留 handler 的参数、返回值、错误及既有主帧/owner 校验；全局设置、验证、项目列表等其余路由仍由 `src/main/index.ts` 注册。这是职责拆分，不代表全部 IPC 已补齐窗口归属校验，也不改 SDK 子进程入口或 asar 解包边界。
 - `src/renderer/src/app/WorkbenchDialogs.tsx` 通过分组 props 装配操作面板、确认与延迟加载弹窗，不新增 DOM 容器或统一大 Suspense。App 继续拥有控制器、状态与首次挂载门控；各弹窗关闭/重开遵循原生命周期，聊天区权限浮层、终端、滚动宿主和 SVG 背板不移动。
 - 审查树的纯构建/路径计算在 `review/reviewFileTreeModel.ts`，分组折叠与行渲染在 `review/ReviewFileTree.tsx`；`ReviewPanel.tsx` 保留选择、提交和冲突编辑编排。分组保持独立折叠状态，拆分不改变原快照更新、提交草稿和空列表的挂载规则。
 - 设置页分别由 `ModelsPage.tsx`、`SessionPage.tsx`、`SecurityPage.tsx`、`AppearancePage.tsx`、`AboutPage.tsx` 和 `DiagnosticsPage.tsx` 渲染；`SettingsModal.tsx` 继续持有原有草稿、操作状态、日志与主题 revision，页面通过 props/callbacks 接入，保持原切页和关闭规则。以上简写路径位于 `src/renderer/src/features/` 对应功能目录。
@@ -608,4 +636,4 @@ src/
 - 模型/思考等级切换、会话树、fork、斜杠命令、计划模式、手动压缩与 HTML 导出均已接入。
 - 工具策略保存在 Electron userData 下的 `pion-tool-permissions.json`；运行时生成的全局 Pi 权限门扩展位于 `runtime/` 子目录。
 - 会话文件由 pi SDK 管理（JSONL，按目录分桶），列表扫描保持只读；消息撤销在旧写入者退出后用 SDK 追加持久分支标记。跨项目点击会话时交给对应的 pi 后台加载。
-- `useAgent.ts`、`AgentBridge`、`GitService` 和 `WorkflowManager` 保留为对外 facade；具体缓存、进程、解析、交互和 runner 逻辑放在同领域子模块中。
+- `useAgent.ts`、`AgentBridge` 和 `GitService` 保留为对外 facade；具体缓存、进程、解析、交互和 runner 逻辑放在同领域子模块中。

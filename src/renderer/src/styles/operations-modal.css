@@ -106,26 +106,9 @@ html.pion-keyboard-focus .operations-modal-head > button:focus-visible {
   padding: 10px;
 }
 
-.operations-modal .workflow-panel,
 .operations-modal .verification-panel {
   margin: 0;
   border-radius: 10px;
-}
-
-.operations-modal .workflow-panel.embedded {
-  background: transparent;
-}
-
-.operations-modal .workflow-panel.embedded .workflow-content {
-  max-height: none;
-  padding: 0;
-  overflow: visible;
-  animation: none;
-}
-
-.operations-modal .workflow-panel.embedded .workflow-topbar {
-  top: -10px;
-  padding-top: 7px;
 }
 
 .operations-modal .verification-panel.embedded .verification-detail {

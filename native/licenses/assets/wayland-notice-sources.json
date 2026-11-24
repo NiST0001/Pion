@@ -1,0 +1,47 @@
+[
+  {
+    "package": "wayland-protocols-0.32.13",
+    "archiveSha256": "23d0c813de3daa2ed6520af85a3bd49b0e722a3078506899aa9686fea58dc4b6",
+    "archiveMember": "wayland-protocols-0.32.13/protocols/COPYING",
+    "memberSha256": "f1a2b233e8a9a71c40f4aa885be08a0842ac85bb8588703c1dd7e6e6502e3124",
+    "extraction": "full archive member",
+    "path": "native/licenses/assets/wayland-protocols-COPYING.txt",
+    "sha256": "f1a2b233e8a9a71c40f4aa885be08a0842ac85bb8588703c1dd7e6e6502e3124"
+  },
+  {
+    "package": "wayland-protocols-0.32.13",
+    "archiveSha256": "23d0c813de3daa2ed6520af85a3bd49b0e722a3078506899aa9686fea58dc4b6",
+    "archiveMember": "wayland-protocols-0.32.13/protocols/stable/xdg-shell/xdg-shell.xml",
+    "memberSha256": "7ba7f9c8473deee674cb1f154a18abd0bb0cc072604fc055b0c15e459fc4c7df",
+    "extraction": "verbatim <copyright> element",
+    "path": "native/licenses/assets/wayland-xdg-shell-copyright.txt",
+    "sha256": "08fd771f993367ab945922838e5ef68bc58202eca5da64709ce5fe69af956e7d"
+  },
+  {
+    "package": "wayland-protocols-plasma-0.3.12",
+    "archiveSha256": "2b6d8cf1eb2c1c31ed1f5643c88a6e53538129d4af80030c8cabd1f9fa884d91",
+    "archiveMember": "wayland-protocols-plasma-0.3.12/plasma-wayland-protocols/COPYING.LIB",
+    "memberSha256": "a9bdde5616ecdd1e980b44f360600ee8783b1f99b8cc83a2beb163a0a390e861",
+    "extraction": "full archive member",
+    "path": "native/licenses/assets/wayland-plasma-COPYING.LIB.txt",
+    "sha256": "a9bdde5616ecdd1e980b44f360600ee8783b1f99b8cc83a2beb163a0a390e861"
+  },
+  {
+    "package": "wayland-protocols-plasma-0.3.12",
+    "archiveSha256": "2b6d8cf1eb2c1c31ed1f5643c88a6e53538129d4af80030c8cabd1f9fa884d91",
+    "archiveMember": "wayland-protocols-plasma-0.3.12/plasma-wayland-protocols/src/protocols/blur.xml",
+    "memberSha256": "a8a8aaf9f9284d55960b0ca628469cd7c06646a5d69c5362a03a525f0ea773b7",
+    "extraction": "verbatim <copyright> element",
+    "path": "native/licenses/assets/wayland-plasma-blur-copyright.txt",
+    "sha256": "44629d15199c83c14155e07294119b5420c5a9a1a0d2fe6a10692edcf952ee01"
+  },
+  {
+    "package": "wayland-protocols-wlr-0.3.12",
+    "archiveSha256": "eb04e52f7836d7c7976c78ca0250d61e33873c34156a2a1fc9474828ec268234",
+    "archiveMember": "wayland-protocols-wlr-0.3.12/wlr-protocols/unstable/wlr-layer-shell-unstable-v1.xml",
+    "memberSha256": "87e0b9c837aecd6977f76f3c47d73088b7159871f5d979dc1840f6cadb5e2ed8",
+    "extraction": "verbatim <copyright> element",
+    "path": "native/licenses/assets/wayland-wlr-layer-shell-copyright.txt",
+    "sha256": "6a7c254b83fdeab39a53e1522a529fd05751e6f5eb794679740bb9393a43db3e"
+  }
+]

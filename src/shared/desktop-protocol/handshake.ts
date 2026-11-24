@@ -31,8 +31,12 @@ export type HandshakeNegotiation =
 
 // JSON.parse alone discards duplicate keys and rounds some numeric literals.
 // First parse for JSON grammar, then walk the original text with bounded depth,
-// reject duplicate decoded keys and accept only canonical safe unsigned integers.
-function checkTokens(text: string, readingOffset = false): boolean {
+// reject duplicate decoded keys and default to canonical safe unsigned integers.
+export interface DesktopJsonTokenRules {
+  number?: (path: readonly string[], value: number) => boolean | undefined
+  extraDepth?: (path: readonly string[]) => boolean
+}
+function checkTokens(text: string, rules?: DesktopJsonTokenRules): boolean {
   let i = 0
   const path: string[] = []
   const ws = () => { while (text[i] === ' ' || text[i] === '\n' || text[i] === '\r' || text[i] === '\t') i++ }
@@ -46,7 +50,7 @@ function checkTokens(text: string, readingOffset = false): boolean {
     return JSON.parse(text.slice(start, i)) as string
   }
   const value = (depth: number): void => {
-    if (depth > 8) throw new Error('depth')
+    if (depth > 8 && !rules?.extraDepth?.(path)) throw new Error('depth')
     ws()
     const first = text[i]
     if (first === '"') { string(); return }
@@ -76,14 +80,10 @@ function checkTokens(text: string, readingOffset = false): boolean {
     while (i < text.length && !',]} \n\r\t'.includes(text[i])) i++
     const token = text.slice(start, i)
     if (token === 'true' || token === 'false' || token === 'null') return
-    // Display-only reading offsets are the sole signed/fractional request field.
-    // Envelope IDs, selection revisions and all other numbers keep canonical integers.
-    if (readingOffset && path.length === 3 && path[0] === 'params' && path[1] === 'position' && path[2] === 'offset') {
-      const offset = Number(token)
-      if (!Number.isFinite(offset) || Object.is(offset, -0) || Math.abs(offset) > 10_000_000) throw new Error('offset')
-      return
+    const number = Number(token)
+    if (!(rules?.number?.(path, number) ?? (/^(0|[1-9][0-9]*)$/.test(token) && Number.isSafeInteger(number)))) {
+      throw new Error('number')
     }
-    if (!/^(0|[1-9][0-9]*)$/.test(token) || !Number.isSafeInteger(Number(token))) throw new Error('number')
   }
   try { value(0); return true } catch { return false }
 }
@@ -110,12 +110,12 @@ function version(value: unknown): value is DesktopVersionOffer {
 
 /** Shared bounded JSON grammar: duplicate keys, depth and unsafe/noncanonical integers fail. */
 export function parseDesktopJson(input: unknown, maxTextUnits = HANDSHAKE_MAX_TEXT_UNITS,
-  numbers: 'integers' | 'reading-offset' = 'integers'): { ok: true; value: unknown } | { ok: false } {
+  tokenRules?: (value: unknown) => DesktopJsonTokenRules | undefined): { ok: true; value: unknown } | { ok: false } {
   if (!Number.isSafeInteger(maxTextUnits) || maxTextUnits < 1 || maxTextUnits > 1024 * 1024
     || typeof input !== 'string' || input.length > maxTextUnits) return { ok: false }
   try {
     const value: unknown = JSON.parse(input)
-    return checkTokens(input, numbers === 'reading-offset') ? { ok: true, value } : { ok: false }
+    return checkTokens(input, tokenRules?.(value)) ? { ok: true, value } : { ok: false }
   } catch { return { ok: false } }
 }
 

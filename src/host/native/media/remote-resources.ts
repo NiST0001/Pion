@@ -149,10 +149,8 @@ export class NativeRemoteResourceService {
    * dispatch receipt does not claim browser navigation or remote network closure. */
   openLink(owner: object, raw: unknown, guard: NativeRemoteResourceGuard): Promise<NativeRemoteResourceOpened> {
     this.check(owner, guard)
-    const { target, url } = parseNativeRemoteResourceParams(raw)
+    const { target, url } = parseNativeRemoteResourceParams(raw, true)
     if (!isAbsolute(target.cwd) || (target.sessionPath !== null && !isAbsolute(target.sessionPath))) throw failure()
-    const hostname = parseNativeRemoteResourceUrl(url).hostname.replace(/^\[|\]$/g, '')
-    if (isIP(hostname) && !isNativeRemotePublicAddress(hostname)) throw failure()
     if (this.pending) throw new Error('Native remote resource operation pending')
     const opener = this.ports.externalOpener
     if (!opener) throw new Error('Native remote link opener unavailable')

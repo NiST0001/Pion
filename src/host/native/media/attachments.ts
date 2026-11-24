@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import * as fs from 'node:fs/promises'
-import { basename, dirname, isAbsolute, parse, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path'
 import type { ImageContent } from '../../../shared/types'
 import { decodeImageBase64 } from '../../../shared/tool-images'
 import {
-  NATIVE_ATTACHMENT_LIMITS as LIMITS, parseNativeAttachmentParams, validateNativeAttachmentIds,
-  type NativeAttachmentReceipt
+  NATIVE_ATTACHMENT_LIMITS as LIMITS, isNativeClipboardNonce, parseNativeAttachmentParams, validateNativeAttachmentIds,
+  type NativeAttachmentReceipt, type NativeClipboardImageTransfer
 } from '../../../shared/desktop-protocol/native-attachments'
 import { parseNativeConversationParams, type NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
 import { inspectReferenceImage } from '../../../main/agent/codex-image-transport'
@@ -48,6 +48,7 @@ function fileStamp(stat: ImageInputFileStat): string {
  * preserving ordinary attachment delivery to the existing SDK.
  */
 export class NativeAttachmentStore {
+  private clipboardSequence = 0
   private retired = false
   private unknownClose = false
   // Keep the original handle and close outcome, never reconstruct or retry a numeric FD.
@@ -69,7 +70,7 @@ export class NativeAttachmentStore {
     void promise.then(() => this.pending.delete(promise), () => this.pending.delete(promise))
     return promise
   }
-  private budget(scope: NativeConversationTarget, images: readonly Entry[], messageLength = 0): void {
+  private budget(scope: NativeConversationTarget, images: readonly Pick<Entry, 'encoded'>[], messageLength = 0): void {
     const scoped = [...this.entries.values()].filter(entry => sameScope(entry.scope, scope))
     if (!Number.isSafeInteger(messageLength) || messageLength < 0
       || scoped.length + images.length > LIMITS.count
@@ -98,16 +99,25 @@ export class NativeAttachmentStore {
     }
     return stamps
   }
-  private async read(path: string): Promise<Uint8Array> {
+  private async read(path: string, transfer?: NativeClipboardImageTransfer): Promise<Uint8Array> {
+    const stampChecked = (stat: ImageInputFileStat) => {
+      if (transfer) {
+        const privateStat = stat as ImageInputFileStat & { nlink?: bigint; uid?: bigint; mode?: bigint }
+        if (privateStat.nlink !== 1n || privateStat.uid !== BigInt(process.geteuid!())
+          || privateStat.mode === undefined || (privateStat.mode & 0o7777n) !== 0o400n
+          || `${stat.dev}:${stat.ino}` !== transfer.identity || Number(stat.size) !== transfer.byteLength) fail()
+      }
+      return fileStamp(stat)
+    }
     if (!constants.O_NOFOLLOW || !constants.O_NONBLOCK) fail()
     const parents = await this.directories(path)
     const before = await this.files.lstat(path)
-    const stamp = fileStamp(before)
+    const stamp = stampChecked(before)
     if (await this.files.realpath(path) !== path) fail()
     let handle: ImageInputFileHandle | undefined
     try {
       handle = await this.files.open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-      if (fileStamp(await handle.stat()) !== stamp) fail()
+      if (stampChecked(await handle.stat()) !== stamp) fail()
       const bytes = new Uint8Array(Number(before.size))
       let position = 0
       for (let reads = 0; position < bytes.length; reads++) {
@@ -118,10 +128,10 @@ export class NativeAttachmentStore {
         position += bytesRead
       }
       if ((await handle.read(new Uint8Array(1), 0, 1, position)).bytesRead !== 0
-        || fileStamp(await handle.stat()) !== stamp || fileStamp(await this.files.lstat(path)) !== stamp
+        || stampChecked(await handle.stat()) !== stamp || stampChecked(await this.files.lstat(path)) !== stamp
         || await this.files.realpath(path) !== path
         || JSON.stringify(await this.directories(path)) !== JSON.stringify(parents)
-        || fileStamp(await handle.stat()) !== stamp) fail()
+        || stampChecked(await handle.stat()) !== stamp) fail()
       return bytes
     } finally {
       if (handle) {
@@ -159,6 +169,39 @@ export class NativeAttachmentStore {
       } catch { throw new Error(this.unknownClose ? 'Native attachment FD closure unconfirmed' : 'Native attachment preparation rejected') }
     })
   }
+  /** Launch-scoped directory plus a nonce; never reopen or remove any caller-selected path. */
+  importClipboard(owner: object, raw: unknown, profileRoot: string, windowNonce: string, guard: NativeAttachmentGuard, assertProfile: () => Promise<void>): Promise<{ target: NativeConversationTarget; attachment: NativeAttachmentReceipt }> {
+    this.check(owner, guard)
+    const { target: selected, transfer } = parseNativeAttachmentParams('attachments.importClipboard', raw)
+    if (process.platform !== 'linux' || !process.geteuid || !isNativeClipboardNonce(windowNonce) || transfer.sequence <= this.clipboardSequence) fail()
+    this.clipboardSequence = transfer.sequence
+    if (this.pending.size) fail()
+    const scope = target(selected)
+    this.budget(scope, [{ encoded: Math.ceil(transfer.byteLength / 3) * 4 }])
+    const directory = join(profileRoot, `.pion-clipboard-${windowNonce}`)
+    return this.track(async () => {
+      const verify = async () => {
+        const stat = await fs.lstat(directory, { bigint: true })
+        if (!stat.isDirectory() || stat.uid !== BigInt(process.geteuid!()) || (stat.mode & 0o7777n) !== 0o700n) fail()
+        return `${stat.dev}:${stat.ino}`
+      }
+      try {
+        const directoryIdentity = await verify()
+        this.check(owner, guard)
+        const bytes = await this.read(join(directory, transfer.nonce), transfer)
+        if (await verify() !== directoryIdentity) fail()
+        await assertProfile()
+        this.check(owner, guard)
+        const entry = this.entry(scope, transfer.mimeType === 'image/png' ? 'Clipboard image.png' : 'Clipboard image.jpg', transfer.mimeType, bytes)
+        this.budget(scope, [entry])
+        this.entries.set(entry.receipt.id, entry)
+        return { target: scope, attachment: { ...entry.receipt } }
+      } catch {
+        throw new Error('Native clipboard image import rejected')
+      }
+    })
+  }
+  clipboardCloseUnknown(): boolean { return this.unknownClose }
   release(owner: object, raw: unknown, guard: NativeAttachmentGuard): { target: NativeConversationTarget } {
     this.check(owner, guard)
     const params = parseNativeAttachmentParams('attachments.release', raw)
@@ -225,12 +268,19 @@ export class NativeAttachmentStore {
   }
   /** Synchronous receipt for the composition's invoke-boundary transaction.
    * Undo retains exact entries/scopes and performs no guard, IO or resource release. */
-  rebindWithRollback(owner: object, from: NativeConversationTarget, to: NativeConversationTarget, guard: NativeAttachmentGuard): () => void {
+  rebindWithRollback(owner: object, from: NativeConversationTarget, to: NativeConversationTarget, guard: NativeAttachmentGuard, ids?: readonly string[]): () => void {
     this.check(owner, guard)
     const source = target(from), actual = target(to)
     if (source.cwd !== actual.cwd || (source.sessionPath !== null && !sameScope(source, actual))
       || actual.sessionPath === null || actual.sessionId === null) fail()
-    const moving = [...this.entries.values()].filter(entry => sameScope(entry.scope, source))
+    const moving = ids === undefined
+      ? [...this.entries.values()].filter(entry => sameScope(entry.scope, source))
+      : validateNativeAttachmentIds(ids).map(id => {
+        const entry = this.entries.get(id)
+        if (!entry || (!sameScope(entry.scope, source) && !sameScope(entry.scope, actual))) fail()
+        return entry
+      }).filter(entry => !sameScope(entry.scope, actual))
+    if (!moving.length) return () => {}
     const existing = [...this.entries.values()].filter(entry => sameScope(entry.scope, actual) && !moving.includes(entry))
     if (existing.length + moving.length > LIMITS.count || [...existing, ...moving].reduce((n,e) => n + e.encoded, 0) > LIMITS.encodedCharacters) fail()
     const changes = moving.map(entry => ({ entry, before: entry.scope, after: { ...actual } }))
@@ -249,6 +299,15 @@ export class NativeAttachmentStore {
     })
     this.check(owner, guard)
     return result
+  }
+  /** Host-only dry run for rewind: no attachment IDs are admitted. */
+  assertRewindCapacity(owner: object, scopeValue: NativeConversationTarget, snapshots: readonly NativeAttachmentSnapshot[],
+    textBytes: number, guard: NativeAttachmentGuard): void {
+    this.check(owner, guard)
+    if (this.pending.size) fail()
+    const scope = target(scopeValue)
+    const encoded = snapshots.map(snapshot => ({ encoded: Math.ceil(snapshot.bytes.length / 3) * 4 }))
+    this.budget(scope, encoded, textBytes)
   }
   /** All-or-nothing fresh admission; persisted IDs are never reused. */
   restore(owner: object, scopeValue: NativeConversationTarget, snapshots: readonly NativeAttachmentSnapshot[], guard: NativeAttachmentGuard): NativeAttachmentReceipt[] {

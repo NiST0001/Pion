@@ -24,7 +24,7 @@ impl EntryId {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Role { User, Assistant, Thinking, Tool, System }
+pub enum Role { User, Assistant, Thinking, Tool, System, Compaction }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub id: EntryId, pub role: Role, pub text: String, pub final_body: bool,
@@ -33,6 +33,59 @@ pub struct Entry {
 }
 impl Entry {
     fn valid(&self) -> bool { self.id.valid() && self.text.len() <= 256 * 1024 }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThinkingSummarySource { OpenAiResponses, CodexResponses }
+
+impl ThinkingSummarySource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OpenAiResponses => "OpenAI",
+            Self::CodexResponses => "OpenAI Codex",
+        }
+    }
+}
+
+/// An explicitly user-visible summary from a terminal provider item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThinkingSummary {
+    pub source: ThinkingSummarySource,
+    pub text: String,
+    pub partial: bool,
+}
+impl ThinkingSummary {
+    pub(crate) const FIELD: &'static str = "_pionThinkingSummary";
+
+    pub(crate) fn from_message(message: &serde_json::Value) -> Option<Self> {
+        if message["role"].as_str() != Some("assistant") { return None; }
+        let receipt = message.get(Self::FIELD)?;
+        if receipt.as_object()?.len() != 3 { return None; }
+        let source = match receipt["source"].as_str()? {
+            "openai-responses" => ThinkingSummarySource::OpenAiResponses,
+            "openai-codex-responses" => ThinkingSummarySource::CodexResponses,
+            _ => return None,
+        };
+        let text = receipt["text"].as_str()?;
+        let partial = receipt["partial"].as_bool()?;
+        // Keep in sync with NATIVE_THINKING_SUMMARY_BYTES in the wire contract.
+        if text.len() > 8 * 1024 { return None; }
+        Some(Self { source, text: text.to_owned(), partial })
+    }
+
+    /// Merge only after the caller verifies exact assistant identity. `preferred`
+    /// is the more recent/live observation, `fallback` may fill a verified gap.
+    #[doc(hidden)]
+    pub fn merge_verified(preferred: Option<&Self>, fallback: Option<&Self>) -> Option<Self> {
+        let Some(next) = preferred else { return fallback.cloned(); };
+        let Some(old) = fallback else { return Some(next.clone()); };
+        // A clipped receipt can reuse a compatible fuller observation of the
+        // same terminal item. Complete (even empty) receipts always win.
+        if next.partial && old.source == next.source && old.text.starts_with(next.text.as_str())
+            && (old.text.len() > next.text.len() || !old.partial) {
+            return Some(old.clone());
+        }
+        Some(next.clone())
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryTicket { scope: ChatScope, token: u64, live_revision: u64 }
@@ -53,6 +106,8 @@ pub enum HistoryError { ReadFailed, InvalidSnapshot }
 pub struct ChatState {
     scope: ChatScope, entries: Vec<Entry>, draft: String, render_keys: BTreeMap<EntryId, u64>,
     times: BTreeMap<EntryId, MessageTime>,
+    thinking_summaries: BTreeMap<EntryId, ThinkingSummary>,
+    assistant_errors: BTreeMap<EntryId, &'static str>,
     // Local display counters; none of these are SDK entry IDs, clocks or revisions.
     serial: u64, live_revision: u64, live_versions: BTreeMap<EntryId, (u64, u64)>,
     pending: BTreeMap<u64, HistoryTicket>, latest_history: Option<HistoryTicket>,
@@ -62,7 +117,7 @@ pub struct ChatState {
 impl ChatState {
     pub fn new(scope: ChatScope) -> Result<Self, &'static str> {
         if !scope.valid() { return Err("invalid display scope"); }
-        Ok(Self { scope, entries: Vec::new(), draft: String::new(), render_keys: BTreeMap::new(), times: BTreeMap::new(), serial: 0, live_revision: 0,
+        Ok(Self { scope, entries: Vec::new(), draft: String::new(), render_keys: BTreeMap::new(), times: BTreeMap::new(), thinking_summaries: BTreeMap::new(), assistant_errors: BTreeMap::new(), serial: 0, live_revision: 0,
             live_versions: BTreeMap::new(), pending: BTreeMap::new(), latest_history: None,
             history_loaded: false, history_error: None, has_newer: false,
             anchor: None, follow: false, gesture: 0, restore: None })
@@ -74,6 +129,23 @@ impl ChatState {
     pub fn entries(&self) -> &[Entry] { &self.entries }
     pub fn render_key(&self, id: &EntryId) -> Option<u64> { self.render_keys.get(id).copied() }
     pub fn message_time(&self, id: &EntryId) -> Option<&MessageTime> { self.times.get(id) }
+    pub fn assistant_error(&self, id: &EntryId) -> Option<&'static str> { self.assistant_errors.get(id).copied() }
+    pub(crate) fn set_assistant_error(&mut self, id: &EntryId, detail: Option<&'static str>) {
+        self.assistant_errors.remove(id);
+        if let Some(detail) = detail.filter(|_| self.entries.iter().any(|row| &row.id == id && row.role == Role::Assistant && row.final_body)) {
+            self.assistant_errors.insert(id.clone(), detail);
+        }
+    }
+    pub(crate) fn replace_history_errors(&mut self, errors: BTreeMap<EntryId, &'static str>) {
+        self.assistant_errors = errors;
+    }
+    pub fn thinking_summary(&self, id: &EntryId) -> Option<&ThinkingSummary> { self.thinking_summaries.get(id) }
+    pub(crate) fn apply_thinking_summary(&mut self, scope: &ChatScope, id: &EntryId, summary: ThinkingSummary) {
+        if scope != &self.scope || !self.entries.iter().any(|entry| &entry.id == id && entry.role == Role::Assistant) { return; }
+        if let Some(merged) = ThinkingSummary::merge_verified(Some(&summary), self.thinking_summaries.get(id)) {
+            self.thinking_summaries.insert(id.clone(), merged);
+        }
+    }
     /// Footer belongs to the final loaded item of an opened user turn. A page
     /// ending mid-history and a fragment without its user opener defer the footer.
     pub fn turn_time(&self, id: &EntryId) -> Option<&crate::conversation_time::TurnTiming> {
@@ -95,6 +167,18 @@ impl ChatState {
         let scope = self.scope.clone();
         for (id, time) in times { self.apply_time(&scope, &id, time); }
         Ok(true)
+    }
+    pub(crate) fn apply_history_summaries(&mut self, summaries: BTreeMap<EntryId, ThinkingSummary>, source_changed: bool) {
+        if source_changed { self.thinking_summaries.retain(|id, _| self.live_versions.contains_key(id)); }
+        for (id, disk) in summaries {
+            let old = self.thinking_summaries.get(&id);
+            let merged = if self.live_versions.contains_key(&id) {
+                ThinkingSummary::merge_verified(old, Some(&disk))
+            } else {
+                ThinkingSummary::merge_verified(Some(&disk), old)
+            };
+            if let Some(merged) = merged { self.thinking_summaries.insert(id, merged); }
+        }
     }
     pub fn draft(&self) -> &str { &self.draft }
     pub fn set_draft(&mut self, value: String) { self.draft = value; }
@@ -133,6 +217,8 @@ impl ChatState {
             self.live_versions.clear(); self.history_loaded = false;
             // Branch/backend changes retire old display evidence as well.
             self.times.clear();
+            self.thinking_summaries.clear();
+            self.assistant_errors.clear();
         }
         Ok(())
     }
@@ -222,6 +308,8 @@ impl ChatState {
         }
         self.live_versions.retain(|id, _| render_keys.contains_key(id));
         self.times.retain(|id, _| render_keys.contains_key(id));
+        self.thinking_summaries.retain(|id, _| render_keys.contains_key(id));
+        self.assistant_errors.retain(|id, _| render_keys.contains_key(id));
         self.render_keys = render_keys; self.serial = serial;
         self.entries = merged; self.has_newer = window.has_newer;
         if self.has_newer { self.follow = false; }
@@ -274,6 +362,10 @@ impl ChatState {
                 entry.text.clone_from(&history.text); entry.truncated = history.truncated;
             }
         }
+        let summary = ThinkingSummary::merge_verified(self.thinking_summaries.get(live), self.thinking_summaries.get(&sdk));
+        self.thinking_summaries.remove(live);
+        if let Some(detail) = self.assistant_errors.remove(live) { self.assistant_errors.insert(sdk.clone(), detail); }
+        if let Some(summary) = summary { self.thinking_summaries.insert(sdk.clone(), summary); }
         if let Some(history_time) = self.times.remove(&sdk) { self.times.entry(live.clone()).or_default().merge(history_time); }
         if let Some(time) = self.times.remove(live) { self.times.insert(sdk.clone(), time); }
         entry.id = sdk.clone();

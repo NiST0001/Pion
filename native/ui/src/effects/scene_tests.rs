@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use super::{
     appearance::Appearance, curve::{Curve, CurveLayer, CurveNode, CurveTrack},
-    fog::{FogCloud, FogLayer}, geometry::{DesignSize, Point, Viewport}, light::GlowSource,
+    fog::{FogCloud, FogLayer}, geometry::{DesignSize, Point, Viewport}, light::LightSource,
     motion::{Cycle, Orbit}, particle::{Particle, ParticleMotion, ParticleSystem},
     scene::{BackgroundScene, LayerContent, SceneLayer},
 };
@@ -36,7 +36,7 @@ fn independent_elements_compose_without_a_preset_and_reordering_keeps_track_iden
         SceneLayer::new(LayerContent::Curves(CurveLayer { curves:vec![Curve::new(track.clone(),color)] })),
         SceneLayer::new(LayerContent::Particles(ParticleSystem { particles:vec![attached,free] })),
         SceneLayer::new(LayerContent::Fog(fog)),
-        SceneLayer::new(LayerContent::Lights(vec![GlowSource::new(Point { x:100.0,y:80.0 },15.0,color)])),
+        SceneLayer::new(LayerContent::Lights(vec![LightSource::new(Point { x:100.0,y:80.0 },15.0,color)])),
     ];
     scene.layers.swap(0,3);
     let LayerContent::Particles(system) = &scene.layers[1].content else { panic!("particle system"); };
@@ -48,11 +48,8 @@ fn independent_elements_compose_without_a_preset_and_reordering_keeps_track_iden
     scene.layers[1].enabled = false;
     assert_eq!(scene.layers[1].coverage(),0.0);
     let appearance = scene.appearance_mut(color).unwrap();
-    appearance.halo.radius = 12.0;
-    appearance.halo.intensity = 0.35;
     appearance.emission = 0.0;
-    assert_eq!(scene.appearances()[color.index()].glow().opacity,0.0);
-    assert_eq!(scene.appearances()[color.index()].halo.spread(scene.appearances()[color.index()].glow(),1.0),0.0);
+    assert_eq!(scene.appearances()[color.index()].emitted_core().opacity,0.0);
     assert!(scene.appearances()[color.index()].body().opacity > 0.0);
     assert_eq!(scene.frame(f64::INFINITY).seconds,0.0);
     let viewport = Viewport::new(scene.design,1280.0,960.0).unwrap();

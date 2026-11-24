@@ -4,6 +4,7 @@ use gpui::{Bounds, IntoElement, PathBuilder, Pixels, Rgba, Styled, Window, canva
 pub enum ControlIcon {
     Plus,
     ArrowUp,
+    ChevronDown,
 }
 
 const WHITE: Rgba = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
@@ -56,6 +57,12 @@ fn icon_points(kind: ControlIcon, extent: f32) -> Vec<[f32; 2]> {
                 [-arm, arm], [-half, arm], [-half, -arm], [-arm, -arm],
             ]
         }
+        ControlIcon::ChevronDown => {
+            let rise = half * 0.60;
+            let edge = (extent * 0.11).clamp(0.0, rise);
+            vec![[-half, -rise + edge], [-half + edge, -rise], [0.0, rise - 1.6 * edge],
+                [half - edge, -rise], [half, -rise + edge], [0.0, rise]]
+        }
         ControlIcon::ArrowUp => {
             let stroke = (extent * 0.06).max(2.0).min(half);
             let arm = stroke * 0.5;
@@ -89,7 +96,7 @@ mod tests {
         let angle: f32 = 0.73;
         let scale = [1.14, 0.83];
         let (sin, cos) = angle.sin_cos();
-        for kind in [ControlIcon::Plus, ControlIcon::ArrowUp] {
+        for kind in [ControlIcon::Plus, ControlIcon::ArrowUp, ControlIcon::ChevronDown] {
             let points = icon_points(kind, 24.0);
             let min_x = points.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
             let max_x = points.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);

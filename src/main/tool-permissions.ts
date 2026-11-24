@@ -1,6 +1,6 @@
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { writeAtomicJson } from './atomic-json-file'
 import {
@@ -15,6 +15,8 @@ import type {
   ToolPermissionDecision,
   ToolPermissionRules
 } from '../shared/types'
+
+import type { NativeP4PolicySnapshot } from '../shared/desktop-protocol/native-p4-capabilities'
 
 export const TOOL_PERMISSION_MARKER = '__PION_TOOL_PERMISSION__:'
 /** Marker for the silent checkpoint gate: the extension asks the main process
@@ -181,12 +183,17 @@ export function parsePermissionFile(value: unknown): ToolPermissionFile {
 }
 
 /** Longest configured prefix wins; shared by the store and standalone gate. */
-function policyRulesFor(projects: Record<string, ToolPermissionRules>, root: string, separator: string): ToolPermissionRules | undefined {
+function policyKeyFor(projects: Record<string, ToolPermissionRules>, root: string, separator: string): string | null {
   let best = ''
   for (const key of Object.keys(projects)) {
     if ((root === key || root.startsWith(key.endsWith(separator) ? key : key + separator)) && key.length > best.length) best = key
   }
-  return best ? projects[best] : undefined
+  return best || null
+}
+
+function policyRulesFor(projects: Record<string, ToolPermissionRules>, root: string, separator: string): ToolPermissionRules | undefined {
+  const key = policyKeyFor(projects, root, separator)
+  return key === null ? undefined : projects[key]
 }
 
 const DENIED_TOOL_PERMISSION_RULES: ToolPermissionRules = {
@@ -278,15 +285,16 @@ export class ToolPermissionStore {
   }
 
   /** Called only from the policy queue; do not wait on a later queued load. */
-  private async loadAdmitted(): Promise<void> {
-    if (this.loaded && !this.loadError) return
+  private async loadAdmitted(refresh = false): Promise<void> {
+    if (this.loaded && !this.loadError && !refresh) return
     let next: ToolPermissionFile
     try { next = await this.readSource() } catch { return }
+    const changed = this.loaded && refresh && JSON.stringify(this.data) !== JSON.stringify(next)
     this.data = next
     this.loaded = true
     const recovered = !!this.loadError
     this.loadError = undefined
-    if (recovered) this.notifyChanged()
+    if (recovered || changed) this.notifyChanged()
   }
 
   private recordLoadError(error = new Error('工具权限配置读取失败或格式无效；原文件已保留，请修复配置后重新读取权限设置')): void {
@@ -356,6 +364,59 @@ export class ToolPermissionStore {
     }
   }
 
+  readPolicySource(cwd: string, assertCurrent: () => void): Promise<NativeP4PolicySnapshot> {
+    return this.admit(() => this.enqueue(async () => {
+      assertCurrent()
+      await this.loadAdmitted(true)
+      assertCurrent()
+      if (this.loadError) throw this.loadError
+      return this.describePolicy(cwd, this.data.projects)
+    }))
+  }
+
+  private describePolicy(cwd: string, projects: ToolPermissionFile['projects']): NativeP4PolicySnapshot {
+    const local = canonicalCwd(cwd)
+    const policyRoot = projectRootOf(cwd)
+    const sourceCwd = policyKeyFor(projects, policyRoot, sep)
+    const rules = { ...(sourceCwd === null ? DEFAULT_TOOL_PERMISSION_RULES : projects[sourceCwd]) }
+    const source = sourceCwd === null ? 'default' : sourceCwd === local && policyRoot === local ? 'local' : 'inherited'
+    const revision = createHash('sha256').update(JSON.stringify([local, policyRoot, sourceCwd, ...CATEGORIES.map(key => rules[key])])).digest('hex')
+    return { cwd: local, policyRoot, sourceCwd, source, rules, revision }
+  }
+
+  setNativePolicy(cwd: string, updates: Partial<ToolPermissionRules> | null, expectedRevision: string, assertCurrent: () => void): Promise<NativeP4PolicySnapshot> {
+    const copy = updates === null ? null : { ...updates }
+    if (copy && (!Object.keys(copy).length || Object.entries(copy).some(([key, value]) => !CATEGORIES.includes(key as ToolPermissionCategory) || !isDecision(value)))) {
+      return Promise.reject(new Error('无效的工具权限设置'))
+    }
+    return this.mutatePolicy(async () => {
+      assertCurrent()
+      if (this.loadError) throw this.loadError
+      const source = await this.readSource()
+      assertCurrent()
+      const before = this.describePolicy(cwd, source.projects)
+      if (before.revision !== expectedRevision || (copy === null && before.source !== 'local')) throw new Error('权限来源已变更或没有本地规则；请重新读取')
+      const projects = { ...source.projects }
+      if (copy === null) delete projects[before.policyRoot]
+      else projects[before.policyRoot] = { ...before.rules, ...copy }
+      const next: ToolPermissionFile = { version: 1, projects }
+      const receipt = this.describePolicy(cwd, projects)
+      await writeAtomicJson(this.filePath, next, () => {
+        assertCurrent()
+        if (this.describePolicy(cwd, source.projects).revision !== expectedRevision) throw new Error('权限归属已变更')
+        if (copy === null || CATEGORIES.some(key => copy[key] === 'ask' || copy[key] === 'deny')) this.intentRevision++
+      })
+      this.loaded = true
+      this.data = next
+      this.notifyChanged()
+      return receipt
+    })
+  }
+
+  private mutatePolicy<T>(operation: () => Promise<T>): Promise<T> {
+    return this.admit(() => this.enqueue(operation))
+  }
+
   setPolicy(cwd: string, updates: Partial<ToolPermissionRules> | null, assertCurrent: () => void = () => {}): Promise<ProjectToolPermissionPolicy> {
     try { assertCurrent() } catch (error) { return Promise.reject(error) }
     if (this.shutdownPromise) return Promise.reject(new Error('工具权限 Store 已关闭'))
@@ -391,7 +452,7 @@ export class ToolPermissionStore {
     update: (rules: ToolPermissionRules) => ToolPermissionRules | null | undefined,
     assertCurrent: () => void
   ): Promise<ProjectToolPermissionPolicy> {
-    return this.admit(() => this.enqueue(async () => {
+    return this.mutatePolicy(async () => {
       assertCurrent()
       if (this.loadError) throw this.loadError
       const loading = !this.loaded
@@ -415,7 +476,7 @@ export class ToolPermissionStore {
       this.data = next
       this.notifyChanged()
       return this.currentPolicy(cwd)
-    }))
+    })
   }
 }
 
@@ -449,6 +510,7 @@ const TIMEOUT = 120000;
 const DEFAULTS = ${JSON.stringify(DEFAULT_TOOL_PERMISSION_RULES)};
 const DENIED = ${JSON.stringify(DENIED_TOOL_PERMISSION_RULES)};
 const parsePermissionFile = ${parsePermissionFile.toString()};
+const policyKeyFor = ${policyKeyFor.toString()};
 const policyRulesFor = ${policyRulesFor.toString()};
 const canonicalPolicyCwd = ${canonicalPolicyCwd.toString()};
 const permissionExecutionCategories = ${permissionExecutionCategories.toString()};

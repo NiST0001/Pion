@@ -195,12 +195,19 @@ export class NativeTextReferenceStore {
     this.rebindWithRollback(owner, from, to, guard)
   }
   /** Exact-entry, memory-only undo for the synchronous invoke-boundary transaction. */
-  rebindWithRollback(owner: object, from: NativeConversationTarget, to: NativeConversationTarget, guard: NativeTextReferenceGuard): () => void {
+  rebindWithRollback(owner: object, from: NativeConversationTarget, to: NativeConversationTarget, guard: NativeTextReferenceGuard, ids?: readonly string[]): () => void {
     this.check(owner, guard)
     const source = target(from), actual = target(to)
     if (source.cwd !== actual.cwd || (source.sessionPath !== null && !sameScope(source, actual))
       || actual.sessionPath === null || actual.sessionId === null) fail()
-    const moving = [...this.entries.values()].filter(entry => sameScope(entry.scope, source))
+    const moving = ids === undefined
+      ? [...this.entries.values()].filter(entry => sameScope(entry.scope, source))
+      : validateNativeTextReferenceIds(ids).map(id => {
+        const entry = this.entries.get(id)
+        if (!entry || (!sameScope(entry.scope, source) && !sameScope(entry.scope, actual))) fail()
+        return entry
+      }).filter(entry => !sameScope(entry.scope, actual))
+    if (!moving.length) return () => {}
     const existing = [...this.entries.values()].filter(entry => sameScope(entry.scope, actual) && !moving.includes(entry))
     if (existing.length + moving.length > LIMITS.count || [...existing, ...moving].reduce((n, entry) => n + entry.cost, 0) > LIMITS.messageBytes) fail()
     const changes = moving.map(entry => ({ entry, before: entry.scope, after: { ...actual } }))
@@ -254,17 +261,19 @@ export class NativeTextReferenceStore {
   }
 }
 
-/** Both stores commit synchronously before SDK invoke. Any second-store or final
- * guard rejection restores only the captured entries, never rescanning a target. */
+export type NativeInputIds = { attachmentIds: readonly string[]; referenceIds: readonly string[] }
+
+/** Commit only this invocation's IDs. A second-store or final guard rejection
+ * restores the captured entries without rescanning either scope. */
 export function rebindNativeInputScopes(
   attachments: Pick<NativeAttachmentStore, 'rebindWithRollback'>,
   references: Pick<NativeTextReferenceStore, 'rebindWithRollback'>,
-  owner: object, logical: NativeConversationTarget, actual: NativeConversationTarget, guard: () => void
+  owner: object, logical: NativeConversationTarget, actual: NativeConversationTarget, guard: () => void, ids: NativeInputIds
 ): void {
-  const rollbackAttachments = attachments.rebindWithRollback(owner, logical, actual, guard)
+  const rollbackAttachments = attachments.rebindWithRollback(owner, logical, actual, guard, ids.attachmentIds)
   let rollbackReferences: (() => void) | undefined
   try {
-    rollbackReferences = references.rebindWithRollback(owner, logical, actual, guard)
+    rollbackReferences = references.rebindWithRollback(owner, logical, actual, guard, ids.referenceIds)
     guard()
   } catch (error) {
     rollbackReferences?.()

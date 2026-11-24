@@ -36,6 +36,15 @@ impl ScalarRamp {
         Self { stops, len: 2, next_id: 2, interpolation: RampInterpolation::Linear }
     }
 
+    /// Restore validated stable node identities and the original allocation cursor.
+    pub fn from_parts(stops: &[RampStop], next_id: u32, interpolation: RampInterpolation) -> Option<Self> {
+        if !(2..=MAX_RAMP_STOPS).contains(&stops.len()) || stops.iter().any(|stop| stop.id >= next_id) { return None; }
+        let mut storage = [EMPTY; MAX_RAMP_STOPS]; storage[..stops.len()].copy_from_slice(stops);
+        let ramp = Self { stops: storage, len: stops.len(), next_id, interpolation };
+        ramp.validate().then_some(ramp)
+    }
+    pub fn next_id(&self) -> u32 { self.next_id }
+
     pub fn linear() -> Self {
         let mut ramp = Self::flat(0.0);
         ramp.stops[1].value = 1.0;
@@ -129,6 +138,14 @@ impl ScalarRamp {
 mod tests {
     use super::*;
 
+    #[test]
+    fn persistence_preserves_sparse_ids_and_allocation_cursor() {
+        let mut ramp = ScalarRamp::linear(); let old = ramp.insert(0.2,0.3).unwrap(); ramp.remove(old);
+        ramp.insert(0.7,0.6).unwrap();
+        let restored = ScalarRamp::from_parts(ramp.stops(),ramp.next_id(),ramp.interpolation()).unwrap();
+        assert_eq!(restored,ramp);
+        assert!(ScalarRamp::from_parts(ramp.stops(),1,ramp.interpolation()).is_none());
+    }
     #[test]
     fn finite_rejection_is_atomic() {
         let mut ramp = ScalarRamp::linear();

@@ -1,0 +1,75 @@
+//! Named queue slot in the ordinary Composer status drawer. The interaction
+//! panel still owns every action and its current projection.
+use super::*;
+use gpui::{Div, RenderOnce};
+
+#[derive(IntoElement)]
+pub(crate) struct QueueDrawer {
+    pub panel: Entity<InteractionPanel>,
+    pub interactive: bool,
+}
+
+impl QueueDrawer {
+    pub(crate) fn summary(panel: &Entity<InteractionPanel>, cx: &App) -> Option<SharedString> {
+        panel.read(cx).controls.as_ref()?.queue_detail.as_ref().map(|detail| detail.status.clone())
+    }
+
+    pub(crate) fn retire(panel: &Entity<InteractionPanel>, cx: &mut App) {
+        panel.update(cx, |panel, _| {
+            panel.queue_hover.clear();
+            if panel.workspace_key_press.is_some_and(|(_, action, _)| action.is_queue()) {
+                panel.workspace_key_press = None;
+            }
+        });
+    }
+}
+
+impl RenderOnce for QueueDrawer {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.panel.update(cx, |panel, cx| panel.render_surface(Some(self.interactive), window, cx))
+    }
+}
+
+pub(crate) fn status(count: Option<usize>, has_notice: bool) -> Option<SharedString> {
+    match count {
+        None => Some("队列状态未知".into()),
+        Some(0) if has_notice => Some("队列为空".into()),
+        Some(0) => None,
+        Some(count) => Some(format!("队列 · {count} 条").into()),
+    }
+}
+
+pub(super) fn body(detail: Option<&QueueDetail>, actions: Option<gpui::Stateful<Div>>,
+    mut row_buttons: BTreeMap<u64, Vec<QueueRowButton>>, palette: NativePalette) -> Div {
+    let mut slot = div().w_full().flex().flex_col().gap_1();
+    if let Some(detail) = detail {
+        let c = palette.colors();
+        slot = slot.p_2().text_size(px(12.)).text_color(rgb(c.text))
+            .child(div().text_color(rgb(c.muted)).child(detail.status.clone()))
+            .children(detail.label.as_ref().map(|label| div().text_color(rgb(c.muted)).child(label.clone())))
+            .children(detail.notice.map(|notice| div().child(notice)))
+            .children(actions)
+            .children(detail.rows.iter().enumerate().map(|(i, (line, tokens))| {
+                let label = div().child(format!("{}. {}", detail.start + i + 1, line));
+                let buttons: Vec<_> = tokens.iter().filter_map(|token| row_buttons.remove(token)).flatten().collect();
+                if buttons.is_empty() { label } else {
+                    div().flex().flex_wrap().items_center().gap_2()
+                        .child(label.flex_1().min_w_0()).children(buttons)
+                }
+            }));
+    }
+    slot
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_status_distinguishes_absence_empty_unknown_and_recovery() {
+        assert!(status(Some(0), false).is_none());
+        assert_eq!(status(None, false).as_deref(), Some("队列状态未知"));
+        assert_eq!(status(Some(2), false).as_deref(), Some("队列 · 2 条"));
+        assert_eq!(status(Some(0), true).as_deref(), Some("队列为空"));
+    }
+}

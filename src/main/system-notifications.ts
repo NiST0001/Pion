@@ -4,6 +4,8 @@ import type { ToolPermissionCategory, ToolPermissionRequest, ToolPermissionRisk 
 export interface NotificationSessionContext {
   sessionName?: string
   sessionId?: string
+  /** Real pending backend identity; permission metadata may use a policy alias. */
+  origin?: { cwd: string; sessionPath?: string }
 }
 
 export interface SessionCompletionNotice extends NotificationSessionContext {
@@ -102,8 +104,8 @@ export function formatToolPermissionNotification(
     .filter(([category]) => Array.isArray(request.policyCategories) && request.policyCategories.includes(category as ToolPermissionCategory))
     .map(([, label]) => label)
   const lines = [
-    `项目/工作树：${displayBasename(request.cwd) || '未命名'}`,
-    ...sessionLines(context, request.sessionPath),
+    `项目/工作树：${displayBasename(context.origin ? context.origin.cwd : request.cwd) || '未命名'}`,
+    ...sessionLines(context, context.origin ? context.origin.sessionPath : request.sessionPath),
     `工具：${notificationText(request.toolName) || '未命名'}`,
     `类别：${categories.length ? categories.join('、') : CATEGORY_LABELS[request.category]}`
   ]

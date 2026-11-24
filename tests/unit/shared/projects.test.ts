@@ -78,6 +78,15 @@ beforeEach(() => {
 afterEach(() => rmSync(temporary, { recursive: true, force: true }))
 
 describe('injected project storage', () => {
+  it('restores the most recent usable exact registration without rewriting or grouping worktrees', async () => {
+    seed([meta(root, 'Main', 1, 2), meta(branch, 'Feature', 3, 4), meta(join(temporary, 'missing'), 'Missing', 5, 6)])
+    const before = disk()
+    expect(await new ProjectStore(mocks.userData).lastAvailableCwd()).toBe(branch)
+    expect(mocks.git).not.toHaveBeenCalled()
+    expect(mocks.publish).not.toHaveBeenCalled()
+    expect(disk()).toBe(before)
+  })
+
   it('captures each supplied userData directory at construction and initializes only on missing files', async () => {
     const firstDir = mocks.userData
     const secondDir = join(temporary, 'other-user-data')

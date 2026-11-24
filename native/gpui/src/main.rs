@@ -10,6 +10,70 @@ mod controls;
 mod system;
 #[cfg(target_os = "linux")]
 mod composer_view;
+mod slash_catalog;
+#[cfg(target_os = "linux")]
+mod chat_view;
+#[cfg(target_os = "linux")]
+mod sidebar;
+#[cfg(target_os = "linux")]
+mod backend_chat;
+#[cfg(target_os = "linux")]
+mod backend_commands;
+#[cfg(target_os = "linux")]
+mod backend_models;
+#[cfg(target_os = "linux")]
+mod backend_auth;
+#[cfg(target_os = "linux")]
+mod backend_drafts;
+#[cfg(target_os = "linux")]
+mod draft_catalog;
+#[cfg(target_os = "linux")]
+mod draft_media;
+#[cfg(target_os = "linux")]
+mod backend_media;
+#[cfg(target_os = "linux")]
+mod backend_references;
+#[cfg(target_os = "linux")]
+mod inline_trigger;
+#[cfg(target_os = "linux")]
+mod media_dialog;
+#[cfg(target_os = "linux")]
+mod backend_interactions;
+#[cfg(target_os = "linux")]
+mod backend_reading;
+#[cfg(target_os = "linux")]
+mod reading_session;
+#[cfg(target_os = "linux")]
+mod backend_workspace;
+#[cfg(target_os = "linux")]
+mod backend_terminal;
+#[cfg(target_os = "linux")]
+mod p6_terminal_state;
+#[cfg(target_os = "linux")]
+mod terminal_pane;
+#[cfg(target_os = "linux")]
+mod terminal_grid;
+#[cfg(target_os = "linux")]
+mod business_workbench;
+#[cfg(target_os = "linux")]
+mod p5_plugins;
+#[cfg(target_os = "linux")]
+mod p4_sessions;
+#[cfg(target_os = "linux")]
+#[path = "p4_panel_controls.rs"]
+mod workbench_controls;
+#[cfg(target_os = "linux")]
+use pion_native_dev::{business_wire, p4_capabilities, p4_git, p4_models, p4_tasks, p4_usage, theme};
+#[cfg(target_os = "linux")]
+mod backend_favorites;
+#[cfg(target_os = "linux")]
+mod topbar;
+#[cfg(target_os = "linux")]
+mod workspace_dock;
+#[cfg(target_os = "linux")]
+mod dock_host;
+#[cfg(target_os = "linux")]
+mod dock_view;
 #[cfg(target_os = "linux")]
 mod glass_window;
 use pion_native_dev::{agent_client::ReadOnlyPaths, read_only_owner::ReadOnlyOwner};
@@ -21,7 +85,7 @@ use std::path::PathBuf;
 
 struct DevArguments {
     node: PathBuf, entry: PathBuf, probe: bool, background_image: Option<PathBuf>,
-    background_video: Option<VideoPaths>,
+    background_video: Option<VideoPaths>, ui_preferences: Option<PathBuf>,
     read_only_paths: Option<ReadOnlyPaths>, read_only_cwd: Option<String>, interactive: bool,
 }
 struct VideoPaths { path: PathBuf, ffmpeg_path: PathBuf, ffprobe_path: PathBuf }
@@ -29,9 +93,10 @@ fn parse_arguments(mut args: impl Iterator<Item=String>) -> Result<DevArguments,
     let (mut node, mut entry, mut probe) = (None, None, false);
     let mut interactive = false;
     let mut background_image = None;
+    let mut ui_preferences = None;
     let (mut video, mut ffmpeg, mut ffprobe) = (None, None, None);
     let (mut catalog_coding_root,mut catalog_ai_root) = (None,None);
-    let (mut node_pty_root,mut notification_executable) = (None,None);
+    let (mut node_pty_root,mut notification_executable,mut external_opener) = (None,None,None);
     let (mut business, mut profile, mut sdk, mut runtime, mut cwd) = (None, None, None, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -39,6 +104,7 @@ fn parse_arguments(mut args: impl Iterator<Item=String>) -> Result<DevArguments,
             "--probe-only" if !probe => { probe = true; continue; },
             "--node" if node.is_none() => node = Some(PathBuf::from(args.next().ok_or("missing Node value")?)),
             "--sidecar" if entry.is_none() => entry = Some(PathBuf::from(args.next().ok_or("missing diagnostic entry")?)),
+            "--ui-preferences" if ui_preferences.is_none() => ui_preferences = Some(PathBuf::from(args.next().ok_or("missing UI preferences path")?)),
             "--background-image" if background_image.is_none() => background_image = Some(PathBuf::from(args.next().ok_or("missing background image path")?)),
             "--background-video" if video.is_none() => video = Some(PathBuf::from(args.next().ok_or("missing background video path")?)),
             "--ffmpeg" if ffmpeg.is_none() => ffmpeg = Some(PathBuf::from(args.next().ok_or("missing ffmpeg path")?)),
@@ -52,6 +118,7 @@ fn parse_arguments(mut args: impl Iterator<Item=String>) -> Result<DevArguments,
             "--catalog-ai-root" if catalog_ai_root.is_none() => catalog_ai_root = Some(PathBuf::from(args.next().ok_or("missing catalog ai root")?)),
             "--node-pty-root" if node_pty_root.is_none() => node_pty_root = Some(PathBuf::from(args.next().ok_or("missing private node-pty root")?)),
             "--notification-executable" if notification_executable.is_none() => notification_executable = Some(PathBuf::from(args.next().ok_or("missing notification executable")?)),
+            "--external-opener" if external_opener.is_none() => external_opener = Some(PathBuf::from(args.next().ok_or("missing external opener")?)),
             _ => return Err("unsupported or duplicate native development argument".into()),
         }
     }
@@ -59,6 +126,10 @@ fn parse_arguments(mut args: impl Iterator<Item=String>) -> Result<DevArguments,
     if background_image.as_ref().is_some_and(|path| !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0)) {
         return Err("explicit absolute background image path required".into());
     }
+    if ui_preferences.as_ref().is_some_and(|path| !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0)) {
+        return Err("explicit absolute UI preferences path required".into());
+    }
+    if probe && ui_preferences.is_some() { return Err("diagnostic probe excludes UI preferences".into()); }
     if probe && (background_image.is_some() || video.is_some() || ffmpeg.is_some() || ffprobe.is_some()) { return Err("diagnostic probe excludes background media and helpers".into()); }
     if background_image.is_some() && video.is_some() { return Err("background image and video are mutually exclusive".into()); }
     for path in [video.as_ref(), ffmpeg.as_ref(), ffprobe.as_ref()].into_iter().flatten() {
@@ -70,7 +141,7 @@ fn parse_arguments(mut args: impl Iterator<Item=String>) -> Result<DevArguments,
         _ => return Err("background video requires explicit ffmpeg and ffprobe paths".into()),
     };
     pion_native_dev::agent_client::validate_catalog_paths(catalog_coding_root.as_ref(),catalog_ai_root.as_ref()).map_err(str::to_owned)?;
-    if !interactive && (node_pty_root.is_some() || notification_executable.is_some()) {
+    if !interactive && (node_pty_root.is_some() || notification_executable.is_some() || external_opener.is_some()) {
         return Err("system helpers require explicit interactive mode".into());
     }
     // Public library paths alone leave the default diagnostic owner unchanged.
@@ -80,7 +151,10 @@ fn parse_arguments(mut args: impl Iterator<Item=String>) -> Result<DevArguments,
         let paths = ReadOnlyPaths { node: node.clone(), entry: business.ok_or("missing --read-only-entry")?,
             user_data: profile.ok_or("missing --read-only-user-data")?,
             sdk_agent_dir: sdk.ok_or("missing --read-only-sdk-agent-dir")?,
-            runtime_entry: runtime.ok_or("missing --read-only-runtime-entry")?, catalog_coding_root, catalog_ai_root, preview_executable: None, external_opener: None, node_pty_root, notification_executable };
+            runtime_entry: runtime.ok_or("missing --read-only-runtime-entry")?, catalog_coding_root, catalog_ai_root,
+            // The interactive dev binary itself implements the bytes-only JPEG worker.
+            preview_executable: if interactive { std::env::current_exe().ok().filter(|p| p.is_absolute()) } else { None },
+            external_opener, node_pty_root, notification_executable };
         paths.validate().map_err(str::to_owned)?;
         Some(paths)
     } else { None };
@@ -88,7 +162,7 @@ fn parse_arguments(mut args: impl Iterator<Item=String>) -> Result<DevArguments,
         return Err("explicit absolute read-only cwd required".into());
     }
     if interactive && (probe || read_only_paths.is_none()) { return Err("interactive mode requires complete explicit business paths".into()); }
-    Ok(DevArguments { node, entry: entry.ok_or("missing --sidecar")?, probe, background_image, background_video, read_only_paths, read_only_cwd: cwd, interactive })
+    Ok(DevArguments { node, entry: entry.ok_or("missing --sidecar")?, probe, background_image, background_video, ui_preferences, read_only_paths, read_only_cwd: cwd, interactive })
 }
 fn arguments() -> Result<DevArguments, String> { parse_arguments(std::env::args().skip(1)) }
 
@@ -108,22 +182,21 @@ fn wayland_preflight() -> Result<(), String> {
 }
 
 fn run() -> Result<(), String> {
-    let DevArguments { node, entry, probe, background_image, background_video, read_only_paths, read_only_cwd: _, interactive } = arguments()?;
+    let DevArguments { node, entry, probe, background_image, background_video, ui_preferences, read_only_paths, read_only_cwd, interactive } = arguments()?;
     let preferences = if probe { Preferences::default() } else { Preferences::from_env()? };
-    if read_only_paths.is_some() {
-        eprintln!("[pion-native] business paths validated; business UI paused during background-first redesign");
-    }
     if !cfg!(target_os = "linux") { return Err("This initial development launcher currently supports Linux Wayland only".into()); }
     if !probe {
         #[cfg(target_os = "linux")]
         wayland_preflight()?;
     }
     let background = background_image.as_deref().map(background_image::load).transpose()?;
-    // The current window has no business entities or automatic connection hook.
-    let mut sidecar = sidecar::Sidecar::start(&node, &entry)?;
-    eprintln!("[pion-native] diagnostics sidecar connected; Agent disabled");
     // Hold the owner until its actual blocking shutdown completes.
     let business_owner = Rc::new(RefCell::new(if interactive { ReadOnlyOwner::new_interactive(1) } else { ReadOnlyOwner::new(1) }));
+    #[cfg(target_os = "linux")]
+    let backend = read_only_paths.map(|paths|
+        backend_workspace::Startup::new(Rc::clone(&business_owner), paths, read_only_cwd)).transpose()?;
+    let mut sidecar = sidecar::Sidecar::start(&node, &entry)?;
+    eprintln!("[pion-native] diagnostics sidecar connected");
     let window_result = if probe {
         Ok(())
     } else {
@@ -131,11 +204,11 @@ fn run() -> Result<(), String> {
         #[cfg(target_os = "linux")]
         { glass_window::run_with_preferences(RenderOptions::default(), preferences, background, background_video.map(|video| background_video::VideoConfig {
             path: video.path, ffmpeg_path: video.ffmpeg_path, ffprobe_path: video.ffprobe_path,
-        }), move || {
+        }), ui_preferences, backend, move || {
             close_owner.borrow_mut().request_shutdown();
         }) }
         #[cfg(not(target_os = "linux"))]
-        { let _ = (close_owner, preferences, background, background_video); Err("Linux Wayland required".into()) }
+        { let _ = (close_owner, preferences, background, background_video, ui_preferences); Err("Linux Wayland required".into()) }
     };
     // Also request shutdown when startup fails before the close callback.
     business_owner.borrow_mut().request_shutdown();
@@ -144,7 +217,7 @@ fn run() -> Result<(), String> {
     let diagnostic_close = sidecar.shutdown();
     let business_close = business_owner.borrow_mut().finish_blocking();
     diagnostic_close?;
-    business_close.map_err(|code| format!("business read-only close unverified ({code}); isolated profile retained"))?;
+    business_close.map_err(|code| format!("business close unverified ({code}); isolated profile retained"))?;
     window_result
 }
 #[cfg(test)]
@@ -177,7 +250,7 @@ mod arguments_tests {
         let base = ["--node", "/private/node", "--sidecar", "/private/diagnostic.mjs",
             "--read-only-entry", "/private/agent.mjs", "--read-only-user-data", "/private/profile",
             "--read-only-sdk-agent-dir", "/private/sdk", "--read-only-runtime-entry", "/private/runtime.mjs"];
-        for flag in ["--node-pty-root", "--notification-executable"] {
+        for flag in ["--node-pty-root", "--notification-executable", "--external-opener"] {
             let mut args=base.to_vec();args.extend([flag,"/private helper"]);
             assert!(parse(&args).is_err());
             args.push("--interactive");assert!(parse(&args).is_ok());
@@ -186,10 +259,11 @@ mod arguments_tests {
             assert!(parse(&relative).is_err());
         }
         let mut args=base.to_vec();args.extend(["--interactive","--node-pty-root","/private pty/./root",
-            "--notification-executable","/private/notify-send"]);
+            "--notification-executable","/private/notify-send", "--external-opener", "/private opener/./open"]);
         let paths=parse(&args).unwrap().read_only_paths.unwrap();
         assert_eq!(paths.node_pty_root.unwrap().as_os_str(),"/private pty/./root");
         assert_eq!(paths.notification_executable.unwrap().as_os_str(),"/private/notify-send");
+        assert_eq!(paths.external_opener.unwrap().as_os_str(),"/private opener/./open");
     }
     #[test]
     fn background_path_is_explicit_and_independent() {

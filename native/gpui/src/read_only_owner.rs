@@ -28,6 +28,10 @@ impl ReadOnlyOwner {
     pub fn state(&self)->OwnerState {self.state}
     pub fn connection_epoch(&self)->u64 {self.epoch}
     pub fn mode(&self)->AgentMode {self.mode}
+    /// `poll` consumed the final outcome after joining the guardian and draining
+    /// its event tail. A failed outcome ends reply delivery but leaves close
+    /// unverified; only `OwnerEvent::Closed` reports a clean receipt.
+    pub fn close_observed(&self)->bool {self.close_observed}
     /// Includes connecting, idle live transport, closing and unverified close ownership.
     pub fn is_pending(&self)->bool {self.client.is_some() && !self.clean_close}
     pub fn connect(&mut self,paths:ReadOnlyPaths)->Result<(),&'static str> {
@@ -53,6 +57,19 @@ impl ReadOnlyOwner {
         if ticket==0 || self.pending.contains_key(&ticket) || self.pending.len()>=limit {return Err("owner request admission");}
         validate_request(self.mode,method,&params)?;
         self.client.as_ref().ok_or("owner client unavailable")?.request(method,params,ticket)?;
+        self.pending.insert(ticket,method);
+        Ok(())
+    }
+    /// Move one original PNG/JPEG from the captured window/selection to the guardian.
+    /// The response has the same value schema as AttachmentsPrepare; the distinct
+    /// method and ticket identify the import. Callers still gate draft adoption.
+    pub fn import_clipboard_image(&mut self,target:Value,mime_type:&str,bytes:Vec<u8>,ticket:u64)->Result<(),&'static str> {
+        let method=AgentMethod::AttachmentsImportClipboard;
+        if self.retired || self.state!=OwnerState::Ready || self.mode!=AgentMode::Interactive || ticket==0
+            || self.pending.contains_key(&ticket) || self.pending.len()>=28 || self.pending.values().any(|m| *m==method) {
+            return Err("owner clipboard admission rejected");
+        }
+        self.client.as_ref().ok_or("owner client unavailable")?.import_clipboard_image(target,mime_type,bytes,ticket)?;
         self.pending.insert(ticket,method);
         Ok(())
     }

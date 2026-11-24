@@ -31,9 +31,10 @@ export function prepareNativeLaunch({ candidate, userData, sdkAgentDir, legacyRo
 }
 
 /** Display connections only. HOME is a separately supplied actual user home, never a credential root. */
-export function nativeLaunchEnvironment(inherited = {}, actualHome) {
+export function nativeLaunchEnvironment(inherited = {}, actualHome, notificationExecutable) {
   const allowed = ['LANG', 'LC_ALL', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'XDG_DATA_DIRS',
     'FONTCONFIG_PATH', 'FONTCONFIG_FILE', 'VK_ICD_FILENAMES', 'VK_DRIVER_FILES', 'DRI_PRIME', 'LIBGL_DRIVERS_PATH']
+  if (notificationExecutable !== undefined) allowed.push('DBUS_SESSION_BUS_ADDRESS')
   const env = Object.fromEntries(allowed.filter(key => typeof inherited[key] === 'string').map(key => [key, inherited[key]]))
   if (actualHome !== undefined) env.HOME = path(actualHome)
   return env
@@ -89,7 +90,7 @@ export async function launchNativeCandidate(input, { checkCandidate = checkNativ
   if (checked.status !== 'candidate-bytes-checked') fail('Full candidate byte/ABI metadata check required')
   if (checked.manifest.platform !== hostPlatform || checked.manifest.arch !== hostArch) fail('Candidate target differs from launcher host')
   // Current runtime route is the Linux Wayland source candidate only.
-  const env = nativeLaunchEnvironment(inheritedEnvironment, plan.actualHome)
+  const env = nativeLaunchEnvironment(inheritedEnvironment, plan.actualHome, plan.notificationExecutable)
   if (hostPlatform !== 'linux' || !env.WAYLAND_DISPLAY || !env.XDG_RUNTIME_DIR) fail('Linux Wayland candidate route required; other runtime targets pending')
   const command = nativeLaunchCommand(plan, checked.manifest)
   const child = processFactory(command.executable, [...command.argv], { env, cwd: plan.cwd ?? plan.candidate, shell: false, stdio: ['ignore', 'pipe', 'pipe'] })

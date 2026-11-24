@@ -3,7 +3,6 @@
 pub struct Preferences {
     pub reduced_motion: bool,
     pub forced_colors: bool,
-    pub diagnostics: bool,
 }
 
 impl Preferences {
@@ -19,7 +18,6 @@ impl Preferences {
         Ok(Self {
             reduced_motion: flag("PION_NATIVE_REDUCED_MOTION")?,
             forced_colors: flag("PION_NATIVE_FORCED_COLORS")?,
-            diagnostics: flag("PION_NATIVE_BACKGROUND_DIAGNOSTICS")?,
         })
     }
 }

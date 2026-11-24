@@ -6,10 +6,10 @@ use pion_ui::{color::srgb_to_linear, effects::{particle::{ParticleKind, Particle
 #[path = "glass_shape.rs"]
 pub(crate) mod glass_shape;
 
-pub const GLASS_REFLECTANCE_DEFAULT: f32 = 0.04;
-pub const GLASS_REFLECTANCE_MIN: f32 = 0.04;
-pub const GLASS_REFLECTANCE_MAX: f32 = 0.40;
-pub const GLASS_ROUGHNESS_DEFAULT: f32 = 0.0;
+pub const GLASS_REFLECTANCE_DEFAULT: f32 = 0.4;
+pub const GLASS_REFLECTANCE_MIN: f32 = 0.0;
+pub const GLASS_REFLECTANCE_MAX: f32 = 4.0;
+pub const GLASS_ROUGHNESS_DEFAULT: f32 = 0.1;
 pub const GLASS_ROUGHNESS_MIN: f32 = 0.0;
 pub const GLASS_ROUGHNESS_MAX: f32 = 0.35;
 pub const GLASS_FULL_THICKNESS: f32 = 0.15;
@@ -45,18 +45,22 @@ impl Default for SceneParameters {
 
 pub struct Scene {
     pub primitives: Vec<GpuPrimitive>,
+    /// CPU BVH used for validated bounds and stable refits.
     pub nodes: Vec<GpuBvhNode>,
     pub materials: Vec<GpuMaterial>,
+    /// CPU emitter records linked to the reordered primitives.
     pub lights: Vec<GpuLight>,
     pub fog: Vec<crate::volume::FogDensity>,
     pub background: [f32; 4],
     rest_primitives: Vec<GpuPrimitive>,
     baseline_primitives: Vec<GpuPrimitive>,
     baseline_materials: Vec<GpuMaterial>,
+    ui_materials: [usize; 4],
     particle_curves: std::collections::BTreeMap<u32, u32>,
     radius_ranges: [[f32; 2]; 2],
     pub parameters: SceneParameters,
     pub ramps: SceneRamps,
+    #[cfg(test)]
     last_pose_displacement: f32,
     last_pose_affects_fog: bool,
     last_pose_affects_background: bool,
@@ -222,12 +226,16 @@ impl Scene {
                 LayerContent::Lights(_) => {},
             }
         }
-        if glass_enabled {
-            let id = materials.len() as u32;
+        let first_ui_material = materials.len();
+        {
             let mut glass = material(GLASS_BASE_RGB, 0.0);
             glass.base[3] = GLASS_ROUGHNESS_DEFAULT; glass.optical = [0.0, 1.0, 1.5, GLASS_REFLECTANCE_DEFAULT];
-            glass.absorption = [GLASS_ABSORPTION_RGB[0], GLASS_ABSORPTION_RGB[1], GLASS_ABSORPTION_RGB[2], 0.0]; materials.push(glass);
-            primitives.push(GpuPrimitive { a: [0.30, 0.02, GLASS_FRONT_Z - GLASS_FULL_THICKNESS * 0.5, glass_shape::GLASS_CORNER_RADIUS], b: [0.16, 0.12, GLASS_FULL_THICKNESS * 0.5, GLASS_EDGE_WIDTH_DEFAULT], data: [ROUNDED_BOX, id, 0, 3000] });
+            glass.absorption = [GLASS_ABSORPTION_RGB[0], GLASS_ABSORPTION_RGB[1], GLASS_ABSORPTION_RGB[2], 0.0];
+            for _ in 0..4 { materials.push(glass); }
+        }
+        let ui_materials = std::array::from_fn(|i| first_ui_material + i);
+        if glass_enabled {
+            primitives.push(GpuPrimitive { a: [0.30, 0.02, GLASS_FRONT_Z - GLASS_FULL_THICKNESS * 0.5, glass_shape::GLASS_CORNER_RADIUS], b: [0.16, 0.12, GLASS_FULL_THICKNESS * 0.5, GLASS_EDGE_WIDTH_DEFAULT], data: [ROUNDED_BOX, first_ui_material as u32, 0, 3000] });
         }
         let nodes = build_bvh(&mut primitives);
         let lights = primitives.iter().enumerate().filter(|(_, p)| p.data[2] == 1).map(|(index, p)| GpuLight {
@@ -237,7 +245,7 @@ impl Scene {
         let baseline_primitives = primitives.clone();
         let baseline_materials = materials.clone();
         let radius_ranges = baseline_radius_ranges(&baseline_primitives);
-        Self { primitives, nodes, materials, lights, fog, background: [background_rgb[0], background_rgb[1], background_rgb[2], 1.0], rest_primitives, baseline_primitives, baseline_materials, particle_curves, radius_ranges, parameters: SceneParameters::default(), ramps: SceneRamps::default(), last_pose_displacement: 0.0, last_pose_affects_fog: false, last_pose_affects_background: false }
+        Self { primitives, nodes, materials, lights, fog, background: [background_rgb[0], background_rgb[1], background_rgb[2], 1.0], rest_primitives, baseline_primitives, baseline_materials, ui_materials, particle_curves, radius_ranges, parameters: SceneParameters::default(), ramps: SceneRamps::default(), #[cfg(test)] last_pose_displacement: 0.0, last_pose_affects_fog: false, last_pose_affects_background: false }
     }
 
     /// Applies global scene controls from immutable reference data, preserving the current pose.
@@ -310,7 +318,7 @@ impl Scene {
     }
 
     /// Maps one UI surface onto the existing glass object. `edge_width` is the current
-    /// F12 world-space setting; it is limited to the new corner and half thickness.
+    /// F12 world-space setting; it is limited to the surface half extents.
     pub fn set_glass_surface(&mut self, surface: crate::glass_surface::GlassSurface, edge_width: f32) -> Result<bool, String> {
         let (center, half, corner) = surface.world_geometry().map_err(str::to_owned)?;
         if !edge_width.is_finite() { return Err("invalid glass edge width".into()); }
@@ -321,7 +329,7 @@ impl Scene {
             return Err("glass object ownership mismatch".into());
         }
         let edge = edge_width.clamp(GLASS_EDGE_WIDTH_MIN, GLASS_EDGE_WIDTH_MAX)
-            .min(corner).min(GLASS_FULL_THICKNESS * 0.5);
+            .min(half[0]).min(half[1]).min(GLASS_FULL_THICKNESS * 0.5);
         let mut changed = false;
         for p in [&mut self.primitives[index], &mut self.rest_primitives[index], &mut self.baseline_primitives[index]] {
             let a = [center[0], center[1], p.a[2], corner];
@@ -334,26 +342,41 @@ impl Scene {
         Ok(changed)
     }
 
-    /// Adds, updates or removes the elliptical UI button using the main glass material.
+    /// Adds, updates or removes the elliptical UI button using its own glass material.
     pub fn set_ui_glass(&mut self, surface: Option<crate::glass_surface::GlassSurface>, edge_width: f32) -> Result<bool, String> {
+        self.set_extra_glass(surface, edge_width, 3001, ELLIPSE_GLASS)
+    }
+
+    /// Maps the sidebar to an independent rounded glass surface.
+    pub fn set_sidebar_glass(&mut self, surface: Option<crate::glass_surface::GlassSurface>, edge_width: f32) -> Result<bool, String> {
+        self.set_extra_glass(surface, edge_width, 3002, ROUNDED_BOX)
+    }
+
+    /// Maps the top bar to an independent rounded glass surface.
+    pub fn set_topbar_glass(&mut self, surface: Option<crate::glass_surface::GlassSurface>, edge_width: f32) -> Result<bool, String> {
+        self.set_extra_glass(surface, edge_width, 3003, ROUNDED_BOX)
+    }
+
+    fn set_extra_glass(&mut self, surface: Option<crate::glass_surface::GlassSurface>, edge_width: f32, id: u32, shape: u32) -> Result<bool, String> {
         if !edge_width.is_finite() { return Err("invalid glass edge width".into()); }
         let geometry = surface.map(|s| s.world_geometry().map_err(str::to_owned)).transpose()?;
         let main = self.primitives.iter().find(|p| p.data[0] == ROUNDED_BOX && p.data[3] == 3000).copied();
         if geometry.is_some() && main.is_none() { return Err("glass object unavailable".into()); }
-        let index = self.primitives.iter().position(|p| p.data[3] == 3001);
+        let index = self.primitives.iter().position(|p| p.data[3] == id);
         if let Some(i) = index {
-            if self.rest_primitives.get(i).is_none_or(|p| p.data[3] != 3001)
-                || self.baseline_primitives.get(i).is_none_or(|p| p.data[3] != 3001) {
+            if self.primitives[i].data[0] != shape || self.rest_primitives.get(i).is_none_or(|p| p.data[3] != id || p.data[0] != shape)
+                || self.baseline_primitives.get(i).is_none_or(|p| p.data[3] != id || p.data[0] != shape) {
                 return Err("glass object ownership mismatch".into());
             }
         }
-        if let Some((center, half, _)) = geometry {
-            let corner = half[0].min(half[1]);
+        if let Some((center, half, surface_corner)) = geometry {
+            let corner = if shape == ELLIPSE_GLASS { half[0].min(half[1]) } else { surface_corner };
+            let z = if shape == ELLIPSE_GLASS { GLASS_FRONT_Z + 0.03 + GLASS_FULL_THICKNESS * 0.5 } else { GLASS_FRONT_Z - GLASS_FULL_THICKNESS * 0.5 };
             let glass = GpuPrimitive {
-                a: [center[0], center[1], GLASS_FRONT_Z + 0.03 + GLASS_FULL_THICKNESS * 0.5, corner],
+                a: [center[0], center[1], z, corner],
                 b: [half[0], half[1], GLASS_FULL_THICKNESS * 0.5,
-                    edge_width.clamp(GLASS_EDGE_WIDTH_MIN, GLASS_EDGE_WIDTH_MAX).min(corner).min(GLASS_FULL_THICKNESS * 0.5)],
-                data: [ELLIPSE_GLASS, main.unwrap().data[1], 0, 3001],
+                    edge_width.clamp(GLASS_EDGE_WIDTH_MIN, GLASS_EDGE_WIDTH_MAX).min(half[0]).min(half[1]).min(GLASS_FULL_THICKNESS * 0.5)],
+                data: [shape, self.ui_materials[(id - 3000) as usize] as u32, 0, id],
             };
             if let Some(i) = index {
                 let changed = [&self.primitives[i], &self.rest_primitives[i], &self.baseline_primitives[i]]
@@ -382,6 +405,7 @@ impl Scene {
         self.primitives = indices.iter().map(|&i| self.primitives[i]).collect();
         self.rest_primitives = indices.iter().map(|&i| self.rest_primitives[i]).collect();
         self.baseline_primitives = indices.iter().map(|&i| self.baseline_primitives[i]).collect();
+        self.refit_bvh();
         self.lights = self.primitives.iter().enumerate().filter(|(_, p)| p.data[2] == 1).map(|(index, p)| GpuLight {
             position_radius: p.a, emission: self.materials[p.data[1] as usize].emission, meta: [index as u32, 0, 0, 0],
         }).collect();
@@ -393,8 +417,8 @@ impl Scene {
         let value = value.clamp(GLASS_EDGE_WIDTH_MIN, GLASS_EDGE_WIDTH_MAX);
         let mut changed = false;
         for ((p, rest), baseline) in self.primitives.iter_mut().zip(&mut self.rest_primitives).zip(&mut self.baseline_primitives) {
-            let value = value.min(rest.a[3]).min(rest.b[2]);
-            if matches!(rest.data[0], ROUNDED_BOX | ELLIPSE_GLASS) && matches!(rest.data[3], 3000 | 3001)
+            let value = value.min(rest.b[0]).min(rest.b[1]).min(rest.b[2]);
+            if matches!(rest.data[0], ROUNDED_BOX | ELLIPSE_GLASS) && matches!(rest.data[3], 3000 | 3001 | 3002 | 3003)
                 && (p.b[3] != value || rest.b[3] != value || baseline.b[3] != value) {
                 p.b[3] = value;
                 rest.b[3] = value;
@@ -406,13 +430,49 @@ impl Scene {
         changed
     }
 
-    /// Sets the glass material's normal-incidence Fresnel reflectance.
+    /// Updates one UI surface and its dedicated material, including absent surfaces.
+    pub fn set_ui_appearance(&mut self, id: u32, edge: f32, roughness: f32, strength: f32) -> Result<(bool, bool), String> {
+        if !(3000..=3003).contains(&id) || !edge.is_finite() || !(GLASS_EDGE_WIDTH_MIN..=GLASS_EDGE_WIDTH_MAX).contains(&edge)
+            || !roughness.is_finite() || !(GLASS_ROUGHNESS_MIN..=GLASS_ROUGHNESS_MAX).contains(&roughness)
+            || !strength.is_finite() || !(GLASS_REFLECTANCE_MIN..=GLASS_REFLECTANCE_MAX).contains(&strength) {
+            return Err("invalid UI glass appearance".into());
+        }
+        let slot = self.ui_materials[(id - 3000) as usize];
+        if slot >= self.materials.len() { return Err("glass material unavailable".into()); }
+        let index = self.primitives.iter().position(|p| p.data[3] == id);
+        if let Some(i) = index {
+            let p = &self.primitives[i];
+            let same = |q: &GpuPrimitive| q.data == p.data && q.a[2..] == p.a[2..] && q.b == p.b;
+            let shape = if id == 3001 { ELLIPSE_GLASS } else { ROUNDED_BOX };
+            if p.data[0] != shape || p.data[1] as usize != slot
+                || !self.rest_primitives.get(i).is_some_and(same) || !self.baseline_primitives.get(i).is_some_and(same) {
+                return Err("glass object ownership mismatch".into());
+            }
+        }
+        let mut geometry_changed = false;
+        if let Some(i) = index {
+            let half = self.rest_primitives[i].b;
+            let value = edge.min(half[0]).min(half[1]).min(half[2]);
+            for p in [&mut self.primitives[i], &mut self.rest_primitives[i], &mut self.baseline_primitives[i]] {
+                geometry_changed |= p.b[3] != value;
+                p.b[3] = value;
+            }
+            if geometry_changed { self.refit_bvh(); }
+        }
+        let material = &mut self.materials[slot];
+        let material_changed = material.base[3] != roughness || material.optical[3] != strength;
+        material.base[3] = roughness;
+        material.optical[3] = strength;
+        Ok((geometry_changed, material_changed))
+    }
+
+    /// Sets the glass material's artistic reflection strength.
     pub fn set_glass_reflectance(&mut self, value: f32) -> bool {
-        if !value.is_finite() { return false; }
+        if !value.is_finite() || !self.primitives.iter().any(|p| p.data[3] == 3000) { return false; }
         let value = value.clamp(GLASS_REFLECTANCE_MIN, GLASS_REFLECTANCE_MAX);
         let mut changed = false;
-        for p in self.primitives.iter().filter(|p| p.data[3] == 3000) {
-            if let Some(material) = self.materials.get_mut(p.data[1] as usize) {
+        for &slot in &self.ui_materials {
+            if let Some(material) = self.materials.get_mut(slot) {
                 if material.optical[3] != value {
                     material.optical[3] = value;
                     changed = true;
@@ -424,11 +484,11 @@ impl Scene {
 
     /// Sets the reflection roughness of the glass object's material.
     pub fn set_glass_roughness(&mut self, value: f32) -> bool {
-        if !value.is_finite() { return false; }
+        if !value.is_finite() || !self.primitives.iter().any(|p| p.data[3] == 3000) { return false; }
         let value = value.clamp(GLASS_ROUGHNESS_MIN, GLASS_ROUGHNESS_MAX);
         let mut changed = false;
-        for p in self.primitives.iter().filter(|p| p.data[3] == 3000) {
-            if let Some(material) = self.materials.get_mut(p.data[1] as usize) {
+        for &slot in &self.ui_materials {
+            if let Some(material) = self.materials.get_mut(slot) {
                 if material.base[3] != value {
                     material.base[3] = value;
                     changed = true;
@@ -438,15 +498,17 @@ impl Scene {
         changed
     }
 
-    /// Maximum XY displacement of a primitive during the latest pose update, in world units.
-    pub fn last_pose_displacement(&self) -> f32 { self.last_pose_displacement }
+    /// Pose regression diagnostic; no longer needed for frame history.
+    #[cfg(test)]
+    fn last_pose_displacement(&self) -> f32 { self.last_pose_displacement }
     pub(crate) fn last_pose_affects_fog(&self) -> bool { self.last_pose_affects_fog }
     pub(crate) fn last_pose_affects_background(&self) -> bool { self.last_pose_affects_background }
 
     /// Applies world-space offsets to the fixed rest pose. Non-finite time leaves the pose intact;
     /// non-finite offset components are ignored, and finite components are limited to +/-4.
     pub fn set_pose(&mut self, seconds: f64, offsets: &std::collections::BTreeMap<u32, [f32; 2]>) -> bool {
-        self.last_pose_displacement = 0.0;
+        #[cfg(test)]
+        { self.last_pose_displacement = 0.0; }
         self.last_pose_affects_fog = false;
         self.last_pose_affects_background = false;
         if !seconds.is_finite() { return false; }
@@ -458,7 +520,7 @@ impl Scene {
         let mut previous: Option<(u32, [f32; 2])> = None;
         for (p, rest) in self.primitives.iter_mut().zip(&self.rest_primitives) {
             let id = rest.data[3];
-            if id == 3001 && rest.data[0] == ELLIPSE_GLASS { continue; }
+            if (id == 3001 && rest.data[0] == ELLIPSE_GLASS) || (matches!(id, 3002 | 3003) && rest.data[0] == ROUNDED_BOX) { continue; }
             let delta = if let Some((_, delta)) = previous.filter(|(last, _)| *last == id) {
                 delta
             } else {
@@ -497,8 +559,11 @@ impl Scene {
                     self.last_pose_affects_fog |= emission[..3].iter().any(|v| *v > 0.0)
                         && (p.data[0] != CAPSULE || p.b[3] != 1.0 || emission[3] > 0.0);
                 }
-                let displacement = (p.a[0] - next.a[0]).hypot(p.a[1] - next.a[1]);
-                self.last_pose_displacement = self.last_pose_displacement.max(displacement);
+                #[cfg(test)]
+                {
+                    let displacement = (p.a[0] - next.a[0]).hypot(p.a[1] - next.a[1]);
+                    self.last_pose_displacement = self.last_pose_displacement.max(displacement);
+                }
             }
             *p = next;
         }
@@ -508,14 +573,50 @@ impl Scene {
         true
     }
 
+    /// Same measured butt plane as WGSL lens_join. Use it for picking, BVH
+    /// bounds and optical cache keys; a panel in flight can overlap without mating.
+    pub(crate) fn panels_mate(rail: &GpuPrimitive, bar: &GpuPrimitive) -> bool {
+        let seam = rail.a[0] + rail.b[0];
+        let left = bar.a[0] - bar.b[0];
+        let eps = 4.0 * f32::EPSILON * (rail.a[0].abs() + rail.b[0] + bar.a[0].abs() + bar.b[0]).max(1.0);
+        rail.a[3] == 0.0 && (left - seam).abs() <= eps
+            && bar.a[1] + bar.b[1] <= rail.a[1] + rail.b[1] + eps
+            && bar.a[1] - bar.b[1] >= rail.a[1] - rail.b[1] - eps
+    }
+
+    // Keep uploaded primitives measured and unjoined: enablement lives in
+    // the optical style uniform. lens_join derives this same effective pair.
+    fn joined_panels(&self) -> Option<[GpuPrimitive; 2]> {
+        let rail = *self.primitives.iter().find(|p| p.data[3] == 3002)?;
+        let mut bar = *self.primitives.iter().find(|p| p.data[3] == 3003)?;
+        if !Self::panels_mate(&rail, &bar) { return None; }
+        // Seat the secondary slab at the rail lip. Keep the rail fixed in Z:
+        // translating it moves all wall and lamp reflections, even off this join.
+        let lip = rail.a[2] + (rail.b[2] - rail.b[3]);
+        bar.a[2] = bar.a[2].min(lip - bar.b[2] - 2.0e-7);
+        Some([rail, bar])
+    }
+
+    fn panel_bounds(p: &GpuPrimitive, joined: Option<&[GpuPrimitive; 2]>) -> ([f32; 3], [f32; 3]) {
+        let (mut lo, mut hi) = bounds(p);
+        // The BVH also serves disabled/standalone rendering, so store the union.
+        if let Some(pair) = joined.filter(|_| matches!(p.data[3], 3002 | 3003)) {
+            let (mut a, b) = bounds(&pair[(p.data[3] - 3002) as usize]);
+            if p.data[3] == 3003 { a[0] = pair[0].a[0] + pair[0].b[0]; }
+            for axis in 0..3 { lo[axis] = lo[axis].min(a[axis]); hi[axis] = hi[axis].max(b[axis]); }
+        }
+        (lo, hi)
+    }
+
     fn refit_bvh(&mut self) {
+        let joined = self.joined_panels();
         // The builder always allocates both children after their parent.
         for index in (0..self.nodes.len()).rev() {
             let meta = self.nodes[index].meta;
             let mut lo = [f32::INFINITY; 3]; let mut hi = [f32::NEG_INFINITY; 3];
             if meta[3] > 0 {
                 for p in &self.primitives[meta[2] as usize..(meta[2] + meta[3]) as usize] {
-                    let (a, b) = bounds(p);
+                    let (a, b) = Self::panel_bounds(p, joined.as_ref());
                     for axis in 0..3 { lo[axis] = lo[axis].min(a[axis]); hi[axis] = hi[axis].max(b[axis]); }
                 }
             } else {
@@ -546,9 +647,18 @@ impl Scene {
     /// Orthographic world XY, with tolerance in world units. The frontmost projected
     /// surface wins; ties use distance from the actual silhouette and stable ID.
     pub fn pick(&self, world: [f32; 2], radius: f32) -> Option<u32> {
+        self.pick_ui_filtered(world, radius, [true; 4])
+    }
+
+    /// Pick with independently enabled UI glass instances; other objects remain selectable.
+    pub fn pick_ui_filtered(&self, world: [f32; 2], radius: f32, enabled: [bool; 4]) -> Option<u32> {
         if !world.iter().all(|v| v.is_finite()) || !radius.is_finite() || radius < 0.0 { return None; }
         let mut best: Option<(f32, f32, u32)> = None;
+        let joined = if enabled[2] && enabled[3] { self.joined_panels() } else { None };
         for p in &self.primitives {
+            if (3000..=3003).contains(&p.data[3]) && !enabled[(p.data[3] - 3000) as usize] { continue; }
+            let p = joined.as_ref().filter(|_| matches!(p.data[3], 3002 | 3003))
+                .map_or(p, |pair| &pair[(p.data[3] - 3002) as usize]);
             let (distance, front) = match p.data[0] {
                 SPHERE | CAPSULE => {
                     if p.data[0] == CAPSULE && p.b[3] == 1.0
@@ -572,9 +682,11 @@ impl Scene {
                     (distance, p.a[2] + front)
                 },
                 ROUNDED_BOX => {
-                    let (distance, front) = glass_shape::projected(
+                    let cut = joined.as_ref().filter(|_| p.data[3] == 3003)
+                        .map(|pair| (pair[0].a[0] + pair[0].b[0]) - p.a[0]);
+                    let (distance, front) = glass_shape::projected_cut(
                         [world[0] - p.a[0], world[1] - p.a[1]],
-                        [p.b[0], p.b[1], p.b[2]], p.a[3], p.b[3]);
+                        [p.b[0], p.b[1], p.b[2]], p.a[3], p.b[3], cut);
                     (distance, p.a[2] + front)
                 },
                 _ => continue,
@@ -596,8 +708,9 @@ impl Scene {
         best.map(|item| item.2)
     }
 
-    /// Maximum depth of the validated BVH, counting the root as one.
-    pub(crate) fn required_bvh_stack(&self) -> u32 {
+    /// Maximum depth of the validated CPU BVH, counting the root as one.
+    #[cfg(test)]
+    fn required_bvh_stack(&self) -> u32 {
         if self.nodes.is_empty() { return 0; }
         let mut max_depth = 0;
         let mut stack = vec![(0usize, 1u32)];
@@ -625,9 +738,12 @@ impl Scene {
             || !(0.0..=2.0).contains(&p.curve_saturation) || !(0.0..=6.0).contains(&p.particle_brightness)
             || !(0.25..=4.0).contains(&p.particle_size) || !(0.0..=2.0).contains(&p.particle_saturation)
             || !(0.0..=3.0).contains(&p.motion_speed) { return fail("invalid scene parameters"); }
-        for m in &self.materials {
+        for (index, m) in self.materials.iter().enumerate() {
+            let ui = self.ui_materials.contains(&index);
+            let max = if ui { GLASS_REFLECTANCE_MAX } else { 1.0 };
             if !m.base.iter().chain(&m.emission).chain(&m.optical).chain(&m.absorption).all(|v| v.is_finite())
-                || !(0.0..=1.0).contains(&m.optical[3]) { return fail("invalid material"); }
+                || !(0.0..=max).contains(&m.optical[3])
+                || (ui && !(GLASS_ROUGHNESS_MIN..=GLASS_ROUGHNESS_MAX).contains(&m.base[3])) { return fail("invalid material"); }
         }
         let baseline_emitters: std::collections::HashSet<_> = self.baseline_primitives.iter()
             .filter(|p| is_particle_object(p.data[3]) && p.data[0] == SPHERE && p.data[2] == 1)
@@ -641,19 +757,38 @@ impl Scene {
         }
         let mains: Vec<_> = self.primitives.iter().filter(|p| p.data[3] == 3000).collect();
         let ui: Vec<_> = self.primitives.iter().enumerate().filter(|(_, p)| p.data[3] == 3001).collect();
-        if mains.len() > 1 || ui.len() > 1 || mains.iter().any(|p| p.data[0] != ROUNDED_BOX) {
+        let sidebar: Vec<_> = self.primitives.iter().enumerate().filter(|(_, p)| p.data[3] == 3002).collect();
+        let topbar: Vec<_> = self.primitives.iter().enumerate().filter(|(_, p)| p.data[3] == 3003).collect();
+        if self.ui_materials.iter().any(|&i| i >= self.materials.len())
+            || self.primitives.iter().any(|p| {
+                let index = p.data[1] as usize;
+                if (3000..=3003).contains(&p.data[3]) { index != self.ui_materials[(p.data[3] - 3000) as usize] }
+                else { self.ui_materials.contains(&index) }
+            })
+            || mains.len() > 1 || ui.len() > 1 || sidebar.len() > 1 || topbar.len() > 1 || mains.iter().any(|p| p.data[0] != ROUNDED_BOX) {
             return fail("invalid glass ownership");
         }
         if let Some((i, button)) = ui.first().copied() {
             let Some(main) = mains.first() else { return fail("glass object unavailable"); };
             let same = |p: &GpuPrimitive| p.a == button.a && p.b == button.b && p.data == button.data;
-            if button.data[0] != ELLIPSE_GLASS || button.data[1] != main.data[1] || button.data[2] != 0
+            if button.data[0] != ELLIPSE_GLASS || button.data[2] != 0
                 || button.a[2] != GLASS_FRONT_Z + 0.03 + GLASS_FULL_THICKNESS * 0.5
                 || button.b[2] != GLASS_FULL_THICKNESS * 0.5
                 || main.a[2] + main.b[2] >= button.a[2] - button.b[2]
                 || !self.rest_primitives.get(i).is_some_and(same)
                 || !self.baseline_primitives.get(i).is_some_and(same) {
                 return fail("invalid UI glass");
+            }
+        }
+        for (i, panel) in sidebar.iter().chain(&topbar).copied() {
+            if mains.is_empty() { return fail("glass object unavailable"); }
+            let same = |p: &GpuPrimitive| p.a == panel.a && p.b == panel.b && p.data == panel.data;
+            if panel.data[0] != ROUNDED_BOX || panel.data[2] != 0
+                || panel.a[2] != GLASS_FRONT_Z - GLASS_FULL_THICKNESS * 0.5
+                || panel.b[2] != GLASS_FULL_THICKNESS * 0.5
+                || !self.rest_primitives.get(i).is_some_and(same)
+                || !self.baseline_primitives.get(i).is_some_and(same) {
+                return fail("invalid panel glass");
             }
         }
         let glass_back = self.primitives.iter()
@@ -678,7 +813,8 @@ impl Scene {
                 },
                 ROUNDED_BOX | ELLIPSE_GLASS if p.b[..3].iter().all(|v| *v > 0.0)
                     && p.a[3] >= 0.0 && p.a[3] <= p.b[0].min(p.b[1])
-                    && p.b[3] >= 0.0 && p.b[3] <= p.a[3].min(p.b[2])
+                    && p.b[3] >= 0.0 && p.b[3] <= p.b[0].min(p.b[1]).min(p.b[2])
+                    && ((3000..=3003).contains(&p.data[3]) || p.b[3] <= p.a[3])
                     && (p.data[0] != ELLIPSE_GLASS || p.a[3] == p.b[0].min(p.b[1])) => {},
                 _ => return fail("invalid shape"),
             }
@@ -690,11 +826,12 @@ impl Scene {
             }
             let (lo, hi) = bounds(p);
             if !lo.iter().chain(&hi).all(|v| v.is_finite()) { return fail("invalid primitive bounds"); }
-            if !(matches!(p.data[0], ROUNDED_BOX | ELLIPSE_GLASS) && matches!(p.data[3], 3000 | 3001))
+            if !(matches!(p.data[0], ROUNDED_BOX | ELLIPSE_GLASS) && matches!(p.data[3], 3000 | 3001 | 3002 | 3003))
                 && glass_back.is_some_and(|back| hi[2] >= back) {
                 return fail("hybrid background must be behind glass");
             }
         }
+        let joined = self.joined_panels();
         let mut seen = vec![false; self.nodes.len()]; let mut covered = vec![false; self.primitives.len()];
         let mut stack = vec![(0usize, 1usize)];
         while let Some((index, depth)) = stack.pop() {
@@ -709,7 +846,8 @@ impl Scene {
                 let end = first.checked_add(count).ok_or("leaf range overflow")?;
                 if count > 4 || end > self.primitives.len() || node.meta[0] != 0 || node.meta[1] != 0 { return fail("invalid leaf range"); }
                 for i in first..end {
-                    if covered[i] || !encloses(bounds(&self.primitives[i]).0, bounds(&self.primitives[i]).1) { return fail("invalid leaf coverage"); }
+                    let (lo, hi) = Self::panel_bounds(&self.primitives[i], joined.as_ref());
+                    if covered[i] || !encloses(lo, hi) { return fail("invalid leaf coverage"); }
                     covered[i] = true;
                 }
             } else {

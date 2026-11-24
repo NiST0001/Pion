@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { sessionDiscoveryDirectory } from '../../../../src/main/agent/session-discovery'
 import { NativeHistoryReader, NATIVE_HISTORY_LIMITS, NATIVE_HISTORY_RESPONSE_BYTES } from '../../../../src/host/native/conversation/history-reader'
+import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
+import { NATIVE_FILE_CHANGE } from '../../../../src/shared/desktop-protocol/native-file-change'
+import { encodeNativePreviewPng } from '../../../../src/host/native/media/attachment-preview-codec'
 
 // No SDK client/factory/runtime is loaded by this focused reader suite. Capture
 // the public inMemory boundary and emulate only getBranch's parent walk.
@@ -84,18 +87,195 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     await expect(f.reader.index({ target: f.target, sourceRevision: response.sourceRevision }, () => {})).rejects.toThrow()
   })
 
-  it('preserves actual call/result IDs and text-only results without arguments, usage or images', async () => {
+  it('preserves a summary-only assistant slot on a verified page without replay metadata', async () => {
+    const row = entry('a1', 'u1', 'assistant', [{ type: 'thinking', thinking: 'ambiguous',
+      thinkingSignature: JSON.stringify({ type: 'reasoning', id: 'rs_test', summary: [{ type: 'summary_text', text: 'Display summary' }],
+        encrypted_content: 'private ciphertext' }) }])
+    const f = await fixture([header, entry('u1', null), { ...row,
+      message: { ...row.message, provider: 'openai-codex', api: 'openai-codex-responses' } }])
+    const page = await f.reader.page(f.params, () => {})
+    const frame = { kind: 'response', id: 1, ok: true, value: page }
+    const wire = nativeDisplayPayload(frame, 'session.history.page', false)
+    expect(wire).toMatchObject({ value: { page: { entries: [expect.anything(), { id: 'a1', message: {
+      content: [], _pionThinkingSummary: { source: 'openai-codex-responses', text: 'Display summary', partial: false }
+    } }] } } })
+    expect(JSON.stringify(wire)).not.toMatch(/ambiguous|ciphertext|thinkingSignature/)
+    expect(JSON.stringify(nativeDisplayPayload(frame))).not.toContain('_pionThinkingSummary')
+  })
+
+  it('publishes only regenerated user thumbnails and ordered placeholders on the selected page response', async () => {
+    const png = Buffer.from(await encodeNativePreviewPng({ width: 1, height: 1, rgba: Uint8Array.of(1, 2, 3, 255) })).toString('base64')
+    const image = { type: 'image', mimeType: 'image/png', data: png }
+    const clean = (value: ReturnType<typeof entry>) => {
+      const { source: _source, ...message } = value.message
+      return { ...value, message }
+    }
+    const f = await fixture([header, clean(entry('orphan', null, 'user', [image])),
+      clean(entry('u1', null, 'user', [{ type: 'text', text: 'caption' }, image,
+        { ...image, data: 'file:///private.png' }, { ...image, mimeType: 'image/gif', data: 'R0lGODlh' },
+        { ...image, screenshot: true }])), clean(entry('a1', 'u1', 'assistant', [image])),
+      clean(entry('u2', 'a1', 'user', [{ ...image, mimeType: 'image/webp' }]))])
+    let selected = true
+    const page = await f.reader.page(f.params, () => {}, { assertSelected: () => { if (!selected) throw Error('retired') } })
+    const envelope = { kind: 'response', ok: true, id: 1, value: page }
+    const projected = () => JSON.parse(JSON.stringify(nativeDisplayPayload(envelope, 'session.history.page'))).value.page
+    const wire = projected()
+    expect(wire).toMatchObject({ start: 0, end: 3, total: 3, leafId: 'u2' })
+    expect(wire.entries.map((row: { id: string }) => row.id)).toEqual(['u1', 'a1', 'u2'])
+    expect(wire.entries[0].message._pionUserImages).toEqual({ version: 1, omitted: 0, items: [
+      { partIndex: 1, thumbnail: { mimeType: 'image/png', width: 1, height: 1, data: expect.any(String) } },
+      { partIndex: 3, thumbnail: null }
+    ] })
+    expect(wire.entries[2].message).toMatchObject({ role: 'user', content: [], _pionUserImages: { items: [{ partIndex: 0, thumbnail: null }] } })
+    expect(JSON.stringify(wire)).not.toContain(png)
+    expect(JSON.stringify(wire)).not.toContain('file:///private.png')
+    expect(JSON.stringify(nativeDisplayPayload(envelope))).not.toContain('_pionUserImages')
+    expect(nativeDisplayPayload({ kind: 'event', value: { role: 'user', _pionUserImages: image } })).toEqual({ kind: 'event', value: { role: 'user' } })
+    selected = false
+    expect(projected()).toEqual(page.page)
+  }
+
+  it('keeps exhausted preview slots and omits media from histories with off-branch screenshot provenance', async () => {
+    const targetImage = { type: 'image', mimeType: 'image/png', data: 'AAAA' }
+    const inputs = Array.from({ length: 6 }, () => targetImage)
+    const user = { ...entry('user', null), message: { role: 'user', content: inputs } }
+    const f = await fixture([header, user])
+    const request = async () => {
+      const value = await f.reader.page(f.params, () => {}, { assertSelected: () => {} })
+      return JSON.parse(JSON.stringify(nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value }, 'session.history.page'))).value.page
+    }
+    expect(await request()).toMatchObject({ end: 1, entries: [{ message: { _pionUserImages: {
+      version: 1, omitted: 2, items: [0, 1, 2, 3].map(partIndex => ({ partIndex, thumbnail: null }))
+    } } }] })
+    const taint = { type: 'custom', customType: 'pion.computer-use.retained.v1', id: 'taint', parentId: null, timestamp: header.timestamp }
+    await fs.writeFile(f.path, [header, taint, user].map(row => JSON.stringify(row)).join('\n'))
+    const ret = await request()
+    expect(ret).toMatchObject({ start: 0, end: 1, total: 1, leafId: 'user' })
+    expect(ret.entries[0]).not.toHaveProperty('message')
+  })
+
+  it('returns scoped persisted live evidence across physical windows and rejects conflicting claims', async () => {
+    const f = await fixture()
+    const receipt = (id: string, parentId: string, entryId: string, inputId: string, cwd = f.target.cwd) => ({
+      type: 'custom', customType: 'pion-message-identity', id, parentId, timestamp: header.timestamp,
+      data: { version: 1, runtimeId: 'runtime', inputId, entryId, role: 'user', cwd,
+        sessionId: f.target.sessionId, sessionPath: f.target.sessionPath }
+    })
+    const lines = [header, entry('u1', null), entry('discarded', 'u1'), entry('u2', 'u1'),
+      receipt('r1', 'u2', 'u1', 'runtime:message:1'), receipt('wrong', 'r1', 'u1', 'runtime:message:9', '/other'),
+      receipt('r2', 'wrong', 'u2', 'runtime:message:2'), receipt('r3', 'r2', 'u2', 'runtime:message:3')]
+    await fs.writeFile(f.path, lines.map(line => JSON.stringify(line)).join('\n'))
+    const latest = await f.reader.page({ ...f.params, limit: 1, liveProbes: [
+      'input:runtime:message:1', 'input:runtime:message:2', 'sdk:discarded', 'sdk:unknown'
+    ] }, () => {})
+    expect(latest.page.entries.map(slot => slot.id)).toEqual(['r3'])
+    expect(latest.liveMatches).toEqual(expect.arrayContaining([
+      { entryId: 'discarded', position: null }, { entryId: 'u1', position: 0, inputId: 'runtime:message:1' }
+    ]))
+    expect(latest.liveMatches).toHaveLength(2)
+    const older = await f.reader.page({ ...f.params, before: 2, liveProbes: [], sourceRevision: latest.sourceRevision }, () => {})
+    expect(older.liveMatches).toEqual([{ entryId: 'u1', position: 0, inputId: 'runtime:message:1' }])
+  })
+
+  it('preserves actual call/result IDs and omits summaries for mixed media', async () => {
     const result = entry('result-sdk', 'assistant-sdk', 'toolResult', [
       { type: 'text', text: 'original failure' }, { type: 'image', data: 'private-bytes', mimeType: 'image/png' }])
-    Object.assign(result.message, { toolCallId: 'call-sdk', isError: true })
+    Object.assign(result.message, { toolCallId: 'call-sdk', toolName: 'read', isError: true })
     const f = await fixture([header, entry('assistant-sdk', null, 'assistant', [
-      { type: 'toolCall', id: 'call-sdk', name: 'write', arguments: { secret: 'raw-param' } }]), result])
+      { type: 'toolCall', id: 'call-sdk', name: 'read', arguments: { path: 'raw-param' } }]), result])
     const page = await f.reader.page(f.params, () => {})
     expect(page.page.entries[0]).toMatchObject({ id: 'assistant-sdk', message: { role: 'assistant',
-      content: [{ type: 'toolCall', id: 'call-sdk', name: 'write' }] } })
+      content: [{ type: 'toolCall', id: 'call-sdk', name: 'read' }] } })
     expect(page.page.entries[1]).toMatchObject({ id: 'result-sdk', message: { role: 'toolResult',
-      toolCallId: 'call-sdk', isError: true, content: [{ type: 'text', text: 'original failure' }] } })
-    expect(JSON.stringify(page)).not.toMatch(/arguments|raw-param|private-bytes|usage|source"/)
+      toolCallId: 'call-sdk', isError: true, content: [] } })
+    const wire = nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value: page })
+    expect(JSON.stringify(wire)).not.toMatch(/arguments|original failure|raw-param|private-bytes|usage|source"|_pionToolSummary/)
+  })
+
+  it('suppresses unresolved disk result bodies before budgeting, using duplicates outside the page', async () => {
+    const call = (id: string, name: string) => ({ type: 'toolCall', id, name, arguments: { path: 'raw-argument' } })
+    const result = (id: string, parentId: string, toolName: unknown, text = 'raw-result', toolCallId = id) => {
+      const row = entry(id, parentId, 'toolResult', text)
+      Object.assign(row.message, { toolCallId, toolName, isError: false, details: { diff: 'raw-details' } })
+      return row
+    }
+    const f = await fixture([header, entry('u1', null),
+      entry('abandoned', 'u1', 'assistant', [call('safe', 'write'), call('orphan', 'write')]),
+      entry('a1', 'u1', 'assistant', [call('missing', 'write'), call('conflict', 'edit'), call('invalid', 'write'),
+        call('duplicate', 'read'), call('repeated', 'read'), call('safe', 'read')]),
+      result('missing', 'a1', undefined),
+      result('conflict', 'missing', 'read', 'raw-result' + 'x'.repeat(NATIVE_HISTORY_RESPONSE_BYTES)),
+      result('invalid', 'conflict', null), result('duplicate', 'invalid', 'read'),
+      result('repeated', 'duplicate', 'read'), result('orphan', 'repeated', 'read'),
+      result('safe', 'orphan', 'read', 'retained read output'),
+      result('repeat-outside', 'safe', 'read', 'raw-result', 'repeated'),
+      entry('late-call', 'repeat-outside', 'assistant', [call('duplicate', 'write')])])
+    const value = await f.reader.page({ ...f.params, before: 9, limit: 7 }, () => {})
+    const ids = ['missing', 'conflict', 'invalid', 'duplicate', 'repeated', 'orphan', 'safe']
+    const wire = nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value }) as { value: typeof value }
+    for (const page of [value.page, wire.value.page]) {
+      expect(page.entries.map(row => row.id)).toEqual(ids)
+      expect(page.entries.map(row => row.message)).toEqual(ids.map(toolCallId => ({
+        role: 'toolResult', toolCallId, isError: false, timestamp: 1767225601000.5,
+        content: [], ...(page === wire.value.page && toolCallId === 'safe'
+          ? { toolName: 'read', _pionToolSummary: '输出已省略（1 段文本）' } : {})
+      })))
+      expect(JSON.stringify(page)).not.toMatch(/retained read output|raw-result|raw-details|raw-argument|_pionFileChange/)
+    }
+  })
+
+  it('mints bounded evidence on actual result rows across page boundaries', async () => {
+    const assistant = entry('assistant-sdk', 'u1', 'assistant', [
+      { type: 'toolCall', id: 'edit-call', name: 'edit', arguments: { path: 'src/example.ts', edits: [{ oldText: 'unused', newText: 'unused' }] } },
+      { type: 'toolCall', id: 'write-call', name: 'write', arguments: { path: 'README', content: '中文\n' } }])
+    const edit = entry('edit-result', 'assistant-sdk', 'toolResult', [{ type: 'text', text: 'private edit summary' }])
+    Object.assign(edit.message, { toolCallId: 'edit-call', toolName: 'edit', isError: false,
+      details: { diff: '-1 old\n+1 new\n+2 ' + '样 '.repeat(3000) + '\n+3 omitted', patch: 'private patch' } })
+    const write = entry('write-result', 'edit-result', 'toolResult', [{ type: 'text', text: 'private write summary' }])
+    Object.assign(write.message, { toolCallId: 'write-call', toolName: 'write', isError: false, [NATIVE_FILE_CHANGE]: { fake: true } })
+    const f = await fixture([header, entry('u1', null), assistant, edit, write])
+    const value = await f.reader.page({ ...f.params, limit: 2 }, () => {})
+    const wire = nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value }) as { value: typeof value }
+    expect(wire.value.page.entries.map(row => row.message?.[NATIVE_FILE_CHANGE])).toEqual([
+      { version: 1, userEntryId: 'u1', path: 'src/example.ts', kind: 'edit', additions: 3, deletions: 1, diff: '-1 old\n+1 new', omittedLines: 2 },
+      { version: 1, userEntryId: 'u1', path: 'README', kind: 'write', additions: 2, deletions: 0, diff: '+1 中文\n+2 ', omittedLines: 0 }
+    ])
+    expect(wire.value.page.entries.map(row => row.message?._pionToolSummary)).toEqual([
+      '输出已省略（1 段文本）', '输出已省略（1 段文本）'
+    ])
+    expect(JSON.stringify(wire)).not.toMatch(/private|fake|arguments|details|unused/)
+    expect(JSON.stringify(value)).not.toMatch(/private|fake|arguments|details|unused|_pionFileChange/)
+    expect(JSON.stringify(nativeDisplayPayload({ kind: 'event', value }))).not.toContain(NATIVE_FILE_CHANGE)
+  })
+
+  it('omits unsafe, unlinked, ambiguous, failed, and off-branch file-change records', async () => {
+    const cases = [
+      { id: 'secret', path: 'src/example.ts', content: 'fine\n' + 'a '.repeat(3000) + '\nAPI_KEY=private-value' },
+      { id: 'dotenv', path: '.env.local', content: 'private-value' },
+      { id: 'svg', path: 'media/image.SVG', content: '<title>private-value</title>' },
+      { id: 'binary', result: { details: { binary: true } } },
+      { id: 'nested', result: { parentToolCallId: 'outer' } },
+      { id: 'failed', result: { isError: true } },
+      { id: 'unknown', result: { isError: undefined } },
+      { id: 'wrong', result: { toolName: 'edit' } },
+      { id: 'external', path: '/outside/file.txt' },
+      { id: 'duplicate' }
+    ]
+    const call = ({ id, path = 'src/example.ts', content = 'private-value' }: typeof cases[number]) =>
+      ({ type: 'toolCall', name: 'write', id, arguments: { path, content } })
+    const result = (id: string, parentId: string, toolCallId: string, extra?: object) => {
+      const row = entry(id, parentId, 'toolResult', [{ type: 'text', text: 'private-value' }])
+      Object.assign(row.message, { toolCallId, toolName: 'write', isError: false, ...extra })
+      return row
+    }
+    const rows = cases.map(({ id, result: extra }, index) => result(`r-${id}`, index ? `r-${cases[index - 1]!.id}` : 'a1', id, extra))
+    const f = await fixture([header, entry('u1', null),
+      entry('discarded', 'u1', 'assistant', [call({ id: 'off-branch' })]),
+      entry('a1', 'u1', 'assistant', [...cases.map(call), call({ id: 'duplicate' }), call({ id: 'another-turn' })]),
+      ...rows, result('orphan', rows.at(-1)!.id, 'off-branch'), entry('u2', 'orphan'), result('late', 'u2', 'another-turn')])
+    const value = await f.reader.page(f.params, () => {})
+    const wire = JSON.stringify(nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value }))
+    expect(wire).not.toMatch(/_pionFileChange|private-value|arguments|details|discarded/)
   })
 
   it('projects full selected-branch tasks independently of history windows without replay', async () => {
@@ -161,23 +341,38 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     })
     const record = { version: 1, userEntryId: 'u1', inputId: 'runtime:1', ...timing }
     const f = await fixture([header, entry('u1', null),
-      receipt('abandoned', 'u1', { ...record, finishedAt: startedAt + 9999, durationMs: 9999 }),
+      receipt('abandoned', 'u1', { ...record, durationMs: -1 }),
       entry('a1', 'u1', 'assistant'), receipt('receipt', 'a1', record)])
     const bytes = await fs.readFile(f.path)
     const response = await f.reader.page({ ...f.params, before: 1, limit: 1 }, () => {})
     expect(response.page.entries[0]!.message).toMatchObject({ timestamp: startedAt, _pionTurnTiming: timing })
     expect(JSON.stringify(response)).not.toMatch(/runtime:1|pion-turn-timing|abandoned/)
     expect(await fs.readFile(f.path)).toEqual(bytes)
-    for (const data of [{ ...record, version: 2 }, { ...record, startedAt: startedAt + 1 },
-      { ...record, userEntryId: 'missing' }, { ...record, durationMs: -1 }]) {
+    for (const data of [{ ...record, version: 2 }, { ...record, userEntryId: 'missing' }]) {
+      // Unknown claims neither add a timing nor invalidate a real one by reusing its input ID.
+      const unknown = await fixture([header, entry('u1', null), entry('u2', 'u1'),
+        receipt('r1', 'u2', record), receipt('r2', 'r1', data)])
+      const page = await unknown.reader.page({ ...unknown.params, before: 2 }, () => {})
+      expect(page.page.entries[0]!.message?._pionTurnTiming).toEqual(timing)
+      expect(page.page.entries[1]!.message).not.toHaveProperty('_pionTurnTiming')
+    }
+    for (const data of [{ ...record, startedAt: startedAt + 1, durationMs: 1199 }, { ...record, durationMs: -1 }]) {
       const invalid = await fixture([header, entry('u1', null), receipt('receipt', 'u1', data)])
       const page = await invalid.reader.page({ ...invalid.params, before: 1 }, () => {})
-      expect(page.page.entries[0]!.message).not.toHaveProperty('_pionTurnTiming')
+      expect(page.page.entries[0]!.message).toMatchObject({ timestamp: startedAt, _pionTurnTiming: null })
     }
     const conflict = await fixture([header, entry('u1', null), receipt('r1', 'u1', record),
       receipt('r2', 'r1', { ...record, outcome: 'failed' })])
     const page = await conflict.reader.page({ ...conflict.params, before: 1 }, () => {})
-    expect(page.page.entries[0]!.message).not.toHaveProperty('_pionTurnTiming')
+    expect(page.page.entries[0]!.message).toMatchObject({ timestamp: startedAt, _pionTurnTiming: null })
+    expect(JSON.stringify(page)).toContain('"_pionTurnTiming":null')
+
+    const reused = await fixture([header, entry('u1', null), receipt('r1', 'u1', record),
+      entry('u2', 'r1'), entry('u3', 'u2'), receipt('r2', 'u3', { ...record, userEntryId: 'u2' })])
+    const reusedPage = await reused.reader.page({ ...reused.params, before: 4 }, () => {})
+    expect(reusedPage.page.entries[0]!.message?._pionTurnTiming).toBeNull()
+    expect(reusedPage.page.entries[2]!.message?._pionTurnTiming).toBeNull()
+    expect(reusedPage.page.entries[3]!.message).not.toHaveProperty('_pionTurnTiming')
   })
 
   it.each([

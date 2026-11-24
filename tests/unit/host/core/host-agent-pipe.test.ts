@@ -1,9 +1,16 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { expect, it, vi } from 'vitest'
 import { AGENT_FRAME_BYTES, serveAgentPipe } from '../../../../src/host/agent-pipe'
 import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
-import type { openAgentService } from '../../../../src/host/agent-service'
-import { AGENT_HELLO, parseAgentRequest } from '../../../../src/shared/desktop-protocol/agent'
+import { openAgentService } from '../../../../src/host/agent-service'
+import { sessionDiscoveryDirectory } from '../../../../src/main/agent/session-discovery'
+import { IPC_EVENTS } from '../../../../src/shared/ipc'
+import { AGENT_HELLO, parseAgentRequest, type AgentRequest } from '../../../../src/shared/desktop-protocol/agent'
+import { defaultDockLayout } from '../../../../src/shared/native-layout-migration'
+import { NativeDisplaySettingsStore } from '../../../../src/host/native/system/display-settings'
 import { ProfilePipePeer } from '../../support/profile-pipe-peer'
 
 const paths = { userData: '/tmp/test-profile', sdkAgentDir: '/tmp/test-sdk', nodeExecutable: '/tmp/test-node', runtimeEntry: '/tmp/test-runtime' }
@@ -14,6 +21,155 @@ async function handshake(peer: ProfilePipePeer) {
   await peer.send({ kind: 'desktop-accept', major: 1, minor: 0, families: ['agent', 'control'] })
   expect((await peer.next()).kind).toBe('ready')
 }
+
+const startTarget = { cwd: '/project', sessionPath: null, sessionId: null, selectionRevision: 1 }
+
+it('parses conversation.start only for a draft and an explicit mode', () => {
+  const request = (params: unknown) => ({ kind: 'request', id: 1, method: 'conversation.start', params })
+  for (const mode of ['build', 'plan']) {
+    const value = request({ target: startTarget, mode })
+    expect(parseAgentRequest(JSON.stringify(value))).toEqual(value)
+  }
+  for (const params of [
+    { target: startTarget },
+    { target: startTarget, mode: 'auto' },
+    { target: startTarget, mode: 'build', message: '' },
+    { target: { ...startTarget, sessionPath: '/sdk/s.jsonl', sessionId: 's' }, mode: 'plan' },
+    { target: { ...startTarget, sessionId: 's' }, mode: 'plan' },
+    { target: { ...startTarget, draftId: 'draft' }, mode: 'plan' }
+  ]) expect(() => parseAgentRequest(JSON.stringify(request(params)))).toThrow()
+})
+
+it.each([false, true])('routes conversation.start only on an interactive pipe (readOnly=%s)', async readOnly => {
+  const input = new PassThrough(), output = new PassThrough(), peer = new ProfilePipePeer(output, input)
+  const request = { kind: 'request', id: 1, method: 'conversation.start', params: { target: startTarget, mode: 'plan' } }
+  const value = { phase: 'accepted', target: startTarget, info: { sessionId: 'new', isStreaming: false, messageCount: 0 } }
+  const service = { request: vi.fn(async () => value), retire: vi.fn(), shutdown: vi.fn(async () => {}) }
+  const server = serveAgentPipe(input, output, { ...paths, readOnly }, async () => service as never)
+  void server.catch(() => {})
+  try {
+    await handshake(peer)
+    await peer.send(request)
+    if (readOnly) {
+      expect(await peer.next()).toEqual({ kind: 'response', id: 1, ok: false, error: 'operation-read-only' })
+      expect(service.request).not.toHaveBeenCalled()
+    } else {
+      expect(await peer.next()).toEqual({ kind: 'response', id: 1, ok: true, value })
+      expect(service.request).toHaveBeenCalledExactlyOnceWith(request)
+    }
+    await peer.send({ kind: 'shutdown' })
+    expect(await peer.next()).toEqual({ kind: 'stopped' })
+    await server
+  } finally {
+    input.destroy(); output.destroy(); await server.catch(() => {})
+  }
+})
+
+it('carries Chinese historical titles and scalar-safe previews from SDK JSONL through session.list', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pion-utf8-list-'))
+  const sdkAgentDir = join(root, 'sdk'), cwd = join(root, 'project')
+  const directory = sessionDiscoveryDirectory(cwd, sdkAgentDir)
+  const input = new PassThrough(), output = new PassThrough(), peer = new ProfilePipePeer(output, input)
+  const timestamp = '2025-01-01T00:00:00.000Z'
+  const chinese = '请检查这个场景🙂'
+  const boundary = '中'.repeat(119) + '🙂'
+  const text = (value: string) => ({ type: 'text', text: value })
+  const fixture = (id: string, content: unknown, ...extra: object[]) => writeFile(join(directory, `${id}.jsonl`), [
+    { type: 'session', id, version: 3, cwd, timestamp, extra: 'PRIVATE HEADER' },
+    { type: 'message', id: 'u', parentId: null, timestamp, message: { role: 'user', content, timestamp: Date.parse(timestamp) } },
+    { type: 'message', id: 'a', parentId: 'u', timestamp, message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'PRIVATE REASONING' }] } },
+    ...extra
+  ].map(row => JSON.stringify(row)).join('\n') + '\n')
+  let server: Promise<void> | undefined
+  let raw: unknown
+  try {
+    await mkdir(directory, { recursive: true })
+    const name = (id: string, parentId: string, name: string) => ({ type: 'session_info', id, parentId, timestamp, name })
+    await fixture('named', chinese, name('old', 'a', '旧标题'), name('n', 'old', '  BlenderMCP 中文🙂  '))
+    await fixture('unnamed', [{ type: 'thinking', thinking: 'PRIVATE USER BLOCK' }, text(chinese)])
+    await fixture('boundary', [text(boundary + '尾')], name('old', 'a', '旧标题'), name('n', 'old', '  '))
+    const { SessionManager } = await import('@earendil-works/pi-coding-agent')
+    const sdk = await SessionManager.list(cwd, directory)
+    expect(sdk.find(row => row.id === 'unnamed')?.firstMessage).toBe(chinese)
+    expect(sdk.find(row => row.id === 'boundary')?.firstMessage.slice(0, 120)).toMatch(/[\uD800-\uDBFF]$/u)
+    server = serveAgentPipe(input, output, { userData: join(root, 'profile'), sdkAgentDir,
+      runtimeEntry: join(root, 'unused-runtime'), nodeExecutable: join(root, 'unused-node'), readOnly: true }, async (paths, publish) => {
+      const service = await openAgentService(paths, publish)
+      return { ...service, request: async request => {
+        const value = await service.request(request)
+        if (request.method === 'session.list') raw = value
+        return value
+      } }
+    })
+    void server.catch(() => {})
+    await handshake(peer)
+    for (const id of [1, 2]) {
+      await peer.send({ kind: 'request', id, method: 'session.list', params: { cwd } })
+      let frame = await peer.next()
+      while (frame.kind === 'event') frame = await peer.next()
+      expect(frame).toMatchObject({ kind: 'response', id, ok: true })
+      expect(frame.value).toEqual(JSON.parse(JSON.stringify(raw)))
+      expect(frame.value).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'named', name: 'BlenderMCP 中文🙂', preview: chinese }),
+        expect.objectContaining({ id: 'unnamed', preview: chinese, sidebarRevision: 1 }),
+        expect.objectContaining({ id: 'boundary', preview: boundary })
+      ]))
+      for (const row of frame.value as { id: string }[]) {
+        if (row.id !== 'named') expect(row).not.toHaveProperty('name')
+      }
+      expect(JSON.stringify(frame)).not.toMatch(/PRIVATE|firstMessage|allMessagesText/)
+    }
+    await peer.send({ kind: 'shutdown' })
+    let stopped = await peer.next()
+    while (stopped.kind === 'event') stopped = await peer.next()
+    expect(stopped.kind).toBe('stopped')
+    await server
+  } finally {
+    input.destroy(); output.destroy(); await server?.catch(() => {})
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('projects explicit row fields on native session-list responses and updates', () => {
+  const clean = { path: '/sdk/session.jsonl', id: 'id', projectCwd: '/work', preview: '中文🙂', sidebarRevision: 2, totalTokens: 100 }
+  const raw = { ...clean, firstMessage: 'arbitrary', allMessagesText: 'arbitrary', reasoning: 'private', extras: { text: 'private' } }
+  const reply = { kind: 'response', id: 1, ok: true, value: [raw] }
+  const push = { kind: 'event', sequence: 1, channel: IPC_EVENTS.AgentSessions, value: [raw] }
+  expect(nativeDisplayPayload(reply, 'session.list')).toEqual({ ...reply, value: [clean] })
+  expect(nativeDisplayPayload(push)).toEqual({ ...push, value: [clean] })
+})
+
+it('applies the handshake deadline only before acceptance, not to profile loading', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const input = new PassThrough(), output = new PassThrough()
+  const peer = new ProfilePipePeer(output, input)
+  const service = { request: vi.fn(), retire: vi.fn(), shutdown: vi.fn(async () => {}) }
+  let entered!: () => void, initialized!: () => void
+  const opening = new Promise<void>(resolve => { entered = resolve })
+  const pending = new Promise<void>(resolve => { initialized = resolve })
+  const open = vi.fn<typeof openAgentService>().mockImplementation(async () => {
+    entered(); await pending
+    return service as never
+  })
+  const server = serveAgentPipe(input, output, paths, open)
+  void server.catch(() => {})
+  try {
+    const ready = handshake(peer)
+    void ready.catch(() => {})
+    await opening
+    await vi.advanceTimersByTimeAsync(5001)
+    expect(input.destroyed).toBe(false)
+    initialized()
+    await ready
+    await peer.send({ kind: 'shutdown' })
+    expect((await peer.next()).kind).toBe('stopped')
+    await server
+  } finally {
+    initialized(); input.destroy(); output.destroy()
+    await server.catch(() => {})
+    vi.useRealTimers()
+  }
+})
 
 function maximumPreviewValue() {
   const chunk = (kind: string, data: Buffer) => {
@@ -115,6 +271,77 @@ it('keeps original attachment bytes off G1 without mutating the SDK payload', as
   await peer.send({ kind: 'shutdown' })
   expect(await peer.next()).toEqual({ kind: 'stopped' })
   await server
+})
+
+it('round-trips a retained fractional dock edit and its CAS witness through G1', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'pion-dock-wire-'))
+  const store = new NativeDisplaySettingsStore(join(dir, 'display.json'))
+  const input = new PassThrough(), output = new PassThrough(), peer = new ProfilePipePeer(output, input, AGENT_FRAME_BYTES)
+  const owned = async () => {}, live = () => {}
+  const service = { request: async (request: AgentRequest) => request.method === 'display.read'
+    ? store.read(JSON.stringify(request.params), owned) : store.setLayout(request.params, owned, live),
+  retire: vi.fn(), shutdown: () => store.shutdown() }
+  const server = serveAgentPipe(input, output, paths, vi.fn<typeof openAgentService>().mockResolvedValue(service as never))
+  void server.catch(() => {})
+  try {
+    await handshake(peer)
+    const read = async (id: number) => {
+      await peer.send({ kind: 'request', id, method: 'display.read', params: {} })
+      const reply = await peer.next()
+      expect(reply).toMatchObject({ kind: 'response', id, ok: true })
+      const { layout, visibility } = reply.value as Awaited<ReturnType<typeof store.read>>
+      return { layout, visibility }
+    }
+    const set = async (id: number, expected: Awaited<ReturnType<typeof read>>, next: typeof expected) => {
+      await peer.send({ kind: 'request', id, method: 'display.layout.set', params: { expected, next } })
+      expect(await peer.next()).toEqual({ kind: 'response', id, ok: true, value: { version: 1, ...next } })
+    }
+    const layout = defaultDockLayout()
+    const next = { layout, visibility: { projects: true, chat: true, review: true, terminal: false, gitCommitTree: false } }
+    await set(2, await read(1), next)
+    const expected = await read(3)
+    expect(expected).toEqual(next)
+    if (layout.root.type !== 'split') throw new Error('Missing split')
+    // Exact f64 representation of a possible Rust f32 divider position.
+    const resized = { ...next, layout: { ...layout, root: { ...layout.root, ratio: 0.09007222205400467 } } }
+    await set(4, expected, resized)
+    expect(await read(5)).toEqual(resized)
+    await peer.send({ kind: 'shutdown' })
+    expect(await peer.next()).toEqual({ kind: 'stopped' })
+    await server
+  } catch (error) {
+    if (output.destroyed) await server
+    throw error
+  } finally {
+    input.destroy()
+    await server.catch(() => {})
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+const dockRequest = JSON.stringify({ kind: 'request', id: 1, method: 'display.layout.set', params: {
+  expected: { layout: null, visibility: {} }, next: { layout: defaultDockLayout(),
+    visibility: { projects: true, chat: true, review: true, terminal: false, gitCommitTree: false } }
+} })
+it.each([
+  dockRequest.replace(/"ratio":[\d.]+/, '"ratio":"0.5"'),
+  dockRequest.replace(/"ratio":[\d.]+/, '"ratio":0.95'),
+  dockRequest.replace(/"ratio":[\d.]+/, '"ratio":0.5,"ratio":0.6'),
+  dockRequest.replace('"version":3', '"version":3e0'),
+  dockRequest.replace('"chat":true', '"chat":false'),
+  dockRequest.replace('"id":1', '"id":1.5'),
+  '{"kind":"request","id":1,"method":"verification.start","params":{"cwd":"/fixture","options":{"repairAttempt":1.5}}}',
+  '{"kind":"request","id":1,"method":"verification.start","params":{"cwd":"/fixture","options":{"repairAttempt":1.0}}}'
+])('retires G1 before dispatch on malformed layout or unrelated numeric token %#', async text => {
+  const input = new PassThrough(), output = new PassThrough(), peer = new ProfilePipePeer(output, input, AGENT_FRAME_BYTES)
+  const service = { request: vi.fn(), retire: vi.fn(), shutdown: vi.fn(async () => {}) }
+  const server = serveAgentPipe(input, output, paths, vi.fn<typeof openAgentService>().mockResolvedValue(service as never))
+  void server.catch(() => {})
+  await handshake(peer)
+  await peer.text(text)
+  await expect(server).rejects.toThrow(/Invalid agent (request|parameters)/)
+  expect(service.request).not.toHaveBeenCalled()
+  expect(service.retire).toHaveBeenCalled()
 })
 
 it('keeps signed fractional reading offsets on the live pipe through normal shutdown', async () => {

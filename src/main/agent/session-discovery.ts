@@ -199,7 +199,7 @@ async function readMetadata(
     if (entry.type === 'session') throw new SessionDiscoveryError()
     if (entry.type === 'session_info') {
       if (entry.name !== undefined && typeof entry.name !== 'string') throw new SessionDiscoveryError()
-      meta.name = (entry.name as string | undefined)?.trim() || undefined
+      meta.name = (entry.name as string | undefined)?.trim().replace(/[\uD800-\uDFFF]/gu, '\uFFFD') || undefined
     }
     if (entry.type !== 'message') return
     if (!record(entry.message) || !text(entry.message.role)) throw new SessionDiscoveryError()
@@ -216,22 +216,32 @@ async function readMetadata(
     }
     // Validate text blocks while avoiding the SDK's full-message join and its
     // accumulated allMessages array; empty blocks still contribute separators.
+    const capturePreview = message.role === 'user' && preview === undefined
+      && !Object.hasOwn(message, 'widgetKey') && !Object.hasOwn(message, 'widgetLines')
+    let prefix = '', remaining = 120
+    const append = (value: string) => {
+      if (!capturePreview) return
+      for (const point of value) {
+        if (!remaining) break
+        remaining--
+        // Escaped lone surrogates are legal to JSON.parse but rejected by Rust.
+        prefix += point.replace(/[\uD800-\uDFFF]/u, '\uFFFD')
+      }
+    }
     if (typeof message.content === 'string') {
-      if (message.role === 'user' && preview === undefined && message.content) preview = message.content.slice(0, 120)
+      append(message.content)
     } else {
-      let prefix = ''
       let blocks = 0
-      let nonempty = false
       for (const block of message.content) {
         if (!record(block) || !text(block.type)) throw new SessionDiscoveryError()
         if (block.type !== 'text') continue
         if (typeof block.text !== 'string') throw new SessionDiscoveryError()
-        if (blocks++ > 0) prefix = (prefix + ' ').slice(0, 120)
-        if (block.text.length) nonempty = true
-        if (prefix.length < 120) prefix += block.text.slice(0, 120 - prefix.length)
+        if (block.redacted === true || Object.hasOwn(block, 'widgetKey') || Object.hasOwn(block, 'widgetLines')) continue
+        if (blocks++ > 0) append(' ')
+        append(block.text)
       }
-      if (message.role === 'user' && preview === undefined && (nonempty || blocks > 1)) preview = prefix
     }
+    if (prefix) preview = prefix
   }
   const chunk = Buffer.alloc(64 * 1024)
   let pending: Buffer[] = []

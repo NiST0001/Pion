@@ -45,7 +45,7 @@ export class SessionOrganizationStore {
     return this.pending.then(() => undefined)
   }
 
-  async update(input: unknown, assertCurrent: () => void = () => {}): Promise<SessionOrganization> {
+  async update(input: unknown, assertCurrent: () => void = () => {}, expectedRevision?: number): Promise<SessionOrganization> {
     // Capture the patch before it waits behind another filesystem transaction.
     const change = validateSessionOrganizationChange(input)
     return this.serial(async () => {
@@ -53,6 +53,9 @@ export class SessionOrganizationStore {
       const path = this.path()
       const current = await this.read(path)
       assertCurrent()
+      if (expectedRevision !== undefined && current.revision !== expectedRevision) {
+        throw new Error('Organization changed; refresh before saving')
+      }
       const next = applyValidatedSessionOrganizationChange(current, change)
       assertCurrent()
       await writeAtomicJson(path, next, assertCurrent)

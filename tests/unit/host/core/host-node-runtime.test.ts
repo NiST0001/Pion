@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { beforeEach, expect, it, vi } from 'vitest'
 
-const mock = vi.hoisted(() => ({ starts: 0, stops: 0, options: undefined as unknown, hashStream: undefined as PassThrough | undefined }))
+const mock = vi.hoisted(() => ({ starts: 0, stops: 0, options: undefined as unknown, hashStream: undefined as PassThrough | undefined,
+  getState: vi.fn() }))
 vi.mock('node:fs', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:fs')>()
   return { ...original, createReadStream: (...args: Parameters<typeof original.createReadStream>) => mock.hashStream ?? original.createReadStream(...args) }
@@ -16,6 +17,7 @@ vi.mock('@earendil-works/pi-coding-agent', () => ({
     constructor(options: unknown) { mock.options = options }
     async start() { mock.starts++ }
     async stop() { mock.stops++ }
+    getState() { return mock.getState() }
   }
 }))
 import { RpcClient } from '@earendil-works/pi-coding-agent'
@@ -43,6 +45,23 @@ it('defers filesystem checks to start, binds selected paths and forwards the pri
     expect(runtime.didNotSpawn?.(client)).toBe(false)
     expect(runtime.cliPath()).toBe(entry)
   } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+it('normalizes only Pi’s no-model sentinel before send admission', async () => {
+  const client = createNodeAgentRuntime({ nodeExecutable: process.execPath, cliPath: process.execPath }).createClient({})
+  const receipt = { sessionId: 'session', isStreaming: false, isCompacting: false }
+  const model = { id: 'unknown', name: 'unknown', provider: 'unknown', api: 'unknown', baseUrl: '',
+    reasoning: false, input: [], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 0, maxTokens: 0 }
+  const raw = Object.freeze({ ...receipt, model })
+  mock.getState.mockResolvedValueOnce(raw)
+  expect(await client.getState()).toStrictEqual({ ...receipt, model: undefined })
+  expect(raw.model).toBe(model)
+  const configured = { ...receipt, model: { ...model, api: 'openai-completions', baseUrl: 'http://127.0.0.1:1/v1', contextWindow: 4096, maxTokens: 512 } }
+  mock.getState.mockResolvedValueOnce(configured)
+  expect(await client.getState()).toBe(configured)
+  const failure = new Error('state receipt missing')
+  mock.getState.mockRejectedValueOnce(failure)
+  await expect(client.getState()).rejects.toBe(failure)
 })
 
 it('selects explicit development or packaged resources paths without probing', () => {

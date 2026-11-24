@@ -20,6 +20,10 @@ pub enum PickerOutcome {
     Unknown(String),
 }
 
+/// UI metadata only; a status projection never clones local paths or owns the request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerPhase { Waiting, Selected, Cancelled, Unconfirmed }
+
 struct Request {
     id: u64,
     // Retain even a completed unknown source; a completed future is never polled again.
@@ -36,15 +40,23 @@ pub struct LocalFilePicker {
 
 impl LocalFilePicker {
     pub fn start(&mut self, cx: &mut App) -> Option<u64> {
+        self.start_prompt(false, cx)
+    }
+
+    pub fn start_directory(&mut self, cx: &mut App) -> Option<u64> {
+        self.start_prompt(true, cx)
+    }
+
+    fn start_prompt(&mut self, directory: bool, cx: &mut App) -> Option<u64> {
         if self.closing || self.is_busy() {
             return None;
         }
         let id = self.next_id.checked_add(1)?;
         let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("选择文件".into()),
+            files: !directory,
+            directories: directory,
+            multiple: !directory,
+            prompt: Some(if directory { "选择项目目录" } else { "选择文件" }.into()),
         });
         self.install(id, Box::pin(async move {
             match receiver.await {
@@ -74,6 +86,16 @@ impl LocalFilePicker {
 
     pub fn closing(&self) -> bool {
         self.closing
+    }
+
+    pub fn phase(&self, id: u64) -> Option<PickerPhase> {
+        let r = self.request.as_ref().filter(|r| r.id == id)?;
+        Some(match r.outcome.as_ref() {
+            None => PickerPhase::Waiting,
+            Some(PickerOutcome::Selected(_)) => PickerPhase::Selected,
+            Some(PickerOutcome::Cancelled) => PickerPhase::Cancelled,
+            Some(PickerOutcome::Unknown(_)) => PickerPhase::Unconfirmed,
+        })
     }
 
     pub fn outcome(&self, id: u64) -> Option<PickerOutcome> {

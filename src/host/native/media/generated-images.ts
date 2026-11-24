@@ -4,8 +4,10 @@ import { isAbsolute, resolve, relative, sep } from 'node:path'
 import { validateImageReferencePaths, type GeneratedImageDetails } from '../../../shared/image-generation'
 import {
   NATIVE_GENERATED_IMAGE_LIMITS as L, type NativeGeneratedImageMetadata,
-  type NativeGeneratedImagePreview, type NativeGeneratedImageReference
+  type NativeGeneratedImagePreview, type NativeGeneratedImageReference, type NativeGeneratedImageBinding
 } from '../../../shared/native-generated-images'
+import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
+import { parseNativeGeneratedImageBinding } from '../../../shared/desktop-protocol/native-generated-images'
 import { snapshotGeneratedPngBytes } from '../../../main/agent/generated-image-bytes'
 import { assertGeneratedPngData } from '../../../main/agent/png-validation'
 import { decodeNativePreviewPng, encodeNativePreviewPng, scaleNativePreview } from './attachment-preview-codec'
@@ -17,10 +19,27 @@ export interface NativeGeneratedImageSource {
   bytes: Uint8Array
   details: GeneratedImageDetails
   assertCurrent(): void
+  /** Only set by the bridge for a correlated builtin execution. */
+  toolCallId?: string
+  verifyBinding?: NativeGeneratedImageBindingVerifier
 }
+
+export interface NativeGeneratedImageBindingProof {
+  binding: NativeGeneratedImageBinding
+  /** Synchronous lease for publication and decode boundaries. */
+  assertCurrent(): void
+}
+/** Read the owning SDK's current exact branch (or a verified exact snapshot).
+ * Prove that this receipt's successful append matches the selector, including
+ * the assistant row when provided. No path/text matching, backend creation,
+ * or waiting for an unfinished tool to append. Return null if unavailable. */
+export type NativeGeneratedImageBindingVerifier = (target: Readonly<NativeConversationTarget>,
+  binding: Readonly<NativeGeneratedImageBinding>, assertCurrent: () => void) =>
+  NativeGeneratedImageBindingProof | null | Promise<NativeGeneratedImageBindingProof | null>
+
 export type NativeGeneratedImageClaimer = (receipt: object) => NativeGeneratedImageSource | undefined
 interface Entry {
-  source: Pick<NativeGeneratedImageSource, 'assertCurrent'>
+  source: Pick<NativeGeneratedImageSource, 'assertCurrent' | 'toolCallId' | 'verifyBinding'>
   details: GeneratedImageDetails
   bytes: Uint8Array
   metadata: NativeGeneratedImageMetadata
@@ -61,7 +80,8 @@ export class NativeGeneratedImageStore {
     source.assertCurrent()
     const metadata: NativeGeneratedImageMetadata = { id: randomUUID(), width: details.width, height: details.height,
       byteLength: bytes.byteLength, requestedModel: details.requestedModel, resolvedModel: null }
-    this.entries.set(metadata.id, { source: { assertCurrent: source.assertCurrent }, details, bytes, metadata, path })
+    this.entries.set(metadata.id, { source: { assertCurrent: source.assertCurrent, toolCallId: source.toolCallId,
+      verifyBinding: source.verifyBinding }, details, bytes, metadata, path })
     this.bytes += bytes.byteLength
     return { ...metadata }
   }
@@ -75,6 +95,22 @@ export class NativeGeneratedImageStore {
   /** Revalidate the privately captured source for metadata-only refreshes. */
   describe(owner: object, id: string, guard: () => void): NativeGeneratedImageMetadata {
     return { ...this.entry(owner, id, guard).metadata }
+  }
+  async verifyBinding(owner: object, id: string, target: NativeConversationTarget, binding: NativeGeneratedImageBinding,
+    guard: () => void): Promise<NativeGeneratedImageBindingProof | null> {
+    const entry = this.entry(owner, id, guard)
+    const verify = entry.source.verifyBinding
+    if (entry.source.toolCallId !== binding.toolCallId || !verify) return null
+    const check = () => { if (this.entry(owner, id, guard) !== entry) throw new Error('Generated image source retired') }
+    const proof = await verify(Object.freeze({ ...target }), Object.freeze({ ...binding }), check)
+    check()
+    if (!proof) return null
+    const actual = parseNativeGeneratedImageBinding(proof.binding)
+    if (actual.toolCallId !== binding.toolCallId || actual.resultEntryId !== binding.resultEntryId
+      || (binding.assistantEntryId !== undefined && actual.assistantEntryId !== binding.assistantEntryId)) return null
+    const assertCurrent = () => { check(); proof.assertCurrent() }
+    assertCurrent()
+    return { binding: actual, assertCurrent }
   }
   preview(owner: object, id: string, guard: () => void): Promise<NativeGeneratedImagePreview> {
     const entry = this.entry(owner, id, guard)

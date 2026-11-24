@@ -2,7 +2,7 @@
 use std::sync::Arc;
 use pion_ui::{BackgroundScene, effects::{
     appearance::Appearance, curve::{Curve, CurveLayer, CurveTrack}, geometry::{DesignSize, Point},
-    fog::{FogCloud, FogLayer}, light::GlowSource, motion::{Cycle, Orbit},
+    fog::{FogCloud, FogLayer}, light::LightSource, motion::{Cycle, Orbit},
     particle::{Particle, ParticleMotion, ParticleSystem}, scene::{LayerContent, SceneLayer},
 }};
 
@@ -21,12 +21,10 @@ fn main() {
         SceneLayer::new(LayerContent::Curves(CurveLayer { curves:vec![Curve::new(track,cyan)] })),
         SceneLayer::new(LayerContent::Particles(ParticleSystem { particles:vec![dust] })),
         SceneLayer::new(LayerContent::Fog(fog)),
-        SceneLayer::new(LayerContent::Lights(vec![GlowSource::new(Point { x:600.0,y:260.0 },18.0,cyan)])),
+        SceneLayer::new(LayerContent::Lights(vec![LightSource::new(Point { x:600.0,y:260.0 },18.0,cyan)])),
     ];
     scene.layers[2].opacity = 0.6;
     let appearance = scene.appearance_mut(cyan).unwrap();
     appearance.emission = 0.8;
-    appearance.halo.radius = 10.0;
-    appearance.halo.intensity = 0.35;
     println!("{} layers, {} appearances",scene.layers.len(),scene.appearances().len());
 }

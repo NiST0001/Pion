@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { nativeDisplayPayload, NATIVE_DISPLAY_FIELD_BYTES, NATIVE_DISPLAY_TEXT_BYTES,
-  NATIVE_DISPLAY_METADATA_BYTES, NATIVE_DISPLAY_TRUNCATION } from '../../../../src/host/native/conversation/display-payload'
+  NATIVE_DISPLAY_METADATA_BYTES, NATIVE_DISPLAY_TRUNCATION, NATIVE_QUEUE_DISPLAY_TRUNCATION } from '../../../../src/host/native/conversation/display-payload'
 
 const receipt = (fields: string[]) => ({ version: 1, displayOnly: true, truncated: true, fields })
 const serializedBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 'utf8')
@@ -102,6 +102,49 @@ describe('native display-only payload budget', () => {
         _pionLive: { backendId: 'actual-backend', revision: 1 } })
   })
 
+  it('keeps tool identity and drops raw output and unverified receipts', () => {
+    const payload = { role: 'toolResult', toolCallId: 'sdk-call', isError: false,
+      content: [{ type: 'text', text: 'display', hidden: 'private' }, { type: 'image', data: 'private' }],
+      details: { diff: 'private' }, structuredContent: { secret: 'private' }, _pionFileChange: { path: 'forged' },
+      _pionToolSummary: 'forged' }
+    const projected = { role: 'toolResult', toolCallId: 'sdk-call', isError: false, content: [] }
+    expect(nativeDisplayPayload(payload)).toEqual(projected)
+    expect(nativeDisplayPayload({ type: 'tool_execution_end', toolName: 'read', toolCallId: 'sdk-call', isError: false,
+      args: { path: 'private' }, result: payload })).toEqual({ type: 'tool_execution_end', toolName: 'read',
+      toolCallId: 'sdk-call', isError: false, result: projected })
+    expect(nativeDisplayPayload({ type: 'tool_execution_update', toolName: 'write', toolCallId: 'sdk-call',
+      partialResult: payload })).toEqual({ type: 'tool_execution_update', toolName: 'write', toolCallId: 'sdk-call',
+      partialResult: { ...projected, content: [] } })
+  })
+
+  it('keeps physical history slots and typed metadata while excluding private SDK bodies', () => {
+    const slot = { id: 'sdk-entry', parentId: null, timestamp: '2026-01-01T00:00:00Z' }
+    const tasks = { type: 'custom', ...slot, customType: 'pion-task-state', data: { tasks: [{ id: 1, subject: 'Keep me' }] } }
+    const compaction = { type: 'compaction', ...slot, summary: 'Keep the summary', firstKeptEntryId: 'kept', tokensBefore: 33 }
+    const edit = { type: 'context_edit', ...slot, targetId: 'kept' }
+    const user = { type: 'message', ...slot, message: { role: 'user', content: 'hello', _pionEntryInputId: 'display-input' } }
+    const hidden = { type: 'message', ...slot }
+    expect(nativeDisplayPayload({ entries: [tasks, compaction,
+      { ...edit, replacement: { content: [{ type: 'text', text: 'private replacement' }] } },
+      { ...hidden, message: { role: 'assistant', content: [{ type: 'text', text: 'private widget', widgetKey: 'internal' }] } },
+      { ...hidden, message: { role: 'bashExecution', output: 'private SDK output' } },
+      { ...user, message: { ...user.message, _pionTurnInputId: 'private timing marker' } }
+    ] })).toEqual({ entries: [tasks, { type: 'compaction', ...slot }, edit, hidden, hidden, user] })
+    expect(nativeDisplayPayload({ type: 'branch_summary', ...slot, summary: 'private model context' }))
+      .toEqual({ type: 'branch_summary', ...slot })
+    expect(nativeDisplayPayload({ type: 'compaction_end', reason: 'manual', aborted: false,
+      result: { summary: 'private model context' }, errorMessage: 'private provider diagnostic' }))
+      .toEqual({ type: 'compaction_end', reason: 'manual', aborted: false })
+  })
+
+  it('checks both file-tool labels and rejects oversized filtered output arrays', () => {
+    expect(nativeDisplayPayload({ type: 'tool_execution_end', toolName: 'read', toolCallId: 'call',
+      result: { toolName: 'write', content: [{ type: 'text', text: 'raw file output' }] } }))
+      .toEqual({ type: 'tool_execution_end', toolName: 'read', toolCallId: 'call', result: { toolName: 'write', content: [] } })
+    expect(() => nativeDisplayPayload({ role: 'toolResult', toolName: 'read',
+      content: Array(16_001).fill({ type: 'image', data: 'opaque' }) })).toThrow('Native display payload budget exceeded')
+  })
+
   it('preserves authoritative empty finals after clipping an earlier display frame', () => {
     nativeDisplayPayload({ type: 'message_start', message: message('x'.repeat(2 * 1024 * 1024)) })
     for (const content of ['', []]) {
@@ -118,7 +161,7 @@ describe('native display-only payload budget', () => {
     const projected = nativeDisplayPayload(input) as typeof input
     expect(projected.message._pionLiveTruncatedFields).toEqual(mainFields)
     expect(projected.message.content[0]).toEqual({ type: 'text', text: 'complete text' })
-    expect(projected.message.content[1]).toHaveProperty(NATIVE_DISPLAY_TRUNCATION, receipt(['thinking']))
+    expect(projected.message.content[1]).toEqual({ type: '_pion_omitted' })
     expect(projected.message).not.toHaveProperty(NATIVE_DISPLAY_TRUNCATION)
     expect(projected.message._pionLiveMessageId).toBe(input.message._pionLiveMessageId)
     expect(input.message.content[1].thinking).toHaveLength(2 * 1024 * 1024)
@@ -139,16 +182,16 @@ describe('native display-only payload budget', () => {
 
   it('uses Unicode point boundaries and an aggregate UTF-8 budget', () => {
     const text = '😀汉é'.repeat(100000)
-    const original = { content: [{ type: 'text', text }, { type: 'thinking', thinking: text }] }
+    const original = { content: [{ type: 'text', text }, { type: 'text', text }] }
     const projected = nativeDisplayPayload(original) as typeof original
     const [first, second] = projected.content
-    const bytes = Buffer.byteLength(first.text!, 'utf8') + Buffer.byteLength(second.thinking!, 'utf8')
+    const bytes = Buffer.byteLength(first.text!, 'utf8') + Buffer.byteLength(second.text!, 'utf8')
     expect(bytes).toBeLessThanOrEqual(NATIVE_DISPLAY_TEXT_BYTES)
     expect(first.text).toBe(Buffer.from(first.text!).toString('utf8'))
-    expect(second.thinking).toBe(Buffer.from(second.thinking!).toString('utf8'))
+    expect(second.text).toBe(Buffer.from(second.text!).toString('utf8'))
     expect(text.startsWith(first.text!)).toBe(true)
     expect(first).toHaveProperty(NATIVE_DISPLAY_TRUNCATION, receipt(['text']))
-    expect(second).toHaveProperty(NATIVE_DISPLAY_TRUNCATION, receipt(['thinking']))
+    expect(second).toHaveProperty(NATIVE_DISPLAY_TRUNCATION, receipt(['text']))
   })
 
   it('bounds 32 large fields including quote/control/lone-surrogate JSON expansion', () => {
@@ -187,6 +230,43 @@ describe('native display-only payload budget', () => {
       expect(JSON.stringify(output)).toContain(NATIVE_DISPLAY_TRUNCATION)
       expect(serializedBytes(output)).toBeLessThan(1024 * 1024)
     }
+  })
+
+  it('summarizes scoped queue updates and snapshots without shifting run IDs when the display quota runs out', () => {
+    const long = '😀'.repeat(200_000)
+    const queue = {
+      steering: [long, 's'], followUp: ['abcdefgh', long, ''], nativeFollowUpCount: 1,
+      followUpRunIds: [null, 'run-1', 'run-2'],
+      queueScope: { cwd: '/work', sessionPath: '/sdk/session.jsonl', backendId: 'backend', revision: 7 }
+    }
+    // 649 bytes left: 643 for the first summary, 1 for 's', and 5 for 'ab…'.
+    const text = 'x'.repeat(NATIVE_DISPLAY_FIELD_BYTES)
+    const delta = 'y'.repeat(NATIVE_DISPLAY_TEXT_BYTES - NATIVE_DISPLAY_FIELD_BYTES - 649)
+    const event = { kind: 'event', value: { type: 'queue_update', ...queue } }
+    const response = { kind: 'response', ok: true, value: { info: { queuedMessages: queue } } }
+    const update = nativeDisplayPayload({ text, delta, ...event }) as typeof event
+    const snapshot = nativeDisplayPayload({ text, delta, ...response }) as typeof response
+    for (const projected of [update.value, snapshot.value.info.queuedMessages]) {
+      expect(projected).toMatchObject({ ...queue, steering: ['😀'.repeat(160) + '…', 's'], followUp: ['ab…', '', ''] })
+      expect(projected).toHaveProperty(NATIVE_QUEUE_DISPLAY_TRUNCATION, receipt(['steering', 'followUp']))
+      expect(projected).not.toHaveProperty(NATIVE_DISPLAY_TRUNCATION)
+    }
+    expect(queue.steering).toEqual([long, 's'])
+    expect(queue.followUp).toEqual(['abcdefgh', long, ''])
+
+    const small = { ...queue, steering: ['s'], followUp: ['abcdefgh', '', ''] }
+    expect(nativeDisplayPayload({ queuedMessages: small })).toEqual({ queuedMessages: small })
+  })
+
+  it('keeps queue identities, unrelated arrays, and structure under the fail-closed limits', () => {
+    const large = 'x'.repeat(NATIVE_DISPLAY_METADATA_BYTES)
+    for (const input of [
+      { steering: [large], followUp: [] },
+      { queuedMessages: { steering: [large] } },
+      { queuedMessages: { steering: [], followUp: ['x'], followUpRunIds: [large] } },
+      { type: 'queue_update', steering: [], followUp: new Array(16_000).fill('') },
+      { queuedMessages: { steering: [], followUp: [], [NATIVE_QUEUE_DISPLAY_TRUNCATION]: receipt(['steering']) } }
+    ]) expect(() => nativeDisplayPayload(input)).toThrow('Native display payload budget exceeded')
   })
 
   it('never strips references based on text patterns and keeps small finals unmodified', () => {

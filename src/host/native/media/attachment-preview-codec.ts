@@ -117,13 +117,13 @@ function chunk(kind: string, data: Buffer): Buffer {
   result.writeUInt32BE((crc ^ 0xffffffff) >>> 0, result.length - 4)
   return result
 }
-export const encodeNativePreviewPng: NativeAttachmentPreviewEncoder = async ({ width, height, rgba }) => {
+export async function encodeNativePreviewPng({ width, height, rgba }: NativePreviewRaster, level?: number): Promise<Uint8Array> {
   if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1
     || width > L.dimension || height > L.dimension || rgba.length !== width * height * 4) invalid()
   const scanlines = Buffer.alloc(height * (width * 4 + 1))
   for (let y = 0; y < height; y++) scanlines.set(rgba.subarray(y * width * 4, (y + 1) * width * 4), y * (width * 4 + 1) + 1)
   const compressed = await new Promise<Buffer>((resolve, reject) => {
-    deflate(scanlines, (error, result) => error ? reject(error) : resolve(result))
+    deflate(scanlines, { level }, (error, result) => error ? reject(error) : resolve(result))
   })
   const header = Buffer.alloc(13)
   header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = 6

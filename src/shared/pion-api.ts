@@ -73,11 +73,6 @@ import type {
   VerificationRun,
   VerificationSnapshotUpdate
 } from './operations'
-import type {
-  CreateWorkflowRequest,
-  WorkflowSnapshot,
-  WorkflowUpdate
-} from './workflows'
 
 export interface ComputerUseLocalApi {
   /** Cached metadata only; never probes the OS or starts a helper. */
@@ -154,18 +149,6 @@ export interface PionApi {
     cwd: string,
     updates: Partial<Omit<VerificationPolicy, 'cwd'>>
   ): Promise<VerificationPolicy>
-
-  // bounded multi-agent workflows -------------------------------------------
-  listWorkflows(cwd?: string): Promise<WorkflowSnapshot[]>
-  createWorkflow(request: CreateWorkflowRequest): Promise<WorkflowSnapshot>
-  startWorkflow(id: string): Promise<WorkflowSnapshot>
-  approveWorkflowPlan(id: string): Promise<WorkflowSnapshot>
-  repairWorkflow(id: string): Promise<WorkflowSnapshot>
-  waiveWorkflowTests(id: string): Promise<WorkflowSnapshot>
-  resumeWorkflow(id: string): Promise<WorkflowSnapshot>
-  cancelWorkflow(id: string): Promise<WorkflowSnapshot>
-  mergeWorkflow(id: string): Promise<WorkflowSnapshot>
-  cleanupWorkflow(id: string): Promise<WorkflowSnapshot>
 
   // Git workspace -----------------------------------------------------------
   getGitStatus(cwd: string): Promise<GitWorkspaceSnapshot>
@@ -361,7 +344,6 @@ export interface PionApi {
   onRunTelemetry(listener: (update: RunTelemetryUpdate) => void): () => void
   onVerificationRuns(listener: (update: VerificationSnapshotUpdate) => void): () => void
   onVerificationLog(listener: (update: VerificationLogUpdate) => void): () => void
-  onWorkflowUpdate(listener: (update: WorkflowUpdate) => void): () => void
   onGitSnapshot(listener: (update: GitSnapshotUpdate) => void): () => void
   /** Subscribe to session info pushes; returns an unsubscribe function. */
   onState(listener: (state: SessionInfo | null) => void): () => void

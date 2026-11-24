@@ -1,43 +1,302 @@
-//! Local-only composer overlay. The host paints the glass beneath `bounds`.
+//! Composer overlay and UI intents. The host owns backend effects and paints the glass beneath `bounds`.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::{Cell, RefCell}, collections::HashMap, path::PathBuf, rc::Rc, time::Instant};
 
 use gpui::{
-    canvas, div, prelude::*, px, rgb, Bounds, Context, Entity, EntityInputHandler,
-    MouseButton, Pixels, Subscription, Window,
+    canvas, div, point, prelude::*, px, rgb, AnyElement, App, Bounds, Context, Element,
+    ElementId, Entity, EntityInputHandler, ExternalPaths, FocusHandle, Focusable, GlobalElementId, InspectorElementId,
+    LayoutId, Pixels, Subscription, Window,
 };
-use gpui_base::{Button, input::{InputEditorStyle, InputEvent, Textarea, TextareaState}};
-use crate::{controls::{ButtonGeometry, ControlIcon, GlassButtonState, control_icon, paint_icon}, system::file_picker::{Picker, PickerOutcome}};
+use pion_native_dev::conversation_state::{DraftReceipt, desktop_command};
+use pion_ui::{animation::ScalarTransition, effects::motion::MotionClock};
+use gpui_base::{Button, Scrollbar, input::{InputEditorStyle, InputEvent, Textarea, TextareaState}};
+use crate::{controls::{ButtonGeometry, ControlIcon, GlassButtonState, SmoothScrollHandle, control_icon, paint_icon, primary_activation}, draft_media::DraftMedia, system::file_picker::{Picker, PickerOutcome, PickerPhase}};
+
+#[path = "slash_panel.rs"]
+mod slash_panel;
+use slash_panel::{SlashOverlay, SlashState};
+use crate::inline_trigger::{self, InlineTrigger};
+use pion_native_dev::image_reference::{self, ImageReferenceInsertion, ImageReferenceTokens};
 
 pub type AttachmentControl = Rc<RefCell<GlassButtonState>>;
 
-/// Logical-pixel bounds in the GPUI window's coordinate space, populated during prepaint.
-pub type ComposerBounds = Rc<RefCell<Option<Bounds<Pixels>>>>;
+/// Bounds and the fitted corner of the same prepainted composer face (3000).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ComposerMeasurement {
+    pub bounds: Bounds<Pixels>,
+    pub corner_radius: f32,
+}
+pub type ComposerBounds = Rc<RefCell<Option<ComposerMeasurement>>>;
 
 const COMPOSER_SCALE: f32 = 1.5;
+const COMPOSER_MIN_HEIGHT: f32 = 68.0 * COMPOSER_SCALE;
+const COMPOSER_BOTTOM_MARGIN: f32 = 24.0;
+const COMPOSER_ROW_PADDING: f32 = 10.0;
+/// The complete single-line, folded composer defines the initial capsule.
+#[derive(Clone, Copy)]
+pub(crate) struct ComposerShape { pub(crate) radius: f32 }
+
+impl ComposerShape {
+    pub(crate) fn new(header: f32) -> Self {
+        Self { radius: (COMPOSER_MIN_HEIGHT + header) * 0.5 }
+    }
+
+    pub(crate) fn corner(self, width: f32, height: f32) -> f32 {
+        self.radius.min(0.5 * width.min(height).max(0.))
+    }
+
+    fn max_width(self) -> Pixels {
+        // Give the taller initial capsule the same width/height ratio on
+        // roomy screens. On narrow screens the surrounding margins win.
+        composer_px(1140.) * (2. * self.radius / COMPOSER_MIN_HEIGHT)
+    }
+
+    fn measure(self, bounds: Bounds<Pixels>) -> ComposerMeasurement {
+        ComposerMeasurement { bounds, corner_radius: self.corner(bounds.size.width.into(), bounds.size.height.into()) }
+    }
+}
+/// The attachment slot is vertically centered in the initial, single-line composer.
+pub(crate) const INITIAL_ATTACHMENT_BOTTOM_INSET: f32 = COMPOSER_BOTTOM_MARGIN + COMPOSER_MIN_HEIGHT * 0.5;
 
 fn composer_px(base: f32) -> Pixels {
     px(base * COMPOSER_SCALE)
 }
 
-pub struct ComposerView {
+/// Root owns admission, transport and the outcome of these composer intents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BackendComposerEvent {
+    Send { route: String, draft: DraftReceipt },
+    Command { route: String, draft: DraftReceipt },
+    Stop { route: String },
+}
+
+/// Paths selected by an explicit user action. Root owns any subsequent preparation.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BackendPickedFiles {
+    pub route: String,
+    pub selection: u64,
+    pub draft: DraftReceipt,
+    pub paths: Vec<PathBuf>,
+    pub dropped: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BackendComposerAdmission {
+    #[default]
+    Unavailable,
+    Waiting,
+    Ready,
+    Stop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SenderAction {
+    Send,
+    Command(u64), // Draft revision witnessed by the rendered button.
+    Stop,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum EditorKey {
+    Preview(Option<u64>),
+    Bot(String),
+    Backend(Option<String>),
+}
+
+fn next_revision(clock: &Cell<u64>) -> u64 {
+    let next = clock.get().checked_add(1).expect("composer draft revision exhausted");
+    clock.set(next);
+    next
+}
+
+fn backend_sendable(text: &str, has_media: bool) -> bool {
+    (!text.trim().is_empty() || has_media) && !desktop_command(text)
+}
+
+fn classify_sender(admission: BackendComposerAdmission, command_admitted: bool, revision: u64, text: &str, has_media: bool) -> Option<SenderAction> {
+    match admission {
+        BackendComposerAdmission::Stop => Some(SenderAction::Stop),
+        _ if command_admitted && desktop_command(text) => Some(SenderAction::Command(revision)),
+        BackendComposerAdmission::Ready if backend_sendable(text, has_media) => Some(SenderAction::Send),
+        _ => None,
+    }
+}
+
+fn editor_submit_action(action: Option<SenderAction>) -> Option<SenderAction> {
+    // Enter in the editor submits the draft; Stop requires explicit activation
+    // of its own button even when the draft is an exact desktop command.
+    action.filter(|action| matches!(action, SenderAction::Send | SenderAction::Command(_)))
+}
+
+fn media_summary(media: &DraftMedia, forced: bool) -> gpui::Div {
+    let label = |kind: &str, count: usize, name: &str| {
+        let mut chars = name.chars();
+        let mut name: String = chars.by_ref().take(48)
+            .map(|c| if c.is_whitespace() || c.is_control() { ' ' } else { c }).collect();
+        if chars.next().is_some() { name.push('…'); }
+        div().min_w_0().truncate().child(format!("{kind} {count} · {name}"))
+    };
+    // Use only the existing top padding; the caret column, row budget and
+    // measured glass stay unchanged even when the pane fits just one row.
+    let inset = composer_px(36.);
+    let height = composer_px(COMPOSER_ROW_PADDING);
+    div().absolute().top(px(0.)).left(inset).right(inset).h(height)
+        .flex().justify_center().gap(composer_px(8.)).overflow_hidden()
+        .text_size(composer_px(8.)).line_height(height)
+        .text_color(if forced { rgb(0xffffff) } else { rgb(0xa9babc) })
+        .children(media.attachments.first().map(|first| label("图片", media.attachments.len(), &first.name)))
+        .children(media.references.first().map(|first| label("引用", media.references.len(), &first.name)))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ClipboardEditor {
+    entity: gpui::EntityId,
+    revision: u64,
+    selection: std::ops::Range<usize>,
+    cursor: usize,
+}
+
+/// Exact editor and draft witnessed by the focused Paste action. Re-capture
+/// before applying a prepared batch; focus and marked text are checked live.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct BackendPasteTarget {
+    pub route: String,
+    pub selection: u64,
+    pub draft: DraftReceipt,
+    pub editor: ClipboardEditor,
+    focus_revision: u64,
+}
+
+struct EditorSlot {
     input: Entity<TextareaState>,
-    bounds: ComposerBounds,
-    text_bounds: ComposerBounds,
+    media: DraftMedia,
+    revision: Rc<Cell<u64>>,
+    inline_changes: Rc<Cell<usize>>,
+    image_tokens: Rc<RefCell<ImageReferenceTokens>>,
+    clipboard_revision: u64,
+    paste_focus_revision: u64,
+    clipboard_selection: (std::ops::Range<usize>, usize),
+    scroll: SmoothScrollHandle,
+    saw_preedit: bool,
+    _composition: Subscription,
+    _events: Subscription,
+}
+
+impl EditorSlot {
+    fn has_preedit(&self, window: &mut Window, cx: &mut App) -> bool {
+        // Query this entity directly: it may be parked or unfocused, and the
+        // pointer-admission latch can outlive the actual marked range.
+        self.input.update(cx, |input, cx| input.marked_text_range(window, cx).is_some())
+    }
+
+    fn receipt(&self, cx: &App) -> DraftReceipt {
+        DraftReceipt {
+            revision: self.revision.get(), text: self.input.read(cx).value().to_string(),
+            attachment_ids: self.media.attachment_ids(), reference_ids: self.media.reference_ids(),
+        }
+    }
+
+    fn apply_reference_edit(&mut self, text: &str, plan: &ImageReferenceInsertion, image: Option<&str>,
+        window: &mut Window, cx: &mut App,
+    ) -> bool {
+        let mut tokens = self.image_tokens.borrow().clone();
+        let Some(next) = tokens.edit(text, plan, image) else { return false; };
+        if !self.media.clone().append(DraftMedia::default(), &next) { return false; }
+        self.input.update(cx, |input, cx| input.replace_text_in_range(Some(plan.range.clone()), &plan.text, window, cx));
+        self.inline_changes.set(self.inline_changes.get() + 1);
+        if &*self.input.read(cx).value() != next.as_str() {
+            self.image_tokens.borrow_mut().clear();
+            return false;
+        }
+        *self.image_tokens.borrow_mut() = tokens;
+        true
+    }
+
+    fn remap_image_tokens(&mut self, text: &str, ids: &[String], media: &DraftMedia, window: &mut Window, cx: &mut App) -> bool {
+        let mut tokens = self.image_tokens.borrow().clone();
+        let mut selection = self.input.read(cx).selected_range(); // Base byte offsets.
+        if let Some(next) = tokens.remap(text, ids, &mut selection) {
+            if !media.clone().append(DraftMedia::default(), &next) { return false; }
+            self.input.update(cx, |input, cx| {
+                // Silent, atomic text/media update; no separate draft receipt or focus change.
+                input.set_value(next, window, cx);
+                input.set_selected_range(selection, cx);
+            });
+            self.scroll.cancel();
+        }
+        *self.image_tokens.borrow_mut() = tokens;
+        true
+    }
+
+    fn replace_draft(&mut self, text: &str, media: &DraftMedia, clock: &Cell<u64>, window: &mut Window, cx: &mut App) -> bool {
+        let replaced = self.input.update(cx, |input, cx| {
+            if input.marked_text_range(window, cx).is_some() { return false; }
+            input.set_value(text.to_owned(), window, cx);
+            true
+        });
+        if !replaced { return false; }
+        self.media = media.clone();
+        self.image_tokens.borrow_mut().clear();
+        // Base's set_value emits no Change; advance the revision for the whole draft.
+        self.revision.set(next_revision(clock));
+        self.scroll.cancel();
+        true
+    }
+}
+
+pub struct ComposerView {
+    editor: EditorSlot,
+    editor_key: EditorKey,
+    parked: HashMap<EditorKey, EditorSlot>,
+    revision_clock: Rc<Cell<u64>>,
+    selected_backend_route: Option<String>,
+    backend: Option<BackendComposerAdmission>,
+    backend_command_admitted: bool,
+    sender_scope: u64,
+    sender_press: Option<(u64, SenderAction, gpui::Point<Pixels>)>,
+    editor_scroll_motion: bool,
     attachment: AttachmentControl,
     picker: Picker,
+    // Capture the route at the actual chooser start, never on asynchronous completion.
+    route: Option<(bool, String)>,
+    picker_route: Option<((bool, String), u64)>,
+    backend_media_selection: Option<u64>,
+    // A disarm/rearm or a blocked transition retires in-flight UI intent, even with the same selection revision.
+    backend_media_epoch: u64,
+    attachment_press: Option<gpui::Point<Pixels>>,
+    slash: SlashState,
     forced_colors: bool,
-    panel_open: bool,
-    _subscription: Subscription,
+    blocked: bool,
+    draft_frozen: bool,
 }
+
+/// Display metadata only. Ordinary session history follows the chooser's captured route.
+struct SessionPickerEvent { route: String, status: PickerStatus }
+impl gpui::EventEmitter<SessionPickerEvent> for ComposerView {}
+impl gpui::EventEmitter<BackendComposerEvent> for ComposerView {}
+
+struct BackendFileSelection { picker_id: Option<u64>, epoch: u64, picked: BackendPickedFiles }
+impl gpui::EventEmitter<BackendFileSelection> for ComposerView {}
 
 impl ComposerView {
     /// Call `gpui_base::init` once before constructing the view.
-    pub fn new(window: &mut Window, cx: &mut Context<Self>, bounds: ComposerBounds, text_bounds: ComposerBounds, attachment: AttachmentControl, picker: Picker, forced_colors: bool) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>, attachment: AttachmentControl, picker: Picker, forced_colors: bool) -> Self {
+        let revision_clock = Rc::new(Cell::new(0));
+        let editor = Self::new_editor(window, cx, forced_colors, 6, revision_clock.clone());
+        Self { editor, editor_key: EditorKey::Preview(None), parked: HashMap::new(), revision_clock,
+            selected_backend_route: None, backend: None, backend_command_admitted: false, sender_scope: 0, sender_press: None,
+            editor_scroll_motion: false, attachment, picker,
+            route: Some((false, String::new())), picker_route: None, backend_media_selection: None,
+            backend_media_epoch: 0, attachment_press: None, slash: SlashState::default(), forced_colors, blocked: false, draft_frozen: false }
+    }
+
+    fn new_editor(window: &mut Window, cx: &mut Context<Self>, forced_colors: bool, rows: usize, clock: Rc<Cell<u64>>) -> EditorSlot {
+        let scroll = SmoothScrollHandle::editor();
+        let measure_scroll = scroll.clone();
         let input = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx)
                 .placeholder("写点什么")
-                .auto_grow(1, 6)
+                .auto_grow(1, rows)
                 .submit_on_enter(true);
             let foreground = if forced_colors { rgb(0xffffff) } else { rgb(0xe8f4f5) }.into();
             state.set_editor_style(InputEditorStyle {
@@ -47,36 +306,245 @@ impl ComposerView {
                 caret: foreground,
                 ..Default::default()
             });
+            // Retain Base's axis, theme defaults and immediate offset writes
+            // on the same editor handle. The unpadded Textarea uses the same
+            // track and scroll viewport size; no layout gutter is introduced.
+            state.set_scrollbar_renderer(Some(Rc::new(move |context, window, _| {
+                let scrollbar = Scrollbar::new(&context).axis(context.axis());
+                measure_scroll.measure_editor(context, window);
+                scrollbar.into_any_element()
+            })));
             state
         });
-        let subscription = cx.subscribe_in(&input, window, |_, input, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { shift: false, secondary: false } = event {
-                // Query the editor's actual marked range; preserve an active IME composition.
-                let composing = input.update(cx, |state, cx| state.marked_text_range(window, cx).is_some());
-                if !composing {
-                    eprintln!("[pion-native] send disabled; local draft retained");
+        // Wayland can end preedit immediately BEFORE dispatching a pointer
+        // down (including a secondary press). Remember marks between paints
+        // so that same gesture cannot also dismiss the editor and navigate.
+        let composition = cx.observe_in(&input, window, |this, input, window, cx| {
+            if input != this.editor.input { return; }
+            let marked = input.update(cx, |state, cx| state.marked_text_range(window, cx).is_some());
+            let state = input.read(cx);
+            let selection = (state.selected_range(), state.cursor());
+            if marked || selection != this.editor.clipboard_selection {
+                this.editor.clipboard_revision = this.editor.clipboard_revision.saturating_add(1);
+                this.editor.clipboard_selection = selection;
+            }
+            if marked { this.editor.image_tokens.borrow_mut().clear(); }
+            this.editor.saw_preedit |= marked;
+            this.update_scroll_gate(window, cx, marked);
+            this.sync_slash(false, window, cx);
+        });
+        let revision = Rc::new(Cell::new(next_revision(&clock)));
+        let changed_revision = revision.clone();
+        let inline_changes = Rc::new(Cell::new(0usize));
+        let recorded_changes = inline_changes.clone();
+        let image_tokens = Rc::new(RefCell::new(ImageReferenceTokens::default()));
+        let live_tokens = image_tokens.clone();
+        let events = cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| {
+            // Track edits even if this slot was parked before GPUI delivered Change.
+            if matches!(event, InputEvent::Change) {
+                if let Some(remaining) = recorded_changes.get().checked_sub(1) {
+                    recorded_changes.set(remaining);
+                } else {
+                    live_tokens.borrow_mut().clear();
+                    changed_revision.set(next_revision(&clock));
                 }
             }
+            if *input != this.editor.input { return; }
+            if matches!(event, InputEvent::Change | InputEvent::Blur) { this.editor.scroll.cancel(); }
+            if matches!(event, InputEvent::Focus | InputEvent::Blur) {
+                let marked = input.update(cx, |state, cx| state.marked_text_range(window, cx).is_some());
+                this.update_scroll_gate(window, cx, marked);
+            }
+            if matches!(event, InputEvent::Blur) {
+                this.editor.paste_focus_revision = this.editor.paste_focus_revision.saturating_add(1);
+                if this.slash.dismiss() { cx.notify(); }
+            }
+            if matches!(event, InputEvent::Change) {
+                this.sync_slash(true, window, cx);
+                if this.backend.is_some() { cx.notify(); }
+            }
+            if this.blocked || this.editor_backend().is_some() { return; }
+            if let InputEvent::PressEnter { shift: false, secondary: false } = event {
+                // Keep the preview's existing IME and submit behavior.
+                let composing = input.update(cx, |state, cx| state.marked_text_range(window, cx).is_some());
+                if !composing { eprintln!("[pion-native] send disabled; local draft retained"); }
+            }
         });
-        Self { input, bounds, text_bounds, attachment, picker, forced_colors, panel_open: false, _subscription: subscription }
+        EditorSlot { input, media: DraftMedia::default(), revision, inline_changes, image_tokens, scroll, saw_preedit: false,
+            clipboard_revision: 0, paste_focus_revision: 0, clipboard_selection: (0..0, 0), _composition: composition, _events: events }
     }
 
-    fn select_attachment(&mut self, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panel_open { return; }
+    /// Move the actual Base state (including selection, undo and scroll),
+    /// without copying text through `set_value` or sharing IME admission.
+    fn select_editor(&mut self, key: EditorKey, rows: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.editor_key == key { return false; }
+        self.editor.scroll.set_animation_enabled(false);
+        self.editor.scroll.cancel();
+        let had_focus = self.editor.input.update(cx, |input, cx| {
+            let focus = input.focus_handle(cx).tab_stop(false);
+            let had_focus = focus.is_focused(window);
+            if had_focus { window.blur(cx); }
+            input.set_disabled(true, cx);
+            had_focus
+        });
+        let next = self.parked.remove(&key)
+            .unwrap_or_else(|| Self::new_editor(window, cx, self.forced_colors, rows, self.revision_clock.clone()));
+        let previous = std::mem::replace(&mut self.editor, next);
+        self.parked.insert(std::mem::replace(&mut self.editor_key, key), previous);
+        let disabled = self.blocked || self.editor_frozen();
+        self.editor.input.update(cx, |input, cx| {
+            input.set_auto_grow(1, rows, cx);
+            input.focus_handle(cx).tab_stop(!self.blocked);
+            input.set_disabled(disabled, cx);
+        });
+        cx.notify();
+        had_focus
+    }
+
+    fn update_scroll_gate(&self, window: &Window, cx: &App, marked: bool) {
+        let picker = self.picker.borrow();
+        self.editor.scroll.set_animation_enabled(self.editor_scroll_motion && !self.blocked && !marked
+            && !picker.is_busy() && !picker.closing() && self.editor.input.read(cx).focus_handle(cx).is_focused(window));
+    }
+
+    fn composition_blocks(&mut self, admit: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let marked = self.editor.input.update(cx, |input, cx| input.marked_text_range(window, cx).is_some());
+        let blocked = self.editor.saw_preedit || marked;
+        if admit { self.editor.saw_preedit = marked; }
+        blocked
+    }
+
+    fn editor_backend(&self) -> Option<BackendComposerAdmission> {
+        if matches!(self.editor_key, EditorKey::Backend(_)) { self.backend } else { None }
+    }
+
+    fn editor_frozen(&self) -> bool {
+        self.editor_backend().is_some() && self.draft_frozen
+    }
+
+    fn active_backend_route(&self) -> Option<&str> {
+        self.backend?;
+        let EditorKey::Backend(Some(route)) = &self.editor_key else { return None; };
+        match &self.route {
+            Some((false, visible)) if visible == route && !route.is_empty() => Some(route.as_str()),
+            _ => None,
+        }
+    }
+
+    fn backend_media_scope(&self) -> Option<(&str, u64)> {
+        Some((self.active_backend_route()?, self.backend_media_selection?))
+    }
+
+    fn capture_inline_trigger(&self, route: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<(DraftReceipt, InlineTrigger)> {
+        if self.blocked || self.draft_frozen || self.backend_media_scope().map(|(active, _)| active) != Some(route)
+            || !window.is_visible() || !window.is_window_active() || cx.has_active_drag()
+            || gpui_base::active_focus_trap(window, cx).is_some() { return None; }
+        {
+            let picker = self.picker.borrow();
+            if picker.is_busy() || picker.closing() { return None; }
+        }
+        let selection = self.editor.input.update(cx, |input, cx| {
+            if !input.is_editable() || !input.focus_handle(cx).is_focused(window)
+                || input.marked_text_range(window, cx).is_some() { return None; }
+            input.selected_text_range(false, window, cx).map(|s| s.range)
+        })?;
+        let draft = self.editor.receipt(cx);
+        let trigger = inline_trigger::derive(&draft.text, selection, false)?;
+        Some((draft, trigger))
+    }
+
+    fn drop_backend_files(&mut self, epoch: u64, payload: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = payload.paths();
+        if self.blocked || !window.is_visible() || !window.is_window_active()
+            || !self.attachment_scope_matches(Some(epoch))
+            || gpui_base::active_focus_trap(window, cx).is_some()
+            || !(1..=crate::draft_media::MAX_ITEMS).contains(&paths.len())
+        { return; }
+        {
+            let picker = self.picker.borrow();
+            if picker.is_busy() || picker.closing() { return; }
+        }
+        if self.editor.has_preedit(window, cx) { return; }
+        let Some((route, selection)) = self.backend_media_scope() else { return; };
+        cx.emit(BackendFileSelection { picker_id: None, epoch, picked: BackendPickedFiles {
+            route: route.into(), selection, draft: self.editor.receipt(cx), paths: paths.to_vec(), dropped: true,
+        } });
+    }
+
+    fn retire_backend_media_gesture(&mut self) {
+        self.backend_media_epoch = self.backend_media_epoch.wrapping_add(1);
+        self.attachment_press = None;
+        self.attachment.borrow_mut().hover(false);
+    }
+
+    fn set_backend_media_selection(&mut self, selection: Option<u64>) -> bool {
+        let selection = selection.filter(|_| self.active_backend_route().is_some());
+        if self.backend_media_selection == selection { return false; }
+        self.backend_media_selection = selection;
+        self.retire_backend_media_gesture();
+        if selection.is_none() { self.attachment.borrow_mut().geometry = None; }
+        true
+    }
+
+    fn attachment_scope_matches(&self, epoch: Option<u64>) -> bool {
+        match epoch {
+            None => self.editor_backend().is_none(),
+            Some(epoch) => epoch == self.backend_media_epoch && !self.draft_frozen && self.backend_media_scope().is_some(),
+        }
+    }
+
+    fn can_select_attachment(&mut self, epoch: Option<u64>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.attachment_scope_matches(epoch) && !self.blocked && window.is_visible() && window.is_window_active() && !cx.has_active_drag()
+            && gpui_base::active_focus_trap(window, cx).is_none() && !self.picker.borrow().is_busy()
+            && !self.picker.borrow().closing()
+            && !self.composition_blocks(true, window, cx)
+    }
+
+    fn press_attachment(&mut self, epoch: Option<u64>, event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.prevent_default(); // Keep the editor's caret/IME owner.
+        let armed = event.button == gpui::MouseButton::Left && self.can_select_attachment(epoch, window, cx);
+        self.attachment_press = armed.then_some(event.position);
+        if !armed { cx.stop_propagation(); }
+    }
+
+    fn select_attachment(&mut self, epoch: Option<u64>, event: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let press = self.attachment_press.take();
+        if !primary_activation(event) || matches!(event, gpui::ClickEvent::Mouse(click) if press != Some(click.down.position))
+            || !self.can_select_attachment(epoch, window, cx) { return; }
+        let backend_capture = if let Some(epoch) = epoch {
+            let Some((route, selection)) = self.backend_media_scope() else { return; };
+            Some((epoch, route.to_owned(), selection, self.editor.receipt(cx)))
+        } else { None };
         let Some(id) = self.picker.borrow_mut().start(cx) else { return; };
+        self.slash.dismiss();
+        let session = if backend_capture.is_none() {
+            self.picker_route = self.route.clone().map(|route| (route, id));
+            self.route.as_ref().and_then(|(bot, route)| (!bot).then(|| route.clone()))
+        } else { None };
+        if let Some(route) = &session {
+            cx.emit(SessionPickerEvent { route: route.clone(), status: (id, PickerPhase::Waiting) });
+        }
+        self.editor.scroll.set_animation_enabled(false);
         self.attachment.borrow_mut().selection_started();
         let picker = self.picker.clone();
         let attachment = self.attachment.clone();
         cx.spawn_in(window, async move |this, cx| {
             std::future::poll_fn(|task| picker.borrow_mut().poll(id, task, false)).await;
             if picker.borrow().closing() { return; }
-            match picker.borrow().outcome(id) {
+            let outcome = picker.borrow().outcome(id);
+            match &outcome {
                 Some(PickerOutcome::Selected(_) | PickerOutcome::Cancelled) => attachment.borrow_mut().selection_finished(),
                 Some(PickerOutcome::Unknown(_)) => eprintln!("[pion-native] file chooser reply unknown; original request retained"),
                 None => return,
             }
             let _ = this.update_in(cx, |_, window, cx| {
-                // Preserve the current focus: a chooser response carries no new focus intent.
+                if let (Some((epoch, route, selection, draft)), Some(PickerOutcome::Selected(paths))) = (backend_capture, outcome) {
+                    cx.emit(BackendFileSelection { picker_id: Some(id), epoch, picked: BackendPickedFiles { route, selection, draft, paths, dropped: false } });
+                }
+                // Preserve focus and deliver the phase to its original route, even when hidden.
+                if let (Some(route), Some(phase)) = (session, picker.borrow().phase(id)) {
+                    cx.emit(SessionPickerEvent { route, status: (id, phase) });
+                }
                 cx.notify();
                 window.refresh();
             });
@@ -85,8 +553,94 @@ impl ComposerView {
         window.refresh();
     }
 
+    fn backend_slot(&self, route: &str) -> Option<&EditorSlot> {
+        self.backend?;
+        if route.is_empty() { return None; }
+        if matches!(&self.editor_key, EditorKey::Backend(Some(current)) if current == route) {
+            return Some(&self.editor);
+        }
+        self.parked.get(&EditorKey::Backend(Some(route.to_owned())))
+    }
+
+    fn backend_slot_mut(&mut self, route: &str) -> Option<&mut EditorSlot> {
+        self.backend?;
+        if route.is_empty() { return None; }
+        if matches!(&self.editor_key, EditorKey::Backend(Some(current)) if current == route) {
+            return Some(&mut self.editor);
+        }
+        self.parked.get_mut(&EditorKey::Backend(Some(route.to_owned())))
+    }
+
+    fn retire_sender(&mut self) {
+        self.sender_scope = self.sender_scope.wrapping_add(1);
+        self.sender_press = None;
+    }
+
+    fn can_activate_sender(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        !self.blocked && self.active_backend_route().is_some()
+            && window.is_visible() && window.is_window_active() && !cx.has_active_drag()
+            && gpui_base::active_focus_trap(window, cx).is_none() && !self.picker.borrow().is_busy()
+            && !self.picker.borrow().closing() && !self.composition_blocks(true, window, cx)
+    }
+
+    fn editor_key_down(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.scroll.cancel();
+        // Base propagates its plain submit Enter. Use the raw event after the
+        // host's slash capture, so a held key or IME confirmation never submits.
+        let stroke = &event.keystroke;
+        if stroke.key != "enter" || event.is_held || event.prefer_character_input
+            || stroke.modifiers.modified() || stroke.modifiers.shift || stroke.modifiers.function
+            || !self.editor.input.read(cx).focus_handle(cx).is_focused(window) { return; }
+        let action = editor_submit_action(self.sender_action(cx));
+        let exact = self.active_backend_route().is_some() && desktop_command(&self.editor.input.read(cx).value());
+        if (action.is_some() || exact) && self.can_activate_sender(window, cx) {
+            if let Some(action) = action { self.emit_backend_action(action, cx); }
+            window.prevent_default();
+            cx.stop_propagation();
+        }
+    }
+
+    fn sender_action(&self, cx: &App) -> Option<SenderAction> {
+        self.active_backend_route()?;
+        classify_sender(self.backend?, self.backend_command_admitted && !self.draft_frozen,
+            self.editor.revision.get(), &self.editor.input.read(cx).value(), !self.editor.media.is_empty())
+    }
+
+    fn emit_backend_action(&mut self, action: SenderAction, cx: &mut Context<Self>) {
+        let Some(route) = self.active_backend_route().map(str::to_owned) else { return; };
+        let event = match action {
+            SenderAction::Send => BackendComposerEvent::Send { route, draft: self.editor.receipt(cx) },
+            SenderAction::Command(_) => {
+                self.slash.dismiss();
+                self.sender_press = None;
+                cx.notify();
+                BackendComposerEvent::Command { route, draft: self.editor.receipt(cx) }
+            }
+            SenderAction::Stop => BackendComposerEvent::Stop { route },
+        };
+        cx.emit(event);
+    }
+
+    fn press_sender(&mut self, scope: u64, action: Option<SenderAction>, event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.prevent_default(); // Preserve the editor's caret/IME owner.
+        self.sender_press = action.filter(|&action| self.sender_scope == scope
+            && event.button == gpui::MouseButton::Left && Some(action) == self.sender_action(cx)
+            && self.can_activate_sender(window, cx)).map(|action| (scope, action, event.position));
+        if self.sender_press.is_none() { cx.stop_propagation(); }
+    }
+
+    fn activate_sender(&mut self, scope: u64, action: Option<SenderAction>, event: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let press = self.sender_press.take();
+        let Some(action) = action else { return; };
+        if scope != self.sender_scope || !primary_activation(event)
+            || matches!(event, gpui::ClickEvent::Mouse(click) if press != Some((scope, action, click.down.position)))
+            || Some(action) != self.sender_action(cx) || !self.can_activate_sender(window, cx) { return; }
+        self.emit_backend_action(action, cx);
+    }
+
     fn handle_local_submit(&mut self, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let composing = self.input.update(cx, |state, cx| state.marked_text_range(window, cx).is_some());
+        if self.blocked { return; }
+        let composing = self.editor.input.update(cx, |state, cx| state.marked_text_range(window, cx).is_some());
         if !composing {
             eprintln!("[pion-native] send disabled; local draft retained");
         }
@@ -94,93 +648,110 @@ impl ComposerView {
 }
 
 impl Render for ComposerView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let bounds = self.bounds.clone();
-        let text_bounds = self.text_bounds.clone();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.editor.saw_preedit = self.editor.input.update(cx, |input, cx| input.marked_text_range(window, cx).is_some());
+        self.update_scroll_gate(window, cx, self.editor.saw_preedit);
         let attachment_geometry = self.attachment.clone();
         let frame = self.attachment.borrow().frame;
+        let backend = self.editor_backend();
+        let attachment_epoch = backend.map(|_| self.backend_media_epoch);
+        let attachment_visible = backend.is_none() || self.backend_media_scope().is_some();
+        let scope = self.sender_scope;
+        let action = self.sender_action(cx);
+        let sender_disabled = backend.is_some() && action.is_none();
+        let (sender_label, sender_text) = match (action, backend) {
+            (Some(SenderAction::Command(_)), _) => ("执行桌面命令", Some("执行")),
+            (Some(SenderAction::Stop), _) => ("停止", Some("停止")),
+            (_, None) => ("发送（待接入）", None),
+            (_, Some(BackendComposerAdmission::Unavailable)) => ("发送不可用", Some("不可用")),
+            (_, Some(BackendComposerAdmission::Waiting)) => ("正在等待后端", Some("等待")),
+            (_, Some(BackendComposerAdmission::Ready)) if sender_disabled && desktop_command(&self.editor.input.read(cx).value()) => ("桌面命令不可用", Some("不可用")),
+            _ => ("发送", None),
+        };
         let button_size = composer_px(38.);
-        div()
-            .w_full()
-            .max_w(composer_px(1140.))
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .min_h(composer_px(68.))
-                    .rounded_full()
-                    .when(self.forced_colors, |element| {
-                        element.border_1().border_color(rgb(0xffffff))
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(composer_px(16.))
-                    .px(composer_px(16.))
-                    .py(composer_px(10.))
-                    .child(
-                        canvas(move |measured, _, _| *bounds.borrow_mut() = Some(measured), |_, _, _, _| {})
-                            .absolute().inset_0().size_full(),
-                    )
-                    .child(
-                        div().relative().size(button_size).flex_none().child(
-                            Button::new("composer-attachment").disabled(self.panel_open || self.picker.borrow().is_busy())
-                                .absolute().inset_0().size_full().rounded_full()
-                                .when(self.forced_colors, |button| button.border_1().border_color(rgb(0xffffff)))
-                                .focus_visible(|style| style.border_2().border_color(rgb(0xffffff)))
-                                .flex().items_center().justify_center()
-                                .cursor_pointer().accessibility_label("选择本地附件（仅本地）")
-                                .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
-                                    let mut control = this.attachment.borrow_mut();
-                                    control.hover(*hovered && !this.panel_open);
-                                    if !*hovered { control.release(); }
-                                    cx.notify();
-                                    window.refresh();
-                                }))
-                                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
-                                    if this.panel_open || this.picker.borrow().is_busy() || this.picker.borrow().closing() { return; }
-                                    this.attachment.borrow_mut().press();
-                                    cx.notify(); window.refresh();
-                                }))
-                                .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &gpui::MouseUpEvent, window, cx| {
-                                    this.attachment.borrow_mut().release(); cx.notify(); window.refresh();
-                                }))
-                                .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &gpui::MouseUpEvent, window, cx| {
-                                    this.attachment.borrow_mut().release(); cx.notify(); window.refresh();
-                                }))
-                                .on_click(cx.listener(Self::select_attachment)),
-                        ).child(
-                            canvas(move |measured, _, _| {
-                                let geometry = ButtonGeometry::new(measured, composer_px(24.), frame);
-                                attachment_geometry.borrow_mut().geometry = Some(geometry);
-                                geometry
-                            }, |_, geometry, window, _| {
-                                paint_icon(ControlIcon::Plus, geometry.icon, geometry.frame.rotation, geometry.frame.scale, window);
-                            }).absolute().inset_0().size_full(),
-                        ),
-                    )
-                    .child(div().w(composer_px(1.)).h(composer_px(24.)).flex_none().bg(rgb(0x9baeb0)))
-                    .child(
-                        div().relative().flex_1().min_w(px(0.)).text_size(composer_px(16.))
-                            .text_color(rgb(0xe8f4f5))
-                            .child(canvas(move |measured, _, _| *text_bounds.borrow_mut() = Some(measured), |_, _, _, _| {})
-                                .absolute().inset_0().size_full())
-                            .child(Textarea::new(&self.input)),
-                    )
-                    .child(
-                        Button::new("composer-send").disabled(self.panel_open)
-                            .size(composer_px(44.)).flex_none().rounded_full()
-                            .bg(if self.forced_colors { rgb(0x000000) } else { rgb(0xdcb98a) })
-                            .when(self.forced_colors, |button| button.border_1().border_color(rgb(0xffffff)))
-                            .focus_visible(|style| style.border_2().border_color(rgb(0x005fcc)))
-                            .flex().items_center().justify_center()
-                            .text_color(rgb(0xffffff))
-                            .cursor_pointer().accessibility_label("发送（待接入）")
-                            .on_click(cx.listener(Self::handle_local_submit))
-                            .child(control_icon(composer_px(25.), ControlIcon::ArrowUp)),
-                    ),
+        // Keep the nominal gaps, but yield them before the caret's minimum
+        // column when the dock gives Chat a narrow pane.
+        let gap = || div().w(composer_px(16.)).flex_shrink_1();
+        div().relative().w_full().min_h(px(COMPOSER_MIN_HEIGHT))
+            .flex().items_center()
+            .px(composer_px(16.)).py(composer_px(COMPOSER_ROW_PADDING))
+            .when(attachment_visible, |row| row.child(
+                div().relative().size(button_size).flex_none().child(
+                    Button::new(attachment_epoch.map_or_else(|| ElementId::from("composer-attachment"), |epoch| ElementId::from(("backend-composer-attachment", epoch))))
+                        .disabled(self.blocked || (backend.is_some() && self.draft_frozen) || {
+                            let picker = self.picker.borrow();
+                            picker.is_busy() || picker.closing()
+                        })
+                        .absolute().inset_0().size_full().rounded_full()
+                        .when(self.forced_colors, |button| button.border_1().border_color(rgb(0xffffff)))
+                        .focus_visible(|style| style.border_2().border_color(rgb(0xffffff)))
+                        .flex().items_center().justify_center()
+                        .cursor_pointer().accessibility_label(if backend.is_none() { "选择本地附件（仅本地）" } else { "选择本地附件" })
+                        .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                            if this.blocked || !this.attachment_scope_matches(attachment_epoch) { return; }
+                            let mut control = this.attachment.borrow_mut();
+                            control.hover(*hovered);
+                            cx.notify();
+                            window.refresh();
+                        }))
+                        .capture_any_mouse_down(cx.listener(move |this, event, window, cx| this.press_attachment(attachment_epoch, event, window, cx)))
+                        .on_click(cx.listener(move |this, event, window, cx| this.select_attachment(attachment_epoch, event, window, cx))),
+                ).child(
+                    canvas(move |measured, _, _| {
+                        let geometry = ButtonGeometry::new(measured, composer_px(24.), frame);
+                        attachment_geometry.borrow_mut().geometry = Some(geometry);
+                        geometry
+                    }, |_, geometry, window, _| {
+                        paint_icon(ControlIcon::Plus, geometry.icon, geometry.frame.rotation, geometry.frame.scale, window);
+                    }).absolute().inset_0().size_full(),
+                ),
             )
+            .child(gap())
+            .child(div().w(composer_px(1.)).h(composer_px(24.)).flex_none().bg(rgb(0x9baeb0)))
+            .child(gap()))
+            .child(
+                div().relative().flex_1().min_w(composer_px(24.)).text_size(composer_px(16.))
+                    .when_some(attachment_epoch.filter(|_| attachment_visible && !self.blocked && !self.draft_frozen), |editor, epoch| {
+                        editor.on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx|
+                            this.drop_backend_files(epoch, paths, window, cx)))
+                    })
+                    .text_color(rgb(0xe8f4f5))
+                    .capture_key_down(cx.listener(Self::editor_key_down))
+                    .child(Textarea::new(&self.editor.input))
+                    .child(self.editor.scroll.wheel_listener(false, {
+                        let input = self.editor.input.clone();
+                        move |cx| input.read(cx).line_height()
+                    })),
+            )
+            .child(gap())
+            .child(
+                Button::new(if backend.is_some() { ElementId::from(("backend-composer-sender", scope)) } else { ElementId::from("composer-send") })
+                    .disabled(self.blocked || sender_disabled)
+                    .size(composer_px(44.)).flex_none().rounded_full()
+                    .bg(if self.forced_colors { rgb(0x000000) } else if sender_disabled { rgb(0x475456) } else { rgb(0xdcb98a) })
+                    .when(self.forced_colors, |button| button.border_1().border_color(rgb(0xffffff)))
+                    .focus_visible(|style| style.border_2().border_color(rgb(0x005fcc)))
+                    .flex().items_center().justify_center()
+                    .text_color(rgb(0xffffff))
+                    .when(!sender_disabled, |button| button.cursor_pointer())
+                    .accessibility_label(sender_label)
+                    .when(backend.is_some(), |button| button.capture_any_mouse_down(cx.listener(move |this, event, window, cx| {
+                        this.press_sender(scope, action, event, window, cx);
+                    })))
+                    .on_click(cx.listener(move |this, event, window, cx| {
+                        if backend.is_some() { this.activate_sender(scope, action, event, window, cx); }
+                        else if this.editor_backend().is_none() { this.handle_local_submit(event, window, cx); }
+                    }))
+                    .child(match sender_text {
+                        Some(text) => div().text_size(composer_px(12.)).child(text).into_any_element(),
+                        None => control_icon(composer_px(25.), ControlIcon::ArrowUp).into_any_element(),
+                    }),
+            )
+            .when(backend.is_some() && !self.editor.media.is_empty(), |row| {
+                row.child(media_summary(&self.editor.media, self.forced_colors))
+            })
+            // Keep the actual editor laid out while blocking its pointer handlers.
+            .when(self.blocked, |d| d.child(div().absolute().inset_0().size_full().occlude()))
     }
 }
 
@@ -188,13 +759,55 @@ impl Render for ComposerView {
 mod tests {
     use super::*;
     #[test]
-    fn composer_has_no_status_row_and_keeps_picker_completion() {
+    fn composer_keeps_chooser_completion_separate_from_chat_status() {
         let source = include_str!("composer_view.rs").split("#[cfg(test)]").next().unwrap();
         assert!(!source.contains("notice"));
         assert!(!source.contains("已取消选择"));
         assert!(source.contains("PickerOutcome::Selected(_) | PickerOutcome::Cancelled"));
         assert!(source.contains("attachment.borrow_mut().selection_finished()"));
         assert!(source.contains("file chooser reply unknown; original request retained"));
+    }
+
+    #[test]
+    fn backend_send_allows_resource_commands_but_not_desktop_commands() {
+        for text in [" /MODEL provider/id\nextra", "/plan", "/stats"] {
+            assert!(!backend_sendable(text, false));
+            assert!(!backend_sendable(text, true));
+        }
+        for text in ["", " \n\t"] {
+            assert!(!backend_sendable(text, false));
+            assert!(backend_sendable(text, true));
+        }
+        for text in ["中文\n👩🏽‍💻", "/my-resource hello", "ordinary text /model"] {
+            assert!(backend_sendable(text, false));
+        }
+    }
+
+    #[test]
+    fn streaming_stop_takes_priority_but_editor_enter_preserves_the_command_draft() {
+        use BackendComposerAdmission::{Ready, Stop};
+        for text in ["/plan", " /MODEL provider/id\nextra", "/my-resource"] {
+            for command_admitted in [false, true] {
+                let button = classify_sender(Stop, command_admitted, 5, text, true);
+                assert_eq!(button, Some(SenderAction::Stop));
+                assert_eq!(editor_submit_action(button), None);
+            }
+        }
+        assert_eq!(editor_submit_action(classify_sender(Ready, true, 5, "/plan", false)), Some(SenderAction::Command(5)));
+        assert_eq!(editor_submit_action(classify_sender(Ready, false, 5, "/plan", true)), None);
+        assert_eq!(editor_submit_action(classify_sender(Ready, true, 5, "/my-resource", false)), Some(SenderAction::Send));
+    }
+
+    #[test]
+    fn folded_capsule_sets_radius_and_proportional_width_for_each_header() {
+        for (header, radius) in [(HEADER_HEIGHT, 77.), (COMPACT_HEADER_HEIGHT, 70.), (0., 51.)] {
+            let shape = ComposerShape::new(header);
+            let folded = COMPOSER_MIN_HEIGHT + header;
+            for h in [folded, folded + 36., folded + 192.] { assert_eq!(shape.corner(720., h), radius); }
+            assert_eq!(shape.corner(66., folded), 33.);
+            assert_eq!(shape.corner(720., 96.), 48.);
+            assert!((shape.max_width().as_f32() / folded - 1710. / 102.).abs() < 1e-5);
+        }
     }
 
     #[test]
@@ -205,40 +818,1257 @@ mod tests {
     }
 }
 
-/// Full-window transparent layout; the composer entity stays alive across renders.
+use crate::chat_view::{CHAT_TAB, COMPACT_HEADER_HEIGHT, ChatGlassFrame, ChatFrameState, ChatView, PickerStatus, StatusAction, StatusPointer, StatusSpace, HEADER_HEIGHT, local_draft_id};
+
+/// One measured face for both sections. Only this outline represents the
+/// composer in forced colors; it takes no layout space or input events.
+pub(super) fn composer_shell(bounds: ComposerBounds, forced: bool, shape: ComposerShape, status: Option<AnyElement>, editor: impl IntoElement) -> gpui::Div {
+    div().relative().w_full().max_w(shape.max_width()).min_h(px(COMPOSER_MIN_HEIGHT)).max_h_full().flex_none()
+        .flex().flex_col().rounded(px(shape.radius)).overflow_hidden()
+        .child(canvas(move |measured, _, _| *bounds.borrow_mut() = Some(shape.measure(measured)), |_, _, _, _| {})
+            .absolute().inset_0().size_full()
+            .when(forced, |surface| surface.rounded(px(shape.radius)).bg(rgb(0x000000))
+                .border_1().border_color(rgb(0xffffff))))
+        .children(status)
+        .child(editor)
+}
+
+// The content column starts under the topbar's reserved 91 logical pixels.
+const TOPBAR_RESERVE: f32 = 91.;
+
+fn status_header_height(content_height: f32) -> Option<f32> {
+    let available = content_height - COMPOSER_MIN_HEIGHT - 1.;
+    if available >= HEADER_HEIGHT { Some(HEADER_HEIGHT) }
+    else if available >= COMPACT_HEADER_HEIGHT { Some(COMPACT_HEADER_HEIGHT) }
+    else { None }
+}
+
+struct ComposerBudget {
+    bottom: f32,
+    editor: f32,
+    rows: usize,
+}
+
+impl ComposerBudget {
+    fn new(content_height: f32, header: Option<f32>) -> Self {
+        let status = header.unwrap_or(0.);
+        let bottom = (content_height - COMPOSER_MIN_HEIGHT - status - 8.)
+            .clamp(1., COMPOSER_BOTTOM_MARGIN);
+        let editor = content_height - bottom - status;
+        let rows = (((editor - composer_px(20.).as_f32()) / 36.).floor() as usize).clamp(1, 6);
+        Self { bottom, editor, rows }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pane_budget_reserves_header_and_editor_without_deducting_topbar_twice() {
+    assert_eq!(status_header_height(140.), None);
+    assert_eq!(status_header_height(141.), Some(COMPACT_HEADER_HEIGHT));
+    assert_eq!(status_header_height(154.), Some(COMPACT_HEADER_HEIGHT));
+    assert_eq!(status_header_height(155.), Some(HEADER_HEIGHT));
+    assert_eq!(ComposerBudget::new(155., Some(HEADER_HEIGHT)).rows, 2);
+    assert_eq!(ComposerBudget::new(178., Some(HEADER_HEIGHT)).rows, 2);
+    assert_eq!(ComposerBudget::new(214., Some(HEADER_HEIGHT)).rows, 3);
+    let short = ComposerBudget::new(141., Some(COMPACT_HEADER_HEIGHT));
+    let space = ChatView::default().status_space(COMPACT_HEADER_HEIGHT, short.editor - COMPOSER_MIN_HEIGHT);
+    assert!(!ChatView::status_action_fits(space, StatusAction::Detail));
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "composer_shell_test.rs"]
+mod shell_test;
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn session_effect_stages_exact_parked_draft_without_rewinding_clock() {
+    use serde_json::json;
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        let window = cx.open_window(gpui::WindowOptions::default(), |window, cx| {
+            let view = cx.new(|cx| MainView::new(window, cx, ComposerBounds::default(),
+                AttachmentControl::default(), Picker::default(), false, ChatFrameState::default()));
+            cx.new(|cx| gpui_base::Root::new(view, window, cx))
+        }).unwrap();
+        window.update(cx, |root, window, cx| {
+            let main = root.view().clone().downcast::<MainView>().ok().unwrap();
+            main.update(cx, |main, cx| {
+                const SOURCE: &str = "session:source";
+                const DESTINATION: &str = "session:destination";
+                main.enable_backend_composer(window, cx);
+                main.set_chat_context(false, "session:parked", CHAT_TAB, window, cx);
+                let empty = main.backend_draft_receipt("session:parked", cx).unwrap();
+                let parked = main.restore_backend_draft("session:parked", &empty, "keep me", &DraftMedia::default(), window, cx).unwrap();
+                main.set_chat_context(false, SOURCE, CHAT_TAB, window, cx);
+                let composer = main.composer.clone();
+                let source_input = composer.read(cx).editor.input.clone();
+                let source = main.backend_draft_receipt(SOURCE, cx).unwrap();
+                let id = "attachment-00000000-0000-4000-8000-000000000001";
+                let media = DraftMedia::parse(&json!([{ "id": id, "name": "fixture.png", "mimeType": "image/png",
+                    "width": 1, "height": 1, "byteLength": 10 }]), &json!([])).unwrap();
+                // A newer parked slot can leave the shared clock above the source receipt.
+                let old_clock = composer.read(cx).revision_clock.get();
+                composer.read(cx).revision_clock.set(old_clock + 5);
+                let before = composer.read(cx).revision_clock.get();
+                let stale = DraftReceipt { revision: source.revision - 1, ..source.clone() };
+                for (route, receipt, destination) in [(SOURCE, &stale, DESTINATION),
+                    ("session:parked", &parked, DESTINATION), (SOURCE, &source, "session:parked"), (SOURCE, &source, SOURCE)] {
+                    assert!(main.stage_backend_session_effect(route, receipt, destination, "effect", &media, window, cx).is_none());
+                }
+                composer.update(cx, |view, _| view.editor.saw_preedit = true);
+                assert!(main.stage_backend_session_effect(SOURCE, &source, DESTINATION, "effect", &media, window, cx).is_none());
+                composer.update(cx, |view, _| view.editor.saw_preedit = false);
+                assert_eq!(composer.read(cx).revision_clock.get(), before);
+                let staged = main.stage_backend_session_effect(SOURCE, &source, DESTINATION, "effect", &media, window, cx).unwrap();
+                assert_eq!(staged.revision, source.revision + 1);
+                assert_eq!(staged.text, "effect");
+                assert_eq!(staged.attachment_ids, [id]);
+                assert_eq!(composer.read(cx).editor.input, source_input);
+                assert_eq!(main.backend_draft_receipt(SOURCE, cx), Some(source.clone()));
+                assert_eq!(main.backend_draft_receipt("session:parked", cx), Some(parked));
+                let staged_input = composer.read(cx).backend_slot(DESTINATION).unwrap().input.clone();
+                assert!(!staged_input.read(cx).is_editable());
+                let high_water = composer.read(cx).revision_clock.get();
+                assert_eq!(high_water, before + 2);
+                main.set_chat_context(false, DESTINATION, CHAT_TAB, window, cx);
+                assert_eq!(composer.read(cx).editor.input, staged_input);
+                assert_eq!(main.backend_draft_receipt(DESTINATION, cx), Some(staged.clone()));
+                assert!(main.clear_backend_draft(DESTINATION, &staged, window, cx));
+                assert_eq!(main.backend_draft_receipt(DESTINATION, cx).unwrap().revision, high_water + 1);
+                assert_eq!(main.backend_draft_receipt(SOURCE, cx), Some(source));
+            });
+        }).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+/// Transparent Chat pane layout; the composer entity stays alive across renders.
 /// The host can wrap this view and attach its own event handlers to the wrapper;
 /// this view reserves no F12 or tuning-panel bindings.
 pub struct MainView {
     composer: Entity<ComposerView>,
+    bounds: ComposerBounds,
+    editor_height: Rc<Cell<Pixels>>,
+    _picker_activity: Subscription,
+    _backend_composer_event: Subscription,
+    _backend_picker_completion: Subscription,
+    _slash_observer: Subscription,
+    slash_glass: Option<crate::chat_view::OverlayGlass>,
+    slide: ScalarTransition,
+    clock: MotionClock,
+    started: Instant,
+    progress: f32,
+    section: Option<&'static str>,
+    settings_body: Option<Entity<crate::business_workbench::BusinessWorkbench>>,
+    forced_colors: bool,
+    settings: bool,
+    panel_open: bool,
+    panel_focus: Option<FocusHandle>,
+    restore_focus: bool,
+    chat: ChatView,
+    backend_panel: Option<Entity<crate::backend_interactions::InteractionPanel>>,
+    chat_frame: ChatFrameState,
+    chat_scratch: ChatFrameState,
+    chat_tab: &'static str,
+    chat_scope: u64,
+    status_press: Option<(u64, StatusAction, gpui::Point<Pixels>)>,
+    had_drawer_room: bool,
+    command_input: bool,
+    slash_menu_open: bool,
+    had_header: bool,
+    editor_rows: usize,
+    pane_height: Option<f32>,
 }
 
+impl gpui::EventEmitter<BackendComposerEvent> for MainView {}
+impl gpui::EventEmitter<BackendPickedFiles> for MainView {}
+impl gpui::EventEmitter<crate::chat_view::MarkdownLinkIntent> for MainView {}
+impl gpui::EventEmitter<crate::chat_view::SessionControlRequest> for MainView {}
+
 impl MainView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>, bounds: ComposerBounds, text_bounds: ComposerBounds, attachment: AttachmentControl, picker: Picker, forced_colors: bool) -> Self {
-        let composer = cx.new(|cx| ComposerView::new(window, cx, bounds, text_bounds, attachment, picker, forced_colors));
-        composer.update(cx, |view, cx| view.input.update(cx, |input, cx| input.focus(window, cx)));
-        Self { composer }
-    }
-    pub fn set_panel_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.composer.update(cx, |view, cx| {
-            view.panel_open = open;
-            if open {
-                let mut control = view.attachment.borrow_mut();
-                control.hover(false); control.cancel_press();
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, bounds: ComposerBounds, attachment: AttachmentControl, picker: Picker, forced_colors: bool, chat_frame: ChatFrameState) -> Self {
+        let composer = cx.new(|cx| ComposerView::new(window, cx, attachment, picker, forced_colors));
+        composer.update(cx, |view, cx| view.editor.input.update(cx, |input, cx| input.focus(window, cx)));
+        // The compositor can skip presenting while hidden or inactive. Retire
+        // the anchor on the event even if no frame sees the paused state.
+        cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            if !window.is_window_active() {
+                this.retire_status();
+                this.dismiss_slash(window, cx);
             }
-            let restore_focus = !open && !view.picker.borrow().is_busy();
-            view.input.update(cx, |input, cx| {
-                input.set_disabled(open, cx);
-                if restore_focus { input.focus(window, cx); }
-            });
             cx.notify();
+        }).detach();
+        cx.observe_window_visibility(window, |this: &mut Self, _, window, cx| {
+            if !window.is_visible() {
+                this.chat.retire_history_placement();
+                this.retire_status();
+                this.dismiss_slash(window, cx);
+            }
+            cx.notify();
+        }).detach();
+        cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
+            this.chat.retire_history_placement();
+            this.retire_status();
+            this.dismiss_slash(window, cx);
+            cx.notify();
+        }).detach();
+        cx.on_release(|this: &mut Self, _| {
+            this.retire_status();
+            if let Some(glass) = &this.slash_glass { glass.set(None); }
+        }).detach();
+        let slash_observer = cx.observe(&composer, |_, _, cx| cx.notify());
+        let picker_activity = cx.subscribe(&composer, |this, _, event: &SessionPickerEvent, cx| {
+            if this.chat.observe_session_picker(&event.route, event.status) {
+                this.status_press = None;
+                this.chat_scope = this.chat_scope.wrapping_add(1);
+                this.chat_frame.borrow_mut().status_lights.clear();
+                cx.notify();
+            }
+        });
+        let backend_composer_event = cx.subscribe(&composer, |_, _, event: &BackendComposerEvent, cx| cx.emit(event.clone()));
+        let backend_picker_completion = cx.subscribe_in(&composer, window, |_, composer, event: &BackendFileSelection, window, cx| {
+            let view = composer.read(cx);
+            let picked = &event.picked;
+            let current_request = {
+                let picker = view.picker.borrow();
+                !picker.closing() && match event.picker_id {
+                    Some(id) => picker.phase(id) == Some(PickerPhase::Selected),
+                    None => window.is_window_active() && !picker.is_busy(),
+                }
+            };
+            if current_request && !view.blocked && !view.draft_frozen && window.is_visible()
+                && view.backend_media_epoch == event.epoch
+                && view.backend_media_scope() == Some((picked.route.as_str(), picked.selection))
+                && gpui_base::active_focus_trap(window, cx).is_none()
+            {
+                let current = composer.update(cx, |view, cx| {
+                    !view.editor.has_preedit(window, cx) && view.editor.receipt(cx) == picked.draft
+                });
+                if current { cx.emit(picked.clone()); }
+            }
+        });
+        Self {
+            composer, bounds, editor_height: Rc::new(Cell::new(px(COMPOSER_MIN_HEIGHT))),
+            _picker_activity: picker_activity, _backend_composer_event: backend_composer_event,
+            _backend_picker_completion: backend_picker_completion,
+            _slash_observer: slash_observer, slash_glass: None, slide: ScalarTransition::default(), clock: MotionClock::default(),
+            started: Instant::now(), progress: 0.0, section: None, settings_body: None, forced_colors,
+            settings: false, panel_open: false, panel_focus: None, restore_focus: false,
+            chat: ChatView::default(), backend_panel: None, chat_frame, chat_scratch: ChatFrameState::default(),
+            chat_tab: CHAT_TAB, chat_scope: 0, status_press: None, had_drawer_room: false, had_header: false,
+            command_input: false, slash_menu_open: false,
+            editor_rows: 6, pane_height: None,
+        }
+    }
+
+    pub(crate) fn set_backend_panel(&mut self, panel: Entity<crate::backend_interactions::InteractionPanel>, cx: &mut Context<Self>) {
+        cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+        self.chat.set_queue_slot(panel.clone());
+        self.backend_panel = Some(panel);
+    }
+
+    pub(crate) fn set_markdown_link_scope(&mut self, scope: Option<crate::chat_view::MarkdownLinkScope>) -> bool {
+        self.chat.set_markdown_link_scope(scope)
+    }
+
+    pub(crate) fn markdown_click_current(&self, intent: &crate::chat_view::MarkdownLinkIntent) -> bool {
+        self.workspace_focus_available() && self.chat.markdown_click_current(intent)
+    }
+
+    pub(crate) fn emit_markdown_link(&self, intent: crate::chat_view::MarkdownLinkIntent, cx: &mut Context<Self>) {
+        if self.markdown_click_current(&intent) { cx.emit(intent); }
+    }
+
+    /// Publish an ordinary session's inline values. A changed projection needs a repaint.
+    pub fn set_session_controls(&mut self, route: &str, controls: crate::chat_view::SessionControls) -> bool {
+        if !self.chat.set_session_controls(route, controls) { return false; }
+        if matches!(self.status_press, Some((_, StatusAction::Session(..), _))) {
+            self.status_press = None;
+        }
+        true
+    }
+
+    pub(crate) fn set_backend_chat(&mut self, route: &str, rows: Vec<crate::chat_view::BackendRow>,
+        history: crate::chat_view::BackendHistory, status: String, busy: bool) -> bool {
+        self.chat.set_backend_chat(false, route, rows, history, status, busy)
+    }
+
+    pub(crate) fn retire_history_images(&mut self, window: &mut Window) {
+        self.chat.retire_history_images(window);
+    }
+
+    pub(crate) fn history_reading_gesture(&self, route: &str) -> Option<crate::chat_view::HistoryReadingGesture> {
+        if !self.chat_visible() || self.panel_open || self.pane_too_short() { return None; }
+        self.chat.history_reading_gesture(route)
+    }
+
+    pub(crate) fn history_reading_measurement(&self, route: &str) -> Option<crate::chat_view::HistoryReadingMeasurement> {
+        self.history_reading_gesture(route)?;
+        self.chat.history_reading_measurement(route)
+    }
+
+    pub(crate) fn queue_history_reading_placement(&mut self, route: &str, token: u64,
+        gesture: crate::chat_view::HistoryReadingGesture, placement: crate::chat_view::HistoryPlacement, cx: &mut Context<Self>) -> bool
+    {
+        if self.history_reading_gesture(route) != Some(gesture) { return false; }
+        let accepted = self.chat.queue_history_reading_placement(route, token, gesture, placement);
+        if accepted { cx.notify(); }
+        accepted
+    }
+
+    pub(crate) fn take_history_reading_placement(&mut self, route: &str, token: u64) -> crate::chat_view::HistoryReadingPlacementResult {
+        self.chat.take_history_reading_placement(route, token)
+    }
+
+    pub(crate) fn set_history_rail(&mut self, rail: Option<crate::chat_view::history_rail::Projection>) -> bool {
+        self.chat.set_history_rail(rail)
+    }
+
+    pub(crate) fn set_history_input(&mut self, selection: Option<u64>, pending: bool, cx: &mut Context<Self>) {
+        self.chat.set_history_input(selection, pending, cx);
+    }
+
+    pub(crate) fn take_history_edge(&self) -> Option<crate::chat_view::HistoryEdgeInput> {
+        self.chat.take_history_edge()
+    }
+
+    pub(crate) fn history_edge_current(&self, route: &str, input: &crate::chat_view::HistoryEdgeInput) -> bool {
+        self.chat.history_edge_current(route, input)
+    }
+
+    pub(crate) fn history_active_entry(&self, route: &str, latest: bool) -> Option<String> {
+        self.chat.history_active_entry(route, latest)
+    }
+
+    pub(crate) fn history_anchor(&self, route: &str, edge: crate::chat_view::HistoryEdge) -> Option<(String, Pixels)> {
+        if !self.chat_visible() || self.panel_open || self.pane_too_short() { return None; }
+        self.chat.history_anchor(route, edge)
+    }
+
+    pub(crate) fn history_viewport(&self, route: &str) -> Option<(Bounds<Pixels>, gpui::Point<Pixels>)> {
+        if !self.chat_visible() || self.panel_open || self.pane_too_short() { return None; }
+        self.chat.history_viewport(route)
+    }
+
+    pub(crate) fn queue_history_placement(&mut self, route: &str, placement: crate::chat_view::HistoryPlacement, cx: &mut Context<Self>) {
+        if self.chat_visible() && !self.panel_open && !self.pane_too_short() {
+            self.chat.queue_history_placement(route, placement);
+            cx.notify();
+        }
+    }
+
+    /// Opt in once on the configured backend path, normally during construction.
+    /// Backend editors have their own route-keyed slots, separate from preview drafts.
+    pub fn enable_backend_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer.read(cx).backend.is_some() { return; }
+        self.dismiss_slash(window, cx);
+        let rows = self.editor_rows;
+        self.restore_focus |= self.composer.update(cx, |view, cx| {
+            view.backend = Some(BackendComposerAdmission::Unavailable);
+            view.retire_sender();
+            view.attachment_press = None;
+            {
+                let mut attachment = view.attachment.borrow_mut();
+                attachment.geometry = None;
+                attachment.hover(false);
+            }
+            if matches!(view.editor_key, EditorKey::Bot(_)) { return false; }
+            let key = EditorKey::Backend(view.selected_backend_route.clone());
+            view.select_editor(key, rows, window, cx)
+        });
+        self.update_composer(window, cx);
+        cx.notify();
+    }
+
+    /// Project Root's current admission after syncing `set_chat_context`.
+    /// Updates for other routes are ignored; a changed selection starts unavailable.
+    pub fn set_backend_composer_admission(&mut self, route: &str, admission: BackendComposerAdmission, cx: &mut Context<Self>) {
+        let view = self.composer.read(cx);
+        if view.backend.is_none() || view.backend == Some(admission) || view.selected_backend_route.as_deref() != Some(route) { return; }
+        self.composer.update(cx, |view, cx| {
+            view.backend = Some(admission);
+            view.retire_sender();
+            cx.notify();
+        });
+    }
+
+    /// Project permission to forward desktop command intents, independently of normal send.
+    /// Workspace still checks command-specific admission and owns feedback.
+    pub fn set_backend_command_admission(&mut self, route: &str, allowed: bool, cx: &mut Context<Self>) {
+        self.composer.update(cx, |view, cx| {
+            if view.active_backend_route() != Some(route) || view.backend_command_admitted == allowed { return; }
+            view.backend_command_admitted = allowed;
+            view.retire_sender();
+            cx.notify();
+        });
+    }
+
+    pub fn set_backend_draft_frozen(&mut self, frozen: bool, cx: &mut Context<Self>) {
+        self.composer.update(cx, |view, cx| {
+            if view.backend.is_none() || view.draft_frozen == frozen { return; }
+            view.draft_frozen = frozen;
+            if view.editor_backend().is_none() { return; }
+            view.retire_sender();
+            if frozen {
+                view.retire_backend_media_gesture();
+                view.editor.clipboard_revision = view.editor.clipboard_revision.saturating_add(1);
+            }
+            let disabled = view.blocked || frozen;
+            view.editor.input.update(cx, |input, cx| input.set_disabled(disabled, cx));
+            cx.notify();
+        });
+    }
+
+    /// Arm the active backend editor after `set_chat_context`; read-only callers leave this unset.
+    /// Changing route or tab disarms it. `None` retires the intent without dismissing the OS picker.
+    pub fn set_backend_media_scope(&mut self, selection: Option<u64>, cx: &mut Context<Self>) {
+        self.composer.update(cx, |view, cx| {
+            if view.set_backend_media_selection(selection) { cx.notify(); }
+        });
+    }
+
+    pub fn active_backend_media_route<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        let view = self.composer.read(cx);
+        (!view.blocked && !view.draft_frozen).then(|| view.active_backend_route()).flatten()
+    }
+
+    /// Capture the active editor's complete draft and its collapsed UTF-16 caret query.
+    pub fn inline_trigger(&mut self, route: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<(DraftReceipt, InlineTrigger)> {
+        self.composer.update(cx, |view, cx| view.capture_inline_trigger(route, window, cx))
+    }
+
+    /// Adopt one prepared text reference. Root owns the captured transport and
+    /// workspace selection generation (including an A → B → A transition).
+    pub fn apply_inline_reference(&mut self, route: &str, expected: &DraftReceipt, trigger: &InlineTrigger, path: &str, added: DraftMedia, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !crate::draft_media::reference_path(path) || !added.attachments.is_empty()
+            || added.references.len() != 1 || Some(added.references[0].name.as_str()) != path.rsplit('/').next() {
+            return false;
+        }
+        self.composer.update(cx, |view, cx| {
+            let Some((draft, live)) = view.capture_inline_trigger(route, window, cx) else { return false; };
+            if draft != *expected || live != *trigger { return false; }
+            let Some((token, text)) = inline_trigger::replacement(&draft.text, &live, path) else { return false; };
+            let mut media = view.editor.media.clone();
+            if !media.append(added, &text) { return false; }
+
+            // Preserve existing image provenance across this explicit range edit.
+            let plan = ImageReferenceInsertion { range: live.range, text: token };
+            if !view.editor.apply_reference_edit(&draft.text, &plan, None, window, cx) { return false; }
+            view.editor.media = media;
+            // Record the combined edit before the deferred Change is delivered.
+            view.editor.revision.set(next_revision(&view.revision_clock));
+            view.editor.scroll.cancel();
+            cx.notify();
+            true
+        })
+    }
+
+    /// Insert a reference to an existing draft item, without fetching a preview or preparing a file.
+    pub fn insert_backend_media_reference(&mut self, route: &str, expected: &DraftReceipt, id: &str,
+        inline: Option<&InlineTrigger>, window: &mut Window, cx: &mut Context<Self>,
+    ) -> bool {
+        self.composer.update(cx, |view, cx| {
+            if view.blocked || view.draft_frozen || view.active_backend_route() != Some(route)
+                || view.editor.receipt(cx) != *expected { return false; }
+            let selection = if let Some(trigger) = inline {
+                view.capture_inline_trigger(route, window, cx).and_then(|(draft, live)|
+                    (draft == *expected && live == *trigger).then_some(live.range))
+            } else {
+                view.editor.input.update(cx, |input, cx| {
+                    if !input.is_editable() || input.marked_text_range(window, cx).is_some() { return None; }
+                    input.selected_text_range(false, window, cx).map(|s| s.range)
+                })
+            };
+            let Some(selection) = selection else { return false; };
+            let image = expected.attachment_ids.iter().any(|v| v == id);
+            let plan = if image {
+                image_reference::insertion(&expected.text, selection, id, &expected.attachment_ids)
+            } else if let Some(item) = view.editor.media.references.iter().find(|item| item.id == id) {
+                let name = item.name.split_whitespace().collect::<Vec<_>>().join("_");
+                image_reference::replace_with(&expected.text, selection, &format!("@{name}"))
+            } else { None };
+            let Some(plan) = plan else { return false; };
+            if !view.editor.apply_reference_edit(&expected.text, &plan, image.then_some(id), window, cx) {
+                return false;
+            }
+            view.editor.revision.set(next_revision(&view.revision_clock));
+            view.editor.scroll.cancel();
+            cx.notify();
+            true
+        })
+    }
+
+    /// Read the ordered media of an existing backend draft, including parked drafts.
+    pub fn backend_media(&self, route: &str, cx: &App) -> Option<DraftMedia> {
+        Some(self.composer.read(cx).backend_slot(route)?.media.clone())
+    }
+
+    pub(super) fn clipboard_editor(&mut self, route: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<ClipboardEditor> {
+        if self.composer_hidden() { return None; }
+        self.composer.update(cx, |view, cx| {
+            if view.active_backend_route() != Some(route) || view.blocked || view.draft_frozen
+                || view.editor.clipboard_revision == u64::MAX
+                || view.editor.has_preedit(window, cx) { return None; }
+            let editor = view.editor.input.read(cx);
+            editor.is_editable().then(|| ClipboardEditor {
+                entity: view.editor.input.entity_id(), revision: view.editor.clipboard_revision,
+                selection: editor.selected_range(), cursor: editor.cursor(),
+            })
+        })
+    }
+
+    pub(super) fn clipboard_paste_input_blocked(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.composer_hidden() || self.composer.update(cx, |view, cx| {
+            view.blocked || view.editor_frozen() || !view.editor.input.read(cx).is_editable()
+                || view.composition_blocks(true, window, cx)
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn clipboard_text_target(&self, window: &Window, cx: &App) -> Option<(ClipboardEditor, u64)> {
+        if !self.owns_text_focus(window, cx) { return None; }
+        let slot = &self.composer.read(cx).editor;
+        let input = slot.input.read(cx);
+        if slot.clipboard_revision == u64::MAX || slot.paste_focus_revision == u64::MAX || !input.is_editable() { return None; }
+        Some((ClipboardEditor {
+            entity: slot.input.entity_id(), revision: slot.clipboard_revision,
+            selection: input.selected_range(), cursor: input.cursor(),
+        }, slot.paste_focus_revision))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn apply_clipboard_text(&mut self, expected: &(ClipboardEditor, u64), text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.clipboard_paste_input_blocked(window, cx) || self.clipboard_text_target(window, cx).as_ref() != Some(expected) { return; }
+        let input = self.composer.read(cx).editor.input.clone();
+        input.update(cx, |input, cx| input.replace_text_in_range(None, text, window, cx));
+    }
+
+    pub(super) fn clipboard_paste_target(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<BackendPasteTarget> {
+        let (_, selection) = self.composer.read(cx).backend_media_scope()?;
+        self.capture_clipboard_paste_target(selection, window, cx)
+    }
+
+    // Workspace supplies the live host selection. The projected chooser scope
+    // deliberately disappears while the media lane is busy, including our own paste.
+    pub(super) fn capture_clipboard_paste_target(&mut self, selection: u64, window: &mut Window, cx: &mut Context<Self>) -> Option<BackendPasteTarget> {
+        if self.composer_hidden() || !window.is_visible() || !window.is_window_active() || cx.has_active_drag()
+            || gpui_base::active_focus_trap(window, cx).is_some() { return None; }
+        let (route, draft, focus_revision) = self.composer.update(cx, |view, cx| {
+            let route = view.active_backend_route()?;
+            let picker = view.picker.borrow();
+            if picker.is_busy() || picker.closing() || !view.editor.input.read(cx).focus_handle(cx).is_focused(window)
+                || view.editor.paste_focus_revision == u64::MAX { return None; }
+            Some((route.to_owned(), view.editor.receipt(cx), view.editor.paste_focus_revision))
+        })?;
+        let editor = self.clipboard_editor(&route, window, cx)?;
+        Some(BackendPasteTarget { route, selection, draft, editor, focus_revision })
+    }
+
+    /// Replace only media on the active, unchanged draft. Root owns selection and transport checks.
+    pub fn replace_backend_media(&mut self, route: &str, expected: &DraftReceipt, next: &DraftMedia, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.composer.update(cx, |view, cx| {
+            if view.blocked || view.draft_frozen || view.active_backend_route() != Some(route) || view.picker.borrow().closing()
+                || view.editor.has_preedit(window, cx) || view.editor.receipt(cx) != *expected { return false; }
+            let ids = next.attachment_ids();
+            if ids != expected.attachment_ids && !view.editor.remap_image_tokens(&expected.text, &ids, next, window, cx) {
+                return false;
+            }
+            let revision = next_revision(&view.revision_clock);
+            view.editor.media = next.clone();
+            view.editor.revision.set(revision);
+            cx.notify();
+            true
+        })
+    }
+
+    pub fn backend_draft_receipt(&self, route: &str, cx: &App) -> Option<DraftReceipt> {
+        Some(self.composer.read(cx).backend_slot(route)?.receipt(cx))
+    }
+
+    /// Read an existing route's draft only after its actual IME mark is gone.
+    pub fn completed_backend_draft_receipt(&self, route: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<DraftReceipt> {
+        self.composer.update(cx, |view, cx| {
+            let slot = view.backend_slot(route)?;
+            (!slot.has_preedit(window, cx)).then(|| slot.receipt(cx))
+        })
+    }
+
+    pub(crate) fn backend_draft_entity(&self, route: &str, cx: &App) -> Option<gpui::EntityId> {
+        Some(self.composer.read(cx).backend_slot(route)?.input.entity_id())
+    }
+
+    pub(crate) fn freeze_rewind_editor(&mut self, route: &str, entity: gpui::EntityId, expected: &DraftReceipt,
+        window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let current = self.composer.update(cx, |view, cx| {
+            view.active_backend_route() == Some(route) && view.editor.input.entity_id() == entity
+                && !view.editor.has_preedit(window, cx) && view.editor.receipt(cx) == *expected
+        });
+        if current { self.set_backend_draft_frozen(true, cx); }
+        current
+    }
+
+    /// Check every backend editor, including parked slots, without flushing IME.
+    pub fn backend_draft_has_preedit(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.composer.update(cx, |view, cx| {
+            view.backend.is_some() && (view.editor.has_preedit(window, cx)
+                || view.parked.iter().any(|(key, slot)| matches!(key, EditorKey::Backend(_)) && slot.has_preedit(window, cx)))
+        })
+    }
+
+    /// Restore text and media together into an existing, unchanged, empty backend slot.
+    /// Returns the actual editor receipt after a silent programmatic write.
+    pub fn restore_backend_draft(&mut self, route: &str, expected: &DraftReceipt, text: &str, media: &DraftMedia, window: &mut Window, cx: &mut Context<Self>) -> Option<DraftReceipt> {
+        if !expected.text.is_empty() || !expected.attachment_ids.is_empty() || !expected.reference_ids.is_empty() { return None; }
+        self.composer.update(cx, |view, cx| {
+            let clock = view.revision_clock.clone();
+            let slot = view.backend_slot_mut(route)?;
+            if slot.receipt(cx) != *expected || !slot.replace_draft(text, media, &clock, window, cx) { return None; }
+            cx.notify();
+            Some(slot.receipt(cx))
+        })
+    }
+
+    /// Stage the effect in a fresh parked editor; normal route binding adopts it.
+    pub(crate) fn stage_backend_session_effect(&mut self, source_route: &str, source: &DraftReceipt, destination: &str, text: &str, media: &DraftMedia, window: &mut Window, cx: &mut Context<Self>) -> Option<DraftReceipt> {
+        let applied_revision = source.revision.checked_add(1)?;
+        let rows = self.editor_rows;
+        if !source.text.is_empty() || !source.attachment_ids.is_empty() || !source.reference_ids.is_empty()
+            || destination.is_empty() { return None; }
+        self.composer.update(cx, |view, cx| {
+            let picker = view.picker.borrow();
+            if picker.is_busy() || picker.closing() { return None; }
+            drop(picker);
+            if view.active_backend_route() != Some(source_route) || view.draft_frozen
+                || view.composition_blocks(false, window, cx) || view.editor.receipt(cx) != *source
+                || view.backend_slot(destination).is_some() { return None; }
+
+            let clock = view.revision_clock.clone();
+            clock.get().checked_add(2)?; // Creation and the complete draft write each advance the clock.
+            let mut slot = ComposerView::new_editor(window, cx, view.forced_colors, rows, clock.clone());
+            if !slot.replace_draft(text, media, &clock, window, cx) { return None; }
+            slot.input.update(cx, |input, cx| {
+                input.focus_handle(cx).tab_stop(false);
+                input.set_disabled(true, cx);
+            });
+            // The ACK links this fresh slot to the source receipt. Future edits
+            // still advance from the shared high-water mark, including edits of this slot.
+            slot.revision.set(applied_revision);
+            let receipt = slot.receipt(cx);
+            view.parked.insert(EditorKey::Backend(Some(destination.to_owned())), slot);
+            cx.notify();
+            Some(receipt)
+        })
+    }
+
+    /// Queue take uses the active slot only, including when it is frozen for the take.
+    pub(crate) fn queue_edit_draft(&self, route: &str, cx: &App) -> Option<DraftReceipt> {
+        let view = self.composer.read(cx);
+        if view.blocked || view.active_backend_route() != Some(route) || view.editor.saw_preedit { return None; }
+        let picker = view.picker.borrow();
+        if picker.is_busy() || picker.closing() { return None; }
+        let draft = view.editor.receipt(cx);
+        (draft.revision != u64::MAX && draft.text.is_empty() && view.editor.media.is_empty()).then_some(draft)
+    }
+
+    pub(crate) fn restore_queue_edit(&mut self, route: &str, expected: &DraftReceipt, text: &str, media: &DraftMedia, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.queue_edit_draft(route, cx).as_ref() != Some(expected) { return false; }
+        // restore_backend_draft also checks the actual marked range at the write.
+        self.restore_backend_draft(route, expected, text, media, window, cx).is_some()
+    }
+
+    /// Invoke only for a confirmed acceptance, using the original UI route and receipt.
+    /// Includes parked slots; a newer edit or an active composition keeps the draft.
+    pub fn clear_backend_draft(&mut self, route: &str, receipt: &DraftReceipt, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.composer.update(cx, |view, cx| {
+            let clock = view.revision_clock.clone();
+            let active = view.editor.input.clone();
+            let Some(slot) = view.backend_slot_mut(route) else { return false; };
+            if slot.receipt(cx) != *receipt || !slot.replace_draft("", &DraftMedia::default(), &clock, window, cx) { return false; }
+            if slot.input == active { view.slash.dismiss(); }
+            cx.notify();
+            true
+        })
+    }
+
+    /// Clear a handled command on the active, unchanged editor only. Drafts with
+    /// images or references keep both their command text and media.
+    pub fn clear_backend_command(&mut self, route: &str, expected: &DraftReceipt, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !desktop_command(&expected.text) || !expected.attachment_ids.is_empty() || !expected.reference_ids.is_empty() { return false; }
+        self.composer.update(cx, |view, cx| {
+            if view.blocked || view.draft_frozen || view.active_backend_route() != Some(route)
+                || !view.editor.media.is_empty() || view.editor.saw_preedit || view.editor.receipt(cx) != *expected { return false; }
+            if !view.editor.replace_draft("", &DraftMedia::default(), &view.revision_clock, window, cx) { return false; }
+            view.slash.dismiss();
+            view.retire_sender();
+            cx.notify();
+            true
+        })
+    }
+
+    /// The host supplies the logical content height after both header reserves.
+    /// `None` keeps the original full-window layout budget.
+    pub fn set_pane_height(&mut self, height: Option<f32>, cx: &mut Context<Self>) {
+        let height = height.map(|height| if height.is_finite() { height.max(0.) } else { 0. });
+        if self.pane_height == height { return; }
+        self.pane_height = height;
+        self.chat_scope = self.chat_scope.wrapping_add(1);
+        self.status_press = None;
+        self.chat_frame.borrow_mut().clear();
+        let hidden = self.pane_too_short();
+        if hidden { *self.bounds.borrow_mut() = None; }
+        self.composer.update(cx, |view, cx| {
+            if hidden {
+                view.attachment.borrow_mut().geometry = None;
+                view.slash.dismiss();
+            }
+            view.attachment_press = None;
+            view.retire_sender();
+            view.editor.scroll.cancel();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    fn content_height(&self, window: &Window) -> f32 {
+        self.pane_height.unwrap_or_else(|| window.viewport_size().height.as_f32() - TOPBAR_RESERVE)
+    }
+
+    fn pane_too_short(&self) -> bool {
+        self.pane_height.is_some_and(|height| height < COMPOSER_MIN_HEIGHT + 1.)
+    }
+
+    pub fn set_chat_context(&mut self, bot_mode: bool, route: &str, tab: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let changed_tab = self.chat_tab != tab;
+        if !self.chat.on_route(bot_mode, route) || changed_tab {
+            self.dismiss_slash(window, cx);
+            self.chat.retire_drawer_focus(true, window, cx);
+            self.chat.set_route(bot_mode, route);
+            if !bot_mode && self.composer.read(cx).backend.is_some() { self.chat.use_backend(); }
+            let rows = self.editor_rows;
+            let transfer_focus = self.composer.update(cx, |v, cx| {
+                v.attachment_press = None;
+                v.set_backend_media_selection(None);
+                v.backend_command_admitted = false;
+                v.retire_sender();
+                v.route = (tab == CHAT_TAB).then(|| (bot_mode, route.to_owned()));
+                let selected = (!bot_mode && !route.is_empty()).then(|| route.to_owned());
+                if v.backend.is_some() && v.selected_backend_route != selected {
+                    v.backend = Some(BackendComposerAdmission::Unavailable);
+                }
+                v.selected_backend_route = selected;
+                let key = if bot_mode { EditorKey::Bot(route.to_owned()) }
+                    else if v.backend.is_some() { EditorKey::Backend(v.selected_backend_route.clone()) }
+                    else { EditorKey::Preview(local_draft_id(false, route)) };
+                v.select_editor(key, rows, window, cx)
+            });
+            self.status_press = None;
+            self.chat.suspend_status();
+            self.chat_tab = tab;
+            self.chat_scope = self.chat_scope.wrapping_add(1);
+            self.chat_frame.borrow_mut().clear();
+            if changed_tab {
+                // The Settings slide belongs to Chat; switching tabs tears down
+                // the old presentation immediately, without moving its state.
+                self.progress = if self.settings { 1. } else { 0. };
+                self.slide = ScalarTransition::new(self.progress);
+                self.had_drawer_room = false;
+                self.had_header = false;
+                self.restore_focus = tab == CHAT_TAB && !self.settings && !self.panel_open;
+            } else if transfer_focus {
+                self.restore_focus = true;
+            }
+            self.update_composer(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn composer_hidden(&self) -> bool {
+        self.chat_tab != CHAT_TAB || self.progress >= 1. || self.pane_too_short()
+    }
+
+    fn chat_visible(&self) -> bool {
+        self.chat_tab == CHAT_TAB && !self.settings && self.progress == 0.0
+    }
+
+    fn status_header(&self, window: &Window) -> Option<f32> {
+        if !self.chat_visible() || !window.is_visible() { return None; }
+        status_header_height(self.content_height(window))
+    }
+
+    fn status_space(&self, content_height: f32, header: f32) -> StatusSpace {
+        let budget = ComposerBudget::new(content_height, Some(header));
+        let editor = self.editor_height.get().as_f32().max(COMPOSER_MIN_HEIGHT);
+        self.chat.status_space(header, budget.editor - editor)
+    }
+
+    fn status_action_fits(&self, action: StatusAction, window: &Window) -> bool {
+        self.status_header(window).is_some_and(|header| {
+            ChatView::status_action_fits(self.status_space(self.content_height(window), header), action)
+        })
+    }
+
+    /// One-shot presentation intent. Backend projection updates must not call this.
+    pub(crate) fn open_command_drawer(&mut self, route: &str, cx: &mut Context<Self>) -> bool {
+        if !self.chat_visible() || self.panel_open || self.pane_too_short()
+            || self.composer.read(cx).active_backend_route() != Some(route)
+            || !self.chat.open_command_drawer(route, cx) { return false; }
+        // Transfer the slash completion's ownership without moving editor focus.
+        self.composer.update(cx, |view, cx| { if view.slash.dismiss() { cx.notify(); } });
+        if let Some(glass) = &self.slash_glass { glass.set(None); }
+        self.slash_menu_open = false;
+        self.status_press = None;
+        self.chat_scope = self.chat_scope.wrapping_add(1);
+        cx.notify();
+        true
+    }
+
+    pub(super) fn queue_drawer_current(&self, window: &Window, cx: &App) -> bool {
+        self.workspace_focus_available() && self.status_effects(window, cx)
+            && self.status_action_fits(StatusAction::Detail, window) && self.chat.backend_drawer_open()
+            && !self.chat.command_drawer_present(cx)
+    }
+
+    fn command_input_allowed(&self, window: &Window, cx: &App) -> bool {
+        let composer = self.composer.read(cx);
+        self.workspace_focus_available() && self.status_effects(window, cx)
+            && self.status_action_fits(StatusAction::Detail, window)
+            && !self.slash_menu_open && !composer.blocked && !composer.editor.saw_preedit
+            && composer.active_backend_route().is_some() && !cx.has_active_drag()
+            && gpui_base::active_focus_trap(window, cx).is_none()
+    }
+
+    pub(super) fn command_drawer_current(&self, window: &Window, cx: &App) -> bool {
+        self.command_input_allowed(window, cx) && self.chat.backend_drawer_open()
+            && self.chat.command_drawer_present(cx)
+    }
+
+    pub(super) fn command_drawer_press(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Read only the drawer pose here; the mounted buttons own their panel
+        // revision, and root rechecks the projection before dispatch.
+        self.chat.backend_drawer_open() && !self.navigation_blocked(window, cx, true)
+            && self.command_input_allowed(window, cx)
+    }
+
+    pub(super) fn activity_drawer_current(&mut self, generation: u64, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.workspace_focus_available() && window.is_visible() && self.status_effects(window, cx)
+            && self.status_action_fits(StatusAction::Detail, window) && self.chat.activity_drawer_current(generation)
+            && !self.chat.command_drawer_present(cx) && self.can_open_settings(window, cx)
+    }
+
+    fn picker_status(&self, cx: &App) -> Option<PickerStatus> {
+        let composer = self.composer.read(cx);
+        if composer.editor_backend().is_some() { return None; }
+        let (route, id) = composer.picker_route.as_ref()?;
+        if composer.route.as_ref() != Some(route) { return None; }
+        composer.picker.borrow().phase(*id).map(|phase| (*id, phase))
+    }
+
+    fn picker_blocks_status(&self, cx: &App) -> bool {
+        let picker = self.composer.read(cx).picker.borrow();
+        picker.is_busy() || picker.closing()
+    }
+
+    fn status_effects(&self, window: &Window, cx: &App) -> bool {
+        window.is_window_active() && !self.panel_open && !self.picker_blocks_status(cx)
+            && self.status_header(window).is_some()
+    }
+
+    pub(super) fn status_control_hover(&mut self, action: StatusAction, over: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.status_effects(window, cx) || gpui_base::active_focus_trap(window, cx).is_some() {
+            return;
+        }
+        let over = over && window.is_window_hovered() && !cx.has_active_drag()
+            && !window.last_input_was_keyboard() && !window.last_input_was_touch();
+        if self.chat.session_hover(action, over, self.started.elapsed().as_secs_f64()) {
+            cx.notify();
+            window.refresh();
+        }
+    }
+
+    fn retire_status(&mut self) {
+        self.chat.suspend_status();
+        self.status_press = None;
+        self.chat_frame.borrow_mut().status_lights.clear();
+    }
+
+    pub fn can_open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        !self.panel_open && !self.navigation_blocked(window, cx, true)
+    }
+
+    pub fn navigation_blocked(&mut self, window: &mut Window, cx: &mut Context<Self>, admit: bool) -> bool {
+        self.composer.update(cx, |view, cx| {
+            let picker = view.picker.borrow();
+            if picker.is_busy() || picker.closing() { return true; }
+            drop(picker);
+            // Only an actual admission attempt may spend that press's preedit latch.
+            view.composition_blocks(admit, window, cx)
+        })
+    }
+
+    /// Let a blank workspace take keyboard routing only after the editor's
+    /// own modal/Settings focus restore has finished.
+    pub(super) fn workspace_focus_available(&self) -> bool {
+        !self.settings && !self.panel_open && self.progress == 0. && !self.restore_focus
+    }
+
+    /// Return focus from a consumed slash-mode confirmation to its editor.
+    pub(crate) fn focus_slash_mode_editor(&mut self, route: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.composer_hidden() { return false; }
+        self.composer.update(cx, |view, cx| {
+            if view.active_backend_route() != Some(route) || view.composition_blocks(false, window, cx) { return false; }
+            view.editor.input.update(cx, |input, cx| input.focus(window, cx));
+            true
+        })
+    }
+
+    pub fn owns_text_focus(&self, window: &Window, cx: &App) -> bool {
+        !self.composer_hidden() && self.composer.read(cx).editor.input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    pub fn set_panel_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel_open == open { return; }
+        self.panel_open = open;
+        if open {
+            self.dismiss_slash(window, cx);
+            self.chat.retire_drawer_focus(true, window, cx);
+        }
+        self.retire_status();
+        self.chat_scope = self.chat_scope.wrapping_add(1);
+        if !open && self.panel_focus.take().is_some_and(|focus| focus.is_focused(window)) {
+            window.blur(cx);
+        }
+        self.update_composer(window, cx);
+    }
+
+    /// Returns (composer fully hidden, page animation needs a frame, status needs a frame).
+    pub fn advance_page(&mut self, settings: bool, section: &'static str,
+        settings_body: Option<Entity<crate::business_workbench::BusinessWorkbench>>, window: &mut Window, reduced: bool, panel_open: bool, cx: &mut Context<Self>) -> (bool, bool, bool) {
+        // Apply the new destination before adjusting modal focus, so simultaneous
+        // changes cannot transiently re-enable a departing composer.
+        let changed_page = self.settings != settings;
+        let chat_tab = self.chat_tab == CHAT_TAB;
+        if changed_page && !settings && self.restore_focus && !panel_open && chat_tab {
+            // Explicit return from Settings: retire the settings-row focus. A
+            // subsequent click during the slide still wins over editor restore.
+            window.blur(cx);
+        }
+        self.settings = settings;
+        if changed_page {
+            self.dismiss_slash(window, cx);
+            self.chat.retire_drawer_focus(true, window, cx);
+            self.chat_scope = self.chat_scope.wrapping_add(1);
+        }
+        if settings { self.chat_frame.borrow_mut().clear(); }
+        self.set_panel_open(panel_open, window, cx);
+        if panel_open && self.panel_focus.is_none() {
+            self.panel_focus = window.focused(cx);
+        }
+        let immediate = reduced || self.forced_colors;
+        let running = chat_tab && !immediate && !panel_open && window.is_visible() && window.is_window_active();
+        let target = if settings { 1.0 } else { 0.0 };
+        let now = self.clock.advance(self.started.elapsed(), running);
+        if immediate || !chat_tab {
+            self.slide = ScalarTransition::new(target);
+        } else if changed_page {
+            self.slide = ScalarTransition::new(self.progress);
+            self.slide.retarget(now, target, 0.26);
+        }
+        let progress = self.slide.sample(now);
+        let title = settings.then_some(section);
+        if self.progress != progress || self.section != title || self.settings_body != settings_body {
+            self.progress = progress;
+            self.section = title;
+            self.settings_body = settings_body;
+            cx.notify();
+        }
+        self.update_composer(window, cx);
+        self.composer.update(cx, |view, cx| {
+            view.editor_scroll_motion = running;
+            view.update_scroll_gate(window, cx, view.editor.saw_preedit);
+        });
+        // The existing host frame callback drives the shared foreground/optical sample.
+        let effects = self.status_effects(window, cx);
+        if !effects { self.retire_status(); }
+        let status_moving = if self.status_header(window).is_some() {
+            let picker = self.picker_status(cx);
+            let seconds = self.started.elapsed().as_secs_f64();
+            let (changed, moving) = self.chat.advance_status(seconds, running && effects, immediate, picker);
+            let hover_admitted = effects && window.is_window_hovered() && !cx.has_active_drag()
+                && !window.last_input_was_keyboard() && !window.last_input_was_touch()
+                && gpui_base::active_focus_trap(window, cx).is_none();
+            let (hover_changed, hover_moving) = self.chat.advance_session_hover(seconds, hover_admitted, immediate);
+            if changed || hover_changed { cx.notify(); }
+            moving || hover_moving
+        } else {
+            false
+        };
+        (self.composer_hidden(), running && self.slide.active(now), status_moving)
+    }
+
+    fn update_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chat_tab = self.chat_tab == CHAT_TAB;
+        let blocked = !chat_tab || self.panel_open || self.settings || self.progress != 0.0 || self.pane_too_short();
+        let hidden = self.composer_hidden();
+        if hidden { *self.bounds.borrow_mut() = None; }
+        let restore_focus = &mut self.restore_focus;
+        self.composer.update(cx, |view, cx| {
+            if hidden {
+                view.attachment.borrow_mut().geometry = None;
+            }
+            if view.blocked != blocked {
+                view.blocked = blocked;
+                view.retire_sender();
+                if blocked {
+                    view.slash.dismiss();
+                    if view.editor_backend().is_some() {
+                        view.retire_backend_media_gesture();
+                        view.editor.clipboard_revision = view.editor.clipboard_revision.saturating_add(1);
+                    } else {
+                        view.attachment_press = None;
+                        view.attachment.borrow_mut().hover(false);
+                    }
+                    view.editor.scroll.cancel();
+                }
+                let disabled = blocked || view.editor_frozen();
+                view.editor.input.update(cx, |input, cx| {
+                    let focus = input.focus_handle(cx).tab_stop(!blocked);
+                    if blocked && focus.is_focused(window) {
+                        // Only release focus still owned by this editor. A tab
+                        // click may already have handed focus to the topbar.
+                        *restore_focus = chat_tab;
+                        window.blur(cx);
+                    }
+                    input.set_disabled(disabled, cx);
+                });
+                cx.notify();
+            }
+            if !blocked && *restore_focus && window.is_visible() && window.is_window_active() {
+                *restore_focus = false;
+                let picker = view.picker.borrow();
+                if !picker.is_busy() && !picker.closing() && window.focused(cx).is_none()
+                    && gpui_base::active_focus_trap(window, cx).is_none() {
+                    drop(picker);
+                    view.editor.input.update(cx, |input, cx| input.focus(window, cx));
+                }
+            }
         });
     }
 }
 
 impl Render for MainView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().flex().flex_col().justify_end().items_center()
-            .px(px(24.)).pb(px(24.))
-            .child(self.composer.clone())
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.layout_page(window.is_visible(), window, cx)
+    }
+}
+
+impl MainView {
+    fn layout_page(&mut self, presented: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let content_height = self.content_height(window);
+        let chat_visible = self.chat_visible() && presented;
+        let header = chat_visible.then(|| status_header_height(content_height)).flatten();
+        let space = header.map(|h| self.status_space(content_height, h));
+        let room = space.is_some_and(ChatView::drawer_has_room);
+        let lost_room = std::mem::replace(&mut self.had_drawer_room, room) && !room;
+        let lost_header = std::mem::replace(&mut self.had_header, header.is_some()) && header.is_none();
+        if lost_room || lost_header {
+            self.chat.suspend_activity();
+            self.chat.retire_drawer_focus(true, window, cx);
+            self.status_press = None;
+            self.chat_scope = self.chat_scope.wrapping_add(1);
+        }
+        self.update_composer(window, cx);
+        let slash = if chat_visible { self.slash_overlay(window, cx) } else { None };
+        self.slash_menu_open = slash.is_some();
+        let command_input = self.command_drawer_current(window, cx);
+        if std::mem::replace(&mut self.command_input, command_input) && !command_input {
+            self.chat.retire_drawer_actions(cx);
+        }
+        let frame = ChatGlassFrame::reusing(chat_visible && !self.forced_colors, &self.chat_scratch);
+        let content = div().relative().h_full().flex_1().min_h(px(0.)).min_w(px(0.)).flex().flex_col().items_center()
+            .px(px(24.)).overflow_hidden()
+            .when_some(self.settings_body.clone(), |d, body| d.child(div().absolute().inset_0().child(body)))
+            .when_some(self.section.filter(|_| self.settings_body.is_none())
+                .or_else(|| (!self.settings && self.chat_tab != CHAT_TAB).then_some(self.chat_tab)), |d, section| d.child(div().absolute().left(px(24.)).top(px(24.))
+                .text_size(px(24.)).text_color(rgb(if self.forced_colors { 0xffffff } else { 0xe8f4f5 })).child(section)))
+            .when(self.settings && self.section == Some("外观"), |d| d.child(div().absolute().left(px(24.)).top(px(72.))
+                .text_size(px(16.)).text_color(rgb(if self.forced_colors { 0xffffff } else { 0xc4d5d8 }))
+                .child("主题（暂未开放）")));
+        if !chat_visible || self.panel_open || self.composer_hidden() { self.chat.retire_history_placement(); }
+        if self.composer_hidden() {
+            return frame.finish(content, self.chat_frame.clone());
+        }
+        // Reserve the inline header and one complete editing row. The drawer
+        // can use the remaining space; the editor never borrows its own height.
+        let ComposerBudget { bottom, rows, .. } = ComposerBudget::new(content_height, header);
+        if self.editor_rows != rows {
+            self.editor_rows = rows;
+            self.composer.update(cx, |view, cx| {
+                view.editor.input.update(cx, |input, cx| input.set_auto_grow(1, rows, cx));
+            });
+        }
+        let shape = ComposerShape::new(header.unwrap_or(0.));
+        let mut column = div().w_full().min_h(px(0.)).flex_1().flex().flex_col().items_center().justify_end();
+        let status = if let Some(space) = space {
+            let scope = self.chat_scope;
+            let effects = self.status_effects(window, cx);
+            let pointer = cx.listener(move |this, event: &StatusPointer, window, cx| {
+                if this.chat_scope != scope { return; }
+                let admitted = !this.forced_colors && window.is_visible() && this.status_effects(window, cx)
+                    && gpui_base::active_focus_trap(window, cx).is_none()
+                    && (window.is_window_hovered() || matches!(event, StatusPointer::Move(None)));
+                if this.chat.status_pointer(event, admitted) { cx.notify(); }
+            });
+            let press = cx.listener(move |this, (action, event): &(StatusAction, gpui::MouseDownEvent), window, cx| {
+                    // Retain editor focus. Guard on press as well as on click:
+                    // Wayland can end preedit before delivering mouse-down.
+                    window.prevent_default();
+                    let session_current = match *action {
+                        StatusAction::Session(control, generation) => this.chat.session_request(control, generation).is_some(),
+                        _ => true,
+                    };
+                    let armed = event.button == gpui::MouseButton::Left && this.chat_scope == scope && session_current
+                        && this.status_action_fits(*action, window) && window.is_window_active() && !cx.has_active_drag()
+                        && gpui_base::active_focus_trap(window, cx).is_none() && this.can_open_settings(window, cx);
+                    this.status_press = armed.then_some((scope, *action, event.position));
+                    if !armed { cx.stop_propagation(); }
+                });
+            let activate = cx.listener(move |this, (action, event): &(StatusAction, gpui::ClickEvent), window, cx| {
+                    let press = this.status_press.take();
+                    if let gpui::ClickEvent::Mouse(click) = event
+                        && press != Some((scope, *action, click.down.position)) { return; }
+                    if this.chat_scope != scope || !this.status_action_fits(*action, window) || !primary_activation(event)
+                        || !window.is_window_active() || cx.has_active_drag() || gpui_base::active_focus_trap(window, cx).is_some()
+                        || !this.can_open_settings(window, cx) { return; }
+                    match action {
+                        StatusAction::Session(control, generation) => {
+                            let Some(request) = this.chat.session_request(*control, *generation) else { return; };
+                            cx.emit(request);
+                        }
+                        StatusAction::Detail => {
+                            this.chat.retire_drawer_focus(false, window, cx);
+                            this.chat.toggle_detail();
+                            this.chat_scope = this.chat_scope.wrapping_add(1);
+                            this.chat_frame.borrow_mut().status_lights.clear();
+                        }
+                        StatusAction::Replay => {
+                            let picker = this.picker_status(cx);
+                            this.chat.replay_status(picker);
+                        }
+                        StatusAction::Record(_) | StatusAction::Records => {
+                            let key = if let StatusAction::Record(key) = *action { Some(key) } else { None };
+                            if !this.chat.activate_record(key, event, window, cx) { return; }
+                            this.chat_scope = this.chat_scope.wrapping_add(1);
+                        }
+                    }
+                    cx.notify();
+                    window.refresh();
+                });
+            let transcript = self.chat.transcript(&frame, self.forced_colors, self.panel_open, cx.entity().downgrade()).max_w(composer_px(1140.));
+            self.chat.set_activity_owner(cx.entity().downgrade());
+            let drawer_effects = effects && (!self.chat.command_drawer_present(cx) || command_input);
+            let status = self.chat.render(&frame, self.forced_colors, self.panel_open, space, drawer_effects, window, cx,
+                move |event, window, cx| pointer(&event, window, cx),
+                move |action, event, window, cx| press(&(action, event.clone()), window, cx),
+                move |action, event, window, cx| activate(&(action, event.clone()), window, cx));
+            // Scope a key held across a route/disclosure change to its original button tree.
+            let status = status.id(("chat-status-scope", scope)).on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                let stroke = &event.keystroke;
+                let key = stroke.key.as_str();
+                if !matches!(key, "up" | "down" | "home" | "end") || stroke.modifiers.modified() || stroke.modifiers.shift
+                    || stroke.modifiers.function || event.prefer_character_input || this.chat_scope != scope
+                    || !this.status_action_fits(StatusAction::Records, window) || !this.status_effects(window, cx)
+                    || cx.has_active_drag() || gpui_base::active_focus_trap(window, cx).is_some()
+                    || !this.can_open_settings(window, cx) { return; }
+                if this.chat.step_record(key, window, cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }));
+            column = column.child(transcript);
+            Some(status.into_any_element())
+        } else {
+            if chat_visible { column = column.child(self.chat.transcript(&frame, self.forced_colors, self.panel_open, cx.entity().downgrade()).max_w(composer_px(1140.))); }
+            None
+        };
+        if chat_visible && !self.chat.showing_bot() && !self.panel_open
+            && let Some(panel) = &self.backend_panel && panel.read(cx).external_present(window) {
+            column = column.child(div().id("backend-interactions-scroll").w_full().max_w(composer_px(1140.))
+                .max_h(px((content_height * 0.25).min(220.))).flex_none().overflow_y_scroll().child(panel.clone()));
+        }
+        let height = self.editor_height.clone();
+        let owner = cx.entity_id();
+        let row = div().relative().w_full().flex_none()
+            .child(canvas(move |measured, _, cx| {
+                // Rebudget once on an actual row height change, independently of the fold.
+                if height.replace(measured.size.height) != measured.size.height {
+                    cx.defer(move |cx| cx.notify(owner));
+                }
+            }, |_, _, _, _| {}).absolute().inset_0().size_full())
+            .child(self.composer.clone());
+        let shell = composer_shell(self.bounds.clone(), self.forced_colors, shape, status, row);
+        let pane_glass = self.pane_height.map(|_| (self.bounds.clone(), self.composer.read(cx).attachment.clone()));
+        column = column.child(ComposerSlide { child: shell.into_any_element(), progress: self.progress, pane_glass, slash, bounds: self.bounds.clone() });
+        frame.finish(content.pb(px(bottom)).child(column), self.chat_frame.clone())
+    }
+}
+
+/// Offset the real subtree after flex layout. All child prepaint measurements
+/// (and the paint that consumes them) therefore see the same translated bounds.
+struct ComposerSlide {
+    child: AnyElement,
+    progress: f32,
+    pane_glass: Option<(ComposerBounds, AttachmentControl)>,
+    slash: Option<SlashOverlay>,
+    bounds: ComposerBounds,
+}
+
+impl IntoElement for ComposerSlide {
+    type Element = Self;
+    fn into_element(self) -> Self { self }
+}
+
+impl Element for ComposerSlide {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<AnyElement>;
+
+    fn id(&self) -> Option<ElementId> { None }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> { None }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Self::PrepaintState {
+        let mask = window.content_mask().bounds;
+        let bottom = if self.pane_glass.is_some() { mask.bottom() } else { window.viewport_size().height };
+        let distance = (bottom - bounds.origin.y).max(px(0.));
+        window.with_element_offset(point(px(0.), distance * self.progress), |window| {
+            self.child.prepaint(window, cx);
+        });
+        if let Some((shell, attachment)) = &self.pane_glass {
+            // 3000/3001 have no per-pane scissor in the optical pass. During
+            // a clipped slide or relayout publish only wholly owned surfaces.
+            let inside = |bounds: Bounds<Pixels>| bounds.left() >= mask.left() && bounds.right() <= mask.right()
+                && bounds.top() >= mask.top() && bounds.bottom() <= mask.bottom();
+            let mut shell = shell.borrow_mut();
+            let mut attachment = attachment.borrow_mut();
+            if shell.is_some_and(|s| !inside(s.bounds)) { *shell = None; }
+            if shell.is_none() || attachment.geometry.is_some_and(|g| !inside(g.glass)) {
+                attachment.geometry = None;
+            }
+        }
+        let shell = *self.bounds.borrow();
+        self.slash.take().and_then(|slash| slash.prepaint(shell.map(|s| s.bounds), window, cx))
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), slash: &mut Self::PrepaintState, window: &mut Window, cx: &mut App) {
+        if slash.is_some() {
+            // This node is an ancestor of the Textarea. Reserve popup keys only
+            // in frames where the measured popup actually fits its Chat pane.
+            window.set_key_context(gpui::KeyContext::parse("PionSlashActive").expect("valid slash context"));
+        }
+        self.child.paint(window, cx);
+        if let Some(slash) = slash { slash.paint(window, cx); }
     }
 }

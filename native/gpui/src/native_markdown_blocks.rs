@@ -1,0 +1,404 @@
+//! Owned blocks over the maintained parser, with scoped link and code-copy actions.
+use super::{FOREGROUND, MUTED, MarkdownActivation, MarkdownLinkAction, MarkdownUrl, native_markdown_reveal::{Leaf, MeasuredText, PaintReceipts, Reveal, Styles}};
+use super::native_chat_selection::{SelectableLabel, SelectionLeaf, TranscriptSelection};
+use gpui::{AnyElement, ClickEvent, Div, FontStyle, FontWeight, HighlightStyle, MouseButton, SharedString,
+    StrikethroughStyle, StyledText, UnderlineStyle, div, prelude::*, px, rgb};
+use gpui_base::Button;
+use gpui_base::text::{MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
+    editor_host::{BlockNode, parse_markdown}, markdown_ast::Node};
+use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc, sync::{Arc, LazyLock}};
+
+// Capture every top-level node before the framework's normal resource/link
+// renderer sees it. Only our own text and layout elements reach the window.
+struct Capture;
+impl MarkdownPlugin for Capture {
+    fn name(&self) -> &str { "pion-glass-owned-block-v1" }
+    fn is_block(&self) -> bool { true }
+    fn parse(&self, node: &Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        Some(MarkdownNode::new(self.name(), node.clone()))
+    }
+}
+
+static PIPELINE: LazyLock<Arc<MarkdownExtensions>> =
+    LazyLock::new(|| Arc::new(MarkdownExtensions::default().plugin(Capture)));
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+struct LeafKey(usize, usize); // source offset, interior slot (table cells)
+
+#[derive(Clone, Copy)]
+enum TextKind { Prose, Heading(u8), Code }
+
+enum Block {
+    Text(TextKind, LeafKey, Inline),
+    Quote(Vec<Block>),
+    List(Vec<(String, Vec<Block>)>),
+    Table(Vec<Vec<Block>>),
+    Rule,
+}
+
+#[derive(Default)]
+struct Inline {
+    text: SharedString,
+    styles: Styles,
+    links: Rc<LinkSpans>,
+}
+
+type LinkSpans = Vec<(std::ops::Range<usize>, MarkdownUrl)>;
+type Definitions<'a> = HashMap<&'a str, &'a str>;
+
+const CODE_ACCENT: u32 = 0xffd99d;
+const CODE_BACKGROUND: u32 = 0x253238;
+
+fn underline() -> UnderlineStyle {
+    UnderlineStyle { thickness: px(1.), color: None, wavy: false }
+}
+
+fn inline(node: &Node, definitions: &Definitions<'_>) -> Inline {
+    fn visit(node: &Node, mut style: HighlightStyle, text: &mut String, styles: &mut Styles,
+        links: &mut LinkSpans, definitions: &Definitions<'_>, inside_link: bool,
+    ) {
+        let destination = match node {
+            Node::Link(link) => Some(link.url.as_str()),
+            Node::LinkReference(link) => definitions.get(link.identifier.as_str()).copied(),
+            _ => None,
+        };
+        match node {
+            Node::Strong(_) => style.font_weight = Some(FontWeight::BOLD),
+            Node::Emphasis(_) => style.font_style = Some(FontStyle::Italic),
+            Node::Delete(_) => style.strikethrough = Some(StrikethroughStyle { thickness: px(1.), color: None }),
+            Node::InlineCode(_) => {
+                style.background_color = Some(rgb(CODE_BACKGROUND).into());
+                style.font_weight = Some(FontWeight::SEMIBOLD);
+                style.underline = Some(underline());
+            }
+            Node::Link(_) | Node::LinkReference(_) => style.underline = Some(underline()),
+            _ => {}
+        }
+        if let Some(children) = node.children() {
+            let start = text.len();
+            let link = matches!(node, Node::Link(_) | Node::LinkReference(_));
+            for child in children { visit(child, style, text, styles, links, definitions, inside_link || link); }
+            if !inside_link && text[start..].chars().any(|c| !c.is_whitespace())
+                && let Some(url) = destination.and_then(MarkdownUrl::parse)
+            {
+                links.push((start..text.len(), url));
+            }
+            return;
+        }
+        let start = text.len();
+        match node {
+            Node::Break(_) => text.push('\n'),
+            Node::Image(image) => text.push_str(&format!("[图片：{}]", image.alt)),
+            Node::ImageReference(image) => text.push_str(&format!("[图片：{}]", image.alt)),
+            Node::FootnoteReference(note) => text.push_str(&format!("[^{}]", note.identifier)),
+            _ => text.push_str(&node.to_string()), // HTML stays literal.
+        }
+        if start < text.len() && style != HighlightStyle::default() {
+            if let Some((range, _)) = styles.last_mut().filter(|(r, s)| r.end == start && *s == style) {
+                range.end = text.len();
+            } else { styles.push((start..text.len(), style)); }
+        }
+    }
+    let mut text = String::new();
+    let mut styles = Vec::new();
+    let mut links = Vec::new();
+    visit(node, HighlightStyle::default(), &mut text, &mut styles, &mut links, definitions, false);
+    Inline { text: text.into(), styles, links: Rc::new(links) }
+}
+
+fn fenced(code: &gpui_base::text::markdown_ast::Code) -> Inline {
+    // The historical native highlighter is a small Rust keyword pass. Cache
+    // ranges with this immutable block; forced colors suppress its accent.
+    let text = code.value.clone().into();
+    let mut styles = Vec::new();
+    if code.lang.as_deref() == Some("rust") {
+        let mut start = 0;
+        let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+        for (end, ch) in code.value.char_indices().chain([(code.value.len(), ' ')]) {
+            if ident(ch) { continue; }
+            if matches!(&code.value[start..end], "fn" | "let" | "mut" | "pub" | "impl" | "struct"
+                | "enum" | "match" | "use" | "self" | "Self" | "mod" | "trait" | "const" | "async"
+                | "await" | "if" | "else" | "return" | "for" | "while" | "in" | "move") {
+                styles.push((start..end, HighlightStyle { color: Some(rgb(CODE_ACCENT).into()), ..Default::default() }));
+            }
+            start = end + ch.len_utf8();
+        }
+    }
+    Inline { text, styles, ..Default::default() }
+}
+
+fn blocks(nodes: &[Node], definitions: &Definitions<'_>) -> Vec<Block> {
+    nodes.iter().filter_map(|node| block(node, definitions)).collect()
+}
+
+fn block(node: &Node, definitions: &Definitions<'_>) -> Option<Block> {
+    let key = LeafKey(node.position().map_or(0, |p| p.start.offset), 0);
+    Some(match node {
+        Node::Heading(heading) => Block::Text(TextKind::Heading(heading.depth), key, inline(node, definitions)),
+        Node::Code(code) => Block::Text(TextKind::Code, key, fenced(code)),
+        Node::Blockquote(quote) => Block::Quote(blocks(&quote.children, definitions)),
+        Node::FootnoteDefinition(note) => Block::Quote(blocks(&note.children, definitions)),
+        Node::List(list) => Block::List(list.children.iter().enumerate().filter_map(|(index, child)| {
+            let Node::ListItem(item) = child else { return None; };
+            let marker = match item.checked {
+                Some(true) => "☑".into(), Some(false) => "☐".into(),
+                None if list.ordered => format!("{}.", list.start.unwrap_or(1) as usize + index),
+                None => "•".into(),
+            };
+            Some((marker, blocks(&item.children, definitions)))
+        }).collect()),
+        Node::Table(table) => Block::Table(table.children.iter().filter_map(|row| {
+            let Node::TableRow(row) = row else { return None; };
+            Some(row.children.iter().map(|cell| Block::Text(TextKind::Prose,
+                LeafKey(key.0, cell.position().map_or(0, |p| p.start.offset) + 1), inline(cell, definitions))).collect())
+        }).collect()),
+        Node::ThematicBreak(_) => Block::Rule,
+        Node::Definition(_) => return None,
+        _ => Block::Text(TextKind::Prose, key, inline(node, definitions)),
+    })
+}
+
+fn parse(source: &str) -> Vec<Block> {
+    let Ok(parsed) = parse_markdown(source, PIPELINE.clone()) else {
+        return vec![Block::Text(TextKind::Prose, LeafKey(0, 0), Inline { text: source.to_owned().into(), ..Default::default() })];
+    };
+    let nodes: Vec<_> = parsed.iter().filter_map(|entry| match entry {
+        BlockNode::Custom { node, .. } => node.data::<Node>(),
+        _ => None, // capture owns every block from this fixed pipeline
+    }).collect();
+    fn collect<'a>(node: &'a Node, definitions: &mut Definitions<'a>) {
+        if let Node::Definition(def) = node {
+            definitions.entry(&def.identifier).or_insert(&def.url);
+        }
+        if let Some(children) = node.children() {
+            for child in children { collect(child, definitions); }
+        }
+    }
+    let mut definitions = HashMap::new();
+    for node in &nodes { collect(node, &mut definitions); }
+    nodes.into_iter().filter_map(|node| block(node, &definitions)).collect()
+}
+
+#[derive(Default)]
+pub(super) struct OwnedBlocks {
+    source: Option<SharedString>,
+    blocks: Vec<Block>,
+    leaves: HashMap<LeafKey, (SharedString, Leaf)>,
+}
+
+impl OwnedBlocks {
+    pub(super) fn update(&mut self, source: &str) {
+        if self.source.as_deref() == Some(source) { return; }
+        let append = self.source.as_ref().filter(|old| source.starts_with(old.as_ref())).map(|old| old.len());
+        let mut previous = std::mem::take(&mut self.leaves);
+        self.blocks = parse(source);
+        visit_text(&self.blocks, &mut |key, text| {
+            let reveal = match previous.remove(&key) {
+                Some((old, state)) if old == *text || (append.is_some() && text.starts_with(old.as_ref())) => state,
+                // Closing Markdown delimiters can reinterpret bytes that have
+                // already been displayed. Let that restyled leaf settle;
+                // subsequent appends resume reveal at the new byte boundary.
+                _ if append.is_some_and(|len| key.0 < len) => Rc::new(RefCell::new(Reveal::settled(text.len()))),
+                _ => Leaf::default(),
+            };
+            self.leaves.insert(key, (text.clone(), reveal));
+        });
+        self.source = Some(source.to_owned().into());
+    }
+
+    pub(super) fn render(&self, forced: bool, animate: bool, live: bool, now: f64, receipts: &PaintReceipts,
+        open: Option<&MarkdownLinkAction>, selection: Option<&TranscriptSelection>, row: usize,
+    ) -> Div {
+        self.column(&self.blocks, &Render { forced, animate, live, now, receipts, open,
+            selection, order: Cell::new((row as u64) << 32) })
+    }
+
+    fn column(&self, blocks: &[Block], render: &Render<'_>) -> Div {
+        div().min_w_0().flex().flex_col().gap_2().children(blocks.iter().map(|block| self.element(block, render)))
+    }
+
+    fn element(&self, block: &Block, render: &Render<'_>) -> AnyElement {
+        let rule = rgb(if render.forced { 0xffffff } else { MUTED });
+        match block {
+            Block::Text(kind, key, inline) => {
+                let state = &self.leaves[key].1;
+                let mut styles = inline.styles.clone();
+                let text_ink = rgb(if render.forced { 0xffffff } else { FOREGROUND }).into();
+                for (_, style) in &mut styles {
+                    if render.forced { style.color = None; style.background_color = None; }
+                    if let Some(underline) = &mut style.underline { underline.color = Some(text_ink); }
+                    if let Some(strike) = &mut style.strikethrough { strike.color = Some(text_ink); }
+                }
+                styles.retain(|(_, style)| *style != HighlightStyle::default());
+                let text = inline.text.clone();
+                let pending = if render.animate {
+                    state.borrow_mut().pending(text.len(), render.now)
+                } else {
+                    state.borrow_mut().finish(text.len());
+                    false
+                };
+                let selection = render.selection.map(|owner| {
+                    let order = render.order.get();
+                    render.order.set(order + 1);
+                    SelectionLeaf::new(owner.clone(), format!("markdown-{}-{}-{:p}", key.0, key.1, Rc::as_ptr(state)).into(), order, render.forced)
+                });
+                let open = render.open.filter(|_| !inline.links.is_empty());
+                let leaf = if pending {
+                    let label = MeasuredText::new(text, &styles, state.clone(), render.receipts.clone(), render.now, render.live, selection);
+                    // Keep the element-ID path when links become interactive at settle.
+                    if let Some(open) = open {
+                        div().id(link_id(&open.scope, &inline.links)).child(label).into_any_element()
+                    } else { label.into_any_element() }
+                } else {
+                    let label = StyledText::new(text.clone()).with_highlights(styles);
+                    let layout = label.layout().clone();
+                    let label = if let Some(selection) = selection {
+                        SelectableLabel::new(text, label, selection).into_any_element()
+                    } else { label.into_any_element() };
+                    if let Some(open) = open {
+                        link_text(label, layout, inline.links.clone(), open.clone(), render.selection.cloned()).into_any_element()
+                    } else { label }
+                };
+                let body = div().min_w_0().child(leaf);
+                match kind {
+                    TextKind::Prose => body,
+                    TextKind::Heading(level) => body.font_weight(FontWeight::BOLD)
+                        .text_size(px(match level { 1 => 27., 2 => 23., 3 => 21., _ => 19. })),
+                    TextKind::Code => div().min_w_0().flex().flex_col().rounded(px(6.)).p_2()
+                        .border_1().border_color(rule).when(!render.forced, |d| d.bg(rgb(CODE_BACKGROUND)))
+                        .when_some(render.open, |d, action| d.child(div().flex().justify_end().mb_1()
+                            .child(code_copy_button(inline, action.clone(), render.forced, render.selection.cloned()))))
+                        .child(body.font_family("monospace").text_size(px(16.)).line_height(px(24.))),
+                }.into_any_element()
+            }
+            Block::Quote(children) => self.column(children, render).pl_3().border_l_2().border_color(rule).into_any_element(),
+            Block::List(items) => div().min_w_0().flex().flex_col().gap_1().children(items.iter().map(|(marker, item)| {
+                div().flex().min_w_0().gap_2().child(div().flex_none().child(marker.clone()))
+                    .child(self.column(item, render).flex_1())
+            })).into_any_element(),
+            Block::Table(rows) => div().min_w_0().flex().flex_col().children(rows.iter().enumerate().map(|(i, cells)| {
+                div().flex().min_w_0().border_b_1().border_color(rule)
+                    .when(i == 0, |d| d.font_weight(FontWeight::BOLD)).children(cells.iter().map(|cell| {
+                        div().min_w_0().flex_1().p_1().child(self.element(cell, render))
+                    }))
+            })).into_any_element(),
+            Block::Rule => div().h(px(1.)).bg(rule).into_any_element(),
+        }
+    }
+}
+
+fn code_copy_button(inline: &Inline, action: MarkdownLinkAction, forced: bool,
+    selection: Option<TranscriptSelection>,
+) -> impl IntoElement {
+    // Bind the native press/release state to this immutable parsed block and scope.
+    let identity = inline.links.clone();
+    let id: SharedString = format!("markdown-code-copy-{:p}-{:p}", Rc::as_ptr(&action.scope), Rc::as_ptr(&identity)).into();
+    // Use the same text as the styled leaf, without fences, trimming, or visual wraps.
+    let text = inline.text.clone();
+    Button::new(id).accessibility_label("复制代码").child("复制代码")
+        .px_2().h(px(24.)).text_size(px(12.)).border_1().rounded(px(5.))
+        .border_color(rgb(if forced { 0xffffff } else { MUTED }))
+        .focus_visible(|style| style.border_color(rgb(0xffffff)))
+        // Use the button's clipped, per-frame hitbox to mask text underneath,
+        // while leaving wheel scrolling available. The selection layer clears
+        // on capture; suppress only its attempt to start a selection on bubble.
+        .block_mouse_except_scroll()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| gpui_base::GlobalState::suppress_text_selection(cx))
+        .on_click(move |event, window, cx| {
+            let _keep_identity = &identity;
+            match event {
+                ClickEvent::Mouse(click) if click.down.button == MouseButton::Left
+                    && click.up.button == MouseButton::Left && !click.down.first_mouse
+                    && !selection.as_ref().is_some_and(|selection| selection.suppress_link(click)) => {},
+                ClickEvent::Keyboard(_) => {},
+                _ => return,
+            }
+            if cx.has_active_drag() { return; }
+            cx.stop_propagation();
+            (action.activate)(MarkdownActivation::CopyCode(text.clone()), window, cx);
+        })
+}
+
+fn link_id(scope: &Rc<super::MarkdownLinkScope>, links: &Rc<LinkSpans>) -> SharedString {
+    // The Div's original down/up receipt stays with this immutable parse leaf.
+    format!("markdown-link-spans-{:p}-{:p}", Rc::as_ptr(scope), Rc::as_ptr(links)).into()
+}
+
+fn link_text(label: AnyElement, layout: gpui::TextLayout, links: Rc<LinkSpans>, open: MarkdownLinkAction,
+    selection: Option<TranscriptSelection>,
+) -> impl IntoElement {
+    let id = link_id(&open.scope, &links);
+    let click = move |event: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
+        let gpui::ClickEvent::Mouse(click) = event else { return; };
+        if click.down.button != click.up.button || !matches!(click.up.button, gpui::MouseButton::Left | gpui::MouseButton::Middle)
+            || click.down.first_mouse || cx.has_active_drag()
+            || selection.as_ref().is_some_and(|selection| selection.suppress_link(click)) { return; }
+        let (Ok(down), Ok(up)) = (layout.index_for_position(click.down.position), layout.index_for_position(click.up.position)) else { return; };
+        if selection.is_some() && click.up.button == gpui::MouseButton::Left && down != up { return; }
+        if let Some((_, url)) = links.iter().find(|(range, _)| range.contains(&down) && range.contains(&up)) {
+            (open.activate)(MarkdownActivation::Open(url.clone()), window, cx);
+            // Let the window selection layer receive the release for its left press.
+            if selection.is_none() || click.up.button != gpui::MouseButton::Left { cx.stop_propagation(); }
+        }
+    };
+    div().id(id).on_click(click.clone()).on_aux_click(click).child(label)
+}
+
+struct Render<'a> {
+    forced: bool, animate: bool, live: bool, now: f64, receipts: &'a PaintReceipts,
+    open: Option<&'a MarkdownLinkAction>,
+    selection: Option<&'a TranscriptSelection>,
+    order: Cell<u64>,
+}
+
+fn visit_text(blocks: &[Block], visit: &mut impl FnMut(LeafKey, &SharedString)) {
+    for block in blocks {
+        match block {
+            Block::Text(_, key, inline) => visit(*key, &inline.text),
+            Block::Quote(children) => visit_text(children, visit),
+            Block::List(items) => for (_, children) in items { visit_text(children, visit); },
+            Block::Table(rows) => for row in rows { visit_text(row, visit); },
+            Block::Rule => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maintained_parser_projects_inert_formats() {
+        let blocks = parse("# Title\n\n> 3. **中** and `code`\n\n```rust\nlet x = 1;\n```\n\n[click](javascript:bad) ![alt](https://example.invalid/x)\n\n<img src=x>");
+        assert!(matches!(&blocks[0], Block::Text(TextKind::Heading(1), _, _)));
+        assert!(matches!(&blocks[1], Block::Quote(children) if matches!(&children[0], Block::List(items) if items[0].0 == "3.")));
+        assert!(matches!(&blocks[2], Block::Text(TextKind::Code, _, inline) if inline.styles[0].0 == (0..3)));
+        let mut text = vec![];
+        visit_text(&blocks, &mut |_, value| text.push(value.to_string()));
+        assert_eq!(text, ["Title", "中 and code", "let x = 1;", "click [图片：alt]", "<img src=x>"]);
+    }
+
+    #[test]
+    fn only_ast_links_get_destinations_and_byte_ranges() {
+        let blocks = parse("中 [**猫**](https://example.org/a#b), [ref][id], [bad](https://me@example.org), `https://example.org`, ![alt](https://example.org/preview)\n\n[id]: http://example.org/r");
+        let Block::Text(_, _, inline) = &blocks[0] else { panic!("expected prose"); };
+        let spans: Vec<_> = inline.links.iter().map(|(range, url)| (&inline.text[range.clone()], url.0.as_ref())).collect();
+        assert_eq!(spans, [("猫", "https://example.org/a#b"), ("ref", "http://example.org/r")]);
+    }
+
+    #[test]
+    fn unchanged_and_appended_body_keep_leaf_state_but_replacement_retires_it() {
+        let mut row = OwnedBlocks::default();
+        row.update("**中**");
+        let key = LeafKey(0, 0);
+        let original = row.leaves[&key].1.clone();
+        row.update("**中**");
+        assert!(Rc::ptr_eq(&original, &row.leaves[&key].1));
+        row.update("**中**🌱");
+        assert!(Rc::ptr_eq(&original, &row.leaves[&key].1));
+        row.update("new");
+        assert!(!Rc::ptr_eq(&original, &row.leaves[&key].1));
+        row.update("");
+        assert!(row.leaves.is_empty());
+    }
+}

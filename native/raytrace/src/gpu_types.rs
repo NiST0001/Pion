@@ -6,6 +6,7 @@ pub const CAPSULE: u32 = 1;
 pub const ROUNDED_BOX: u32 = 2;
 /// A beveled circular extrusion with independent X/Y radii.
 pub const ELLIPSE_GLASS: u32 = 3;
+/// Maximum supported depth of the validated CPU scene BVH.
 pub const BVH_STACK: usize = 64;
 
 #[repr(C)]
@@ -16,7 +17,7 @@ pub struct GpuPrimitive {
     pub a: [f32; 4],
     /// Capsule end and sheet flag (0 ordinary, 1 XY sheet); box half extents/edge width.
     pub b: [f32; 4],
-    /// kind, material index, sampled-emitter flag, stable object ID.
+    /// Kind, material index, CPU emitter flag, stable object ID.
     pub data: [u32; 4],
 }
 
@@ -27,12 +28,14 @@ pub struct GpuMaterial {
     pub base: [f32; 4],
     /// Linear emitted radiance RGB; sheet opacity in W, otherwise reserved.
     pub emission: [f32; 4],
-    /// Metallic, transmission probability, IOR, normal F0 override (0 = from IOR).
+    /// X reserved; transmission and IOR in YZ. W stores UI reflection strength
+    /// for CPU scene controls (non-UI materials keep the legacy F0 slot).
     pub optical: [f32; 4],
     /// Beer-Lambert absorption RGB; W reserved.
     pub absorption: [f32; 4],
 }
 
+/// Flat CPU scene BVH record; retained for scene validation and refit.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct GpuBvhNode {
@@ -45,7 +48,7 @@ pub struct GpuBvhNode {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
-/// Sampling record for an existing emissive sphere primitive, with matching material emission.
+/// CPU scene emitter record for an existing sphere, with matching material emission.
 pub struct GpuLight {
     /// Primitive center and radius.
     pub position_radius: [f32; 4],
@@ -56,25 +59,21 @@ pub struct GpuLight {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub struct GpuUniforms {
-    /// Frame width/height, glass accumulation progress, maximum path length.
+    /// Frame width and height; ZW reserved.
     pub viewport: [u32; 4],
-    /// Exposure multiplier, bloom strength, linear bloom threshold, FULL-res sigma.
+    /// Exposure multiplier; YZW reserved.
     pub look: [f32; 4],
-    /// Linear environment RGB, requested glass accumulation step (0..16).
+    /// Linear environment RGB; W reserved.
     pub background: [f32; 4],
-    /// Primitive/node/light counts; manual sRGB encode flag for non-sRGB target.
+    /// Primitive count; YZ reserved. W: bit 0 manual sRGB encode, bit 1 SDR media.
     pub counts: [u32; 4],
-    /// Actual trace sequence, history mode, dynamic history cap, denoise enabled.
-    pub temporal: [u32; 4],
-    /// Dynamic retention, guide depth tolerance, guide normal threshold, RR variance suppression.
-    pub reuse: [f32; 4],
-    /// Glass camera samples/frame (0 = absent), RR start (0 = off), display sharpening, AA strength.
+    pub reserved0: [[u32; 4]; 2],
+    /// XY reserved; display sharpening and AA strength in ZW.
     pub quality: [f32; 4],
-    /// Linear coating tint RGB and slider opacity; post-tone-map display only.
-    pub glass: [f32; 4],
-    /// Background blur sigma in trace pixels, AA contrast threshold, AA radius, AA enabled.
+    pub reserved1: [u32; 4],
+    /// X reserved; AA contrast threshold, AA radius and AA enabled in YZW.
     pub post: [f32; 4],
     /// Fog volume world-space minimum, W extinction multiplier.
     pub fog_min: [f32; 4],
@@ -92,5 +91,9 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuLight>(), 48);
         assert_eq!(std::mem::size_of::<GpuMaterial>(), 64);
         assert_eq!(std::mem::size_of::<GpuUniforms>(), 176);
+        assert_eq!(std::mem::offset_of!(GpuUniforms, quality), 96);
+        assert_eq!(std::mem::offset_of!(GpuUniforms, post), 128);
+        assert_eq!(std::mem::offset_of!(GpuUniforms, fog_min), 144);
+        assert_eq!(std::mem::offset_of!(GpuUniforms, fog_size), 160);
     }
 }

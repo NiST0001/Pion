@@ -1,5 +1,12 @@
 import type { CodexImageRequestModel } from './image-generation'
 
+/** Exact SDK row selector for inline generated previews. Gallery callers omit it. */
+export interface NativeGeneratedImageBinding {
+  toolCallId: string
+  resultEntryId: string
+  assistantEntryId?: string
+}
+
 /** UI projection only. The original, path and full result details remain private. */
 export interface NativeGeneratedImageMetadata {
   id: string
@@ -8,6 +15,9 @@ export interface NativeGeneratedImageMetadata {
   byteLength: number
   requestedModel: CodexImageRequestModel
   resolvedModel: null
+}
+export interface NativeBoundGeneratedImageMetadata extends NativeGeneratedImageMetadata {
+  binding: NativeGeneratedImageBinding
 }
 export interface NativeGeneratedImagePreview {
   id: string

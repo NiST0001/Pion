@@ -26,12 +26,12 @@ describe('Composer input references and local slash commands', () => {
         sendDisabled
         prefill=""
         history={[]}
-        commands={[{ name: 'agents', description: 'open agents', source: 'pion' }]}
+        commands={[{ name: 'verify', description: 'open verification', source: 'pion' }]}
         contextPressure={0.42}
         contextTokens={42_000}
         contextWindow={100_000}
-        nativeCommandNames={['agents']}
-        localCommandNames={['agents']}
+        nativeCommandNames={['verify']}
+        localCommandNames={['verify']}
         mode="build"
         onModeChange={vi.fn()}
         onSend={onSend}
@@ -43,11 +43,11 @@ describe('Composer input references and local slash commands', () => {
     expect(screen.getByRole('progressbar', { name: /上下文已使用 42%/ })).toHaveAttribute('aria-valuenow', '42')
     expect(document.querySelector('.send-context-progress')).toHaveStyle('stroke-dashoffset: 58')
     const input = screen.getByRole('textbox')
-    fireEvent.change(input, { target: { value: '/agents' } })
+    fireEvent.change(input, { target: { value: '/verify' } })
     expect(screen.getByRole('button', { name: /Enter 直接发送/ })).toBeEnabled()
     fireEvent.keyDown(input, { key: 'Enter' })
 
-    expect(onSend).toHaveBeenCalledWith('/agents', [])
+    expect(onSend).toHaveBeenCalledWith('/verify', [])
     expect(onQueue).not.toHaveBeenCalled()
     expect(input).toHaveValue('')
   })
@@ -300,6 +300,44 @@ describe('Composer native slash commands', () => {
     }
   }
 
+  it.each([false, true])('preserves retired command drafts and attachments when sendDisabled is %s', (sendDisabled) => {
+    const text = '  /AgEnTs\nkeep this goal  '
+    const h = setup({ sendDisabled, restoreDraft: { id: 'retired', text: '', images: [image] } })
+    fireEvent.change(h.input, { target: { value: text } })
+    const send = screen.getByRole('button', { name: /发送消息/ })
+    expect(send).toBeDisabled()
+    fireEvent.click(send)
+    fireEvent.keyDown(h.input, { key: 'Enter' })
+    fireEvent.keyDown(h.input, { key: 'Tab' })
+    expect(screen.getByRole('status')).toHaveTextContent('/agents 已退役，草稿已保留。')
+    expect(h.input).toHaveValue(text)
+    expect(screen.getByAltText('待发送图像 1')).toBeInTheDocument()
+    expect(h.onSend).not.toHaveBeenCalled()
+    expect(h.onQueue).not.toHaveBeenCalled()
+
+    fireEvent.change(h.input, { target: { value: '/agents-extra' } })
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(send).toHaveProperty('disabled', sendDisabled)
+    if (!sendDisabled) {
+      fireEvent.keyDown(h.input, { key: 'Enter' })
+      expect(h.onSend).toHaveBeenCalledExactlyOnceWith('/agents-extra', [image])
+    }
+  })
+
+  it('hides the retired menu entry even from a stale SDK catalog and keeps exact typing from completing a longer name', () => {
+    const h = setup({ commands: [{ name: 'AGENTS', source: 'extension' }, { name: 'agents-extra', source: 'extension' }] })
+    fireEvent.change(h.input, { target: { value: '/ag' } })
+    expect(screen.getAllByRole('option')).toHaveLength(1)
+    expect(screen.getByRole('option')).toHaveTextContent('/agents-extra')
+    fireEvent.change(h.input, { target: { value: '/agents' } })
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    fireEvent.keyDown(h.input, { key: 'Tab' })
+    fireEvent.keyDown(h.input, { key: 'Enter' })
+    expect(h.input).toHaveValue('/agents')
+    expect(h.onSend).not.toHaveBeenCalled()
+    expect(h.onQueue).not.toHaveBeenCalled()
+  })
+
   it.each(DESKTOP_SLASH_COMMAND_NAMES)('executes the exact native /%s with a single Enter instead of completing it', (name) => {
     const h = setup({ busy: true })
     fireEvent.change(h.input, { target: { value: `/${name}` } })
@@ -532,12 +570,13 @@ describe('Composer native slash commands', () => {
     expect(rows[0]).toHaveAttribute('aria-selected', 'true')
     expect(menu.scrollTop).toBe(0)
     expect(h.ancestor.scrollTop).toBe(400)
-    fireEvent.click(screen.getByRole('option', { name: /^\/agents\b/ }))
-    expect(h.input).toHaveValue('/agents ')
+    expect(screen.queryByRole('option', { name: /^\/agents\b/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('option', { name: /^\/verify\b/ }))
+    expect(h.input).toHaveValue('/verify ')
     expect(h.onSend).not.toHaveBeenCalled()
     expect(h.onQueue).not.toHaveBeenCalled()
     fireEvent.keyDown(h.input, { key: 'Enter' })
-    expect(h.onSend).toHaveBeenCalledExactlyOnceWith('/agents', [])
+    expect(h.onSend).toHaveBeenCalledExactlyOnceWith('/verify', [])
     expect(h.onQueue).not.toHaveBeenCalled()
   })
 

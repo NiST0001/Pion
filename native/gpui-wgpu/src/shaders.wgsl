@@ -1230,18 +1230,25 @@ struct MonoSpriteVarying {
     @location(3) clip_distances: vec4<f32>,
     @location(4) @interpolate(flat) tile_bounds: vec4<f32>,
     @location(5) @interpolate(flat) outline_radius: f32,
+    @location(6) @interpolate(flat) title_scope: vec3f, // base unit extension.xy, eligible.z
 }
 
 @vertex
 fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) instance_id: u32) -> MonoSpriteVarying {
     let vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
     let sprite = load_mono_sprite(instance_id);
-    let radius = outline_radius_for_quad(sprite.bounds, sprite.transformation);
-    let unit_vertex = outline_unit_vertex(vertex, sprite.bounds, sprite.transformation, radius);
+    let radius = select(0.0, text_outline.radius, (sprite.tile.padding & MONO_GLYPH_TAG) != 0u);
+    let scoped = title_glyph(radius, sprite.bounds, sprite.transformation);
+    let extent = select(radius, title_outer_radius(radius), scoped);
+    let unit_vertex = outline_unit_vertex(vertex, sprite.bounds, sprite.transformation, sprite.tile, extent);
 
     var out = MonoSpriteVarying();
     out.tile_bounds = outline_tile_bounds(sprite.tile);
     out.outline_radius = radius;
+    out.title_scope = vec3f(0.0);
+    if (scoped) {
+        out.title_scope = vec3f(outline_unit_extension(sprite.bounds, sprite.transformation, sprite.tile, radius), 1.0);
+    }
     out.position = to_device_position_transformed(unit_vertex, sprite.bounds, sprite.transformation);
 
     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
@@ -1254,21 +1261,34 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
 fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
     let dx = dpdx(input.tile_position);
     let dy = dpdy(input.tile_position);
-    let original_sample = textureSample(t_sprite, s_sprite, input.tile_position).r;
-    var sample = original_sample;
-    if (input.outline_radius > 0.0) { sample = outline_sample(input.tile_position, input.tile_bounds).r; }
+    // Clip after taking derivatives, before any atlas fetch. Atlas textures use one mip.
+    if (any(input.clip_distances < vec4f(0.0))) { return vec4f(0.0); }
+    let scoped = input.title_scope.z > 0.0;
+    let glow = scoped && title_contains(input.position.xy);
+    // Outside the title, retain only the original outline quad.
+    if (scoped && !glow && !within_base_outline(input.tile_position, input.tile_bounds, input.title_scope.xy)) {
+        return vec4f(0.0);
+    }
+    var sample: f32;
+    if (input.outline_radius > 0.0) {
+        let texel = 1.0 / vec2f(textureDimensions(t_sprite, 0));
+        sample = outline_sample(input.tile_position, input.tile_bounds, texel).r;
+    } else {
+        sample = textureSampleLevel(t_sprite, s_sprite, input.tile_position, 0.0).r;
+    }
     let color = input.color;
     let fill = apply_contrast_and_gamma_correction(sample, color.rgb, gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios);
     var shape = fill;
-    if (outline_active(input.position.xy, input.outline_radius)) {
-        let raw_stroke = outline_neighborhood(input.tile_position, input.tile_bounds, dx, dy, input.outline_radius).r;
+    var raw_stroke = 0.0;
+    if (input.outline_radius > 0.0 && fill < 1.0) {
+        raw_stroke = outline_neighborhood(input.tile_position, input.tile_bounds, dx, dy, input.outline_radius).r;
         let stroke = apply_contrast_and_gamma_correction(raw_stroke, vec3f(0.0), gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios);
         shape = fill + stroke * (1.0 - fill);
     }
-
-    // Alpha clip after using the derivatives.
-    if (any(input.clip_distances < vec4<f32>(0.0))) {
-        return vec4<f32>(0.0);
+    if (glow) {
+        let layers = title_layers(saturate(fill), input.tile_position, input.tile_bounds, dx, dy, input.outline_radius, raw_stroke);
+        let combined = mix(vec4f(color.rgb * fill, shape), layers, text_outline.title_strength);
+        return blend_color(vec4f(combined.rgb / max(combined.a, 0.000001), color.a), combined.a);
     }
 
     var foreground = color.rgb;

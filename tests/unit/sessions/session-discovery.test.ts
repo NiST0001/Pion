@@ -129,7 +129,7 @@ describe('strict lightweight session discovery', () => {
     const sdk = (await SessionManager.list(owner, directory))[0]
     const row = (await discovery.list(owner))[0]
     expect(row).toEqual({ projectCwd: resolve(owner), path, id: sdk.id, name: sdk.name,
-      timestamp: sdk.created.toISOString(), mtime: sdk.modified.getTime(), preview: sdk.firstMessage.slice(0, 120), messageCount: sdk.messageCount })
+      timestamp: sdk.created.toISOString(), mtime: sdk.modified.getTime(), preview: Array.from(sdk.firstMessage).slice(0, 120).join(''), messageCount: sdk.messageCount })
     expect(row.messageCount).toBe(7)
     expect(row.mtime).toBe(at + 5000)
     expect(JSON.stringify(row)).not.toContain('PRIVATE')
@@ -332,7 +332,7 @@ describe('strict lightweight session discovery', () => {
     await actual.writeFile(path, jsonl([header(owner), message('user', large), message('assistant', large)]))
     const yieldRead = vi.fn(async () => { await setImmediate() })
     const row = (await new SessionDiscovery(() => root, yieldRead).list(owner))[0]
-    expect(row.preview).toBe(large.slice(0, 120))
+    expect(row.preview).toBe('🙂'.repeat(120))
     expect(row.messageCount).toBe(2)
     expect(JSON.stringify(row).length).toBeLessThan(1000)
     expect(yieldRead.mock.calls.length).toBeGreaterThan(30)

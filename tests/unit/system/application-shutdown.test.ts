@@ -14,7 +14,7 @@ function deferred() {
 
 class UnknownCloseError extends Error { readonly closeUnknown = true }
 
-function harness() {
+function harness(startupLoadsStarted = true) {
   const handlers = new Map<string, (event: { preventDefault(): void }) => void>()
   const windows: object[] = []
   const context = {
@@ -24,8 +24,7 @@ function harness() {
     process: { platform: 'darwin' },
     console: { error: vi.fn(), warn: vi.fn() },
     hostOwner: new ConnectionOwner(),
-    profileAdmission: Promise.resolve(), profileServicesStarted: true,
-    profileWriter: { release: vi.fn(async (cleanup: () => Promise<void>) => { await cleanup() }) },
+    startupLoadsStarted,
     computerUseQuitting: false,
     computerUse: { getState: vi.fn(() => ({ actualPending: false })) },
     stopLocalCapture: vi.fn(async () => ({ actualPending: false })),
@@ -34,7 +33,6 @@ function harness() {
     git: { shutdown: vi.fn(async () => {}) },
     plugins: { shutdown: vi.fn(async () => {}) },
     verification: { flush: vi.fn(async () => {}), shutdown: vi.fn(async () => {}) },
-    workflows: { flush: vi.fn(async () => {}), shutdown: vi.fn(async () => {}) },
     appSettings: { shutdown: vi.fn(async () => {}) },
     subagentSettings: { shutdown: vi.fn(async () => {}) },
     questionSettings: { shutdown: vi.fn(async () => {}) },
@@ -138,9 +136,8 @@ describe('application shutdown aggregation', () => {
     const second = h.handlers.get('activate')!({ preventDefault: vi.fn() })
     expect(h.context.createWindow).not.toHaveBeenCalled()
     expect(h.context.terminals.shutdown).not.toHaveBeenCalled()
-    expect(h.context.workflows.shutdown).not.toHaveBeenCalled()
     expect(h.context.verification.shutdown).not.toHaveBeenCalled()
-    expect(h.context.workflows.flush).toHaveBeenCalledOnce()
+    expect(h.context.verification.flush).toHaveBeenCalledOnce()
     stop.resolve()
     await Promise.all([first, second])
     expect(h.context.createWindow).toHaveBeenCalledOnce()
@@ -155,7 +152,7 @@ describe('application shutdown aggregation', () => {
     expect(event.preventDefault).toHaveBeenCalledOnce()
     await vi.waitFor(() => expect(h.context.app.quit).toHaveBeenCalledOnce())
     expect(h.context.bridge.stop).toHaveBeenCalled()
-    expect(h.context.workflows.shutdown).toHaveBeenCalled()
+    expect(h.context.verification.shutdown).toHaveBeenCalledOnce()
     expect(h.context.appSettings.shutdown).toHaveBeenCalledOnce()
     expect(h.context.subagentSettings.shutdown).toHaveBeenCalledOnce()
     expect(h.context.questionSettings.shutdown).toHaveBeenCalledOnce()
@@ -191,7 +188,7 @@ describe('application shutdown aggregation', () => {
     expect(h.context.usageLedger.flush).toHaveBeenCalledOnce()
   })
 
-  it('retires admission and joins real host work before closing stores and releasing the profile', async () => {
+  it('retires admission and joins real host work before closing stores and quitting', async () => {
     const h = harness(), work = deferred()
     const admitted = h.context.hostOwner.run(() => work.promise)
     // Observe retirement rejection immediately while the original operation remains pending.
@@ -201,13 +198,30 @@ describe('application shutdown aggregation', () => {
     expect(h.context.bridge.retire).toHaveBeenCalledOnce()
     await vi.waitFor(() => expect(h.context.plugins.shutdown).toHaveBeenCalledOnce())
     expect(h.context.projects.shutdown).not.toHaveBeenCalled()
-    expect(h.context.profileWriter.release).not.toHaveBeenCalled()
+    expect(h.context.usageLedger.flush).not.toHaveBeenCalled()
+    expect(h.context.app.quit).not.toHaveBeenCalled()
     work.resolve()
     await retired
     await vi.waitFor(() => expect(h.context.app.quit).toHaveBeenCalledOnce())
     expect(h.context.bridge.shutdownServices).toHaveBeenCalledOnce()
     expect(h.context.runStore.shutdown).toHaveBeenCalledOnce()
-    expect(h.context.profileWriter.release).toHaveBeenCalledOnce()
+    expect(h.context.usageLedger.flush).toHaveBeenCalledOnce()
+  })
+
+  it('drains startup work without flushing stores if their loads never began', async () => {
+    const h = harness(false)
+    const readiness = deferred()
+    const startup = h.context.hostOwner.run(() => readiness.promise)
+    const retired = expect(startup).rejects.toThrow('Desktop connection retired')
+    h.quit()
+    await vi.waitFor(() => expect(h.context.plugins.shutdown).toHaveBeenCalledOnce())
+    expect(h.context.app.quit).not.toHaveBeenCalled()
+    readiness.resolve()
+    await retired
+    await vi.waitFor(() => expect(h.context.app.quit).toHaveBeenCalledOnce())
+    expect(h.context.verification.shutdown).not.toHaveBeenCalled()
+    expect(h.context.appSettings.shutdown).not.toHaveBeenCalled()
+    expect(h.context.usageLedger.flush).not.toHaveBeenCalled()
   })
 
   it('drains every admitted store queue before the final usage flush', async () => {
@@ -231,24 +245,23 @@ describe('application shutdown aggregation', () => {
     expect(h.context.usageLedger.flush).toHaveBeenCalledOnce()
   })
 
-  it('joins the existing window shutdown before asking agents and workflows to close again', async () => {
+  it('joins the existing window shutdown before stopping the agent again and shutting down verification', async () => {
     const h = harness()
-    const agent = deferred(), workflow = deferred()
+    const agent = deferred(), verificationSave = deferred()
     h.context.bridge.stop.mockReturnValueOnce(agent.promise)
-    h.context.workflows.flush.mockReturnValueOnce(workflow.promise)
+    h.context.verification.flush.mockReturnValueOnce(verificationSave.promise)
     h.handlers.get('window-all-closed')!({ preventDefault: vi.fn() })
     h.quit()
     await vi.waitFor(() => expect(h.context.terminals.shutdown).toHaveBeenCalledOnce())
     expect(h.context.projects.shutdown).not.toHaveBeenCalled()
     expect(h.context.bridge.stop).toHaveBeenCalledOnce()
-    expect(h.context.workflows.flush).toHaveBeenCalledOnce()
-    expect(h.context.workflows.shutdown).not.toHaveBeenCalled()
+    expect(h.context.verification.flush).toHaveBeenCalledOnce()
     expect(h.context.verification.shutdown).not.toHaveBeenCalled()
     agent.resolve()
     await Promise.resolve()
     expect(h.context.app.quit).not.toHaveBeenCalled()
     expect(h.context.bridge.stop).toHaveBeenCalledOnce()
-    workflow.resolve()
+    verificationSave.resolve()
     await vi.waitFor(() => expect(h.context.app.quit).toHaveBeenCalledOnce())
     expect(h.context.verification.shutdown).toHaveBeenCalledOnce()
   })
@@ -261,7 +274,7 @@ describe('application shutdown aggregation', () => {
     h.quit()
     await vi.waitFor(() => expect(h.context.app.quit).toHaveBeenCalledOnce())
     expect(h.context.bridge.stop).toHaveBeenCalledTimes(2)
-    expect(h.context.workflows.shutdown).toHaveBeenCalledOnce()
+    expect(h.context.verification.shutdown).toHaveBeenCalledOnce()
   })
 
   it('waits for final usage filesystem work even after a finished collection error', async () => {
@@ -321,7 +334,7 @@ describe('application shutdown aggregation', () => {
     expect(h.context.app.quit).toHaveBeenCalledTimes(actualPending ? 0 : 1)
   })
 
-  it.each(['bridge', 'workflows', 'verification', 'terminals', 'appSettings', 'usageLedger'] as const)('retains an explicit unknown close from %s without stranding the quit latch', async (resource) => {
+  it.each(['bridge', 'verification', 'terminals', 'appSettings', 'usageLedger'] as const)('retains an explicit unknown close from %s without stranding the quit latch', async (resource) => {
     const h = harness()
     const unknown = new UnknownCloseError('physical close unknown')
     if (resource === 'bridge') h.context.bridge.stop.mockRejectedValue(unknown)

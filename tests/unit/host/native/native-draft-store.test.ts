@@ -176,6 +176,70 @@ describe('private native draft journal', () => {
     expect((await fs.readdir(join(root, 'native-drafts'))).some(f => f.includes('.journal-'))).toBe(true)
   })
 
+  it('retains a missing rewind receipt across restarts and recovers only the matching backup into an empty CAS', async () => {
+    const session = { ...key, sessionPath: '/sessions/one.jsonl', sessionId: 'one', localDraftId: null }
+    const ticket = '22222222-2222-4222-8222-222222222222'
+    const otherTicket = '33333333-3333-4333-8333-333333333333'
+    const payload = { text: 'rewound text', references: [], attachments: [{ name: 'image.png', mimeType: 'image/png' as const, bytes: makeStaticPng() }] }
+    let invocations = 0
+    const missing = async () => { invocations++; return undefined }
+    const store = new NativeDraftStore(root)
+    // No positive receipt and no observed beforeAppend signal.
+    const unknown = { ticket, phase: 'unknown', recoveryAvailable: true }
+    expect(await store.commitRewind(session, ticket, 0, payload, guard, guard, missing)).toEqual(unknown)
+    await store.shutdown()
+    const next = new NativeDraftStore(root)
+    const manifest = await fs.readFile(metadata(), 'utf8')
+    expect(await next.rewindStatus(session, guard)).toEqual(unknown)
+    expect((await next.load(session, guard)).snapshot).toBeNull()
+    await expect(next.recoverRewind(session, otherTicket, 0, guard)).rejects.toThrow()
+    await expect(next.recoverRewind(session, ticket, 1, guard)).rejects.toThrow()
+    await expect(next.recoverRewind({ ...session, sessionId: 'other' }, ticket, 0, guard)).rejects.toThrow()
+    await expect(next.commitRewind(session, otherTicket, 0, payload, guard, guard, missing)).rejects.toThrow()
+    expect(await fs.readFile(metadata(), 'utf8')).toBe(manifest)
+    await next.save(raw({ key: session, expectedRevision: 0, text: 'keep me', attachmentIds: [], referenceIds: [] }), empty, guard)
+    await expect(next.recoverRewind(session, ticket, 1, guard)).rejects.toThrow()
+    expect((await next.load(session, guard)).snapshot?.text).toBe('keep me')
+    await next.clear(raw({ key: session, expectedRevision: 1 }), guard)
+    expect(await next.rewindStatus(session, guard)).toEqual(unknown)
+    const recovered = { ticket, phase: 'recovered', draft: { key: session, revision: 3, present: true } }
+    expect(await next.recoverRewind(session, ticket, 2, guard)).toEqual(recovered)
+    await expect(next.recoverRewind(session, ticket, 3, guard)).rejects.toThrow()
+    await next.shutdown()
+    const reopened = new NativeDraftStore(root)
+    expect(await reopened.rewindStatus(session, guard)).toEqual(recovered)
+    const loaded = await reopened.load(session, guard)
+    expect(loaded.snapshot?.text).toBe(payload.text)
+    expect(Buffer.from(loaded.snapshot!.attachments[0].bytes)).toEqual(makeStaticPng())
+    expect(invocations).toBe(1)
+    await reopened.shutdown()
+  })
+
+  it('reports a verified rewind as accepted after restart and fails closed if the observed manifest cannot be read', async () => {
+    const session = { ...key, sessionPath: '/sessions/one.jsonl', sessionId: 'one', localDraftId: null }
+    const ticket = '22222222-2222-4222-8222-222222222222'
+    const store = new NativeDraftStore(root)
+    const accepted = { ticket, phase: 'accepted', leafId: 'leaf', draft: { key: session, revision: 1, present: true } }
+    expect(await store.commitRewind(session, ticket, 0, { ...empty(), text: 'rewound' }, guard, guard, async beforeAppend => {
+      beforeAppend()
+      return 'leaf'
+    })).toEqual(accepted)
+    await store.shutdown()
+    const next = new NativeDraftStore(root)
+    expect(await next.rewindStatus(session, guard)).toEqual(accepted)
+    await expect(next.recoverRewind(session, ticket, 1, guard)).rejects.toThrow()
+    await next.shutdown()
+    const manifest = await fs.readFile(metadata(), 'utf8')
+    const unreadable = new NativeDraftStore(root, { ...fs, open: (async (...args: Parameters<typeof fs.open>) => {
+      if (args[0] === metadata()) throw Object.assign(new Error('Manifest unavailable'), { code: 'ENOENT' })
+      return fs.open(...args)
+    }) as typeof fs.open })
+    await expect(unreadable.rewindStatus(session, guard)).rejects.toThrow('Manifest unavailable')
+    await expect(unreadable.save(save(), empty, guard)).rejects.toThrow('Manifest unavailable')
+    expect(await fs.readFile(metadata(), 'utf8')).toBe(manifest)
+    await unreadable.shutdown()
+  })
+
   it('rejects selection epochs as durable keys and rejects untrusted snapshot payloads on G1', () => {
     expect(() => parseNativeDraftParams('drafts.save', save())).not.toThrow()
     expect(() => parseNativeDraftParams('drafts.load', raw({ key: { ...key, selectionRevision: 8 } }))).toThrow()

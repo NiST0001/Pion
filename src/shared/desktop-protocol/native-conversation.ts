@@ -4,7 +4,7 @@ import type { NativeP4CommandResult } from './native-p4-commands'
 import { validateNativeAttachmentIds } from './native-attachments'
 import { validateNativeTextReferenceIds } from './native-text-references'
 
-export const NATIVE_CONVERSATION_METHODS = ['conversation.select', 'conversation.send', 'conversation.abort'] as const
+export const NATIVE_CONVERSATION_METHODS = ['conversation.select', 'conversation.start', 'conversation.resume', 'conversation.send', 'conversation.abort'] as const
 export type NativeConversationMethod = typeof NATIVE_CONVERSATION_METHODS[number]
 export interface NativeConversationTarget {
   cwd: string
@@ -12,15 +12,18 @@ export interface NativeConversationTarget {
   sessionId: string | null
   selectionRevision: number
 }
+export type NativeExistingConversationTarget = NativeConversationTarget & { sessionPath: string; sessionId: string }
 export interface NativeCopyIntent { ownerEpoch: number; documentId: string; requestId: number }
 export interface NativeConversationParameters {
   'conversation.select': { target: NativeConversationTarget; viewEpoch?: number }
+  'conversation.start': { target: NativeConversationTarget & { sessionPath: null; sessionId: null }; mode: 'build' | 'plan' }
+  'conversation.resume': { target: NativeExistingConversationTarget; expectedLeafId?: string | null }
   'conversation.send': { target: NativeConversationTarget; message: string; kind: 'send' | 'queue'; mode: 'build' | 'plan'; attachmentIds?: string[]; referenceIds?: string[]; clipboard?: NativeCopyIntent }
   'conversation.abort': { target: NativeConversationTarget }
 }
 export type NativeConversationErrorCode = 'stale-selection' | 'operation-pending' | 'project-untrusted'
   | 'native-command' | 'empty-message' | 'scope-unverified' | 'preparation-failed' | 'dispatch-unknown'
-  | 'cancelled' | 'owner-retired' | 'backend-quarantined'
+  | 'cancelled' | 'owner-retired' | 'backend-quarantined' | 'resume-unknown' | 'model-unavailable' | 'sdk-host-patch-required'
 export interface NativeConversationResponse {
   target: NativeConversationTarget
   phase: 'accepted' | 'not-sent' | 'unknown'
@@ -43,25 +46,31 @@ export function parseNativeConversationParams<M extends NativeConversationMethod
   const parsed = parseDesktopJson(raw, 96 * 1024)
   const p = parsed.ok ? parsed.value : undefined
   const send = method === 'conversation.send'
-  if (!record(p)) {
+  const start = method === 'conversation.start'
+  if (!record(p) || !NATIVE_CONVERSATION_METHODS.includes(method)) {
     throw new Error('Invalid native conversation parameters')
   }
-  if ((!send && method !== 'conversation.select' && method !== 'conversation.abort')
-    || !(send ? (['target', 'message', 'kind', 'mode'].every(key => Object.hasOwn(p, key))
+  if (!(send ? (['target', 'message', 'kind', 'mode'].every(key => Object.hasOwn(p, key))
       && Object.keys(p).every(key => ['target', 'message', 'kind', 'mode', 'attachmentIds', 'referenceIds', 'clipboard'].includes(key)))
-      : method === 'conversation.select' && Object.hasOwn(p, 'viewEpoch')
-        ? fields(p, ['target', 'viewEpoch']) && typeof p.viewEpoch === 'number' && Number.isSafeInteger(p.viewEpoch) && p.viewEpoch > 0
-        : fields(p, ['target']))) {
+      : start ? fields(p, ['target', 'mode'])
+        : method === 'conversation.select' && Object.hasOwn(p, 'viewEpoch')
+          ? fields(p, ['target', 'viewEpoch']) && typeof p.viewEpoch === 'number' && Number.isSafeInteger(p.viewEpoch) && p.viewEpoch > 0
+          : method === 'conversation.resume' && Object.hasOwn(p, 'expectedLeafId')
+            ? fields(p, ['target', 'expectedLeafId']) && (p.expectedLeafId === null || text(p.expectedLeafId, 512))
+            : fields(p, ['target']))) {
     throw new Error('Invalid native conversation parameters')
   }
   if (!fields(p.target, ['cwd', 'sessionPath', 'sessionId', 'selectionRevision'])
     || !text(p.target.cwd, 4096)
     || !((p.target.sessionPath === null && p.target.sessionId === null)
       || (text(p.target.sessionPath, 4096) && text(p.target.sessionId, 512)))
+    || (method === 'conversation.resume' && p.target.sessionPath === null)
+    || (start && p.target.sessionPath !== null)
     || typeof p.target.selectionRevision !== 'number' || !Number.isSafeInteger(p.target.selectionRevision)
     || p.target.selectionRevision <= 0
+    || ((start || send) && p.mode !== 'build' && p.mode !== 'plan')
     || (send && (typeof p.message !== 'string' || p.message.length > 12000 || p.message.includes('\0')
-      || (p.kind !== 'send' && p.kind !== 'queue') || (p.mode !== 'build' && p.mode !== 'plan')))) {
+      || (p.kind !== 'send' && p.kind !== 'queue')))) {
     throw new Error('Invalid native conversation parameters')
   }
   if (send && Object.hasOwn(p, 'clipboard')) {

@@ -12,6 +12,7 @@ import { NATIVE_P4_TASK_OPERATIONS, parseNativeP4TaskArgs, type NativeP4TaskScop
  */
 export interface NativeP4TasksPorts {
   existingScope(context: NativeBusinessContext): NativeP4TaskScope | null
+  rowHistoryAllowed?(target: NativeP4PersistedTaskDisplay['target']): boolean
   /** Composition must use the existing NativeHistoryReader singleton:
    * reader.taskDisplay(context.target, () => context.assertCurrent()).
    * Optional only for complete persisted targets; never creates an SDK backend. */
@@ -49,6 +50,27 @@ function summary(s: SubagentSessionSummary): SubagentSessionSummary {
 function childMatches(s: SubagentSessionSummary, scope: NativeP4TaskScope) {
   return s.cwd === scope.cwd && s.parentSessionPath === scope.sessionPath && s.parentSessionId === scope.sessionId && s.backendId === scope.backendId
 }
+async function persistedSnapshot(ports: NativeP4TasksPorts, context: NativeBusinessContext,
+  assertCurrent: () => void): Promise<NativeP4PersistedTaskDisplay | undefined> {
+  const target = context.target
+  if (!target?.sessionPath || !target.sessionId || !ports.readPersistedTaskDisplay) return undefined
+  let display: NativeP4PersistedTaskDisplay | undefined
+  try { display = await ports.readPersistedTaskDisplay({ ...context, assertCurrent }) }
+  catch { assertCurrent() /* Failed history remains unknown. */ }
+  assertCurrent()
+  if (display && (display.status !== 'persisted-display'
+    || display.target.cwd !== target.cwd || display.target.sessionPath !== target.sessionPath
+    || display.target.sessionId !== target.sessionId || display.target.selectionRevision !== target.selectionRevision
+    || !/^nh1:[a-f0-9]{64}$/.test(display.sourceRevision)
+    || !(display.leafId === null || (typeof display.leafId === 'string' && display.leafId.length > 0)))) throw new Error('Tasks history scope changed')
+  return display
+}
+
+const historyOnly = (display: NativeP4PersistedTaskDisplay): NativeP4TaskResult => ({
+  status: 'persisted-display', persistedDisplay: { ...display, tasks: display.tasks.map(task) },
+  taskState: 'unavailable', runsState: 'unavailable', childrenState: 'unavailable'
+})
+
 export function createNativeP4TasksDomain(ports: NativeP4TasksPorts): NativeBusinessDomain {
   let retired = false
   return {
@@ -58,6 +80,20 @@ export function createNativeP4TasksDomain(ports: NativeP4TasksPorts): NativeBusi
       const args = parseNativeP4TaskArgs(operation, raw)
       const check = () => { context.assertCurrent(); if (retired) throw new Error('Tasks owner retired') }
       check()
+      if (operation === 'history.read') {
+        // The envelope still owns the selected conversation lease. The separate
+        // row identity only enters the existing verified, explicit-root reader.
+        const target = args.historyTarget
+        const source = context.target
+        if (!target || !source || target.cwd !== source.cwd || target.selectionRevision !== source.selectionRevision
+          || !ports.rowHistoryAllowed?.(target)) return unavailable('scope-unverified')
+        const guard = () => {
+          check()
+          if (!ports.rowHistoryAllowed?.(target)) throw new Error('Task history trust changed')
+        }
+        const display = await persistedSnapshot(ports, { ...context, target }, guard)
+        return display ? historyOnly(display) : unavailable('source-unavailable')
+      }
       // Capture before awaiting the independent history display. No background
       // refresh, detail request or child-list read may enter the history keeper.
       const observed = ports.existingScope(context)
@@ -65,21 +101,8 @@ export function createNativeP4TasksDomain(ports: NativeP4TasksPorts): NativeBusi
       const target = context.target
       const verified = scope && target && target.cwd === scope.cwd && target.sessionPath === scope.sessionPath
         && target.sessionId === scope.sessionId && scope.backendId && Number.isSafeInteger(scope.revision) && scope.revision >= 0
-      let persistedDisplay: NativeP4PersistedTaskDisplay | undefined
-      if (operation === 'snapshot' && target?.sessionPath && target.sessionId && ports.readPersistedTaskDisplay) {
-        try { persistedDisplay = await ports.readPersistedTaskDisplay({ ...context, assertCurrent: check }) }
-        catch { check() /* Failed history keeps display unknown; existing live facts remain independent. */ }
-        check()
-        if (persistedDisplay && (persistedDisplay.status !== 'persisted-display'
-          || persistedDisplay.target.cwd !== target.cwd || persistedDisplay.target.sessionPath !== target.sessionPath
-          || persistedDisplay.target.sessionId !== target.sessionId || persistedDisplay.target.selectionRevision !== target.selectionRevision
-          || !/^nh1:[a-f0-9]{64}$/.test(persistedDisplay.sourceRevision)
-          || !(persistedDisplay.leafId === null || (typeof persistedDisplay.leafId === 'string' && persistedDisplay.leafId.length > 0)))) throw new Error('Tasks history scope changed')
-      }
-      if (!verified || !scope) return persistedDisplay
-        ? { status: 'persisted-display', persistedDisplay: { ...persistedDisplay, tasks: persistedDisplay.tasks.map(task) },
-          taskState: 'unavailable', runsState: 'unavailable', childrenState: 'unavailable' }
-        : unavailable('scope-unverified')
+      const persistedDisplay = operation === 'snapshot' ? await persistedSnapshot(ports, context, check) : undefined
+      if (!verified || !scope) return persistedDisplay ? historyOnly(persistedDisplay) : unavailable('scope-unverified')
       const recheck = () => { check(); const now = ports.existingScope(context); if (!now || !equal(now, scope)) throw new Error('Tasks scope changed') }
       recheck()
       if (operation.endsWith('.detail') && (args.backendId !== scope.backendId || args.revision !== scope.revision)) throw new Error('Stale tasks detail')

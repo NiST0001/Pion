@@ -76,6 +76,48 @@ describe('private native text references', () => {
     store.release(owner, raw({ target: actual, ids: [b.reference.id] }), guard)
     await store.shutdown()
   })
+  it.each([true, false])('first Send moves only its own media (includes media: %s)', async withMedia => {
+    const owner = {}, { files } = fixture()
+    const references = new NativeTextReferenceStore(owner, files), attachments = new NativeAttachmentStore(owner, files)
+    const actual = { ...target, sessionPath: resolve(cwd, 'allocated.jsonl'), sessionId: 'allocated' }
+    const image = { type: 'image' as const, mimeType: 'image/png', data: makeStaticPng().toString('base64') }
+    const parked = { ...target, selectionRevision: 2 }
+    const [photo] = attachments.importImages(owner, target, 'draft-photo', [image], guard)
+    const [parkedPhoto] = attachments.importImages(owner, parked, 'parked-photo', [image], guard)
+    const { reference } = await references.prepare(owner, raw({ target, path: 'selected.txt' }), guard)
+    const { reference: parkedReference } = await references.prepare(owner, raw({ target: parked, path: 'parked.txt' }), guard)
+    const state = { sessionId: actual.sessionId, sessionFile: actual.sessionPath,
+      messageCount: 0, pendingMessageCount: 0, isStreaming: false, isCompacting: false,
+      liveState: { backendId: 'backend', cwd, sessionPath: actual.sessionPath, revision: 1, events: [] } }
+    const assertScope = (photoId: string, referenceId: string, scope: typeof target | typeof actual) => {
+      const other = scope === actual ? target : actual
+      expect(attachments.resolve(owner, [photoId], [scope], guard)).toEqual([image])
+      expect(() => attachments.resolve(owner, [photoId], [other], guard)).toThrow()
+      expect(references.resolve(owner, [referenceId], [scope], guard, '')).toContain('<reference-content>')
+      expect(() => references.resolve(owner, [referenceId], [other], guard, '')).toThrow()
+    }
+    const service = createNativeConversationService({ assertCurrent: guard,
+      invoke: async method => {
+        if (method === 'project.trust.get') return { decision: 'trusted' }
+        if (method === 'session.state') return state
+        if (method === 'agent.send') assertScope(photo.id, reference.id, withMedia ? actual : target)
+      },
+      prepare: async () => state, validateTarget: async () => {},
+      resolveAttachments: (ids, logical, allocated, check, length) => attachments.resolve(owner, ids, [logical, allocated], check, length),
+      resolveReferences: (ids, logical, allocated, check, message) => references.resolve(owner, ids, [logical, allocated], check, message),
+      preparedTarget: (logical, allocated, check, ids) => rebindNativeInputScopes(attachments, references, owner, logical, allocated, check, ids),
+      attachmentsAccepted: (ids, allocated) => { attachments.release(owner, raw({ target: allocated, ids }), guard) },
+      consumeReferences: ids => references.consume(owner, ids, guard) })
+    await service.request('conversation.select', raw({ target }))
+    expect(await service.request('conversation.send', raw({ target, message: 'first message', kind: 'send', mode: 'build',
+      ...(withMedia ? { attachmentIds: [photo.id], referenceIds: [reference.id] } : {}) }))).toMatchObject({ phase: 'accepted', target: actual })
+    assertScope(parkedPhoto.id, parkedReference.id, parked)
+    if (withMedia) {
+      expect(() => attachments.resolve(owner, [photo.id], [actual], guard)).toThrow()
+      expect(() => references.resolve(owner, [reference.id], [actual], guard, '')).toThrow()
+    } else assertScope(photo.id, reference.id, target)
+    await references.shutdown(); await attachments.shutdown()
+  })
   it.each(['send', 'queue'] as const)('rolls back original null-draft photos when text rebind fails before %s', async kind => {
     const owner = {}, { files } = fixture()
     const references = new NativeTextReferenceStore(owner, files)
@@ -101,7 +143,7 @@ describe('private native text references', () => {
       prepare: async () => state, validateTarget: async () => {},
       resolveReferences: (ids, logical, allocated, check, message) => references.resolve(owner, ids, [logical, allocated], check, message),
       resolveAttachments: (ids, logical, allocated, check, length) => attachments.resolve(owner, ids, [logical, allocated], check, length),
-      preparedTarget: (logical, allocated, check) => rebindNativeInputScopes(attachments, references, owner, logical, allocated, check),
+      preparedTarget: (logical, allocated, check, ids) => rebindNativeInputScopes(attachments, references, owner, logical, allocated, check, ids),
       attachmentsAccepted: accepted, consumeReferences: consumed })
     await service.request('conversation.select', raw({ target }))
     const reads = vi.mocked(files.open).mock.calls.length
@@ -125,7 +167,9 @@ describe('private native text references', () => {
     const actual = { ...target, sessionPath: resolve(cwd, 'allocated.jsonl'), sessionId: 'allocated' }
     let checks = 0
     const check = vi.fn(() => { if (++checks === 5) throw new Error('retired') })
-    expect(() => rebindNativeInputScopes(attachments, references, owner, target, actual, check)).toThrow('retired')
+    expect(() => rebindNativeInputScopes(attachments, references, owner, target, actual, check, {
+      attachmentIds: [photo.id], referenceIds: [selected.reference.id]
+    })).toThrow('retired')
     expect(check).toHaveBeenCalledTimes(5)
     expect(attachments.resolve(owner, [photo.id], [target], guard)).toEqual([image])
     expect(references.resolve(owner, [selected.reference.id], [target], guard, '')).toContain('@selected.txt')

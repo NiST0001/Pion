@@ -8,6 +8,9 @@ const a: NativeConversationTarget = { cwd: '/project', sessionPath: '/sessions/a
 const b: NativeConversationTarget = { cwd: '/project', sessionPath: '/sessions/b.jsonl', sessionId: 'b', selectionRevision: 5 }
 const raw = (target: NativeConversationTarget, id?: string) => JSON.stringify({ target, ...(id ? { id } : {}) })
 const scope = ({ cwd, sessionPath, sessionId }: NativeConversationTarget): NativeGeneratedImageScope => ({ cwd, sessionPath, sessionId })
+const binding = { toolCallId: 'call_1', resultEntryId: 'result1', assistantEntryId: 'assistant1' }
+const boundRaw = (id?: string, selector = binding) => JSON.stringify({ target: a, binding: selector, ...(id ? { id } : {}) })
+const writerFence = async () => {}
 async function fixture() {
   const bytes = await codec.encodeNativePreviewPng({ width: 1, height: 1, rgba: Uint8Array.from([12, 34, 56, 255]) })
   let selected = { ...a }, live = true
@@ -23,9 +26,9 @@ async function fixture() {
   })
   const service = createNativeGeneratedImageService({ owner: { assertCurrent: () => { if (!live) throw new Error('owner retired') } },
     captureClaim, selectedTarget: () => ({ ...selected }), canonicalTarget: intent => ({ ...intent }), assertSelected, publish })
-  function receipt(target = a) {
+  function receipt(target = a, evidence?: Pick<NativeGeneratedImageSource, 'toolCallId' | 'verifyBinding'>) {
     const token = Object.freeze({ toJSON: () => { throw new Error('Private receipts stay off JSON') } }), sourceState = { current: true }
-    sources.set(token, { cwd: target.cwd, bytes,
+    sources.set(token, { cwd: target.cwd, bytes, ...evidence,
       assertCurrent: () => { if (!sourceState.current) throw new Error('source retired') }, details: {
         version: 2, provider: 'openai-codex', requestedModel: 'gpt-image-2', resolvedModel: null,
         path: 'images/result.png', mimeType: 'image/png', byteLength: bytes.byteLength,
@@ -58,6 +61,46 @@ describe('native generated image service private admission', () => {
     expect(f.service.list(raw(a)).images).toEqual([])
     expect(() => f.service.selectReference(raw(a, image.id))).toThrow('source retired')
     await f.service.shutdown()
+  })
+  it('uses the bridge row proof for bound metadata and keeps uncorrelated gallery entries independent', async () => {
+    const f = await fixture()
+    let onBranch = true
+    const verifyBinding = vi.fn(() => onBranch ? { binding, assertCurrent: () => {} } : null)
+    await f.service.retain(f.receipt().token, scope(a))
+    await f.service.retain(f.receipt(a, { toolCallId: binding.toolCallId, verifyBinding }).token, scope(a))
+    const [galleryOnly, paired] = f.service.list(raw(a)).images
+    await expect(f.service.listBound(boundRaw(), writerFence)).resolves.toEqual({ target: a, images: [{ ...paired, binding }] })
+    for (const selector of [{ ...binding, toolCallId: 'other' }, { ...binding, resultEntryId: 'sibling' }, { ...binding, assistantEntryId: 'other' }]) {
+      await expect(f.service.listBound(boundRaw(undefined, selector), writerFence)).resolves.toEqual({ target: a, images: [] })
+      await expect(f.service.previewBound(boundRaw(paired.id, selector), writerFence)).rejects.toThrow()
+    }
+    await expect(f.service.previewBound(boundRaw(galleryOnly.id), writerFence)).rejects.toThrow()
+    await expect(f.service.previewBound(boundRaw(paired.id), writerFence)).resolves.toMatchObject({ id: paired.id, thumbnail: { width: 1 } })
+    onBranch = false
+    await expect(f.service.listBound(boundRaw(), writerFence)).resolves.toEqual({ target: a, images: [] })
+    await expect(f.service.previewBound(boundRaw(paired.id), writerFence)).rejects.toThrow() // cached thumbnail
+    await expect(f.service.preview(raw(a, paired.id))).resolves.toMatchObject({ id: paired.id })
+    expect(f.publish.mock.calls.every(([, event]) => !Object.hasOwn(event.metadata, 'binding'))).toBe(true)
+    await f.service.shutdown()
+  })
+  it('checks a fresh exact branch after asynchronous decoding even when the selection is unchanged', async () => {
+    const f = await fixture()
+    let onBranch = true
+    const verifyBinding = vi.fn(() => onBranch ? { binding, assertCurrent: () => {} } : null)
+    await f.service.retain(f.receipt(a, { toolCallId: binding.toolCallId, verifyBinding }).token, scope(a))
+    const [{ id }] = f.service.list(raw(a)).images
+    const decode = codec.decodeNativePreviewPng
+    const spy = vi.spyOn(codec, 'decodeNativePreviewPng').mockImplementation(async (...args) => {
+      const decoded = await decode(...args)
+      onBranch = false
+      return decoded
+    })
+    try {
+      await expect(f.service.previewBound(boundRaw(id), writerFence)).rejects.toThrow()
+      expect(spy).toHaveBeenCalled()
+      expect(verifyBinding).toHaveBeenCalledTimes(2)
+      expect(f.service.list(raw(a)).images).toHaveLength(1)
+    } finally { spy.mockRestore(); await f.service.shutdown() }
   })
   it('retains background images without fabricating a selected revision; refresh is explicit', async () => {
     const f = await fixture(), source = f.receipt(b)

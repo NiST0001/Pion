@@ -1,4 +1,5 @@
-import { DESKTOP_SLASH_COMMANDS, parseDesktopSlashCommand, PENDING_PI_SLASH_COMMAND_NAMES } from '../slash-commands'
+import { DESKTOP_SLASH_COMMANDS, isRetiredSlashCommand, parseDesktopSlashCommand, PENDING_PI_SLASH_COMMAND_NAMES } from '../slash-commands'
+import type { PiChangelog } from '../slash-command-protocol'
 
 export const NATIVE_P4_COMMAND_OPERATIONS = ['list', 'prepare', 'execute'] as const
 export interface NativeP4CommandScope {
@@ -7,12 +8,12 @@ export interface NativeP4CommandScope {
 }
 export interface NativeP4CommandArgs { rawSlash?: string; scope?: NativeP4CommandScope }
 export interface NativeP4CommandEntry { name: string; description: string; availability: 'available' | 'unsupported' }
-export const NATIVE_COMMAND_NAVIGATION_KINDS = ['settings', 'models', 'thinking', 'auth', 'sessions', 'new-session', 'clone-session', 'trust', 'quit', 'debug', 'plan', 'yolo', 'verify', 'agents', 'usage'] as const
+export const NATIVE_COMMAND_NAVIGATION_KINDS = ['settings', 'models', 'thinking', 'auth', 'sessions', 'new-session', 'clone-session', 'trust', 'quit', 'debug', 'hotkeys', 'plan', 'yolo', 'verify', 'usage'] as const
 export type NativeCommandNavigationKind = typeof NATIVE_COMMAND_NAVIGATION_KINDS[number]
 export const NATIVE_P4_COMMAND_NAVIGATION: Readonly<Partial<Record<string, NativeCommandNavigationKind>>> = {
   settings: 'settings', model: 'models', thinking: 'thinking', login: 'auth', logout: 'auth',
-  new: 'new-session', resume: 'sessions', clone: 'clone-session', trust: 'trust', quit: 'quit', debug: 'debug',
-  plan: 'plan', yolo: 'yolo', verify: 'verify', agents: 'agents', stats: 'usage'
+  new: 'new-session', resume: 'sessions', clone: 'clone-session', trust: 'trust', quit: 'quit', debug: 'debug', hotkeys: 'hotkeys',
+  plan: 'plan', yolo: 'yolo', verify: 'verify', stats: 'usage'
 }
 /** Metadata only. The receiving UI binds its own original request/UI epoch before routing. */
 export interface NativeCommandNavigation {
@@ -23,9 +24,14 @@ export interface NativeCommandNavigation {
   argument?: string
   authIntent?: 'login' | 'logout'
 }
+export const NATIVE_CHANGELOG_MAX_BYTES = 16_000
+export interface NativeCommandChangelog extends PiChangelog {
+  truncated: boolean
+}
 export interface NativeP4CommandResult {
   status: 'display' | 'unsupported' | 'unavailable'
   text: string
+  changelog?: NativeCommandChangelog
   navigation?: NativeCommandNavigation
   commands?: NativeP4CommandEntry[]
   scope?: NativeP4CommandScope
@@ -36,7 +42,7 @@ const LOCAL = [
   { name: 'credits', description: '显示应用许可说明' }
 ]
 export const NATIVE_P4_COMMAND_NAMES = [...DESKTOP_SLASH_COMMANDS.map(c => c.name), ...LOCAL.map(c => c.name)]
-const IMPLEMENTED = new Set(['help', 'status', 'hotkeys', 'credits', 'session', 'name', 'compact', 'copy', 'export', 'changelog',
+const IMPLEMENTED = new Set(['help', 'status', 'credits', 'session', 'name', 'compact', 'copy', 'export', 'changelog',
   ...Object.keys(NATIVE_P4_COMMAND_NAVIGATION)])
 export function nativeP4CommandCatalog(options: { clipboardAvailable?: boolean } = {}): NativeP4CommandEntry[] {
   return [...DESKTOP_SLASH_COMMANDS, ...LOCAL].map(c => ({ name: c.name,
@@ -61,7 +67,7 @@ export function parseNativeP4CommandArgs(operation: string, value: unknown): Nat
   const v = object(value)
   if (['list', 'prepare'].includes(operation) && Object.keys(v).length === 0) return {}
   if (operation !== 'execute' || Object.keys(v).some(k => !['rawSlash', 'scope'].includes(k))
-    || typeof v.rawSlash !== 'string' || !v.rawSlash.length || v.rawSlash.length > 16384 || !parseNativeP4Slash(v.rawSlash)) throw new Error('Invalid native command')
+    || typeof v.rawSlash !== 'string' || !v.rawSlash.length || v.rawSlash.length > 16384 || (!parseNativeP4Slash(v.rawSlash) && !isRetiredSlashCommand(v.rawSlash))) throw new Error('Invalid native command')
   let scope: NativeP4CommandScope | undefined
   if (v.scope !== undefined) {
     const s = object(v.scope)

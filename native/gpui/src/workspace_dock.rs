@@ -1,0 +1,685 @@
+//! Retained tab groups and split geometry; no window or business state.
+use crate::topbar::TabId;
+use serde_json::{Map, Value, json};
+
+pub(crate) const CLOSE_CROSS: f32 = 12.;
+pub(crate) const CLOSE_ALONG: f32 = 24.;
+const CLOSE_GAP: f32 = 4.;
+
+type Insets = [[f32; 2]; 2];
+
+const TABS: [TabId; 3] = [TabId::Chat, TabId::Memory, TabId::Status];
+pub(crate) const PROFILE_PANES: [TabId; 3] = [TabId::Review, TabId::Terminal, TabId::GitTree];
+const ALL_TABS: [TabId; 6] = [TABS[0], TABS[1], TABS[2], PROFILE_PANES[0], PROFILE_PANES[1], PROFILE_PANES[2]];
+// Four optical divider slots in dock_view; additional tabs remain selectable in groups.
+const MAX_DIVIDERS: usize = 4;
+const MIN_SIZE: [f64; 2] = [260., 170.];
+const MIN_RATIO: f32 = 0.08;
+const MAX_RATIO: f32 = 0.92;
+const VERSION: u64 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Axis { X, Y }
+
+impl Axis {
+    fn index(self) -> usize { match self { Self::X => 0, Self::Y => 1 } }
+
+    pub(crate) fn strip_width(self) -> f32 {
+        match self { Self::X => 16., Self::Y => 14. }
+    }
+
+    /// Leading edge of the centered close target across the strip.
+    pub(crate) fn close_cross_offset(self) -> f32 {
+        (self.strip_width() - CLOSE_CROSS) * 0.5
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CloseTarget {
+    pub tab: TabId,
+    pub second: bool,
+    /// Center offset along the visible strip, in logical pixels.
+    pub along: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+impl Rect {
+    const UNIT: Self = Self { x: 0., y: 0., w: 1., h: 1. };
+
+    /// Logical pixels, indexed by axis (x, y), then by leading/trailing edge.
+    pub(crate) fn seam_insets(self) -> [[f32; 2]; 2] {
+        // The raw tree uses f32; allow rounding at the workspace perimeter.
+        const EPS: f32 = 4. * f32::EPSILON;
+        let edges = |axis: Axis, start: f32, span: f32| {
+            let half = axis.strip_width() * 0.5;
+            [if start.abs() <= EPS { 0. } else { half },
+             if (start + span - 1.).abs() <= EPS { 0. } else { half }]
+        };
+        [edges(Axis::X, self.x, self.w), edges(Axis::Y, self.y, self.h)]
+    }
+
+    /// Project a raw slot to the visible pane in workspace-normalized units.
+    pub(crate) fn inset_to_pane(self, area: [f32; 2]) -> Self {
+        let inset = |start: f32, span: f32, size: f32, [leading, trailing]: [f32; 2]| {
+            if !size.is_finite() || size <= 0. { return (start, 0.); }
+            let leading = (leading / size).min(span);
+            (start + leading, (span - leading - trailing / size).max(0.))
+        };
+        let [x_edges, y_edges] = self.seam_insets();
+        let (x, w) = inset(self.x, self.w, area[0], x_edges);
+        let (y, h) = inset(self.y, self.h, area[1], y_edges);
+        Self { x, y, w, h }
+    }
+
+    fn split(self, axis: Axis, ratio: f32) -> [Self; 2] {
+        match axis {
+            Axis::X => {
+                let w = self.w * ratio;
+                [Self { w, ..self }, Self { x: self.x + w, w: self.w - w, ..self }]
+            }
+            Axis::Y => {
+                let h = self.h * ratio;
+                [Self { h, ..self }, Self { y: self.y + h, h: self.h - h, ..self }]
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Divider {
+    /// Opaque within the current tree. Internally root = 1, children = 2p and 2p+1.
+    pub path: u8,
+    pub axis: Axis,
+    /// Full rectangle of the split, not the divider hit strip.
+    pub rect: Rect,
+    pub ratio: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Edge { Left, Right, Top, Bottom, Center }
+
+impl Edge {
+    /// `x` and `y` are relative to the visible target panel, both in [0, 1].
+    pub(crate) fn at(x: f32, y: f32) -> Self {
+        if !(0. ..=1.).contains(&x) || !(0. ..=1.).contains(&y) {
+            return Self::Center;
+        }
+        let mut nearest = (Self::Left, x);
+        for candidate in [(Self::Right, 1. - x), (Self::Top, y), (Self::Bottom, 1. - y)] {
+            if candidate.1 < nearest.1 { nearest = candidate; }
+        }
+        if nearest.1 <= 0.26 { nearest.0 } else { Self::Center }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DockLayout(Node);
+
+#[derive(Clone, Debug, PartialEq)]
+enum Node {
+    Group { tabs: Vec<TabId>, active: TabId },
+    Split { axis: Axis, ratio: f32, first: Box<Node>, second: Box<Node> },
+}
+
+impl Default for DockLayout {
+    fn default() -> Self { Self::single(TabId::Chat) }
+}
+
+impl DockLayout {
+    /// Fold hidden branches for paint, recording the surviving split's retained path.
+    /// Projects live in the main shell; the retained Chat slot hosts the glass tabs.
+    pub(crate) fn project(dock: &pion_native_dev::p7_dock::Dock) -> (Self, Vec<(u8, u8)>) {
+        use pion_native_dev::p7_display::DockNode;
+        fn fold(dock: &pion_native_dev::p7_dock::Dock, node: &DockNode, path: u8) -> Option<(Node, Vec<u8>)> {
+            match node {
+                DockNode::Panel(name) => {
+                    let panel = [TabId::Chat, TabId::Review, TabId::Terminal, TabId::GitTree]
+                        .into_iter().find(|tab| tab.key() == name && dock.shown(name))?;
+                    let tabs = vec![panel];
+                    Some((Node::Group { tabs, active: panel }, Vec::new()))
+                }
+                DockNode::Split { axis, ratio, first, second } => {
+                    match (fold(dock, first, path * 2), fold(dock, second, path * 2 + 1)) {
+                        (Some((first, a)), Some((second, b))) => Some((Node::split(if axis == "x" { Axis::X } else { Axis::Y }, *ratio as f32, first, second),
+                            std::iter::once(path).chain(a).chain(b).collect())),
+                        (a, b) => a.or(b),
+                    }
+                }
+            }
+        }
+        let (root, paths) = fold(dock, &dock.root, 1).unwrap_or((Self::default().0, Vec::new()));
+        let projected = Self(root).with_profile_tabs();
+        let paths = projected.dividers().into_iter().map(|d| d.path).zip(paths).collect();
+        (projected, paths)
+    }
+
+    /// Add unsplit business tabs to the Chat group without changing any slots.
+    pub(crate) fn with_profile_tabs(mut self) -> Self {
+        let missing: Vec<_> = ALL_TABS.into_iter().filter(|&tab| !self.contains(tab)).collect();
+        if let Some(path) = self.0.group_path(TabId::Chat, false, 1)
+            && let Some(Node::Group { tabs, .. }) = self.0.at_mut(path) {
+            tabs.extend(missing);
+            tabs.sort_by_key(|id| ALL_TABS.iter().position(|tab| tab == id));
+        }
+        self
+    }
+
+    pub(crate) fn contains(&self, tab: TabId) -> bool { self.0.group_path(tab, false, 1).is_some() }
+
+    pub(crate) fn profile_tabs(&self) -> bool { PROFILE_PANES.iter().all(|&tab| self.contains(tab)) }
+
+    /// Focus follows an already displayed tab. A hidden tool opens in the
+    /// focused pane. Chat returns to its own pane so sidebar session navigation
+    /// leaves the other panes as displayed.
+    pub(crate) fn select_in_pane(&mut self, tab: TabId, focused: TabId) {
+        if self.0.group_path(tab, true, 1).is_some() { return; }
+        if tab == TabId::Chat {
+            self.select(tab);
+            return;
+        }
+        let Some(source) = self.0.group_path(tab, false, 1) else { return; };
+        let Some(target) = self.0.group_path(focused, true, 1) else { return; };
+        if source != target {
+            if let Some(Node::Group { tabs, .. }) = self.0.at_mut(source) { tabs.retain(|&id| id != tab); }
+            if let Some(Node::Group { tabs, .. }) = self.0.at_mut(target) {
+                *tabs = ALL_TABS.into_iter().filter(|id| *id == tab || tabs.contains(id)).collect();
+            }
+        }
+        self.select(tab);
+    }
+
+    /// The compact projection always retains its selected leaf's identity.
+    pub(crate) fn single(tab: TabId) -> Self {
+        let tabs = if TABS.contains(&tab) { TABS.to_vec() } else { vec![tab] };
+        Self(Node::Group { tabs, active: tab })
+    }
+
+    pub(crate) fn select(&mut self, tab: TabId) {
+        if let Some(path) = self.0.group_path(tab, false, 1) {
+            if let Some(Node::Group { active, .. }) = self.0.at_mut(path) { *active = tab; }
+        }
+    }
+
+    /// Current tab for each displayed pane, with raw workspace-normalized slots.
+    /// Insets and pane headers are applied separately by the renderer.
+    pub(crate) fn panels(&self) -> Vec<(TabId, Rect)> {
+        let mut panels = Vec::with_capacity(TABS.len());
+        self.0.visit(Rect::UNIT, 1, &mut |node, rect, _| {
+            if let Node::Group { active, .. } = node { panels.push((*active, rect)); }
+        });
+        panels
+    }
+
+    pub(crate) fn dividers(&self) -> Vec<Divider> {
+        let mut dividers = Vec::with_capacity(TABS.len() - 1);
+        self.0.visit(Rect::UNIT, 1, &mut |node, rect, path| {
+            if let Node::Split { axis, ratio, .. } = node {
+                dividers.push(Divider { path, axis: *axis, rect, ratio: *ratio });
+            }
+        });
+        dividers
+    }
+
+    /// Only direct leaf children get a button. Stack a pair along the strip;
+    /// a lone button uses the visible strip's midpoint.
+    pub(crate) fn close_targets(&self, path: u8) -> [Option<CloseTarget>; 2] {
+        self.close_targets_where(path, |_| true)
+    }
+
+    pub(crate) fn close_targets_where(&self, path: u8, closable: impl Fn(TabId) -> bool) -> [Option<CloseTarget>; 2] {
+        let Some(Node::Split { first, second, .. }) = self.0.at(path) else { return [None; 2]; };
+        let tabs = [first.as_ref(), second.as_ref()].map(|child| match child {
+            Node::Group { active, .. } if closable(*active) => Some(*active),
+            _ => None,
+        });
+        let step = if tabs.iter().all(Option::is_some) { (CLOSE_ALONG + CLOSE_GAP) * 0.5 } else { 0. };
+        std::array::from_fn(|side| tabs[side].map(|tab| CloseTarget {
+            tab, second: side == 1, along: if side == 1 { step } else { -step },
+        }))
+    }
+
+    pub(crate) fn preview(&self, source: TabId, target: TabId, edge: Edge, area: [f32; 2]) -> Option<Self> {
+        let source_path = self.0.group_path(source, false, 1)?;
+        let target_path = self.0.group_path(target, true, 1)?;
+        let mut next = self.clone();
+        if edge == Edge::Center {
+            if source_path == target_path { return None; }
+            next.0.at_mut(source_path)?.exchange(source, target);
+            next.0.at_mut(target_path)?.exchange(target, source);
+        } else {
+            let axis = if matches!(edge, Edge::Left | Edge::Right) { Axis::X } else { Axis::Y };
+            let before = matches!(edge, Edge::Left | Edge::Top);
+            next.0 = next.0.remove(source)?;
+            // For a self-edge drop use any surviving sibling from the original group.
+            // A singleton has no such anchor. For a cross-group drop, compaction can
+            // change the target path, so resolve its identity again.
+            let anchor = if source != target {
+                target
+            } else if let Node::Group { tabs, .. } = self.0.at(target_path)? {
+                tabs.iter().copied().find(|&tab| tab != source)?
+            } else { return None; };
+            let path = next.0.group_path(anchor, false, 1)?;
+            let group = next.0.at_mut(path)?;
+            let singleton = Node::Group { tabs: vec![source], active: source };
+            let (first, second) = if before { (singleton, group.clone()) } else { (group.clone(), singleton) };
+            *group = Node::split(axis, 0.5, first, second);
+        }
+        (next != *self && next.dividers().len() <= MAX_DIVIDERS && next.fits(area)).then_some(next)
+    }
+
+    fn close_path(&self, active: TabId) -> Option<u8> {
+        self.0.group_path(active, true, 1).filter(|&path| path != 1)
+    }
+
+    pub(crate) fn can_close_pane(&self, active: TabId) -> bool {
+        self.close_path(active).is_some()
+    }
+
+    /// Close a displayed group and return the active tab of its seam neighbour.
+    pub(crate) fn close_pane(&self, active: TabId) -> Option<(Self, TabId)> {
+        let path = self.close_path(active)?;
+        let mut next = self.clone();
+        let neighbour = next.0.close_group(path)?;
+        Some((next, neighbour))
+    }
+
+    pub(crate) fn fits(&self, area: [f32; 2]) -> bool {
+        area.into_iter().zip(self.0.minimum([[0.; 2]; 2])).all(|(actual, minimum)| {
+            // Allow only subpixel rounding from storing a divider ratio in f32.
+            actual.is_finite() && f64::from(actual) + 0.0001 >= minimum
+        })
+    }
+
+    pub(crate) fn resized(&self, path: u8, ratio: f32, area: [f32; 2]) -> Option<Self> {
+        if !ratio.is_finite() || area.into_iter().any(|n| !n.is_finite() || n <= 0.) { return None; }
+        let (Node::Split { axis, first, second, .. }, span, insets) =
+            self.0.locate(path, area.map(f64::from), [[0.; 2]; 2])? else { return None; };
+        let i = axis.index();
+        let [a, b] = split_insets(insets, *axis);
+        let lo = (first.minimum(a)[i] / span[i]).max(f64::from(MIN_RATIO));
+        let hi = (1. - second.minimum(b)[i] / span[i]).min(f64::from(MAX_RATIO));
+        if lo > hi { return None; }
+        let mut next = self.clone();
+        let Node::Split { ratio: current, .. } = next.0.at_mut(path)? else { return None; };
+        *current = f64::from(ratio).clamp(lo, hi) as f32;
+        (next != *self && next.fits(area)).then_some(next)
+    }
+
+    pub(crate) fn from_json(value: &Value) -> Option<Self> {
+        if value.get("version")?.as_u64()? != VERSION { return None; }
+        let mut seen = Vec::with_capacity(ALL_TABS.len());
+        let node = Node::from_json(value.get("root")?, &mut seen, MAX_DIVIDERS)?;
+        let layout = Self(node);
+        let valid_tabs = ALL_TABS.iter().all(|tab| seen.contains(tab))
+            || (seen.len() == TABS.len() && TABS.iter().all(|tab| seen.contains(tab)));
+        (valid_tabs && layout.dividers().len() <= MAX_DIVIDERS).then_some(layout)
+    }
+
+    pub(crate) fn to_json(&self, previous: Option<&Value>) -> Value {
+        let promoted = previous.and_then(|v| self.previous_after_close(v));
+        let root = self.0.to_json(promoted.as_ref().or_else(|| previous.and_then(|v| v.get("root"))));
+        let mut o = extension_object(previous, &["version", "root"]);
+        o.insert("version".into(), json!(VERSION));
+        o.insert("root".into(), root);
+        Value::Object(o)
+    }
+
+    // Keep opaque fields with the promoted subtree when the saved tree differs
+    // by a single close. Other changes retain the existing path-based policy.
+    fn previous_after_close(&self, previous: &Value) -> Option<Value> {
+        let saved = Self::from_json(previous)?;
+        let panels = self.panels();
+        let old_panels = saved.panels();
+        if old_panels.len() != panels.len() + 1 { return None; }
+        for (closed, _) in old_panels {
+            let path = saved.0.group_path(closed, true, 1)?;
+            // A close never activates a tab from the removed group. Use ownership
+            // to disambiguate even when selection changed since the last save.
+            if panels.iter().any(|&(active, _)| saved.0.group_path(active, false, 1) == Some(path)) {
+                continue;
+            }
+            let (mut candidate, _) = saved.close_pane(closed)?;
+            for &(active, _) in &panels { candidate.select(active); }
+            if candidate != *self { continue; }
+            let mut root = previous.get("root")?.clone();
+            let mut parent = &mut root;
+            let mut remaining = path / 2;
+            while let Some((second, rest)) = child_step(remaining) {
+                parent = parent.get_mut(if second { "second" } else { "first" })?;
+                remaining = rest;
+            }
+            let mut sibling = parent.get(if path % 2 == 0 { "second" } else { "first" })?.clone();
+            for (key, value) in extension_object(Some(parent), &["type", "axis", "ratio", "first", "second"]) {
+                sibling.as_object_mut()?.entry(key).or_insert(value);
+            }
+            *parent = sibling;
+            return Some(root);
+        }
+        None
+    }
+}
+
+fn extension_object(previous: Option<&Value>, owned: &[&str]) -> Map<String, Value> {
+    previous.and_then(Value::as_object).into_iter().flatten()
+        .filter(|(key, _)| !owned.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone())).collect()
+}
+
+// Decode a binary heap path one bit at a time, ignoring the leading 1.
+fn child_step(path: u8) -> Option<(bool, u8)> {
+    if path < 2 { return None; }
+    let bit = 1u8 << (u8::BITS - 2 - path.leading_zeros());
+    Some((path & bit != 0, bit | (path & (bit - 1))))
+}
+
+// Keep inherited pane edges on each child; only the new shared edges change.
+fn split_insets(insets: Insets, axis: Axis) -> [Insets; 2] {
+    let [mut first, mut second] = [insets; 2];
+    let half = axis.strip_width() * 0.5;
+    first[axis.index()][1] = half;
+    second[axis.index()][0] = half;
+    [first, second]
+}
+
+impl Node {
+    fn split(axis: Axis, ratio: f32, first: Self, second: Self) -> Self {
+        Self::Split { axis, ratio, first: Box::new(first), second: Box::new(second) }
+    }
+
+    fn group_path(&self, tab: TabId, visible: bool, path: u8) -> Option<u8> {
+        match self {
+            Self::Group { tabs, active } => (if visible { *active == tab } else { tabs.contains(&tab) }).then_some(path),
+            Self::Split { first, second, .. } => first.group_path(tab, visible, path * 2)
+                .or_else(|| second.group_path(tab, visible, path * 2 + 1)),
+        }
+    }
+
+    fn at(&self, path: u8) -> Option<&Self> {
+        self.locate(path, [1., 1.], [[0.; 2]; 2]).map(|(node, _, _)| node)
+    }
+
+    fn locate(&self, path: u8, mut span: [f64; 2], insets: Insets) -> Option<(&Self, [f64; 2], Insets)> {
+        if path == 1 { return Some((self, span, insets)); }
+        let (right, rest) = child_step(path)?;
+        let Self::Split { axis, ratio, first, second } = self else { return None; };
+        let ratio = f64::from(*ratio);
+        span[axis.index()] *= if right { 1. - ratio } else { ratio };
+        let [a, b] = split_insets(insets, *axis);
+        let (child, insets) = if right { (second, b) } else { (first, a) };
+        child.locate(rest, span, insets)
+    }
+
+    fn at_mut(&mut self, path: u8) -> Option<&mut Self> {
+        if path == 1 { return Some(self); }
+        let (right, rest) = child_step(path)?;
+        let Self::Split { first, second, .. } = self else { return None; };
+        (if right { second } else { first }).at_mut(rest)
+    }
+
+    fn visit(&self, rect: Rect, path: u8, f: &mut impl FnMut(&Self, Rect, u8)) {
+        f(self, rect, path);
+        if let Self::Split { axis, ratio, first, second } = self {
+            let [a, b] = rect.split(*axis, *ratio);
+            first.visit(a, path * 2, f);
+            second.visit(b, path * 2 + 1, f);
+        }
+    }
+
+    fn minimum(&self, insets: Insets) -> [f64; 2] {
+        let Self::Split { axis, ratio, first, second } = self else {
+            return std::array::from_fn(|i| MIN_SIZE[i] + f64::from(insets[i][0] + insets[i][1]));
+        };
+        let i = axis.index();
+        let [a, b] = split_insets(insets, *axis);
+        let (mut a, mut b) = (first.minimum(a), second.minimum(b));
+        a[i] /= f64::from(*ratio);
+        b[i] /= 1. - f64::from(*ratio);
+        [a[0].max(b[0]), a[1].max(b[1])]
+    }
+
+    fn exchange(&mut self, outgoing: TabId, incoming: TabId) {
+        if let Self::Group { tabs, active } = self {
+            *tabs = ALL_TABS.into_iter().filter(|&id| id == incoming || (id != outgoing && tabs.contains(&id))).collect();
+            *active = incoming;
+        }
+    }
+
+    fn close_group(&mut self, path: u8) -> Option<TabId> {
+        let parent = self.at_mut(path / 2)?;
+        let Self::Split { axis, first, second, .. } = parent else { return None; };
+        let closed_second = path % 2 != 0;
+        let (closed, sibling) = if closed_second { (second, first) } else { (first, second) };
+        let Self::Group { tabs, .. } = closed.as_ref() else { return None; };
+        let mut promoted = sibling.as_ref().clone();
+        let neighbour = promoted.absorb_at_seam(*axis, closed_second, tabs);
+        *parent = promoted;
+        Some(neighbour)
+    }
+
+    fn absorb_at_seam(&mut self, seam_axis: Axis, trailing: bool, closed: &[TabId]) -> TabId {
+        match self {
+            Self::Group { tabs, active } => {
+                *tabs = ALL_TABS.into_iter().filter(|id| tabs.contains(id) || closed.contains(id)).collect();
+                *active
+            }
+            Self::Split { axis, first, second, .. } => {
+                // Across the seam both children touch it: prefer the leading one.
+                let nearest = if *axis == seam_axis && trailing { second } else { first };
+                nearest.absorb_at_seam(seam_axis, trailing, closed)
+            }
+        }
+    }
+
+    fn remove(self, tab: TabId) -> Option<Self> {
+        match self {
+            Self::Group { mut tabs, active } => {
+                tabs.retain(|&id| id != tab);
+                let active = if active == tab { *tabs.first()? } else { active };
+                Some(Self::Group { tabs, active })
+            }
+            Self::Split { axis, ratio, first, second } => match ((*first).remove(tab), (*second).remove(tab)) {
+                (Some(a), Some(b)) => Some(Self::split(axis, ratio, a, b)),
+                (a, b) => a.or(b),
+            },
+        }
+    }
+
+    fn from_json(v: &Value, seen: &mut Vec<TabId>, remaining_depth: usize) -> Option<Self> {
+        let tab = |key: &Value| ALL_TABS.into_iter().find(|id| Some(id.key()) == key.as_str());
+        match v.get("type")?.as_str()? {
+            "group" => {
+                let ids = v.get("tabs")?.as_array()?;
+                if ids.is_empty() || ids.len() > ALL_TABS.len() - seen.len() { return None; }
+                let mut tabs = Vec::with_capacity(ids.len());
+                for id in ids {
+                    let id = tab(id)?;
+                    if seen.contains(&id) { return None; }
+                    seen.push(id);
+                    tabs.push(id);
+                }
+                let active = tab(v.get("active")?)?;
+                tabs = ALL_TABS.into_iter().filter(|id| tabs.contains(id)).collect();
+                tabs.contains(&active).then_some(Self::Group { tabs, active })
+            }
+            "split" if remaining_depth > 0 => {
+                let axis = match v.get("axis")?.as_str()? { "x" => Axis::X, "y" => Axis::Y, _ => return None };
+                let ratio = v.get("ratio")?.as_f64()? as f32;
+                if !(MIN_RATIO..=MAX_RATIO).contains(&ratio) { return None; }
+                let first = Self::from_json(v.get("first")?, seen, remaining_depth - 1)?;
+                let second = Self::from_json(v.get("second")?, seen, remaining_depth - 1)?;
+                Some(Self::split(axis, ratio, first, second))
+            }
+            _ => None,
+        }
+    }
+
+    fn to_json(&self, previous: Option<&Value>) -> Value {
+        // Preserve opaque fields at surviving tree paths. Only the old type's
+        // owned fields are removed; an unrelated extension is left alone.
+        let old_split = previous.filter(|v| v.get("type").and_then(Value::as_str) == Some("split"));
+        let mut o = if old_split.is_some() {
+            extension_object(previous, &["type", "axis", "ratio", "first", "second"])
+        } else {
+            extension_object(previous, &["type", "tabs", "active"])
+        };
+        match self {
+            Self::Group { tabs, active } => {
+                o.insert("type".into(), json!("group"));
+                o.insert("tabs".into(), json!(tabs.iter().map(|id| id.key()).collect::<Vec<_>>()));
+                o.insert("active".into(), json!(active.key()));
+            }
+            Self::Split { axis, ratio, first, second } => {
+                o.insert("type".into(), json!("split"));
+                o.insert("axis".into(), json!(if *axis == Axis::X { "x" } else { "y" }));
+                o.insert("ratio".into(), json!(ratio));
+                o.insert("first".into(), first.to_json(old_split.and_then(|v| v.get("first"))));
+                o.insert("second".into(), second.to_json(old_split.and_then(|v| v.get("second"))));
+            }
+        }
+        Value::Object(o)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::topbar::TabId::{Chat, Memory, Status};
+    const ROOM: [f32; 2] = [1000., 640.];
+
+    #[test]
+    fn shared_group_selection_and_self_edge_split_then_three_panels() {
+        let mut layout = DockLayout::default();
+        assert_eq!(layout.panels(), vec![(Chat, Rect::UNIT)]);
+        layout.select(Memory);
+        assert!(layout.preview(Memory, Memory, Edge::Center, ROOM).is_none());
+        let mut two = layout.preview(Memory, Memory, Edge::Right, ROOM).unwrap();
+        assert_eq!(two.panels().iter().map(|p| p.0).collect::<Vec<_>>(), [Chat, Memory]);
+        assert!(two.preview(Memory, Memory, Edge::Right, ROOM).is_none());
+        two.select(Status);
+        assert_eq!(two.panels()[0].0, Status);
+        let three = two.preview(Status, Status, Edge::Bottom, ROOM).unwrap();
+        assert_eq!(three.panels(), vec![
+            (Chat, Rect { x: 0., y: 0., w: 0.5, h: 0.5 }),
+            (Status, Rect { x: 0., y: 0.5, w: 0.5, h: 0.5 }),
+            (Memory, Rect { x: 0.5, y: 0., w: 0.5, h: 1. }),
+        ]);
+        assert_eq!(three.panels().iter().map(|(_, r)| r.w * r.h).sum::<f32>(), 1.);
+        assert_eq!(three.dividers().len(), 2);
+        assert_eq!(three.close_targets(1), [None, Some(CloseTarget { tab: Memory, second: true, along: 0. })]);
+        assert_eq!(three.close_targets(2), [
+            Some(CloseTarget { tab: Chat, second: false, along: -14. }),
+            Some(CloseTarget { tab: Status, second: true, along: 14. }),
+        ]);
+    }
+
+    #[test]
+    fn center_exchanges_and_edges_compact_empty_sources() {
+        let initial = DockLayout::default();
+        assert!(initial.preview(Memory, Chat, Edge::Center, ROOM).is_none());
+        assert!(initial.preview(Status, Memory, Edge::Bottom, ROOM).is_none()); // hidden target
+        let left = initial.preview(Memory, Chat, Edge::Left, ROOM).unwrap();
+        assert!(left.preview(Memory, Chat, Edge::Left, ROOM).is_none());
+        let swapped = left.preview(Memory, Chat, Edge::Center, ROOM).unwrap();
+        assert_eq!(swapped.panels().iter().map(|p| p.0).collect::<Vec<_>>(), [Chat, Memory]);
+        let moved = swapped.preview(Chat, Memory, Edge::Top, ROOM).unwrap();
+        assert_eq!(moved.dividers()[0].axis, Axis::Y);
+        assert_eq!(moved.dividers().len(), 1);
+    }
+
+    #[test]
+    fn close_promotes_the_sibling_and_returns_tabs_at_the_seam() {
+        // Leave space for both seams without clamping the requested 0.6 ratio.
+        let wider = [1600., 640.];
+        let two = DockLayout::default().preview(Memory, Chat, Edge::Right, wider).unwrap();
+        let three = two.preview(Status, Chat, Edge::Right, wider).unwrap()
+            .resized(2, 0.6, wider).unwrap();
+        let (nested_close, neighbour) = three.close_pane(Status).unwrap();
+        assert_eq!(neighbour, Chat);
+        assert_eq!(nested_close.dividers(), two.dividers());
+
+        let (mut next, neighbour) = three.close_pane(Memory).unwrap();
+        assert_eq!(neighbour, Status); // The trailing leaf touches the removed right pane.
+        assert_eq!(next.dividers(), vec![Divider { path: 1, axis: Axis::X, rect: Rect::UNIT, ratio: 0.6 }]);
+        assert_eq!(next.panels().iter().map(|p| p.0).collect::<Vec<_>>(), [Chat, Status]);
+        assert!(next.close_pane(Memory).is_none());
+        next.select(Memory);
+        assert_eq!(next.panels()[1].0, Memory);
+        let (mut single, neighbour) = next.close_pane(Memory).unwrap();
+        assert_eq!(neighbour, Chat);
+        assert!(single.close_pane(Chat).is_none());
+        single.select(Status);
+        assert_eq!(single.panels(), vec![(Status, Rect::UNIT)]);
+    }
+
+    #[test]
+    fn close_json_keeps_opaque_fields_on_the_promoted_subtree() {
+        let two = DockLayout::default().preview(Memory, Chat, Edge::Right, ROOM).unwrap();
+        let three = two.preview(Status, Chat, Edge::Bottom, ROOM).unwrap();
+        let mut previous = three.to_json(None);
+        previous["future_layout"] = json!(true);
+        previous["root"]["future_root"] = json!(1);
+        previous["root"]["first"]["future_split"] = json!(2);
+        previous["root"]["first"]["first"]["future_chat"] = json!(3);
+        let (next, _) = three.close_pane(Memory).unwrap();
+        let encoded = next.to_json(Some(&previous));
+        assert_eq!(encoded["future_layout"], json!(true));
+        assert_eq!(encoded["root"]["future_root"], json!(1));
+        assert_eq!(encoded["root"]["future_split"], json!(2));
+        assert_eq!(encoded["root"]["first"]["future_chat"], json!(3));
+        assert_eq!(DockLayout::from_json(&encoded), Some(next));
+    }
+
+    #[test]
+    fn pane_insets_trim_internal_edges_only() {
+        assert_eq!(Rect::UNIT.seam_insets(), [[0.; 2]; 2]);
+        let rounded = Rect { x: f32::EPSILON, y: 0., w: 1. - 2. * f32::EPSILON, h: 1. };
+        assert_eq!(rounded.seam_insets(), [[0.; 2]; 2]);
+        let two = DockLayout::default().preview(Memory, Chat, Edge::Right, ROOM).unwrap();
+        let three = two.preview(Status, Chat, Edge::Bottom, ROOM).unwrap();
+        let panels = three.panels();
+        assert_eq!(panels[0].1.seam_insets(), [[0., 8.], [0., 7.]]);
+        assert_eq!(panels[1].1.seam_insets(), [[0., 8.], [7., 0.]]);
+        assert_eq!(panels[2].1.seam_insets(), [[8., 0.], [0., 0.]]);
+        let top = panels[0].1.inset_to_pane(ROOM);
+        let bottom = panels[1].1.inset_to_pane(ROOM);
+        let right = panels[2].1.inset_to_pane(ROOM);
+        assert!(((right.x - top.x - top.w) * ROOM[0] - 16.).abs() < 0.001);
+        assert!(((bottom.y - top.y - top.h) * ROOM[1] - 14.).abs() < 0.001);
+        assert_eq!(right.h, 1.);
+        assert!(three.fits([536., 354.]));
+        assert!(!three.fits([535., 354.]));
+        assert!(!three.fits([536., 353.]));
+    }
+
+    #[test]
+    fn edge_bounds_small_window_and_recursive_resize_limits() {
+        assert_eq!(Edge::at(0.26, 0.5), Edge::Left);
+        assert_eq!(Edge::at(0.1, 0.1), Edge::Left);
+        assert_eq!(Edge::at(0.95, 0.08), Edge::Right);
+        assert_eq!(Edge::at(0.5, 0.5), Edge::Center);
+        let initial = DockLayout::default();
+        assert!(initial.preview(Memory, Chat, Edge::Right, [535., 350.]).is_none());
+        let two = initial.preview(Memory, Chat, Edge::Right, ROOM).unwrap();
+        assert!(two.fits([536., 170.]));
+        assert!(!two.fits([536., 169.]));
+        assert!(!two.fits([f32::NAN, 500.]));
+        assert_eq!(DockLayout::single(Status).panels(), vec![(Status, Rect::UNIT)]);
+        let wider = [1200., 640.];
+        let three = two.preview(Status, Chat, Edge::Left, wider).unwrap();
+        let dividers = three.dividers();
+        let root = dividers[0].path;
+        let nested = dividers[1].path;
+        let shrunk = three.resized(root, 0., wider).unwrap();
+        assert!(shrunk.fits(wider));
+        let inner_width = |r: Rect| r.inset_to_pane(wider).w * wider[0];
+        assert!(inner_width(shrunk.panels()[0].1) >= 260.);
+        assert!((inner_width(shrunk.panels()[1].1) - 260.).abs() < 0.001);
+        assert!(shrunk.resized(root, -1., wider).is_none());
+        let resized = three.resized(nested, 1., wider).unwrap();
+        assert!((inner_width(resized.panels()[1].1) - 260.).abs() < 0.001);
+        assert!(three.resized(255, 0.5, wider).is_none());
+        assert!(three.resized(nested, f32::INFINITY, wider).is_none());
+    }
+}

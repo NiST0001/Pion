@@ -2,6 +2,7 @@
 //! GPUI pre-0.3.10 platform.rs exposes ClipboardEntry::Image(Image), encoded
 //! bytes, NOT RenderImage; assets.rs documents RenderImage as BGRA. Decode the
 //! encoded PNG directly to RGBA here: no guessed BGRA swap, asset cache or G1.
+#![expect(dead_code, reason = "P6 clipboard PNG snapshot and no-replace save await glass workspace wiring")]
 use std::{io::{self, Cursor, Write}, path::{Component, Path, PathBuf}, sync::Arc};
 use image::{codecs::png::{PngDecoder, PngEncoder}, DynamicImage, ImageDecoder, ImageEncoder};
 pub(crate) const PNG_BYTES: usize = 8 * 1024 * 1024;

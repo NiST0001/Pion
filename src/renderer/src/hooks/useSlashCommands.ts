@@ -9,6 +9,7 @@ import {
 } from '../../../shared/slash-commands'
 import type { AgentState } from '../agent/types'
 import type { CommandDialogProps } from '../features/commands/CommandDialog'
+import type { OperationsPanelKind } from '../features/operations/OperationsModal'
 import type { SettingsNavigationRequest } from '../features/settings/settingsNavigation'
 import { commandExportPath, requireNoCommandArgument } from '../features/commands/commandArguments'
 
@@ -37,7 +38,7 @@ interface UseSlashCommandsOptions {
   onNewSession: () => Promise<void>
   onCloneSession: () => Promise<void>
   onSelectSession: (cwd: string, path: string) => Promise<void | boolean>
-  onOpenOperations: (kind: 'verification' | 'agents' | 'stats') => void
+  onOpenOperations: (kind: OperationsPanelKind) => void
   onModeChange: (mode: AgentMode) => void
   onRequestYolo: (enabled: boolean) => void
 }
@@ -299,7 +300,7 @@ export function useSlashCommands(options: UseSlashCommandsOptions) {
         if (!api) throw new Error('preload 桥未加载')
         close()
         api.closeWindow()
-      } else if (name === 'verify' || name === 'agents' || name === 'stats') {
+      } else if (name === 'verify' || name === 'stats') {
         close()
         captured.onOpenOperations(name === 'verify' ? 'verification' : name)
       } else if (name === 'plan') {

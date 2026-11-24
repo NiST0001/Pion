@@ -19,8 +19,56 @@ pub struct UnderlayFrame<'a> {
     pub view: &'a wgpu::TextureView,
     pub format: wgpu::TextureFormat,
     pub size: (u32, u32),
-    /// Underlay may opt a physical region into an atlas-derived black glyph outline.
+    /// Underlay may opt all monochrome/LCD glyphs into an atlas-derived black outline.
     pub text_outline: &'a mut Option<TextOutline>,
+    pub(crate) profile: Option<&'a mut UnderlayProfile>,
+}
+
+impl UnderlayFrame<'_> {
+    /// Present only for an opted-in underlay draw. An unwritten slot stays unknown.
+    pub fn profile(&mut self) -> Option<&mut UnderlayProfile> {
+        self.profile.as_deref_mut()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UnderlayWork {
+    OpticsDispatched,
+    ResolveOnly,
+    CachedCopy,
+}
+
+/// CPU-side receipt for this underlay callback, not a GPU or display completion receipt.
+#[derive(Default)]
+pub struct UnderlayProfile {
+    pub(crate) work: Option<UnderlayWork>,
+    pub(crate) lamps: Option<LampSample>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LampSample {
+    pub(crate) ordered_records_changed: bool,
+    pub(crate) continuous_status: bool,
+}
+
+impl UnderlayProfile {
+    /// Call after a successful renderer submission for this target (or a newly
+    /// filled cache plus its copy). `None` means no classified renderer work.
+    pub fn rendered(&mut self, optics_dispatched: Option<bool>) {
+        self.work = optics_dispatched.map(|dispatched| {
+            if dispatched { UnderlayWork::OpticsDispatched } else { UnderlayWork::ResolveOnly }
+        });
+    }
+
+    /// Call after copying an already populated cache without rendering this frame.
+    pub fn copied_cached(&mut self) {
+        self.work = Some(UnderlayWork::CachedCopy);
+    }
+
+    /// Record admission of the ordered layout-lamp list, independently of optical work.
+    pub fn sampled_lamps(&mut self, ordered_records_changed: bool, continuous_status: bool) {
+        self.lamps = Some(LampSample { ordered_records_changed, continuous_status });
+    }
 }
 
 type Paint = Box<dyn for<'a> FnMut(UnderlayFrame<'a>) -> Result<()>>;

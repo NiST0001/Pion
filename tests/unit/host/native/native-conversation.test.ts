@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createNativeConversationService, type NativeConversationDependencies } from '../../../../src/host/native/conversation/conversation'
 import { parseNativeConversationParams, type NativeConversationTarget } from '../../../../src/shared/desktop-protocol/native-conversation'
+import { AGENT_METHODS, parseAgentRequest } from '../../../../src/shared/desktop-protocol/agent'
+import { isAgentReadOnlyMethod } from '../../../../src/host/agent-read-only'
 import { DESKTOP_SLASH_COMMAND_NAMES } from '../../../../src/shared/slash-commands'
 import type { SessionInfo } from '../../../../src/shared/types'
 
@@ -12,7 +14,7 @@ const deferred = () => {
   const promise = new Promise<unknown>(r => { resolve = r })
   return { promise, resolve }
 }
-function harness(commands: Pick<NativeConversationDependencies, 'executeCommand'> = {}) {
+function harness(commands: Pick<NativeConversationDependencies, 'executeCommand' | 'prepareResume'> = {}) {
   let current = target()
   let live = true
   let decision = 'trusted'
@@ -38,7 +40,8 @@ function harness(commands: Pick<NativeConversationDependencies, 'executeCommand'
   const send = (t = target(), message = 'hello', kind: 'send' | 'queue' = 'send') =>
     service.request('conversation.send', raw({ target: t, message, kind, mode: 'plan' }))
   const abort = (t = target()) => service.request('conversation.abort', raw({ target: t }))
-  return { invoke, prepare, validateTarget, service, select, send, abort, state,
+  const resume = (t = target()) => service.request('conversation.resume', raw({ target: t }))
+  return { invoke, prepare, validateTarget, service, select, send, abort, resume, state,
     setTarget: (t: NativeConversationTarget) => { current = t },
     setBackend: (id: string) => { backendId = id }, setSdkYolo: (value: boolean) => { sdkYolo = value },
     untrust: () => { decision = 'ask' }, retire: () => { live = false } }
@@ -46,6 +49,57 @@ function harness(commands: Pick<NativeConversationDependencies, 'executeCommand'
 
 describe('connection-scoped native conversation', () => {
   const referenceId = 'reference-00000000-0000-4000-8000-000000000001'
+
+  it('admits only the interactive exact existing resume envelope', () => {
+    const wire = (params: unknown) => raw({ kind: 'request', id: 1, method: 'conversation.resume', params })
+    expect(AGENT_METHODS).toContain('conversation.resume')
+    expect(isAgentReadOnlyMethod('conversation.resume')).toBe(false)
+    expect(parseAgentRequest(wire({ target: target() })).params).toEqual({ target: target() })
+    for (const params of [{ target: { ...target(), sessionPath: null, sessionId: null } },
+      { target: target(), mode: 'build' }, { target: target(), message: '' }, { target: target(), viewEpoch: 1 }]) {
+      expect(() => parseAgentRequest(wire(params))).toThrow()
+    }
+  })
+
+  it('requires current selection, trust and history before preparing without send or mode setters', async () => {
+    const prepareResume = vi.fn<NonNullable<NativeConversationDependencies['prepareResume']>>()
+    const h = harness({ prepareResume })
+    prepareResume.mockImplementation(async (_target, guard, markInvoked) => {
+      guard(); expect(h.validateTarget).toHaveBeenCalledOnce(); markInvoked(); return h.state()
+    })
+    expect(await h.resume()).toMatchObject({ phase: 'not-sent', errorCode: 'stale-selection' })
+    await h.select()
+    expect(prepareResume).not.toHaveBeenCalled()
+    expect(await h.resume({ ...target(), cwd: '/project/.' })).toMatchObject({ phase: 'not-sent', errorCode: 'scope-unverified' })
+    expect(await h.resume()).toEqual({ target: target(), phase: 'accepted', info: h.state() })
+    h.untrust()
+    expect(await h.resume()).toMatchObject({ phase: 'not-sent', errorCode: 'project-untrusted' })
+    expect(prepareResume).toHaveBeenCalledOnce()
+    expect(h.prepare).not.toHaveBeenCalled()
+    expect(h.invoke.mock.calls.map(([method]) => method)).toEqual(['project.trust.get', 'project.trust.get'])
+  })
+
+  it.each([true, false])('retains the actual resume lane and original receipt on reselection (verified=%s)', async verified => {
+    const entered = deferred(), work = deferred()
+    const prepareResume = vi.fn<NonNullable<NativeConversationDependencies['prepareResume']>>()
+    const h = harness({ prepareResume })
+    prepareResume.mockImplementation(async (_target, _guard, markInvoked) => {
+      markInvoked(); entered.resolve(); await work.promise
+      if (!verified) throw new Error('RPC result unknown')
+      return h.state()
+    })
+    await h.select()
+    const pending = h.resume()
+    await entered.promise
+    await h.select(target(2))
+    expect(await h.resume(target(2))).toMatchObject({ errorCode: 'operation-pending' })
+    expect(await h.send(target(2))).toMatchObject({ errorCode: 'operation-pending' })
+    expect(await h.abort(target(2))).toMatchObject({ errorCode: 'operation-pending' })
+    work.resolve()
+    expect(await pending).toEqual(verified ? { target: target(), phase: 'accepted', info: h.state() }
+      : { target: target(), phase: 'unknown', errorCode: 'resume-unknown' })
+    expect(h.service.selectedTarget()).toEqual(target(2))
+  })
 
   it('retains explicit host YOLO approval for exactly the actual backend and supports revocation', async () => {
     const h = harness()
@@ -365,6 +419,16 @@ describe('connection-scoped native conversation', () => {
     expect(h.prepare).not.toHaveBeenCalled(); expect(h.validateTarget).not.toHaveBeenCalled()
   })
 
+  it.each(['send', 'queue'] as const)('consumes retired /agents before %s reaches the runtime', async kind => {
+    const executeCommand = vi.fn<NonNullable<NativeConversationDependencies['executeCommand']>>()
+    const h = harness({ executeCommand }); await h.select()
+    const response = await h.send(target(), '/AGENTS\nextra', kind)
+    expect(response).toMatchObject({ phase: 'not-sent', errorCode: 'native-command', command: { status: 'unsupported' } })
+    expect(response.command).not.toHaveProperty('navigation')
+    expect(executeCommand).not.toHaveBeenCalled(); expect(h.invoke).not.toHaveBeenCalled()
+    expect(h.prepare).not.toHaveBeenCalled(); expect(h.validateTarget).not.toHaveBeenCalled()
+  })
+
   it('never routes queued core commands through the command hook or SDK', async () => {
     const executeCommand = vi.fn<NonNullable<NativeConversationDependencies['executeCommand']>>()
     const h = harness({ executeCommand }); await h.select()
@@ -398,6 +462,22 @@ describe('connection-scoped native conversation', () => {
     expect(h.invoke).toHaveBeenCalledWith('agent.yolo.set', { enabled: false })
     expect(h.invoke).toHaveBeenCalledWith('agent.mode.set', { mode: 'plan' })
     expect(h.invoke.mock.calls.filter(c => c[0] === 'agent.queue')).toHaveLength(1)
+  })
+
+  it.each(['send', 'queue'] as const)('reports confirmed model absence before first %s dispatch', async kind => {
+    const h = harness()
+    const fresh = { ...target(), sessionId: null, sessionPath: null }
+    await h.select(fresh)
+    const normalInvoke = h.invoke.getMockImplementation()!
+    h.invoke.mockImplementation((method, params) => method === 'session.state'
+      ? Promise.resolve({ ...h.state(), provider: undefined, model: undefined, modelId: undefined })
+      : normalInvoke(method, params))
+    expect(await h.send(fresh, 'hello', kind)).toEqual({ target: fresh, phase: 'not-sent', errorCode: 'model-unavailable' })
+    expect(h.invoke.mock.calls.map(([method]) => method)).not.toContain(`agent.${kind}`)
+    expect(h.service.selectedTarget()).toEqual(fresh)
+
+    h.invoke.mockImplementation(normalInvoke)
+    expect(await h.send(fresh, 'hello', kind)).toMatchObject({ phase: 'accepted' })
   })
 
   it('adopts new identity only from real STATE and reuses it on subsequent input', async () => {

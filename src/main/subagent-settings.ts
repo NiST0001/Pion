@@ -36,12 +36,18 @@ export class SubagentSettingsStore {
   set(value: unknown, assertCurrent: () => void = () => undefined): Promise<SubagentSettings> {
     // Capture nested identities before waiting for any earlier operation.
     const settings = validateSubagentSettings(value)
+    return this.update(() => settings, assertCurrent)
+  }
+
+  /** Merge at the actual store slot so independent field groups never clobber each other. */
+  update(merge: (current: SubagentSettings) => SubagentSettings, assertCurrent: () => void): Promise<SubagentSettings> {
     return this.enqueue(async () => {
       assertCurrent()
       const path = this.path()
       // Ordinary save requires a valid source; only a missing file initializes defaults.
-      await this.read(path)
+      const current = await this.read(path)
       assertCurrent()
+      const settings = validateSubagentSettings(merge(current))
       await writeAtomicJson(path, settings, assertCurrent)
       assertCurrent()
       return validateSubagentSettings(settings)

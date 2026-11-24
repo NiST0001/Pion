@@ -3,14 +3,14 @@ use crate::agent_wire::{ReadMethod, Response};
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Route { Settings, Models, Thinking, Auth, Sessions, NewSession, CloneSession, Trust, Quit, Debug, Plan, Yolo, Verify, Agents, Usage }
+pub(crate) enum Route { Settings, Models, Thinking, Auth, Sessions, NewSession, CloneSession, Trust, Quit, Debug, Plan, Yolo, Verify, Usage }
 impl Route {
     pub(crate) fn parse(value: &str) -> Option<Self> {
         Some(match value { "settings" => Self::Settings, "models" => Self::Models, "thinking" => Self::Thinking,
             "auth" => Self::Auth, "sessions" => Self::Sessions, "new-session" => Self::NewSession,
             "clone-session" => Self::CloneSession, "trust" => Self::Trust, "quit" => Self::Quit,
             "debug" => Self::Debug, "plan" => Self::Plan, "yolo" => Self::Yolo, "verify" => Self::Verify,
-            "agents" => Self::Agents, "usage" => Self::Usage, _ => return None })
+            "usage" => Self::Usage, _ => return None })
     }
     pub(crate) fn command(raw: &str) -> Option<Self> {
         let name = raw.trim().strip_prefix('/')?.split_whitespace().next()?.to_ascii_lowercase();
@@ -20,7 +20,7 @@ impl Route {
     pub(crate) fn domain(self) -> Option<&'static str> {
         Some(match self { Self::Settings | Self::Trust | Self::Plan | Self::Yolo => "capabilities",
             Self::Models | Self::Thinking => "models", Self::Sessions | Self::CloneSession => "sessions",
-            Self::Verify | Self::Agents => "workflows", Self::Usage => "usage", _ => return None })
+            Self::Verify => crate::p4_verification::DOMAIN, Self::Usage => "usage", _ => return None })
     }
 }
 /// Host owner/intent are association metadata; authority stays in the original pipe request.
@@ -57,10 +57,10 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test] fn closed_routes_and_metadata_are_exact() {
-        for command in ["/settings", "/model exact-provider/model-ID", "/thinking high", "/login provider", "/logout", "/new", "/resume", "/clone", "/trust", "/quit", "/debug", "/plan off", "/yolo on", "/verify", "/agents", "/stats"] {
+        for command in ["/settings", "/model exact-provider/model-ID", "/thinking high", "/login provider", "/logout", "/new", "/resume", "/clone", "/trust", "/quit", "/debug", "/plan off", "/yolo on", "/verify", "/stats"] {
             assert!(Route::command(command).is_some(), "{command}");
         }
-        for command in ["/tree", "/fork", "/import", "/resource", "model"] { assert!(Route::command(command).is_none()); }
+        for command in ["/tree", "/fork", "/import", "/resource", "/agents", "model"] { assert!(Route::command(command).is_none()); }
         let target = json!({"cwd":"/project","selectionRevision":3});
         let good = json!({"kind":"models","target":target,"ownerId":1,"intentRevision":2,"argument":"ExactProvider/Model-ID"});
         assert!(navigation(&good, &target, Route::Models));

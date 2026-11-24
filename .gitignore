@@ -37,3 +37,6 @@ Thumbs.db
 
 # pion runtime
 .pion-worktrees/
+/native/gpui/ui-preferences.local.json
+/native/gpui/ui-preferences.local.json.lock
+/native/gpui/.ui-preferences.local.json.*.tmp

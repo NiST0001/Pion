@@ -1,12 +1,18 @@
 use super::*;
-use serde_json::json;
 use crate::conversation_state::ConversationTarget;
+use serde_json::json;
 
-// The former GPUI surface has exited; these tests cover only retained data.
+// These regressions drive the retained data without opening a GPUI window.
 #[test]
 fn snapshot_and_child_list_reject_foreign_owner_and_preserve_deadline() {
-    let scope = BusinessScope { target: Some(ConversationTarget::new_session("/p".into())), epoch: 1, selection: 2, active: true };
-    let source = json!({"cwd":"/p", "sessionPath":null, "sessionId":null, "backendId":"b", "revision":1});
+    let scope = BusinessScope {
+        target: Some(ConversationTarget::new_session("/p".into())),
+        epoch: 1,
+        selection: 2,
+        active: true,
+    };
+    let source =
+        json!({"cwd":"/p", "sessionPath":null, "sessionId":null, "backendId":"b", "revision":1});
     let mut state = TaskState::default();
     assert!(state.snapshot(&scope, &json!({"scope":source, "runs":[], "runsState":"available", "taskState":"available", "tasks":[]})));
     let mut list = json!({"scope":source, "readOnly":true, "revision":1, "sessions":[{"backendId":"b", "cwd":"/p", "parentSessionPath":null, "parentSessionId":null, "id":"c", "name":"n", "status":"completed", "revision":1, "runtimeId":"r", "parentToolCallId":"t", "truncated":false, "retentionRemainingMs":1000}]});
@@ -16,7 +22,10 @@ fn snapshot_and_child_list_reject_foreign_owner_and_preserve_deadline() {
     list["revision"] = json!(2);
     assert!(state.child_list(&scope, &list, start + Duration::from_millis(500)));
     assert_eq!(state.children[0].deadline, deadline);
-    let foreign = BusinessScope { selection: 3, ..scope.clone() };
+    let foreign = BusinessScope {
+        selection: 3,
+        ..scope.clone()
+    };
     assert!(!state.child_list(&foreign, &list, start));
     list["sessions"][0]["runtimeId"] = json!("other");
     assert!(!state.child_list(&scope, &list, start));
@@ -29,7 +38,8 @@ fn display_tasks_accept_explicit_clear_and_preserve_complete_status() {
     let parsed = tasks(&json!([
         {"title":"pending", "status":"pending"},
         {"title":"done", "status":"completed"}
-    ])).unwrap();
+    ]))
+    .unwrap();
     assert_eq!(parsed.len(), 2);
     assert_eq!(parsed[1].state, "completed");
     assert!(tasks(&json!([{"title":"unknown", "status":"invented"}])).is_none());
@@ -42,4 +52,90 @@ fn run_usage_unknown_is_preserved() {
     assert_eq!(parsed[0].total, None);
     assert_eq!(runs(&json!([])).unwrap().len(), 0);
     assert!(runs(&Value::Null).is_none());
+}
+
+#[test]
+fn history_snapshot_never_replaces_live_tasks_or_enables_live_details() {
+    let mut target = ConversationTarget::new_session("/p".into());
+    target.session_path = Some("/s".into());
+    target.session_id = Some("s".into());
+    let scope = BusinessScope {
+        target: Some(target),
+        epoch: 1,
+        selection: 2,
+        active: true,
+    };
+    let source =
+        json!({"cwd":"/p", "sessionPath":"/s", "sessionId":"s", "backendId":"b", "revision":1});
+    let mut state = TaskState::default();
+    assert!(state.snapshot(&scope, &json!({"scope":source, "runs":[], "runsState":"available", "taskState":"available", "tasks":[{"title":"live","status":"in_progress"}]})));
+    let receipt = json!({"status":"persisted-display", "taskState":"unavailable", "runsState":"unavailable", "childrenState":"unavailable", "persistedDisplay":{
+        "status":"persisted-display", "target":{"cwd":"/p", "sessionPath":"/s", "sessionId":"s", "selectionRevision":2},
+        "sourceRevision":format!("nh1:{}", "a".repeat(64)), "leafId":"leaf", "tasks":[{"title":"archive", "status":"completed", "description":"recorded detail"}]
+    }});
+    assert!(state.persisted_snapshot(&scope, &receipt));
+    assert!(state.task_unknown && state.runs_unknown);
+    assert_eq!(state.tasks.as_ref().unwrap()[0].title, "live");
+    assert_eq!(
+        state.persisted_tasks.as_ref().unwrap()[0]
+            .description
+            .as_deref(),
+        Some("recorded detail")
+    );
+    assert!(Read::Run("r".into()).args(state.scope.as_ref()).is_none());
+    let next = json!({"scope":source, "runs":[], "runsState":"unavailable", "taskState":"available", "tasks":[]});
+    assert!(state.snapshot(&scope, &next));
+    assert!(state.tasks.as_ref().unwrap().is_empty());
+    assert_eq!(state.persisted_tasks.as_ref().unwrap()[0].title, "archive");
+}
+
+#[test]
+fn child_detail_requires_exact_read_only_source_and_nonrenewed_deadline() {
+    let scope = BusinessScope {
+        target: Some(ConversationTarget::new_session("/p".into())),
+        epoch: 1,
+        selection: 2,
+        active: true,
+    };
+    let source =
+        json!({"cwd":"/p", "sessionPath":null, "sessionId":null, "backendId":"b", "revision":1});
+    let snapshot = json!({"scope":source, "runs":[], "runsState":"available", "taskState":"available", "tasks":[]});
+    let summary = json!({"backendId":"b", "cwd":"/p", "parentSessionPath":null, "parentSessionId":null, "id":"c", "name":"n", "status":"completed", "revision":1, "runtimeId":"r", "parentToolCallId":"t", "truncated":false, "retentionRemainingMs":1000});
+    let list = json!({"scope":source, "readOnly":true, "revision":1, "sessions":[summary]});
+    let start = Instant::now();
+    let mut state = TaskState::default();
+    assert!(state.snapshot(&scope, &snapshot));
+    assert!(state.child_list(&scope, &list, start));
+    state.suspend_live();
+    assert!(state.snapshot(&scope, &snapshot));
+    assert!(state.child_list(&scope, &list, start + Duration::from_millis(500)));
+    let requested = state.children[0].clone();
+    assert_eq!(
+        Read::Child(requested.clone()).args(state.scope.as_ref()),
+        Some(json!({"id":"c", "backendId":"b", "revision":1}))
+    );
+    let mut detail = json!({"scope":source, "readOnly":true, "session":summary});
+    detail["session"]["rows"] = json!([{"id":"1", "kind":"tool", "text":"[link](https://example.test)", "toolName":"read", "state":"completed"}]);
+    let projection = state
+        .child_detail(&scope, &detail, &requested, start)
+        .unwrap();
+    assert_eq!(projection.rows[0].text, "[link](https://example.test)");
+    assert!(
+        state
+            .child_detail(&scope, &detail, &requested, start + Duration::from_secs(1))
+            .is_none()
+    );
+    detail["session"]["parentToolCallId"] = json!("foreign");
+    assert!(
+        state
+            .child_detail(&scope, &detail, &requested, start)
+            .is_none()
+    );
+    detail["session"]["parentToolCallId"] = json!("t");
+    detail["readOnly"] = json!(false);
+    assert!(
+        state
+            .child_detail(&scope, &detail, &requested, start)
+            .is_none()
+    );
 }

@@ -1,36 +1,46 @@
 struct TextOutlineParams {
-    origin: vec2u,
-    size: vec2u,
-    enabled: u32,
     radius: f32,
-    pad: vec2u,
+    title_strength: f32,
+    _pad0: vec2f,
+    title_bounds: vec4f,
+    title_color: vec3f,
+    _pad1: f32,
 }
 @group(0) @binding(2) var<uniform> text_outline: TextOutlineParams;
 
-fn outline_radius() -> f32 {
-    return select(0.0, clamp(text_outline.radius, 0.0, 4.0), text_outline.enabled != 0u);
+// See MONO_GLYPH_TAG in text_outline.rs. SVG tiles are untagged.
+const MONO_GLYPH_TAG: u32 = 0x80000000u;
+
+fn title_contains(position: vec2f) -> bool {
+    return all(position >= text_outline.title_bounds.xy) && all(position < text_outline.title_bounds.zw);
 }
 
-fn outline_radius_for_quad(bounds: Bounds, transform: TransformationMatrix) -> f32 {
-    let radius = outline_radius();
-    if (!(radius > 0.0) || any(text_outline.size == vec2u(0u))) { return 0.0; }
-    let matrix = transpose(transform.rotation_scale);
-    let p0 = matrix * bounds.origin + transform.translation;
-    let x = matrix * vec2f(bounds.size.x, 0.0);
-    let y = matrix * vec2f(0.0, bounds.size.y);
-    let lo = min(min(p0, p0 + x), min(p0 + y, p0 + x + y));
-    let hi = max(max(p0, p0 + x), max(p0 + y, p0 + x + y));
-    let region_lo = vec2f(text_outline.origin);
-    let region_hi = region_lo + vec2f(text_outline.size);
-    return select(0.0, radius, all(lo < region_hi) && all(hi > region_lo));
+fn title_glyph(radius: f32, bounds: Bounds, transform: TransformationMatrix) -> bool {
+    if (radius <= 0.0 || text_outline.title_strength <= 0.0) { return false; }
+    let center = bounds.origin + bounds.size * 0.5;
+    return title_contains(transpose(transform.rotation_scale) * center + transform.translation);
 }
 
-fn outline_unit_vertex(vertex: vec2f, bounds: Bounds, transform: TransformationMatrix, radius: f32) -> vec2f {
-    if (!(radius > 0.0)) { return vertex; }
+// Leave space for the dark edge even when the outer radius reaches its cap.
+fn title_rim_radius(radius: f32) -> f32 { return min(1.2 * radius, 3.25); }
+fn title_outer_radius(radius: f32) -> f32 { return min(1.8 * radius, 4.0); }
+
+fn outline_unit_extension(bounds: Bounds, transform: TransformationMatrix, tile: AtlasTile, radius: f32) -> vec2f {
+    if (!(radius > 0.0)) { return vec2f(0.0); }
     let matrix = transpose(transform.rotation_scale);
     let lengths = vec2f(length(matrix * vec2f(bounds.size.x, 0.0)), length(matrix * vec2f(0.0, bounds.size.y)));
-    let extension = vec2f(radius) / max(lengths, vec2f(0.0001));
-    return vertex + (vertex * 2.0 - vec2f(1.0)) * extension;
+    // A tap can still see bilinear coverage half a texel beyond the tile.
+    let fringe = 0.5 / max(vec2f(tile.bounds.size), vec2f(1.0));
+    return vec2f(radius) / max(lengths, vec2f(0.0001)) + fringe;
+}
+
+fn outline_unit_vertex(vertex: vec2f, bounds: Bounds, transform: TransformationMatrix, tile: AtlasTile, radius: f32) -> vec2f {
+    return vertex + (vertex * 2.0 - vec2f(1.0)) * outline_unit_extension(bounds, transform, tile, radius);
+}
+
+fn within_base_outline(uv: vec2f, tile_bounds: vec4f, extension: vec2f) -> bool {
+    let uv_extension = extension * (tile_bounds.zw - tile_bounds.xy);
+    return all(uv >= tile_bounds.xy - uv_extension) && all(uv <= tile_bounds.zw + uv_extension);
 }
 
 fn outline_tile_bounds(tile: AtlasTile) -> vec4f {
@@ -41,8 +51,7 @@ fn outline_tile_bounds(tile: AtlasTile) -> vec4f {
 }
 
 // Clamp the bilinear footprint to this tile, then fade to zero outside its edge.
-fn outline_sample(uv: vec2f, bounds: vec4f) -> vec3f {
-    let texel = 1.0 / vec2f(textureDimensions(t_sprite, 0));
+fn outline_sample(uv: vec2f, bounds: vec4f, texel: vec2f) -> vec3f {
     let lo = bounds.xy + texel * 0.5;
     let hi = bounds.zw - texel * 0.5;
     let weight = clamp((uv - (bounds.xy - texel * 0.5)) / texel, vec2f(0.0), vec2f(1.0)) *
@@ -54,18 +63,39 @@ fn outline_neighborhood(uv: vec2f, bounds: vec4f, dx: vec2f, dy: vec2f, radius: 
     let x = dx * radius;
     let y = dy * radius;
     let d = 0.70710678;
-    var value = outline_sample(uv + x, bounds);
-    value = max(value, outline_sample(uv - x, bounds));
-    value = max(value, outline_sample(uv + y, bounds));
-    value = max(value, outline_sample(uv - y, bounds));
-    value = max(value, outline_sample(uv + (x + y) * d, bounds));
-    value = max(value, outline_sample(uv + (x - y) * d, bounds));
-    value = max(value, outline_sample(uv + (-x + y) * d, bounds));
-    return max(value, outline_sample(uv - (x + y) * d, bounds));
+    let texel = 1.0 / vec2f(textureDimensions(t_sprite, 0));
+    var value = outline_sample(uv + x, bounds, texel);
+    value = max(value, outline_sample(uv - x, bounds, texel));
+    value = max(value, outline_sample(uv + y, bounds, texel));
+    value = max(value, outline_sample(uv - y, bounds, texel));
+    value = max(value, outline_sample(uv + (x + y) * d, bounds, texel));
+    value = max(value, outline_sample(uv + (x - y) * d, bounds, texel));
+    value = max(value, outline_sample(uv + (-x + y) * d, bounds, texel));
+    return max(value, outline_sample(uv - (x + y) * d, bounds, texel));
 }
 
-fn outline_active(position: vec2f, radius: f32) -> bool {
-    let lo = vec2f(text_outline.origin);
-    let hi = lo + vec2f(text_outline.size);
-    return radius > 0.0 && all(position >= lo) && all(position < hi);
+fn max_mask_channel(mask: vec3f) -> f32 {
+    return max(mask.r, max(mask.g, mask.b));
+}
+
+// RGB weighted by coverage, then coverage in A; glyph opacity is applied by
+// the caller, once. The two contours partition the uncovered portion of the
+// fill and are zero wherever the tile-local mask contributes nothing.
+fn title_layers(fill: f32, uv: vec2f, bounds: vec4f, dx: vec2f, dy: vec2f, radius: f32, base_mask: f32) -> vec4f {
+    let core = vec3f(0.98, 0.99, 1.0);
+    if (fill >= 1.0) { return vec4f(core, 1.0); }
+    let rim_radius = title_rim_radius(radius);
+    let rim_sample = max_mask_channel(outline_neighborhood(uv, bounds, dx, dy, rim_radius));
+    let rim_mask = max(rim_sample, select(0.0, base_mask, radius <= rim_radius));
+    var outer_mask = base_mask;
+    if (radius < title_outer_radius(radius)) {
+        outer_mask = max_mask_channel(outline_neighborhood(uv, bounds, dx, dy, title_outer_radius(radius)));
+    }
+    let contrast = gamma_params.grayscale_enhanced_contrast;
+    let ratios = gamma_params.gamma_ratios;
+    let rim = saturate(apply_contrast_and_gamma_correction(rim_mask, text_outline.title_color, contrast, ratios));
+    let outer = saturate(apply_contrast_and_gamma_correction(outer_mask, vec3f(0.0), contrast, ratios));
+    let rim_weight = (1.0 - fill) * rim;
+    let dark_weight = (1.0 - fill) * max(outer - rim, 0.0);
+    return vec4f(core * fill + text_outline.title_color * rim_weight, fill + rim_weight + dark_weight);
 }

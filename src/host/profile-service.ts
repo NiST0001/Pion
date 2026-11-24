@@ -1,40 +1,32 @@
+import { resolve } from 'node:path'
 import { createProfileSettings } from './profile-settings'
-import { ProfileWriter } from './profile-writer'
+import { describeProfilePaths } from './profile-paths'
 import { ConnectionOwner } from './connection-owner'
 import { PROFILE_METHODS, type ProfileRequest } from '../shared/desktop-protocol/profile'
 
-/** One participating profile writer and one connection owner. No Agent/SDK factory is loaded. */
+/** One connection owner; opening the settings service needs no filesystem writes or SDK. */
 export async function openProfileService(userData: string, createSettings = createProfileSettings) {
-  const writer = await ProfileWriter.acquire(userData)
+  const paths = describeProfilePaths(userData)
   const owner = new ConnectionOwner()
-  let stores: ReturnType<typeof createProfileSettings>
-  try { stores = createSettings(writer.userData) } catch (error) {
-    await writer.release(async () => {})
-    throw error
-  }
+  const assertCurrent = () => owner.assertCurrent()
+  const stores = createSettings(resolve(paths.userData))
   let closing: Promise<void> | undefined
   return {
     retire() { owner.retire() },
     request(request: ProfileRequest): Promise<unknown> {
       return owner.run(async () => {
         if (request.method === 'control.status') return { agentEnabled: false, methods: [...PROFILE_METHODS] }
-        await writer.assertOwned()
-        owner.assertCurrent()
-        let value: unknown
         switch (request.method) {
-          case 'theme.get': value = await stores.themeSettings.get(); break
-          case 'theme.set': value = await stores.themeSettings.set(request.params); break
-          case 'questions.get': value = await stores.questionSettings.get(); break
-          case 'questions.set': value = await stores.questionSettings.set(request.params, () => owner.assertCurrent()); break
+          case 'theme.get': return stores.themeSettings.get()
+          case 'theme.set': return stores.themeSettings.set(request.params, assertCurrent)
+          case 'questions.get': return stores.questionSettings.get()
+          case 'questions.set': return stores.questionSettings.set(request.params, assertCurrent)
         }
-        await writer.assertOwned()
-        owner.assertCurrent()
-        return value
       })
     },
     shutdown(): Promise<void> {
       owner.retire()
-      return closing ??= writer.release(async () => {
+      return closing ??= Promise.resolve().then(async () => {
         await owner.drain()
         // Public read deadlines may have fired; store shutdown still waits real FS work.
         const outcomes = await Promise.allSettled(Object.values(stores).map(store => Promise.resolve().then(() => store.shutdown())))

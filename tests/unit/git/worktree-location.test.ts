@@ -49,7 +49,6 @@ let records: Array<{ path: string; branch: string }>
 let createWorktreeBranch: typeof import('../../../src/main/git').createWorktreeBranch
 let listBranchInfos: typeof import('../../../src/main/git').listBranchInfos
 let canonicalProjectCwd: typeof import('../../../src/main/git').canonicalProjectCwd
-let ensureProjectWorktreeDirectory: typeof import('../../../src/main/git').ensureProjectWorktreeDirectory
 const addCalls = () => mocks.git.mock.calls.filter(([, args]) => args[0] === 'worktree' && args[1] === 'add')
 
 describe('worktree location with scoped Git/filesystem mocks', () => {
@@ -70,7 +69,7 @@ describe('worktree location with scoped Git/filesystem mocks', () => {
       mkdir: mocks.mkdir, lstat: mocks.lstat, realpath: mocks.realpath, open: mocks.open
     }))
     try {
-      ;({ createWorktreeBranch, listBranchInfos, canonicalProjectCwd, ensureProjectWorktreeDirectory } = await import('../../../src/main/git'))
+      ;({ createWorktreeBranch, listBranchInfos, canonicalProjectCwd } = await import('../../../src/main/git'))
     } finally {
       vi.doUnmock('node:child_process')
       vi.doUnmock('node:fs')
@@ -215,15 +214,6 @@ describe('worktree location with scoped Git/filesystem mocks', () => {
     expect(addCalls()).toEqual([[linked, ['worktree', 'add', '-b', 'special', branch.cwd]]])
     expect(mocks.git).toHaveBeenCalledWith(linked, ['worktree', 'list', '--porcelain', '-z'])
     expect(files.get(excludePath)).toBe('# local\n/.pion-worktrees/\n')
-  })
-
-  it('prepares workflow worktrees inside the primary project without creating a branch or moving old paths', async () => {
-    const directory = join(root, '.pion-workflow-worktrees')
-    await expect(ensureProjectWorktreeDirectory(linked, '.pion-workflow-worktrees')).resolves.toBe(directory)
-    expect(files.get(excludePath)).toBe('# user exclusions\nlocal-only\n/.pion-workflow-worktrees/\n')
-    expect(mocks.git).toHaveBeenCalledWith(root, ['check-ignore', '--quiet', '--no-index', '--', '.pion-workflow-worktrees/'])
-    expect(addCalls()).toEqual([])
-    expect(entries.has(linked)).toBe(true)
   })
 
   it('avoids a sanitized .git directory while preserving the original branch and collision suffixes', async () => {

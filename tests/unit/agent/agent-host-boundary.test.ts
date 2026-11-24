@@ -70,10 +70,10 @@ describe('explicit agent host services', () => {
   it('routes authentication links exclusively through the injected host while retaining URL and operation gates', async () => {
     const openExternal = vi.fn().mockResolvedValue(undefined)
     const operation = { id: 'operation', controller: new AbortController() }
-    let current: string | undefined = operation.id
+    let current: typeof operation | null = operation
     const ui = new ProviderAuthUi({
       pendingRequests: new PendingRequestStore({ pushToolPermissionRequests() {}, pushExtensionUiRequests() {} }),
-      getCwd: () => undefined, getOperationId: () => current, pushState() {}, openExternal
+      getCwd: () => undefined, getOperation: () => current, pushState() {}, openExternal
     })
     expect(ui.getState()).toBeNull()
     expect(openExternal).not.toHaveBeenCalled()
@@ -84,7 +84,7 @@ describe('explicit agent host services', () => {
     await expect(ui.openUrl('https://example.invalid/unrelated')).rejects.toThrow('链接无效')
     await ui.openUrl('https://example.invalid/login')
     expect(openExternal).toHaveBeenCalledTimes(2)
-    current = 'new-operation'
+    current = { ...operation }
     ui.handleEvent(operation, 'fixture', 'Fixture', 'oauth', { type: 'auth_url', url: 'https://example.invalid/late' })
     expect(openExternal).toHaveBeenCalledTimes(2)
     ui.setState(null)

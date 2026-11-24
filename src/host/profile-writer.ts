@@ -9,7 +9,10 @@ type Stamp = { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs:
 const matches = (a: Stamp, b: Stamp) => a.dev === b.dev && a.ino === b.ino && a.size === b.size
   && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
 
-/** Cooperative marker shared by participating hosts, not an OS sandbox or stale-lock recovery. */
+/** Cooperative marker for explicit offline maintenance. It serializes participating
+ * maintenance operations only. Callers must establish that live hosts are stopped
+ * separately; acquiring this marker does not prove the profile is offline.
+ */
 export class ProfileWriter {
   private releasePromise?: Promise<void>
   private unknown = false

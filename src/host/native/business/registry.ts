@@ -4,6 +4,8 @@ import {
   type NativeBusinessResponse
 } from '../../../shared/desktop-protocol/native-business'
 import type { NativeBusinessContext, NativeBusinessDomain, NativeBusinessDomainName } from './types'
+import { retireNativeSessionFileResult } from './sessions'
+import { isSettledNativeRewindCommit } from './session-rewind'
 
 export interface NativeBusinessDependencies {
   /** Already composed adapters only: this service creates no SDK, store or service. */
@@ -43,7 +45,7 @@ export function registerNativeBusinessDomains(domains: readonly NativeBusinessDo
 
 /** Host-derived lanes only; RPC arguments never select or manufacture a slot. */
 export function nativeBusinessLane(domain: NativeBusinessDomainName, operation: string, target: NativeConversationTarget | null): string {
-  if (domain === 'workflows' && (operation === 'workflow.cancel' || operation === 'verification.cancel')) return 'workflows:cancel'
+  if (domain === 'workflows' && operation === 'verification.cancel') return 'workflows:cancel'
   if (domain === 'models' && target === null) {
     if (operation === 'authState') return 'models:auth-read'
     if (['prepareAuth', 'login', 'logout'].includes(operation)) return 'models:auth-mutation'
@@ -123,7 +125,11 @@ export function createNativeBusinessService(deps: NativeBusinessDependencies) {
           try { assertCurrent() } catch { /* publication is retired; mutation outcome remains unknown */ }
           throw error
         }
-        try { assertCurrent() } catch { throw new NativeBusinessPublicationRetiredError() }
+        try { assertCurrent() } catch {
+          owner()
+          if (p.domain !== 'sessions' || !(retireNativeSessionFileResult(payload)
+            || (p.operation === 'revert.commit' && isSettledNativeRewindCommit(payload)))) throw new NativeBusinessPublicationRetiredError()
+        }
         return { domain: p.domain, operation: p.operation, target: p.target,
           intentRevision: p.intentRevision, payload }
       })

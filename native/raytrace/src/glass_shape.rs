@@ -39,11 +39,25 @@ pub fn ellipse_projected(point: [f32; 2], half: [f32; 3], edge: f32) -> (f32, f3
 /// Nonnegative silhouette distance and frontmost relative Z, including tolerance
 /// points outside the outline (which use the outline's side/front junction).
 pub fn projected(point: [f32; 2], half: [f32; 3], corner: f32, edge: f32) -> (f32, f32) {
+    projected_cut(point, half, corner, edge, None)
+}
+
+/// Intersect a leftward continuation of the profile with the measured cut.
+/// The extension only evaluates the continuing top/bottom rolls; it lies
+/// outside the physical solid and never contributes silhouette or depth.
+pub fn projected_cut(mut point: [f32; 2], mut half: [f32; 3], corner: f32, edge: f32, cut: Option<f32>) -> (f32, f32) {
+    let mut cut_distance = 0.0_f32;
+    if let Some(cut) = cut {
+        let extension = 0.5 * (corner.max(edge) - half[0] - cut).max(0.0);
+        cut_distance = (cut - point[0]).max(0.0);
+        point[0] = point[0].max(cut) + extension;
+        half[0] += extension;
+    }
     let outer = outer_xy(point, half, corner);
     let front = if edge == 0.0 { half[2] } else {
         let t = ((outer + edge) / edge).clamp(0.0, 1.0);
         let t2 = t * t;
         half[2] - edge + edge * ((1.0 - t) * (1.0 + t) * (1.0 + t2)).sqrt().sqrt()
     };
-    (outer.max(0.0), front)
+    (outer.max(cut_distance), front)
 }

@@ -1,0 +1,1208 @@
+//! Session-owned interaction cards and workspace action controls.
+//! Parent owns layout, live G1 admission (including read-only/hidden states), and
+//! navigation indicators. All effects are emitted as intents; this entity has no transport.
+use std::{cell::Cell, collections::{BTreeMap, BTreeSet}, rc::Rc, time::Instant};
+use gpui::{div, prelude::*, px, rgb, AnyElement, App, Bounds, ClickEvent, Context, Element, ElementId, Entity, EntityInputHandler, EventEmitter, Focusable, GlobalElementId, InspectorElementId, KeyboardButton, Keystroke, LayoutId, MouseButton, Pixels, SharedString, Window};
+use gpui_base::{Button, input::{Input, InputBase, Textarea, TextareaState}};
+use pion_native_dev::{agent_wire::{validate_request, AgentMethod, AgentMode, Response}, theme::NativePalette};
+use pion_ui::animation::ScalarTransition;
+use serde_json::{json, Value};
+
+use crate::{backend_auth::{AuthAction, TextChallenge}, backend_models::ModelAction};
+
+use crate::sidebar::pending_navigation::{PendingKind, PendingNavigation};
+
+mod auth_input;
+mod command_drawer;
+mod queue_drawer;
+use auth_input::AuthEditor;
+pub(super) use command_drawer::{CommandDrawer, RESUME_KEYS};
+pub(super) use queue_drawer::{QueueDrawer, status as queue_status};
+
+const AUTH_SUBMIT_ID: &str = "backend-auth-submit-text";
+
+const CUSTOM: &str = "自定义回答…";
+const CARD_RADIUS: f32 = 12.;
+
+type HoverKey = (Key, Activation, &'static str, usize);
+
+#[derive(Default)]
+struct Hover {
+    observed: Rc<Cell<bool>>,
+    hovered: bool,
+    displayed: f32,
+    fade: ScalarTransition,
+}
+
+struct ButtonFrame<'a> {
+    previous: BTreeMap<HoverKey, Hover>,
+    current: &'a mut BTreeMap<HoverKey, Hover>,
+    palette: NativePalette,
+    now: f64,
+    immediate: bool,
+    active: bool,
+    glass: bool,
+    animating: bool,
+    panel: gpui::WeakEntity<InteractionPanel>,
+}
+
+impl ButtonFrame<'_> {
+    // Keep the current GPUI button and its host-clock hover transition. Command
+    // buttons use translucent fills over the Composer's shared glass.
+    fn button(&mut self, key: &Key, activation: Activation, id: &'static str, slot: usize,
+        label: impl Into<SharedString>, disabled: bool) -> Button {
+        let c = self.palette.colors();
+        let high_contrast = self.palette == NativePalette::Contrast;
+        let label = label.into();
+        let glass = self.glass;
+        let mut base = rgb(c.panel);
+        let mut bright = rgb(c.surface);
+        if glass && !high_contrast {
+            base.a = 0.24;
+            bright.a = 0.52;
+        }
+        let mut button = Button::new(id).accessibility_label(label.clone())
+            .h(px(32.)).px_3().rounded(px(if glass { 16. } else { 8. })).border_1()
+            .border_color(rgb(c.border)).bg(base).text_color(rgb(c.text))
+            .text_size(px(12.)).focus_visible(move |style| style.border_color(rgb(c.accent)))
+            .styles(|styles| styles.disabled(|style| style.opacity(if high_contrast { 1. } else { 0.45 })))
+            .disabled(disabled);
+        button = if id == "backend-resume-choice" {
+            let (name, path) = label.split_once('\n').unwrap_or((&*label, ""));
+            button.w_full().min_w_0().h(px(40.)).child(div().min_w_0().w_full().flex().flex_col().items_start()
+                .child(div().w_full().truncate().child(name.to_owned()))
+                .child(div().w_full().truncate().text_color(rgb(c.muted)).child(path.to_owned())))
+        } else {
+            button.child(label)
+        };
+        if disabled || !self.active { return button; }
+        button = button.cursor_pointer();
+        if self.immediate || high_contrast {
+            return button.hover(move |style| style.bg(bright).border_color(rgb(c.accent)));
+        }
+        let key = (key.clone(), activation, id, slot);
+        let mut state = self.previous.remove(&key).unwrap_or_default();
+        let hovered = state.observed.get();
+        if hovered != state.hovered {
+            state.fade = ScalarTransition::new(state.displayed);
+            state.fade.retarget(self.now, if hovered { 1. } else { 0. }, if hovered { 0.160 } else { 0.220 });
+            state.hovered = hovered;
+        }
+        state.displayed = state.fade.sample(self.now);
+        self.animating |= state.fade.active(self.now);
+        let mut overlay = bright;
+        overlay.a *= state.displayed;
+        let background = base.blend(overlay);
+        let observed = state.observed.clone();
+        let panel = self.panel.clone();
+        self.current.insert(key, state);
+        button.bg(background).on_hover(move |hovered, _, cx| {
+            if observed.replace(*hovered) != *hovered {
+                let _ = panel.update(cx, |_, cx| cx.notify());
+            }
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QueueOperation { Remove, Send, Edit }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResumeAction { Choose(usize), Cancel }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkspaceAction { CloneSession(u64, crate::p4_sessions::CloneChoice), Resume(u64, ResumeAction), RetrySessions, RetryHistory, EarlierHistory, LaterHistory, RefreshRuntime, RefreshGates, RetryDraft, AllowDraftClose(u64), CancelDraftClose(u64), ApproveTrust, ConfirmSlashMode(u64), CancelSlashMode(u64), DraftMedia, OpenModels, Model(u64, ModelAction), OpenAuth, CloseAuth, Auth(u64, AuthAction), SubmitAuthText, QueuePrevious(usize), QueueNext(usize), OfferQueue(QueueOperation, u64), ConfirmQueue(QueueOperation, u64), CancelQueue(QueueOperation, u64), RecoverQueueEdit(u64) }
+impl WorkspaceAction {
+    pub fn is_history(self) -> bool {
+        matches!(self, Self::RetryHistory | Self::EarlierHistory | Self::LaterHistory)
+    }
+
+    pub fn is_auth(self) -> bool {
+        matches!(self, Self::OpenAuth | Self::CloseAuth | Self::Auth(..) | Self::SubmitAuthText)
+    }
+
+    pub fn is_slash_mode(self) -> bool {
+        matches!(self, Self::ConfirmSlashMode(..) | Self::CancelSlashMode(..))
+    }
+
+    pub fn is_resume(self) -> bool { matches!(self, Self::Resume(..)) }
+
+    fn is_command_drawer(self) -> bool {
+        self.is_resume() || self.is_slash_mode() || matches!(self, Self::Model(..) | Self::CloneSession(..))
+    }
+
+    fn is_external(self) -> bool {
+        !self.is_command_drawer() && !self.is_queue() && self != Self::SubmitAuthText
+    }
+
+    pub fn is_queue(self) -> bool {
+        self.queue_row_token().is_some() || matches!(self, Self::QueuePrevious(..) | Self::QueueNext(..) | Self::RecoverQueueEdit(..))
+    }
+
+    pub fn queue_row_token(self) -> Option<u64> {
+        match self {
+            Self::OfferQueue(_, token) | Self::ConfirmQueue(_, token) | Self::CancelQueue(_, token) => Some(token),
+            _ => None,
+        }
+    }
+
+    fn is_draft_close(self) -> bool {
+        matches!(self, Self::AllowDraftClose(..) | Self::CancelDraftClose(..))
+    }
+
+    fn checks_keyboard_press(self) -> bool {
+        self.is_auth() || self.is_draft_close() || self.is_queue() || self.is_command_drawer() || matches!(self, Self::ApproveTrust | Self::RefreshRuntime | Self::RefreshGates | Self::RetryDraft | Self::RetrySessions | Self::OpenModels)
+    }
+}
+
+fn workspace_activation_key(stroke: &Keystroke) -> Option<KeyboardButton> {
+    if stroke.modifiers.modified() || stroke.modifiers.shift || stroke.modifiers.function { return None; }
+    match stroke.key.as_str() {
+        "enter" => Some(KeyboardButton::Enter),
+        "space" => Some(KeyboardButton::Space),
+        _ => None,
+    }
+}
+
+fn workspace_key_down(event: &gpui::KeyDownEvent) -> Option<KeyboardButton> {
+    if event.is_held || event.prefer_character_input { return None; }
+    workspace_activation_key(&event.keystroke)
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    use super::*;
+
+    #[test]
+    fn workspace_activation_requires_a_fresh_plain_non_ime_press() {
+        let mut event = gpui::KeyDownEvent {
+            keystroke: Keystroke::parse("enter").unwrap(), is_held: false, prefer_character_input: false,
+        };
+        assert_eq!(workspace_key_down(&event), Some(KeyboardButton::Enter));
+        event.is_held = true;
+        assert_eq!(workspace_key_down(&event), None);
+        event.is_held = false;
+        event.prefer_character_input = true;
+        assert_eq!(workspace_key_down(&event), None);
+        event.prefer_character_input = false;
+        event.keystroke = Keystroke::parse("shift-enter").unwrap();
+        assert_eq!(workspace_key_down(&event), None);
+        event.keystroke = Keystroke::parse("space").unwrap();
+        assert_eq!(workspace_key_down(&event), Some(KeyboardButton::Space));
+    }
+
+    #[test]
+    fn auth_submit_uses_auth_revision_and_fresh_keyboard_press_rules() {
+        let controls = WorkspaceControls {
+            revision: 1, auth_revision: 2, history_pending: false,
+            close_label: None, model_label: None, resume_label: None, auth_label: None, auth_text: None,
+            queue_detail: None, actions: Vec::new(),
+        };
+        let submit = WorkspaceAction::SubmitAuthText;
+        assert!(submit.is_auth() && submit.checks_keyboard_press());
+        assert_eq!(controls.revision_for(submit), 2);
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QueueDetail {
+    pub status: SharedString,
+    pub label: Option<SharedString>,
+    pub start: usize,
+    pub notice: Option<&'static str>,
+    pub rows: Vec<(SharedString, Vec<u64>)>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkspaceControls {
+    pub revision: u64,
+    pub auth_revision: u64,
+    pub history_pending: bool,
+    pub close_label: Option<SharedString>,
+    pub model_label: Option<SharedString>,
+    pub resume_label: Option<SharedString>,
+    pub auth_label: Option<SharedString>,
+    pub auth_text: Option<TextChallenge>,
+    pub queue_detail: Option<QueueDetail>,
+    pub actions: Vec<(WorkspaceAction, SharedString)>,
+}
+impl WorkspaceControls {
+    fn command_actions(&self) -> impl Iterator<Item = &(WorkspaceAction, SharedString)> {
+        self.actions.iter().filter(|(action, _)| action.is_command_drawer())
+    }
+
+    fn picker_open(&self) -> bool {
+        self.command_actions().any(|(action, _)| matches!(action, WorkspaceAction::Model(..)))
+    }
+
+    fn recovery_notice(&self) -> Option<&SharedString> {
+        // The owner always projects Close for an open picker. Outside that
+        // scope the same field carries only the send-recovery notice.
+        self.model_label.as_ref().filter(|_| !self.picker_open())
+    }
+
+    fn revision_for(&self, action: WorkspaceAction) -> u64 {
+        if action.is_auth() { self.auth_revision } else { self.revision }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct WorkspaceRequest { pub revision: u64, pub action: WorkspaceAction }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InlineReferenceAction { List, Choose(u64, usize), Cancel }
+
+#[derive(Clone, Copy)]
+pub struct InlineReferenceRequest {
+    pub generation: u64,
+    pub action: InlineReferenceAction,
+}
+
+#[derive(PartialEq, Eq)]
+pub struct InlineReferenceControls {
+    pub generation: u64,
+    pub status: Option<SharedString>,
+    pub actions: Vec<(InlineReferenceAction, SharedString)>,
+}
+
+// Match the status drawer's scroll aperture: keep the
+// layout slot, but omit clipped buttons from paint, hit testing and Tab order.
+struct DrawerButton {
+    child: AnyElement,
+    visible: Rc<Cell<bool>>,
+    panel: gpui::WeakEntity<InteractionPanel>,
+    hover_key: HoverKey,
+    action: WorkspaceAction,
+    command_generation: Option<u64>,
+    needs_retire: bool,
+}
+
+impl IntoElement for DrawerButton {
+    type Element = Self;
+    fn into_element(self) -> Self { self }
+}
+
+impl Element for DrawerButton {
+    type RequestLayoutState = ();
+    type PrepaintState = bool;
+
+    fn id(&self) -> Option<ElementId> { None }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> { None }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> bool {
+        let visible = !window.content_mask().bounds.intersect(&bounds).is_empty();
+        let was_visible = self.visible.replace(visible);
+        let needs_retire = std::mem::take(&mut self.needs_retire);
+        if visible {
+            self.child.prepaint(window, cx);
+        } else if was_visible || needs_retire {
+            let panel = self.panel.clone();
+            let key = self.hover_key.clone();
+            let action = self.action;
+            let command_generation = self.command_generation;
+            cx.defer(move |cx| {
+                let _ = panel.update(cx, |view, cx| {
+                    if command_generation.is_some_and(|generation| generation != view.command_generation) { return; }
+                    if view.workspace_key_press.is_some_and(|(activation, pressed, _)| activation == key.1 && pressed == action) {
+                        view.workspace_key_press = None;
+                    }
+                    let hover = if command_generation.is_some() { &mut view.command_hover } else { &mut view.queue_hover };
+                    if hover.get(&key).is_some_and(|hover| hover.hovered || hover.observed.get() || hover.displayed > 0.) {
+                        hover.remove(&key);
+                        cx.notify();
+                    }
+                });
+            });
+        }
+        visible
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), visible: &mut bool, window: &mut Window, cx: &mut App) {
+        if *visible { self.child.paint(window, cx); }
+    }
+}
+
+fn explicit_click(event: &ClickEvent) -> bool {
+    matches!(event, ClickEvent::Mouse(click) if click.down.button == MouseButton::Left && click.up.button == MouseButton::Left)
+        || matches!(event, ClickEvent::Touch(_))
+}
+
+// Keep the queue body's existing element interface.
+type QueueRowButton = DrawerButton;
+
+// Deliberately lacks Debug so question answers are not printed with the intent.
+pub struct InteractionRequest {
+    pub ticket: u64,
+    pub connection_epoch: u64,
+    pub selection: u64,
+    pub method: AgentMethod,
+    pub params: Value,
+    activation: Activation,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum InteractionKind { Permissions, Questions }
+impl InteractionKind {
+    fn method(self) -> AgentMethod { match self { Self::Permissions => AgentMethod::PermissionResolve, Self::Questions => AgentMethod::QuestionResolve } }
+    fn index(self) -> usize { match self { Self::Permissions => 0, Self::Questions => 1 } }
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Scope { cwd: String, path: Option<String>, epoch: u64, selection: u64 }
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+struct Key { epoch: u64, kind: InteractionKind, id: String }
+/// Capture BEFORE issuing permission.pending/question.pending. Any later push of
+/// that domain invalidates this receipt, even if a query response arrives last.
+#[derive(Clone, Debug)]
+pub struct InteractionSnapshotReceipt { epoch: u64, kind: InteractionKind, revision: u64 }
+struct Card {
+    request: Value, incarnation: u64, expanded: bool, custom: bool, choice: Option<String>,
+    input: Option<Entity<TextareaState>>, error: Option<&'static str>,
+}
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+struct Activation { scope_generation: u64, incarnation: u64, input_generation: u64 }
+struct Pending { key: Key, incarnation: u64 }
+enum Settlement { Accepted, NotDispatched, Unknown }
+#[derive(Default)]
+struct Model {
+    scope: Option<Scope>, active: bool, scope_generation: u64, revisions: [u64; 2],
+    cards: BTreeMap<Key, Card>, pending: BTreeMap<u64, Pending>,
+    closed: BTreeSet<u64>,
+    navigation: PendingNavigation,
+    // Keep only identity, even if a snapshot removes or replaces the card.
+    unknown: BTreeSet<Key>,
+}
+fn field<'a>(value: &'a Value, key: &str) -> &'a str { value[key].as_str().unwrap_or("") }
+fn valid_identity(value: &Value) -> bool {
+    [("id", 512), ("cwd", 4096), ("sessionPath", 4096)].into_iter().all(|(key, limit)|
+        value[key].as_str().is_some_and(|s| !s.is_empty() && !s.contains('\0') && s.encode_utf16().count() <= limit))
+}
+fn supported_question(v: &Value) -> bool {
+    (v.get("secret").is_none() || v["secret"] == false)
+        && (v.get("source").is_none() || v["source"] == "extension")
+        && (v.get("scope").is_none() || v["scope"] == "workspace")
+        && matches!(v["method"].as_str(), Some("select" | "confirm" | "input" | "editor"))
+}
+#[cfg(test)]
+#[test]
+fn pending_navigation_accepts_an_owner_snapshot_after_selection_but_fences_late_reads() {
+    let mut model = Model { scope: Some(Scope { cwd: "/primary".into(), path: None, epoch: 4, selection: 1 }), ..Model::default() };
+    let first = model.snapshot(InteractionKind::Permissions).unwrap();
+    model.scope.as_mut().unwrap().selection += 1;
+    model.scope_generation += 1;
+    let background = json!([{"id":"request","cwd":"/other","sessionPath":"/sdk/background.jsonl"}]);
+    assert!(model.apply_snapshot(&first, &background));
+    assert_eq!(model.navigation.groups().next().unwrap().scope.cwd, "/other");
+    assert!(!model.apply_snapshot(&first, &json!([])));
+    let next = model.snapshot(InteractionKind::Permissions).unwrap();
+    assert!(!model.apply_snapshot(&next, &json!({})));
+    assert_eq!(model.navigation.groups().count(), 1);
+    model.scope.as_mut().unwrap().epoch += 1;
+    assert!(!model.apply_snapshot(&next, &json!([])));
+}
+
+fn custom_allowed(v: &Value) -> bool {
+    v["question"] == true && v["method"] == "select" && supported_question(v)
+        && v["options"].as_array().is_some_and(|a| a.iter().any(|v| v.as_str() == Some(CUSTOM)))
+}
+impl Model {
+    fn visible(&self, key: &Key) -> bool {
+        self.active && self.scope.as_ref().is_some_and(|scope| key.epoch == scope.epoch
+            && !self.closed.contains(&scope.epoch) && scope.path.as_deref().is_some_and(|path|
+                self.cards.get(key).is_some_and(|card| field(&card.request, "cwd") == scope.cwd
+                    && field(&card.request, "sessionPath") == path)))
+    }
+    fn current(&self, key: &Key, activation: Activation) -> bool {
+        self.visible(key) && self.scope_generation == activation.scope_generation
+            && self.cards[key].incarnation == activation.incarnation
+    }
+    fn busy(&self, key: &Key) -> bool { self.pending.values().any(|p| &p.key == key) }
+    fn locked(&self, key: &Key) -> bool { self.busy(key) || self.unknown.contains(key) }
+    fn snapshot(&mut self, kind: InteractionKind) -> Option<InteractionSnapshotReceipt> {
+        let epoch = self.scope.as_ref()?.epoch;
+        if self.closed.contains(&epoch) { return None; }
+        let index = kind.index();
+        self.revisions[index] = self.revisions[index].checked_add(1)?;
+        Some(InteractionSnapshotReceipt { epoch, kind, revision: self.revisions[index] })
+    }
+    fn apply_snapshot(&mut self, receipt: &InteractionSnapshotReceipt, value: &Value) -> bool {
+        // Source arrays are owner-wide. Switching the visible card scope does
+        // not retire the captured source receipt; a newer push/query does.
+        if self.scope.as_ref().is_none_or(|scope| scope.epoch != receipt.epoch)
+            || self.closed.contains(&receipt.epoch) || !value.is_array()
+            || self.revisions[receipt.kind.index()] != receipt.revision { return false; }
+        let Some(next) = receipt.revision.checked_add(1) else { return false; };
+        self.revisions[receipt.kind.index()] = next;
+        self.ingest(receipt.kind, value)
+    }
+    fn ingest(&mut self, kind: InteractionKind, value: &Value) -> bool {
+        let Some(scope) = &self.scope else { return false; };
+        if self.closed.contains(&scope.epoch) { return false; }
+        let Some(values) = value.as_array() else { return false; };
+        self.navigation.replace(match kind {
+            InteractionKind::Permissions => PendingKind::Permission,
+            InteractionKind::Questions => PendingKind::Question,
+        }, values);
+        let epoch = scope.epoch;
+        let incarnation = self.revisions[kind.index()];
+        let mut entries = BTreeMap::new();
+        for v in values {
+            let id = field(v, "id");
+            if id.is_empty() { continue; }
+            // Ambiguous request IDs never expose a resolution control, even if
+            // only one of the conflicting entries appears to match this session.
+            entries.entry(id).and_modify(|entry| *entry = None).or_insert(Some(v));
+        }
+        let mut present = BTreeSet::new();
+        for (id, entry) in entries {
+            let Some(v) = entry else { continue; };
+            if !valid_identity(v) || (kind == InteractionKind::Questions && !supported_question(v)) { continue; }
+            let key = Key { epoch, kind, id: id.to_string() };
+            present.insert(key.clone());
+            // Equal pushes retain the original deadline and the draft. Changed
+            // details replace the card and retire its old click handlers.
+            if self.cards.get(&key).is_some_and(|card| &card.request == v) { continue; }
+            self.cards.insert(key, Card { request: v.clone(), incarnation, expanded: true,
+                custom: false, choice: None, input: None, error: None });
+        }
+        // A complete source array retires ended cards immediately. Actual RPCs
+        // retain their independent pending slot until their own response/Closed.
+        self.cards.retain(|k, _| k.epoch != epoch || k.kind != kind || present.contains(k));
+        true
+    }
+    fn receive(&mut self, response: &Response) -> bool {
+        let Some(p) = self.pending.get(&response.ticket) else { return false; };
+        if p.key.epoch != response.connection_epoch || p.key.kind.method() != response.method { return false; }
+        // The current deny/allow-once and question replies all acknowledge with
+        // JSON null. Only the pipe's pre-dispatch gates prove no handler ran.
+        let settlement = match &response.result {
+            Ok(Value::Null) => Settlement::Accepted,
+            Err(code) if matches!(code.as_str(), "operation-busy" | "operation-stopping" | "operation-read-only") => Settlement::NotDispatched,
+            _ => Settlement::Unknown,
+        };
+        self.finish(response.ticket, settlement);
+        true
+    }
+    fn finish(&mut self, ticket: u64, settlement: Settlement) {
+        let Some(p) = self.pending.remove(&ticket) else { return; };
+        // The response invalidates in-flight queries for its domain even if the
+        // original session is now hidden; their arrays can contain that old ID.
+        if self.scope.as_ref().is_some_and(|scope| scope.epoch == p.key.epoch) {
+            if let Some(next) = self.revisions[p.key.kind.index()].checked_add(1) {
+                self.revisions[p.key.kind.index()] = next;
+            } else { self.closed.insert(p.key.epoch); }
+        }
+        match settlement {
+            Settlement::Accepted => {
+                if self.cards.get(&p.key).is_some_and(|card| card.incarnation == p.incarnation) {
+                    self.cards.remove(&p.key);
+                }
+            }
+            Settlement::NotDispatched => {
+                if let Some(card) = self.cards.get_mut(&p.key).filter(|card| card.incarnation == p.incarnation) {
+                    card.error = Some("请求未发出，可重试。");
+                }
+            }
+            Settlement::Unknown => { self.unknown.insert(p.key); }
+        }
+    }
+}
+
+pub struct InteractionPanel {
+    model: Model,
+    palette: NativePalette,
+    forced_colors: bool,
+    tickets: Option<Rc<Cell<u64>>>,
+    hover: BTreeMap<HoverKey, Hover>,
+    queue_hover: BTreeMap<HoverKey, Hover>,
+    command_hover: BTreeMap<HoverKey, Hover>,
+    command_generation: u64,
+    started: Instant,
+    input_generation: u64,
+    controls: Option<WorkspaceControls>,
+    inline_references: Option<InlineReferenceControls>,
+    workspace_key_press: Option<(Activation, WorkspaceAction, KeyboardButton)>,
+    resume_pointer_press: Option<(Activation, WorkspaceAction, gpui::Point<Pixels>)>,
+    auth_editor: Option<AuthEditor>,
+    auth_device_code: Option<SharedString>,
+    auth_input_generation: u64,
+    auth_pointer_press: Option<Activation>,
+    auth_submit: Option<Activation>,
+    auth_text_over_limit: bool,
+    clone_drawer_generation: u64,
+    clone_label: Option<SharedString>,
+}
+impl EventEmitter<InteractionRequest> for InteractionPanel {}
+impl EventEmitter<WorkspaceRequest> for InteractionPanel {}
+impl EventEmitter<InlineReferenceRequest> for InteractionPanel {}
+impl InteractionPanel {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            if !window.is_window_active() { this.retire_input(cx); }
+            else { cx.notify(); }
+        }).detach();
+        cx.observe_window_visibility(window, |this: &mut Self, _, window, cx| {
+            if !window.is_visible() { this.retire_input(cx); }
+            else { cx.notify(); }
+        }).detach();
+        Self { model: Model::default(), palette: NativePalette::default(), forced_colors: false, tickets: None,
+            hover: BTreeMap::new(), queue_hover: BTreeMap::new(), command_hover: BTreeMap::new(), command_generation: 0,
+            started: Instant::now(), input_generation: 0, controls: None, inline_references: None, workspace_key_press: None,
+            resume_pointer_press: None,
+            auth_editor: None, auth_device_code: None, auth_input_generation: 0, auth_pointer_press: None, auth_submit: None, auth_text_over_limit: false,
+            clone_drawer_generation: 0, clone_label: None }
+    }
+    fn retire_command_drawer(&mut self) {
+        self.command_generation = self.command_generation.saturating_add(1);
+        self.command_hover.clear();
+        self.resume_pointer_press = None;
+        if self.workspace_key_press.is_some_and(|(_, action, _)| action.is_command_drawer()) {
+            self.workspace_key_press = None;
+        }
+    }
+
+    pub(crate) fn clone_drawer_generation(&self) -> u64 { self.clone_drawer_generation }
+
+    pub(crate) fn set_clone_label(&mut self, label: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.clone_label != label { self.clone_label = label; cx.notify(); }
+    }
+
+    fn retire_clone_drawer(&mut self) {
+        self.clone_drawer_generation = self.clone_drawer_generation.saturating_add(1);
+    }
+
+    fn retire_input(&mut self, cx: &mut Context<Self>) {
+        self.retire_clone_drawer();
+        self.clear_auth_text(cx);
+        self.set_auth_device_code(None, cx);
+        // Retire old button identities without disturbing drafts or snapshot receipts.
+        self.input_generation = self.input_generation.saturating_add(1);
+        if let Some(controls) = &mut self.controls {
+            controls.actions.retain(|(action, _)| action.queue_row_token().is_none());
+        }
+        self.workspace_key_press = None;
+        self.hover.clear();
+        self.queue_hover.clear();
+        self.retire_command_drawer();
+        cx.notify();
+    }
+    pub fn input_generation(&self) -> u64 { self.input_generation }
+
+    fn accepts_input(&self, activation: Activation, window: &Window) -> bool {
+        self.input_generation != u64::MAX && activation.input_generation == self.input_generation
+            && window.is_visible() && window.is_window_active()
+    }
+    fn accepts_workspace(&self, activation: Activation, request: WorkspaceRequest, window: &Window) -> bool {
+        self.accepts_input(activation, window)
+            && (!request.action.is_queue()
+                || (self.model.active && self.model.scope_generation == activation.scope_generation))
+            && (!(request.action == WorkspaceAction::OpenModels || request.action.is_command_drawer())
+                || self.model.scope_generation == activation.scope_generation)
+            && self.controls.as_ref().is_some_and(|current|
+            current.revision_for(request.action) == request.revision && !(current.history_pending && request.action.is_history())
+            && if request.action == WorkspaceAction::SubmitAuthText {
+                current.auth_revision != u64::MAX && self.auth_input_generation != u64::MAX
+                    && self.auth_input_generation == activation.scope_generation
+                    && self.auth_editor.as_ref().is_some_and(|editor| current.auth_text.as_ref() == Some(&editor.challenge))
+            } else {
+                current.actions.iter().any(|(action, _)| *action == request.action)
+            })
+    }
+    pub(super) fn question_composing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.model.cards.values().filter_map(|card| card.input.as_ref())
+            .any(|input| input.focus_handle(cx).is_focused(window)
+                && input.update(cx, |s, cx| s.marked_text_range(window, cx).is_some()))
+    }
+    pub fn set_inline_references(&mut self, controls: Option<InlineReferenceControls>, cx: &mut Context<Self>) {
+        if self.inline_references != controls {
+            self.inline_references = controls;
+            cx.notify();
+        }
+    }
+
+    pub fn set_auth_device_code(&mut self, code: Option<&str>, cx: &mut Context<Self>) {
+        if self.auth_device_code.as_deref() != code {
+            self.auth_device_code = code.map(|code| SharedString::from(code.to_owned()));
+            cx.notify();
+        }
+    }
+
+    pub fn set_controls(&mut self, controls: Option<WorkspaceControls>, cx: &mut Context<Self>) {
+        if self.controls != controls {
+            if self.auth_editor.as_ref().is_some_and(|editor|
+                controls.as_ref().filter(|controls| controls.auth_revision != u64::MAX)
+                    .and_then(|controls| controls.auth_text.as_ref()) != Some(&editor.challenge)) {
+                self.clear_auth_text(cx);
+            }
+            if self.controls.as_ref().map(|controls| controls.auth_revision) != controls.as_ref().map(|controls| controls.auth_revision) {
+                self.auth_pointer_press = None;
+                self.auth_submit = None;
+            }
+            self.workspace_key_press = None;
+            if !self.controls.iter().flat_map(WorkspaceControls::command_actions)
+                .eq(controls.iter().flat_map(WorkspaceControls::command_actions)) {
+                self.retire_command_drawer();
+            }
+            self.controls = controls;
+            cx.notify();
+        }
+    }
+    /// Close gate for outstanding resolutions, including those in hidden sessions.
+    /// An unknown settled result blocks repeat on its key while releasing this gate.
+    pub fn resolution_pending(&self) -> bool { !self.model.pending.is_empty() }
+    /// Required for dispatch; deliberately no private allocator fallback. Replacement
+    /// is ignored while actual RPCs remain pending; allocator stores last-issued ticket.
+    pub fn set_tickets(&mut self, tickets: Rc<Cell<u64>>) {
+        if self.model.pending.is_empty() { self.tickets = Some(tickets); }
+    }
+    pub fn set_forced_colors(&mut self, forced: bool, cx: &mut Context<Self>) {
+        if self.forced_colors == forced { return; }
+        self.forced_colors = forced;
+        self.hover.clear();
+        self.queue_hover.clear();
+        self.command_hover.clear();
+        cx.notify();
+    }
+    /// `active` requires the live interactive connection and current selected,
+    /// visible conversation. Retire admission immediately on hide/switch/retire.
+    pub fn set_scope(&mut self, cwd: String, session_path: Option<String>, epoch: u64, selection: u64, active: bool, cx: &mut Context<Self>) {
+        let scope = Scope { cwd, path: session_path, epoch, selection };
+        if self.model.scope.as_ref() == Some(&scope) && self.model.active == active { return; }
+        self.model.scope = Some(scope);
+        self.model.active = active;
+        if let Some(controls) = &mut self.controls {
+            controls.queue_detail = None;
+            controls.actions.retain(|(action, _)| !action.is_queue());
+        }
+        self.workspace_key_press = None;
+        self.hover.clear();
+        self.queue_hover.clear();
+        self.retire_command_drawer();
+        if let Some(next) = self.model.scope_generation.checked_add(1) { self.model.scope_generation = next; }
+        else { self.model.closed.insert(epoch); }
+        cx.notify();
+    }
+    pub(crate) fn pending_navigation(&self) -> &PendingNavigation { &self.model.navigation }
+    pub fn snapshot_receipt(&mut self, kind: InteractionKind) -> Option<InteractionSnapshotReceipt> { self.model.snapshot(kind) }
+    pub fn apply_snapshot(&mut self, receipt: &InteractionSnapshotReceipt, value: &Value, cx: &mut Context<Self>) -> bool {
+        let applied = self.model.apply_snapshot(receipt, value); if applied { cx.notify(); } applied
+    }
+    fn push(&mut self, kind: InteractionKind, epoch: u64, value: &Value, cx: &mut Context<Self>) {
+        if !value.is_array() || self.model.scope.as_ref().is_none_or(|scope| scope.epoch != epoch) { return; }
+        let index = kind.index();
+        if let Some(next) = self.model.revisions[index].checked_add(1) { self.model.revisions[index] = next; }
+        else { self.model.closed.insert(epoch); }
+        self.model.ingest(kind, value); cx.notify();
+    }
+    /// Forward complete pending arrays in G1 delivery order, with the event's epoch.
+    pub fn update_permissions(&mut self, epoch: u64, value: &Value, cx: &mut Context<Self>) {
+        self.push(InteractionKind::Permissions, epoch, value, cx);
+    }
+    pub fn update_questions(&mut self, epoch: u64, value: &Value, cx: &mut Context<Self>) {
+        self.push(InteractionKind::Questions, epoch, value, cx);
+    }
+    pub fn receive(&mut self, response: &Response, cx: &mut Context<Self>) { if self.model.receive(response) { cx.notify(); } }
+    /// Use only for a confirmed local rejection before dispatch, never for an
+    /// unknown write or timeout. Actual G1 settlements go through `receive`.
+    pub fn rejected(&mut self, ticket: u64, cx: &mut Context<Self>) {
+        self.model.finish(ticket, Settlement::NotDispatched);
+        cx.notify();
+    }
+    /// Recheck after the intent reaches the parent, before issuing the wire call.
+    pub fn admits(&self, request: &InteractionRequest) -> bool {
+        let Some(p) = self.model.pending.get(&request.ticket) else { return false; };
+        p.key.epoch == request.connection_epoch && p.key.kind.method() == request.method
+            && p.incarnation == request.activation.incarnation
+            && self.input_generation != u64::MAX && self.input_generation == request.activation.input_generation
+            && self.model.scope.as_ref().is_some_and(|scope| scope.selection == request.selection)
+            && self.model.current(&p.key, request.activation) && self.model.cards[&p.key].expanded
+            && !self.model.unknown.contains(&p.key)
+    }
+    /// Call only on the parent's positive connection-owner-closed receipt, never timeout.
+    pub fn owner_closed(&mut self, epoch: u64, cx: &mut Context<Self>) {
+        self.model.closed.insert(epoch);
+        if self.model.scope.as_ref().is_some_and(|scope| scope.epoch == epoch) { self.model.navigation.retire(); }
+        self.model.pending.retain(|_, p| p.key.epoch != epoch);
+        self.model.cards.retain(|k, _| k.epoch != epoch);
+        self.model.unknown.retain(|k| k.epoch != epoch);
+        cx.notify();
+    }
+    fn dispatch(&mut self, key: &Key, activation: Activation, answer: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.accepts_input(activation, window) || !self.model.current(key, activation) || self.model.locked(key) { return; }
+        let card = &self.model.cards[key];
+        if !card.expanded { return; }
+        if let Some(input) = &card.input {
+            let editable = card.custom || matches!(field(&card.request, "method"), "input" | "editor");
+            if editable && input.update(cx, |s, cx| s.marked_text_range(window, cx).is_some()) { return; }
+        }
+        let params = match key.kind {
+            InteractionKind::Permissions => {
+                let Some(resolution) = answer.as_str() else { return; };
+                if !matches!(resolution, "deny" | "allow-once") { return; }
+                json!({"requestId":key.id,"resolution":resolution})
+            },
+            InteractionKind::Questions => json!({"requestId":key.id,"response":answer}),
+        };
+        if validate_request(AgentMode::Interactive, key.kind.method(), &params).is_err() {
+            self.model.cards.get_mut(key).unwrap().error = Some("答案超出提交限制，请修改后重试。");
+            cx.notify();
+            return;
+        }
+        let Some(tickets) = &self.tickets else { return; };
+        let Some(ticket) = tickets.get().checked_add(1).filter(|t| *t <= 9_007_199_254_740_991) else { return; };
+        if self.model.pending.contains_key(&ticket) { return; }
+        let selection = self.model.scope.as_ref().unwrap().selection;
+        tickets.set(ticket);
+        self.model.pending.insert(ticket, Pending { key: key.clone(), incarnation: activation.incarnation });
+        self.model.cards.get_mut(key).unwrap().error = None;
+        cx.emit(InteractionRequest { ticket, connection_epoch: key.epoch, selection, method: key.kind.method(), params, activation });
+        cx.notify();
+    }
+    fn submit(&mut self, key: &Key, activation: Activation, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.accepts_input(activation, window) || !self.model.current(key, activation) || self.model.locked(key) { return; }
+        let card = &self.model.cards[key];
+        if !card.expanded { return; }
+        let answer = if card.custom || matches!(field(&card.request, "method"), "input" | "editor") {
+            let Some(input) = &card.input else { return; };
+            let value = input.read(cx).value().to_string();
+            if value.trim().is_empty() { return; }
+            if card.custom { json!({"customAnswer": value}) } else { json!({"value":value}) }
+        } else {
+            let Some(choice) = &card.choice else { return; };
+            if !card.request["options"].as_array().is_some_and(|a| a.iter().any(|v| v.as_str() == Some(choice))) { return; }
+            json!({"value":choice})
+        };
+        self.dispatch(key, activation, answer, window, cx);
+    }
+}
+impl Render for InteractionPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_surface(None, window, cx)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Surface {
+    External,
+    Queue(bool),
+    Command(bool),
+}
+
+impl InteractionPanel {
+    /// Lets the composer omit its external scroll wrapper when only drawers have content.
+    pub(super) fn external_present(&self, window: &Window) -> bool {
+        let input_active = self.input_generation != u64::MAX && window.is_visible() && window.is_window_active();
+        self.model.cards.keys().any(|key| self.model.visible(key))
+            || input_active && self.inline_references.as_ref().is_some_and(|r| r.status.is_some() || !r.actions.is_empty())
+            || self.controls.as_ref().is_some_and(|controls| {
+                controls.close_label.is_some() || controls.auth_label.is_some()
+                    || controls.recovery_notice().is_some()
+                    || input_active && controls.auth_revision != u64::MAX && self.auth_input_generation != u64::MAX && controls.auth_text.is_some()
+                    || controls.actions.iter().any(|(action, _)| action.is_external())
+            })
+    }
+
+    fn render_surface(&mut self, queue: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        self.render_for(queue.map_or(Surface::External, Surface::Queue), window, cx)
+    }
+
+    fn render_for(&mut self, surface: Surface, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let external = matches!(surface, Surface::External);
+        let queue_only = matches!(surface, Surface::Queue(_));
+        let command_only = matches!(surface, Surface::Command(_));
+        let interactive = !matches!(surface, Surface::Queue(false) | Surface::Command(false));
+        let command_generation = command_only.then_some(self.command_generation);
+        if external && !self.external_present(window) {
+            self.hover.clear();
+            return div();
+        }
+        let palette = if self.forced_colors { NativePalette::Contrast } else { self.palette };
+        let c = palette.colors();
+        let keys: Vec<_> = self.model.cards.keys().filter(|key| external && self.model.visible(key)).cloned().collect();
+        let scope_generation = self.model.scope_generation;
+        let input_generation = self.input_generation;
+        let input_active = input_generation != u64::MAX && window.is_visible() && window.is_window_active();
+        if external && input_active && self.auth_input_generation != u64::MAX && self.auth_editor.is_none()
+            && let Some(challenge) = self.controls.as_ref().filter(|controls| controls.auth_revision != u64::MAX)
+                .and_then(|controls| controls.auth_text.clone()) {
+            self.auth_editor = Some(AuthEditor::new(challenge, window, cx));
+        }
+        let auth_input_generation = self.auth_input_generation;
+        let has_tickets = self.tickets.is_some();
+        let hover = match surface {
+            Surface::External => &mut self.hover,
+            Surface::Queue(_) => &mut self.queue_hover,
+            Surface::Command(_) => &mut self.command_hover,
+        };
+        let mut buttons = ButtonFrame {
+            previous: std::mem::take(hover), current: hover,
+            palette, now: self.started.elapsed().as_secs_f64(), immediate: cx.reduce_motion(),
+            active: input_active && interactive, glass: command_only, animating: false, panel: cx.weak_entity(),
+        };
+        let mut panel = div().w_full().flex().flex_col().gap_2();
+        if let Some(controls) = &self.controls {
+            let key = Key { epoch: 0, kind: InteractionKind::Permissions, id: "workspace".into() };
+            if external && let Some(label) = &controls.close_label {
+                panel = panel.child(div().text_size(px(12.)).text_color(rgb(c.text)).child(label.clone()));
+            }
+            let mut close_actions = div().id("backend-draft-close-controls").flex().flex_wrap().gap_2();
+            let mut actions = div().id("backend-workspace-controls").flex().flex_wrap().gap_2();
+            let mut has_actions = false;
+            let mut commands = command_drawer::Body::default();
+            let mut queue_actions = div().id("backend-queue-controls").flex().flex_wrap().gap_2();
+            let mut has_queue = false;
+            let mut queue_row_buttons = BTreeMap::<u64, Vec<_>>::new();
+            let mut auth_submit_button = None;
+            let auth_submit = (external && input_active && self.auth_editor.is_some()).then(||
+                (WorkspaceAction::SubmitAuthText, SharedString::from("提交本次认证回复")));
+            for (action, label) in controls.actions.iter().filter(|(action, _)| match surface {
+                Surface::External => action.is_external(),
+                Surface::Queue(_) => action.is_queue(),
+                Surface::Command(_) => action.is_command_drawer(),
+            }).chain(auth_submit.iter()) {
+                let auth = action.is_auth();
+                let submit_text = *action == WorkspaceAction::SubmitAuthText;
+                let check_ime = auth || action.is_draft_close() || action.is_queue() || action.is_command_drawer();
+                let request = WorkspaceRequest { revision: controls.revision_for(*action), action: *action };
+                let activation = Activation { scope_generation: if submit_text { auth_input_generation } else if auth { 0 } else { scope_generation },
+                    incarnation: request.revision, input_generation };
+                let id = match action {
+                    WorkspaceAction::RetrySessions => "backend-retry-sessions", WorkspaceAction::RetryHistory => "backend-retry-history",
+                    WorkspaceAction::EarlierHistory => "backend-earlier-history", WorkspaceAction::LaterHistory => "backend-later-history",
+                    WorkspaceAction::RefreshRuntime => "backend-state",
+                    WorkspaceAction::RefreshGates => "backend-gates",
+                    WorkspaceAction::RetryDraft => "backend-draft-retry",
+                    WorkspaceAction::AllowDraftClose(..) => "backend-draft-close-allow",
+                    WorkspaceAction::CancelDraftClose(..) => "backend-draft-close-cancel",
+                    WorkspaceAction::CloneSession(..) => "backend-slash-clone-action",
+                    WorkspaceAction::ApproveTrust => "backend-trust",
+                    WorkspaceAction::ConfirmSlashMode(..) => "backend-confirm-slash-mode",
+                    WorkspaceAction::CancelSlashMode(..) => "backend-cancel-slash-mode",
+                    WorkspaceAction::DraftMedia => "backend-draft-media",
+                    WorkspaceAction::OpenModels => "backend-open-models",
+                    WorkspaceAction::Model(..) => "backend-model-action",
+                    WorkspaceAction::Resume(_, ResumeAction::Choose(_)) => "backend-resume-choice",
+                    WorkspaceAction::Resume(_, ResumeAction::Cancel) => "backend-resume-cancel",
+                    WorkspaceAction::OpenAuth => "backend-open-auth",
+                    WorkspaceAction::CloseAuth => "backend-close-auth",
+                    WorkspaceAction::Auth(..) => "backend-auth-action",
+                    WorkspaceAction::SubmitAuthText => AUTH_SUBMIT_ID,
+                    WorkspaceAction::QueuePrevious(..) => "backend-queue-previous",
+                    WorkspaceAction::QueueNext(..) => "backend-queue-next",
+                    WorkspaceAction::OfferQueue(QueueOperation::Remove, _) => "backend-queue-remove",
+                    WorkspaceAction::OfferQueue(QueueOperation::Send, _) => "backend-queue-send",
+                    WorkspaceAction::OfferQueue(QueueOperation::Edit, _) => "backend-queue-edit",
+                    WorkspaceAction::RecoverQueueEdit(_) => "backend-queue-edit-recover",
+                    WorkspaceAction::ConfirmQueue(QueueOperation::Remove, _) => "backend-queue-remove-confirm",
+                    WorkspaceAction::ConfirmQueue(QueueOperation::Send, _) => "backend-queue-send-confirm",
+                    WorkspaceAction::ConfirmQueue(QueueOperation::Edit, _) => "backend-queue-edit-confirm",
+                    WorkspaceAction::CancelQueue(..) => "backend-queue-cancel",
+                };
+                let row_token = action.queue_row_token();
+                let button_key = Key { id: match *action {
+                    WorkspaceAction::Resume(token, action) => format!("{id}-{token}-{action:?}"),
+                    WorkspaceAction::CloneSession(token, action) => format!("{id}-{token}-{action:?}"),
+                    WorkspaceAction::Model(token, action) => format!("{id}-{token}-{action:?}"),
+                    WorkspaceAction::Auth(token, action) => format!("{id}-{token}-{action:?}"),
+                    WorkspaceAction::AllowDraftClose(token) | WorkspaceAction::CancelDraftClose(token)
+                    | WorkspaceAction::RecoverQueueEdit(token)
+                    | WorkspaceAction::ConfirmSlashMode(token) | WorkspaceAction::CancelSlashMode(token) => format!("{id}-{token}"),
+                    _ => row_token.map_or_else(|| id.to_owned(), |token| format!("{id}-{token}")),
+                }, ..key.clone() };
+                let current_model = matches!(action, WorkspaceAction::Model(_, ModelAction::Current(_)));
+                let disabled = !interactive || controls.history_pending && action.is_history() || current_model
+                    || command_only && (!input_active || command_generation == Some(u64::MAX));
+                let checked_key = action.checks_keyboard_press();
+                let visible = Rc::new(Cell::new(external));
+                let press_visible = visible.clone();
+                let click_visible = visible.clone();
+                let button = buttons.button(&button_key, activation, id, 0, label.clone(), disabled)
+                    .when(current_model, |button| button.border_color(rgb(c.accent)).styles(|styles| styles.disabled(|style| style.opacity(1.))))
+                    .when(checked_key, |button| button
+                        // GPUI Button still owns the focused down/up conversion. This
+                        // witness rejects repeats and character-input (IME) keydowns.
+                        .capture_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                            this.workspace_key_press = None;
+                            if let Some(key) = workspace_key_down(event)
+                                && !disabled && press_visible.get() && !window.default_prevented() && (auth || this.model.scope_generation == activation.scope_generation)
+                                && command_generation.is_none_or(|generation| generation == this.command_generation)
+                                && this.accepts_workspace(activation, request, window)
+                                && gpui_base::active_focus_trap(window, cx).is_none()
+                                && (!check_ime || !this.question_composing(window, cx))
+                                && (!submit_text || this.auth_submit_ready(activation, request, window, cx)) {
+                                this.workspace_key_press = Some((activation, request.action, key));
+                            }
+                        }))
+                        .capture_key_up(cx.listener(move |this, event: &gpui::KeyUpEvent, _, _| {
+                            if workspace_activation_key(&event.keystroke).is_none() {
+                                this.workspace_key_press = None;
+                            }
+                        })));
+                let button = button.when(submit_text, |button| button
+                    // Capture before the button can take focus and end the editor's IME session.
+                    .capture_any_mouse_down(cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                        this.auth_pointer_press = (event.button == MouseButton::Left && !window.default_prevented()
+                            && this.auth_submit_ready(activation, request, window, cx)).then_some(activation);
+                    })));
+                let resume = action.is_resume();
+                let resume_visible = click_visible.clone();
+                let button = button.when(resume, |button| button
+                    .capture_any_mouse_down(cx.listener(move |this, event: &gpui::MouseDownEvent, window, _| {
+                        // The drawer shell handles preedit before this capture.
+                        this.resume_pointer_press = (event.button == MouseButton::Left && !disabled
+                            && resume_visible.get() && command_generation == Some(this.command_generation)
+                            && this.accepts_workspace(activation, request, window))
+                            .then_some((activation, request.action, event.position));
+                    })));
+                let button = button.on_click(cx.listener(move |this, event, window, cx| {
+                    if resume {
+                        let press = this.resume_pointer_press.take();
+                        if let ClickEvent::Mouse(click) = event
+                            && press != Some((activation, request.action, click.down.position)) { return; }
+                    }
+                    let press = this.workspace_key_press.take();
+                    let pointer = this.auth_pointer_press.take();
+                    let clicked = explicit_click(event) || match event {
+                        ClickEvent::Keyboard(click) if checked_key => {
+                            press == Some((activation, request.action, click.button))
+                                && (auth || this.model.scope_generation == activation.scope_generation)
+                                && gpui_base::active_focus_trap(window, cx).is_none()
+                        }
+                        ClickEvent::Keyboard(_) => request.action.is_history() || request.action == WorkspaceAction::DraftMedia,
+                        _ => false,
+                    };
+                    // Root rechecks workspace visibility, chooser and composer IME
+                    // before forwarding the same intent as a pointer activation.
+                    if !disabled && clicked && click_visible.get() && this.accepts_workspace(activation, request, window)
+                        && command_generation.is_none_or(|generation| generation == this.command_generation
+                            && gpui_base::active_focus_trap(window, cx).is_none())
+                        && (!check_ime || !this.question_composing(window, cx)) {
+                        if submit_text {
+                            if (matches!(event, ClickEvent::Keyboard(_))
+                                || matches!(event, ClickEvent::Mouse(_)) && pointer == Some(activation))
+                                && this.auth_submit_ready(activation, request, window, cx) {
+                                this.emit_auth_submit(activation, request, cx);
+                            }
+                        } else {
+                            if matches!(request.action, WorkspaceAction::CloseAuth | WorkspaceAction::Auth(_, AuthAction::Cancel)) {
+                                this.clear_auth_text(cx);
+                            }
+                            cx.emit(request);
+                        }
+                    }
+                }));
+                let button_id = if submit_text {
+                    format!("{}-{}-{input_generation}-{auth_input_generation}", button_key.id, request.revision)
+                } else if auth {
+                    format!("{}-{}-{input_generation}", button_key.id, request.revision)
+                } else if let Some(generation) = command_generation {
+                    format!("{}-{}-{scope_generation}-{input_generation}-{generation}", button_key.id, request.revision)
+                } else {
+                    format!("{}-{}", button_key.id, request.revision)
+                };
+                let child = div().id(button_id).child(button);
+                if !external {
+                    let hover_key = (button_key, activation, id, 0);
+                    let needs_retire = buttons.current.get(&hover_key)
+                        .is_some_and(|hover| hover.hovered || hover.observed.get() || hover.displayed > 0.)
+                        || self.workspace_key_press.is_some_and(|(a, pressed, _)| a == activation && pressed == *action);
+                    let button = DrawerButton {
+                        child: child.into_any_element(), visible, panel: cx.weak_entity(), hover_key,
+                        action: *action, command_generation, needs_retire,
+                    };
+                    if command_only {
+                        commands.push(*action, button.into_any_element());
+                    } else if let Some(token) = row_token {
+                        queue_row_buttons.entry(token).or_default().push(button);
+                    } else {
+                        has_queue = true;
+                        queue_actions = queue_actions.child(button);
+                    }
+                } else if action.is_draft_close() { close_actions = close_actions.child(child); }
+                else if submit_text { auth_submit_button = Some(child); }
+                else {
+                    has_actions = true;
+                    actions = actions.child(child);
+                }
+            }
+            if command_only {
+                if buttons.animating { window.request_animation_frame(); }
+                return commands.render(controls, self.clone_label.as_ref(), palette, interactive);
+            }
+            if queue_only {
+                if buttons.animating { window.request_animation_frame(); }
+                return queue_drawer::body(controls.queue_detail.as_ref(), has_queue.then_some(queue_actions), queue_row_buttons, palette);
+            }
+            if controls.actions.iter().any(|(action, _)| action.is_draft_close()) {
+                panel = panel.child(close_actions);
+            }
+            if let Some(label) = controls.recovery_notice() {
+                panel = panel.child(div().text_size(px(12.)).text_color(rgb(c.text)).child(label.clone()));
+            }
+            if let Some(label) = &controls.auth_label {
+                panel = panel.child(div().text_size(px(12.)).text_color(rgb(c.text))
+                    .children(label.lines().map(|line| div().child(line.to_owned()))));
+            }
+            if let Some(code) = self.auth_device_code.as_ref().filter(|_| input_active && controls.auth_label.is_some()) {
+                panel = panel.child(div().text_size(px(12.)).text_color(rgb(c.text))
+                    .child("设备代码：").child(code.clone()));
+            }
+            if let (Some(editor), Some(submit)) = (&self.auth_editor, auth_submit_button) {
+                panel = panel.child(div().id("backend-auth-text-controls").w_full().flex().flex_col().gap_1()
+                    .child(Input::new(&editor.input))
+                    .children(self.auth_text_over_limit.then(|| div().text_size(px(12.)).text_color(rgb(c.text))
+                        .child("认证回复超出长度限制，请缩短后重试。")))
+                    .child(submit));
+            }
+            if has_actions { panel = panel.child(actions); }
+        }
+        if !external { return panel; }
+        if let Some(controls) = self.inline_references.as_ref().filter(|r| input_active && (r.status.is_some() || !r.actions.is_empty())) {
+            let generation = controls.generation;
+            let key = Key { epoch: 0, kind: InteractionKind::Permissions, id: "inline-reference".into() };
+            let activation = Activation { scope_generation, incarnation: generation, input_generation };
+            let mut references = div().id("backend-inline-references").w_full().flex().flex_col().gap_1();
+            if let Some(status) = &controls.status {
+                references = references.child(div().text_size(px(12.)).text_color(rgb(c.text)).child(status.clone()));
+            }
+            for (slot, (action, label)) in controls.actions.iter().enumerate() {
+                let action = *action;
+                let id = match action {
+                    InlineReferenceAction::List => "reference-list",
+                    InlineReferenceAction::Choose(..) => "reference-candidate",
+                    InlineReferenceAction::Cancel => "reference-cancel",
+                };
+                let button = buttons.button(&key, activation, id, slot, label.clone(), false)
+                    .focusable(false).tab_stop(false)
+                    // Keep the open editor's caret and IME owner. The panel is pointer-only.
+                    .on_click(cx.listener(move |this, event, window, cx| {
+                        if explicit_click(event) && this.accepts_input(activation, window)
+                            && this.model.scope_generation == scope_generation
+                            && this.inline_references.as_ref().is_some_and(|current| current.generation == generation
+                                && current.actions.iter().any(|(available, _)| *available == action))
+                        {
+                            cx.emit(InlineReferenceRequest { generation, action });
+                        }
+                    }));
+                references = references.child(div().id(format!("{id}-{generation}-{slot}")).min_w_0().overflow_hidden().child(button));
+            }
+            panel = panel.child(references);
+        }
+        for key in keys {
+            let busy = self.model.busy(&key);
+            let unknown = self.model.unknown.contains(&key);
+            let locked = busy || unknown || !input_active;
+            let card = self.model.cards.get_mut(&key).unwrap();
+            let activation = Activation { scope_generation, incarnation: card.incarnation, input_generation };
+            let v = card.request.clone();
+            let editable = key.kind == InteractionKind::Questions && (card.custom || matches!(field(&v, "method"), "input" | "editor"));
+            if editable && card.input.is_none() {
+                let prefill = field(&v, "prefill").to_string();
+                let placeholder = if card.custom { "输入自定义回答…" } else { field(&v, "placeholder") }.to_string();
+                card.input = Some(cx.new(|cx| TextareaState::new(window, cx).default_value(prefill).placeholder(placeholder).auto_grow(2, 6).submit_on_enter(false)));
+            }
+            let title = if key.kind == InteractionKind::Permissions { format!("工具权限 · {}", field(&v, "toolName")) } else { field(&v, "title").to_string() };
+            let toggle = key.clone();
+            let escape = key.clone();
+            let mut view = div().id(format!("interaction-card-{}-{:?}-{}-{}-{scope_generation}-{input_generation}", key.epoch, key.kind, key.id, card.incarnation)).w_full().flex().flex_col().gap_2().p_3()
+                .rounded(px(CARD_RADIUS)).border_1().border_color(rgb(c.border)).bg(rgb(c.panel)).text_color(rgb(c.text))
+                .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" && this.accepts_input(activation, window)
+                        && this.model.current(&escape, activation) && this.model.cards[&escape].expanded {
+                        let card = this.model.cards.get_mut(&escape).unwrap();
+                        if let Some(input) = card.input.as_ref().filter(|input| input.focus_handle(cx).is_focused(window)) {
+                            if input.update(cx, |s, cx| s.marked_text_range(window, cx).is_some()) { return; }
+                            window.blur(cx);
+                        }
+                        card.expanded = false;
+                        cx.stop_propagation(); cx.notify();
+                    }
+                }))
+                .child(buttons.button(&key, activation, "interaction-toggle", 0, format!("{} ● {}", if card.expanded { "▾" } else { "▸" }, title), !input_active)
+                    .on_click(cx.listener(move |this, event, window, cx| {
+                        if !crate::controls::primary_activation(event) || !this.accepts_input(activation, window)
+                            || !this.model.current(&toggle, activation) { return; }
+                        let card = this.model.cards.get_mut(&toggle).unwrap();
+                        if card.expanded && card.input.as_ref().is_some_and(|input| input.focus_handle(cx).is_focused(window)) {
+                            window.blur(cx);
+                        }
+                        card.expanded = !card.expanded;
+                        cx.notify();
+                    })));
+            if unknown { view = view.child(div().text_color(rgb(c.warm)).child("提交结果未确认；此请求已禁止重复提交。")); }
+            if busy { view = view.child(div().text_color(rgb(c.warm)).child("正在提交，等待实际响应…")); }
+            if let Some(error) = card.error.filter(|_| !unknown) { view = view.child(div().text_color(rgb(c.warm)).child(error)); }
+            if !card.expanded { panel = panel.child(view); continue; }
+            let body = if key.kind == InteractionKind::Permissions { format!("{}\n{}", field(&v, "summary"), field(&v, "detail")) } else { field(&v, "message").to_string() };
+            view = view.child(div().text_size(px(12.)).child(body));
+            if let Some(deadline) = v.get("timeoutAt").and_then(Value::as_f64) { view = view.child(div().text_size(px(11.)).text_color(rgb(c.muted)).child(format!("原请求截止时间（Unix ms）：{deadline}"))); }
+            if key.kind == InteractionKind::Permissions {
+                if let Some(risks) = v["risks"].as_array() { for risk in risks { if let Some(text) = risk.as_str() { view = view.child(div().text_color(rgb(c.warm)).child(text.to_string())); } } }
+                for (label, resolution) in [("拒绝", "deny"), ("仅这一次", "allow-once")] {
+                    let k = key.clone();
+                    view = view.child(buttons.button(&key, activation, resolution, 0, label, locked || !has_tickets)
+                        .on_click(cx.listener(move |this, event, window, cx| {
+                            if explicit_click(event) { this.dispatch(&k, activation, json!(resolution), window, cx); }
+                        })));
+                }
+            } else {
+                if field(&v, "method") == "select" && !card.custom {
+                    if let Some(options) = v["options"].as_array() { for (index, option) in options.iter().filter_map(Value::as_str).enumerate() {
+                        let k = key.clone(); let choice = option.to_string();
+                        let label = format!("{} {}", if card.choice.as_deref() == Some(option) { "●" } else { "○" }, option);
+                        view = view.child(div().id(format!("interaction-option-{index}")).child(buttons.button(&key, activation, "choose-option", index, label, locked)
+                            .on_click(cx.listener(move |this, event, window, cx| {
+                                if !crate::controls::primary_activation(event) || !this.accepts_input(activation, window)
+                                    || !this.model.current(&k, activation) || this.model.locked(&k) { return; }
+                                if let Some(card) = this.model.cards.get_mut(&k).filter(|card| card.expanded && !card.custom) {
+                                    if choice == CUSTOM && custom_allowed(&card.request) { card.custom = true; } else { card.choice = Some(choice.clone()); }
+                                }
+                                cx.notify();
+                            }))));
+                    } }
+                }
+                if editable { if let Some(input) = &card.input {
+                    view = view.child(InputBase::new("interaction-answer").w_full().p_2().rounded(px(8.)).border_1().border_color(rgb(c.border)).bg(rgb(c.surface))
+                        .focused(input.focus_handle(cx).is_focused(window)).child(Textarea::new(input)));
+                } }
+                if card.custom {
+                    let k = key.clone();
+                    view = view.child(buttons.button(&key, activation, "return-options", 0, "返回选项（保留草稿）", locked)
+                        .on_click(cx.listener(move |this, event, window, cx| {
+                            if !crate::controls::primary_activation(event) || !this.accepts_input(activation, window)
+                                || !this.model.current(&k, activation) || this.model.locked(&k) { return; }
+                            if let Some(card) = this.model.cards.get_mut(&k).filter(|card| card.expanded && card.custom) {
+                                if card.input.as_ref().is_some_and(|input| input.focus_handle(cx).is_focused(window)) { window.blur(cx); }
+                                card.custom = false;
+                            }
+                            cx.notify();
+                        })));
+                }
+                if field(&v, "method") == "confirm" {
+                    for (label, confirmed) in [("确认", true), ("否", false)] { let k = key.clone();
+                        view = view.child(buttons.button(&key, activation, if confirmed { "confirm-yes" } else { "confirm-no" }, 0, label, locked || !has_tickets)
+                            .on_click(cx.listener(move |this, event, w, cx| {
+                                if explicit_click(event) { this.dispatch(&k, activation, json!({"confirmed":confirmed}), w, cx); }
+                            })));
+                    }
+                } else { let k = key.clone();
+                    view = view.child(buttons.button(&key, activation, "submit-answer", 0, "发送答案", locked || !has_tickets)
+                        .on_click(cx.listener(move |this, event, w, cx| {
+                            if explicit_click(event) { this.submit(&k, activation, w, cx); }
+                        })));
+                }
+                let k = key.clone();
+                view = view.child(buttons.button(&key, activation, "cancel-answer", 0, "取消提问", locked || !has_tickets)
+                    .on_click(cx.listener(move |this, event, w, cx| {
+                        if explicit_click(event) { this.dispatch(&k, activation, json!({"cancelled":true}), w, cx); }
+                    })));
+                view = view.child(div().text_size(px(11.)).text_color(rgb(c.muted)).child("答案将进入模型上下文及会话历史。请勿提供密码或密钥；回答后仍沿工具权限检查。"));
+            }
+            panel = panel.child(view);
+        }
+        if buttons.animating { window.request_animation_frame(); }
+        panel
+    }
+}

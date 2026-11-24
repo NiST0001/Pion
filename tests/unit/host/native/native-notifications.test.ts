@@ -84,7 +84,7 @@ describe('NativeNotificationService (pure injected child mocks)', () => {
       children[index].finish()
       await work
     }
-    expect(service.snapshot()).toMatchObject({ pending: 0, closeUnknown: false })
+    expect(service.snapshot()).toMatchObject({ pending: 0, closeUnknown: false, lastDelivery: 'submitted' })
     await service.shutdown()
   })
 
@@ -92,11 +92,15 @@ describe('NativeNotificationService (pure injected child mocks)', () => {
     const request = permission()
     const guard = vi.fn()
     const { service, spawn, children } = setup({ assertRequestCurrent: guard })
-    const work = service.permission(request, { sessionName: 'real session' })
+    const work = service.permission(request, { sessionName: 'real session',
+      origin: { cwd: '/worktrees/actual', sessionPath: '/sessions/actual.jsonl' } })
     await flush()
-    expect(guard).toHaveBeenCalledWith(request)
+    expect(guard).toHaveBeenCalledWith(request, expect.objectContaining({ sessionName: 'real session' }))
     const args = spawn.mock.calls[0][1]
     expect(args[3]).toContain('会话：real session')
+    expect(args[3]).toContain('项目/工作树：actual')
+    expect(args[3]).toContain('会话文件：actual.jsonl')
+    expect(args[3]).not.toContain('项目/工作树：project')
     expect(args[3]).toContain('echo &lt;hello&gt;')
     expect(args.join('\n')).not.toContain('点击')
     expect(args.join('\n')).not.toContain('--action')
@@ -175,6 +179,8 @@ describe('NativeNotificationService (pure injected child mocks)', () => {
     await flush()
     await vi.advanceTimersByTimeAsync(11)
     expect(service.snapshot()).toMatchObject({ pending: 1, closeUnknown: true })
+    await expect(service.completion(completion)).rejects.toThrow('Native notification helper request failed')
+    expect(spawn).toHaveBeenCalledTimes(1)
     const joined = vi.fn()
     const shutdown = service.shutdown().then(joined)
     await expect(service.completion(completion)).rejects.toThrow('Native notification helper request failed')
@@ -199,7 +205,7 @@ describe('NativeNotificationService (pure injected child mocks)', () => {
     expect(service.snapshot().pending).toBe(1)
     children[0].finish(1)
     await failed
-    expect(service.snapshot().pending).toBe(0)
+    expect(service.snapshot()).toMatchObject({ pending: 0, lastDelivery: 'failed' })
     await service.shutdown()
   })
 

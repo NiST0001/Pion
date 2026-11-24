@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { createNativeP4AuthController, type NativeP4AuthSourceSnapshot } from '../../../../src/host/native/business/auth'
+import { createNativeP4AuthController, type NativeP4AuthController, type NativeP4AuthSourceSnapshot } from '../../../../src/host/native/business/auth'
+import type { NativeP4AuthState } from '../../../../src/shared/desktop-protocol/native-p4-auth'
 import { parseNativeP4ModelsArgs } from '../../../../src/shared/desktop-protocol/native-p4-models'
 
 function fixture(withExternal = true) {
@@ -34,6 +35,31 @@ describe('native global provider authentication', () => {
     expect(state.challenge?.secret).toBe(true)
     expect(JSON.stringify(state)).not.toContain('https://')
     expect(JSON.stringify(state)).not.toContain('receipt')
+  })
+  it('orders reply and observer samples even when a synchronous push precedes the begin reply', async () => {
+    let finish!: () => void
+    const completion = new Promise<void>(resolve => { finish = resolve })
+    const samples: NativeP4AuthState[] = []
+    const controller: NativeP4AuthController = createNativeP4AuthController({
+      assertOwner() {},
+      readProviders: () => [{ id: 'provider', authMethods: [] }],
+      changed: () => { samples.push(controller.read()) },
+      begin: () => {
+        samples.push(controller.read())
+        return { completion, read: () => { throw new Error('Logout has no challenge source') }, cancel() {}, reply() {} }
+      }
+    })
+    const idle = controller.read()
+    const started = controller.begin('logout', 'provider', 'oauth')
+    expect(samples[0].operationId).toBeNull()
+    expect(samples[0].revision!).toBeGreaterThan(idle.revision!)
+    expect(started.revision!).toBeGreaterThan(samples[0].revision!)
+    expect(() => controller.cancel(started.operationId!)).toThrow('Logout cannot be cancelled')
+    expect(controller.read().actualPending).toBe(true)
+    finish()
+    await completion
+    expect(samples[1]).toMatchObject({ phase: 'completed', actualPending: false })
+    expect(samples[1].revision!).toBeGreaterThan(started.revision!)
   })
   it('holds the actual service Promise after cancel and retirement', async () => {
     const f = fixture()

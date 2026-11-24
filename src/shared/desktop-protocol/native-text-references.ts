@@ -3,6 +3,9 @@ import { isNativeReferencePath } from './native-references'
 import { parseNativeConversationParams, type NativeConversationTarget } from './native-conversation'
 
 export const NATIVE_TEXT_REFERENCE_LIMITS = Object.freeze({ count: 32, bytes: 1024 * 1024, messageBytes: 24 * 1024 * 1024, groups: 8 })
+// Fits the ordinary G1 frame even with worst-case JSON escaping.
+export const NATIVE_TEXT_REFERENCE_PREVIEW_BYTES = 8 * 1024
+export interface NativeTextReferencePreview { id: string; text: string; truncated: boolean }
 export interface NativeTextReferenceReceipt {
   id: string
   name: string
@@ -13,6 +16,7 @@ export interface NativeTextReferenceReceipt {
 export interface NativeTextReferenceParameters {
   'references.prepare': { target: NativeConversationTarget; path: string }
   'references.release': { target: NativeConversationTarget; ids: string[] }
+  'references.preview': { target: NativeConversationTarget; id: string }
 }
 export type NativeTextReferenceMethod = keyof NativeTextReferenceParameters
 const extensions = new Set('bash c cc cfg conf cpp cs csharp css csv dockerfile env go graphql gql h hpp htm html ini java js json jsonc jsx kt less lock log markdown md mdx mjs mts patch php py rb rs sass scss sh sql svelte swift toml ts tsx txt vue xml yaml yml zsh'.split(' '))
@@ -36,11 +40,13 @@ export function parseNativeTextReferenceParams<M extends NativeTextReferenceMeth
   const parsed = parseDesktopJson(raw, 32 * 1024)
   const p = parsed.ok ? parsed.value : undefined
   const prepare = method === 'references.prepare'
-  if ((!prepare && method !== 'references.release') || !p || typeof p !== 'object' || Array.isArray(p)
-    || Object.keys(p).length !== 2 || !Object.hasOwn(p, 'target') || !Object.hasOwn(p, prepare ? 'path' : 'ids')) throw new Error('Invalid native text reference parameters')
+  const preview = method === 'references.preview'
+  if ((!prepare && !preview && method !== 'references.release') || !p || typeof p !== 'object' || Array.isArray(p)
+    || Object.keys(p).length !== 2 || !Object.hasOwn(p, 'target') || !Object.hasOwn(p, prepare ? 'path' : preview ? 'id' : 'ids')) throw new Error('Invalid native text reference parameters')
   const record = p as Record<string, unknown>
   const target = parseNativeConversationParams('conversation.select', JSON.stringify({ target: record.target })).target
   if (prepare ? !isNativeTextReferencePath(record.path) : false) throw new Error('Invalid native text reference path')
-  if (!prepare) validateNativeTextReferenceIds(record.ids)
+  if (preview && !isNativeTextReferenceId(record.id)) throw new Error('Invalid native text reference ID')
+  if (!prepare && !preview) validateNativeTextReferenceIds(record.ids)
   return { ...record, target } as unknown as NativeTextReferenceParameters[M]
 }

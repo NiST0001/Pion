@@ -17,14 +17,13 @@ fn image_bytes(width: u32, height: u32, max_dimension: u32) -> Result<u64, Strin
 
 pub(crate) struct ImageBackground {
     texture: wgpu::Texture,
+    view: wgpu::TextureView,
     width: u32,
     height: u32,
-    group: wgpu::BindGroup,
-    pipeline: wgpu::RenderPipeline,
 }
 
 impl ImageBackground {
-    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, uniform: &wgpu::Buffer, width: u32, height: u32, rgba: &[u8]) -> Result<Self, String> {
+    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height: u32, rgba: &[u8]) -> Result<Self, String> {
         let bytes = image_bytes(width, height, device.limits().max_texture_dimension_2d)?;
         if u64::try_from(rgba.len()).ok() != Some(bytes) {
             return Err("image background RGBA byte count mismatch".into());
@@ -40,33 +39,10 @@ impl ImageBackground {
             rgba, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) }, size,
         );
         let view = texture.create_view(&Default::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("image-background"), address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge, mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear, ..Default::default()
-        });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("image-background"), entries: &[
-                wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: std::num::NonZeroU64::new(176) }, count: None },
-                wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
-                wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
-            ],
-        });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("image-background"), layout: &layout, entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
-        ] });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("image-background"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/image_background.wgsl").into()) });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("image-background"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("image-background"), layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[] },
-            fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs_main"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba16Float, blend: None, write_mask: wgpu::ColorWrites::ALL })] }),
-            primitive: Default::default(), depth_stencil: None, multisample: Default::default(), multiview_mask: None, cache: None,
-        });
-        Ok(Self { texture, width, height, group, pipeline })
+        Ok(Self { texture, view, width, height })
     }
+
+    pub(crate) fn view(&self) -> &wgpu::TextureView { &self.view }
 
     pub(crate) fn update(&self, queue: &wgpu::Queue, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
         if (width, height) != (self.width, self.height) { return Err("media frame dimensions changed".into()); }
@@ -80,17 +56,6 @@ impl ImageBackground {
         Ok(())
     }
 
-    pub(crate) fn encode(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, timestamp: Option<wgpu::RenderPassTimestampWrites<'_>>) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("image-background"), color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target, depth_slice: None, resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-            })], timestamp_writes: timestamp, ..Default::default()
-        });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.group, &[]);
-        pass.draw(0..3, 0..1);
-    }
 }
 
 #[cfg(test)]

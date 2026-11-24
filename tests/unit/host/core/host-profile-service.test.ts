@@ -1,10 +1,9 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { openProfileService } from '../../../../src/host/profile-service'
 import { createProfileSettings } from '../../../../src/host/profile-settings'
-import { ProfileWriter } from '../../../../src/host/profile-writer'
 import { parseProfileRequest } from '../../../../src/shared/desktop-protocol/profile'
 
 vi.mock('electron', () => { throw new Error('profile service must not load Electron') })
@@ -13,19 +12,19 @@ async function root() { const path = await mkdtemp(join(tmpdir(), 'pion-profile-
 afterEach(async () => { await Promise.all(roots.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
 const request = (id: number, method: string, params: unknown = null) => parseProfileRequest(JSON.stringify({ kind: 'request', id, method, params }))
 
-it('uses the existing domain stores under one writer with explicit, SDK-free requests', async () => {
-  const path = await root()
+it('uses SDK-free stores and opens independent connections without creating the profile', async () => {
+  const path = join(await root(), 'missing')
   const service = await openProfileService(path)
+  const next = await openProfileService(path)
   try {
     expect(await service.request(request(1, 'control.status'))).toMatchObject({ agentEnabled: false })
+    expect(await next.request(request(1, 'control.status'))).toMatchObject({ agentEnabled: false })
+    await expect(lstat(path)).rejects.toMatchObject({ code: 'ENOENT' })
     await expect(service.request(request(2, 'theme.set', 'division-dark'))).resolves.toBe('division-dark')
     await expect(service.request(request(3, 'theme.get'))).resolves.toBe('division-dark')
     await expect(service.request(request(4, 'questions.set', { timeoutMinutes: null }))).resolves.toEqual({ timeoutMinutes: null })
     expect(JSON.parse(await readFile(join(path, 'pion-questions.json'), 'utf8'))).toEqual({ timeoutMinutes: null })
-    await expect(openProfileService(path)).rejects.toMatchObject({ code: 'EEXIST' })
-  } finally { await service.shutdown() }
-  const next = await openProfileService(path)
-  await next.shutdown()
+  } finally { await Promise.all([service.shutdown(), next.shutdown()]) }
 })
 
 it('passes the connection fence into the existing question-store publication guard', async () => {
@@ -61,8 +60,12 @@ it('retirement and public read failure do not release a store’s still-pending 
   })
   await expect(service.request(request(1, 'theme.get'))).rejects.toThrow('public deadline')
   const shutdown = service.shutdown()
-  expect(service.shutdown()).toBe(shutdown)
-  await expect(service.request(request(2, 'control.status'))).rejects.toThrow('retired')
-  try { await expect(ProfileWriter.acquire(path)).rejects.toMatchObject({ code: 'EEXIST' }) }
-  finally { finish(); await shutdown }
+  let settled = false
+  void shutdown.then(() => { settled = true }, () => { settled = true })
+  try {
+    expect(service.shutdown()).toBe(shutdown)
+    await expect(service.request(request(2, 'control.status'))).rejects.toThrow('retired')
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(settled).toBe(false)
+  } finally { finish(); await shutdown }
 })

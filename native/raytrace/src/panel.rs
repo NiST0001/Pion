@@ -1,37 +1,48 @@
 //! Instance-local F12 panel model. Rendering and event ownership stay with the host.
-use pion_ui::{ValueRange, ScalarRamp, scroll::SmoothScroll};
+use pion_ui::{ValueRange, ScalarRamp, animation::Disclosure, scroll::SmoothScroll};
 use crate::ramps::{RampSet, RampTarget};
 use crate::ramp_editor::RampEditor;
 use crate::panel_layout::{Category, CATEGORIES, SECTION_COUNT, sections};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Control { CurveBrightnessRamp, CurveWidthRamp, CurveSaturationRamp, ParticleBrightnessRamp, ParticleSizeRamp, ParticleSaturationRamp, GlowRamp, Paused, CurveBrightness, CurveWidth, CurveSaturation, ParticleBrightness, ParticleSize, ParticleSaturation, MotionSpeed, AntiAlias, AaSamples, AaStrength, AaThreshold, AaRadius, Glass, EdgeWidth, GlassRed, GlassGreen, GlassBlue, Opacity, ReflectionStrength, ReflectionRoughness, BackgroundBlur, Bloom, Denoise, Exposure, Sharpen, GlassSamples, Roulette, RouletteStart, RouletteVariance, Resample, Defaults }
+pub enum Control { CurveBrightnessRamp, CurveWidthRamp, CurveSaturationRamp, ParticleBrightnessRamp, ParticleSizeRamp, ParticleSaturationRamp, Paused, CurveBrightness, CurveWidth, CurveSaturation, ParticleBrightness, ParticleSize, ParticleSaturation, MotionSpeed, AntiAlias, AaStrength, AaThreshold, AaRadius, Glass, EdgeWidth, GlassRed, GlassGreen, GlassBlue, Opacity, ReflectionStrength, ReflectionRoughness, BackgroundBlur, Exposure, Sharpen, UiRed, UiGreen, UiBlue, Defaults, Target, UiBrightness, GlassBrightness }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PanelValues {
     pub ramps: RampSet,
     pub paused: bool, pub curve_brightness: f32, pub curve_width: f32, pub curve_saturation: f32,
     pub particle_brightness: f32, pub particle_size: f32, pub particle_saturation: f32, pub motion_speed: f32,
-    pub anti_alias: bool, pub aa_samples: u32, pub aa_strength: f32, pub aa_threshold: f32, pub aa_radius: f32,
+    pub anti_alias: bool, pub aa_strength: f32, pub aa_threshold: f32, pub aa_radius: f32,
     pub glass: bool, pub reflection_strength: f32, pub reflection_roughness: f32,
-    pub background_blur: f32, pub bloom: bool, pub denoise: bool, pub exposure: f32,
-    pub glass_samples: u32, pub roulette: bool, pub roulette_start: u32, pub roulette_variance: f32,
+    pub background_blur: f32, pub exposure: f32,
     pub glass_edge_width: f32, pub glass_color: [f32; 3], pub glass_opacity: f32, pub sharpen: f32,
+    pub ui_brightness: f32, pub ui_color: [f32; 3], pub glass_brightness: f32,
+    pub target_index: u32, pub override_mask: u64,
 }
 impl Default for PanelValues {
-    fn default() -> Self { Self { ramps: RampSet::default(), paused: false, curve_brightness: 1.0, curve_width: 1.0, curve_saturation: 1.0, particle_brightness: 1.0, particle_size: 1.0, particle_saturation: 1.0, motion_speed: 1.0, anti_alias: true, aa_samples: 8, aa_strength: 0.75, aa_threshold: 0.0625, aa_radius: 1.0, glass: true, reflection_strength: 0.04, reflection_roughness: 0.0, background_blur: 0.0, bloom: false, denoise: false, exposure: 0.0, glass_samples: crate::quality::TraceQuality::default().glass_samples(), roulette: true, roulette_start: 1, roulette_variance: 0.0, glass_edge_width: crate::scene::GLASS_EDGE_WIDTH_DEFAULT, glass_color: [1.0; 3], glass_opacity: 0.0, sharpen: 2.0 } }
+    fn default() -> Self {
+        let aa = crate::antialias::AntiAliasing::default();
+        Self { ramps: RampSet::default(), paused: false, curve_brightness: 1.0, curve_width: 1.0, curve_saturation: 1.0,
+            particle_brightness: 1.0, particle_size: 1.0, particle_saturation: 1.0, motion_speed: 1.0,
+            anti_alias: aa.enabled, aa_strength: aa.strength, aa_threshold: aa.threshold, aa_radius: aa.radius,
+            glass: true, reflection_strength: crate::scene::GLASS_REFLECTANCE_DEFAULT, reflection_roughness: crate::scene::GLASS_ROUGHNESS_DEFAULT,
+            background_blur: 0.0, exposure: 0.0, glass_edge_width: crate::scene::GLASS_EDGE_WIDTH_DEFAULT,
+            glass_color: [1.0; 3], glass_opacity: 0.0, sharpen: 2.0, ui_brightness: 1.0, ui_color: [1.0; 3],
+            glass_brightness: 1.0, target_index: 0, override_mask: 0 }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PanelEdit { pub control: Control, pub value: f32, pub ramp: Option<ScalarRamp> }
+pub struct PanelEdit { pub control: Control, pub value: f32, pub ramp: Option<ScalarRamp>, pub inherit: bool }
 impl PanelEdit {
-    pub fn scalar(control: Control, value: f32) -> Self { Self { control, value, ramp: None } }
-    pub fn ramp(control: Control, curve: ScalarRamp) -> Self { Self { control, value: 0.0, ramp: Some(curve) } }
+    pub fn scalar(control: Control, value: f32) -> Self { Self { control, value, ramp: None, inherit: false } }
+    pub fn ramp(control: Control, curve: ScalarRamp) -> Self { Self { control, value: 0.0, ramp: Some(curve), inherit: false } }
+    pub fn inherit(control: Control) -> Self { Self { control, value: 0.0, ramp: None, inherit: true } }
 }
 impl Control {
     pub fn ramp_target(self) -> Option<RampTarget> { Some(match self {
         Self::CurveBrightnessRamp => RampTarget::CurveBrightness, Self::CurveWidthRamp => RampTarget::CurveWidth,
         Self::CurveSaturationRamp => RampTarget::CurveSaturation, Self::ParticleBrightnessRamp => RampTarget::ParticleBrightness,
         Self::ParticleSizeRamp => RampTarget::ParticleSize, Self::ParticleSaturationRamp => RampTarget::ParticleSaturation,
-        Self::GlowRamp => RampTarget::Glow, _ => return None,
+        _ => return None,
     }) }
 }
 #[derive(Clone, Copy, Debug)]
@@ -45,7 +56,7 @@ pub struct PanelDraw { pub commands: Vec<DrawCommand> }
 pub enum PanelKey { Tab, Left, Right, Up, Down, Home, End, Insert, Delete, Interpolation, Activate }
 
 #[cfg(test)]
-const CONTROLS: &[Control] = &[Control::Paused, Control::MotionSpeed, Control::CurveBrightness, Control::CurveWidth, Control::CurveSaturation, Control::ParticleBrightness, Control::ParticleSize, Control::ParticleSaturation, Control::CurveBrightnessRamp, Control::CurveWidthRamp, Control::CurveSaturationRamp, Control::ParticleBrightnessRamp, Control::ParticleSizeRamp, Control::ParticleSaturationRamp, Control::GlowRamp, Control::Glass, Control::EdgeWidth, Control::GlassRed, Control::GlassGreen, Control::GlassBlue, Control::Opacity, Control::ReflectionStrength, Control::ReflectionRoughness, Control::BackgroundBlur, Control::Bloom, Control::Denoise, Control::Exposure, Control::Sharpen, Control::AntiAlias, Control::AaSamples, Control::AaStrength, Control::AaThreshold, Control::AaRadius, Control::GlassSamples, Control::Roulette, Control::RouletteStart, Control::RouletteVariance, Control::Resample, Control::Defaults];
+use crate::appearance::persistent_controls;
 const ROW: f32 = 44.0;
 const SHORT_ROW: f32 = 32.0;
 const SECTION_ROW: f32 = 30.0;
@@ -63,7 +74,9 @@ fn panel_rect(size: (u32, u32)) -> Rect {
 }
 fn category_rect(category: Category, size: (u32, u32)) -> Rect {
     let p = panel_rect(size); let h = header_height(size); let title = h * 0.32;
-    let i = category.index(); let w = p.width / 3.0; let row = (h - title) / 2.0;
+    let i = category.index(); let row = (h - title) / 2.0;
+    let columns = if i < 3 { 3 } else { CATEGORIES.len() - 3 };
+    let w = p.width / columns as f32;
     Rect { x: p.x + (i % 3) as f32 * w, y: title + (i / 3) as f32 * row, width: w, height: row }
 }
 fn category_at(position: [f32;2], size: (u32,u32)) -> Option<Category> {
@@ -77,25 +90,21 @@ fn viewport(size: (u32, u32)) -> Rect {
 }
 fn range(c: Control) -> Option<ValueRange> {
     let (min, max, step) = match c {
-        Control::CurveBrightness => (0.0, 4.0, 0.05),
+        Control::CurveBrightness | Control::UiBrightness | Control::GlassBrightness => (0.0, 4.0, 0.05),
         Control::CurveWidth | Control::ParticleSize => (0.25, 4.0, 0.05),
         Control::CurveSaturation | Control::ParticleSaturation => (0.0, 2.0, 0.05),
         Control::ParticleBrightness => (0.0, 6.0, 0.05),
         Control::MotionSpeed => (0.0, 3.0, 0.05),
-        Control::AaSamples => (1.0, 16.0, 1.0),
         Control::AaStrength => (0.0, 1.0, 0.05),
         Control::AaThreshold => (0.01, 0.25, 0.005),
         Control::AaRadius => (0.5, 2.0, 0.1),
         Control::EdgeWidth => (0.004, 0.070, 0.001),
-        Control::GlassRed | Control::GlassGreen | Control::GlassBlue => (0.0, 1.0, 1.0 / 255.0),
-        Control::GlassSamples => (1.0, 512.0, 1.0),
-        Control::RouletteStart => (1.0, 12.0, 1.0),
+        Control::GlassRed | Control::GlassGreen | Control::GlassBlue | Control::UiRed | Control::UiGreen | Control::UiBlue => (0.0, 1.0, 1.0 / 255.0),
         Control::Opacity => (0.0, 1.0, 0.01),
         Control::Sharpen => (0.0, 10.0, 0.05),
-        Control::ReflectionStrength => (0.04, 0.40, 0.01),
+        Control::ReflectionStrength => (0.0, 4.0, 0.01),
         Control::ReflectionRoughness => (0.0, 0.35, 0.01),
         Control::BackgroundBlur => (0.0, 1.0, 0.01),
-        Control::RouletteVariance => (0.0, 1.0, 0.05),
         Control::Exposure => (-6.0, 6.0, 0.1),
         _ => return None,
     }; Some(ValueRange { min, max, step })
@@ -106,34 +115,36 @@ fn label(c: Control) -> &'static str { match c {
     Control::CurveBrightness => "曲线亮度倍率", Control::CurveWidth => "曲线宽度倍率", Control::CurveSaturation => "曲线饱和度倍率",
     Control::ParticleBrightness => "粒子亮度倍率", Control::ParticleSize => "粒子大小倍率", Control::ParticleSaturation => "粒子饱和度倍率",
     Control::CurveBrightnessRamp => "曲线亮度 Ramp", Control::CurveWidthRamp => "曲线宽度 Ramp", Control::CurveSaturationRamp => "曲线饱和度 Ramp",
-    Control::ParticleBrightnessRamp => "粒子亮度 Ramp", Control::ParticleSizeRamp => "粒子大小 Ramp", Control::ParticleSaturationRamp => "粒子饱和度 Ramp", Control::GlowRamp => "辉光 Ramp",
-    Control::AntiAlias => "边缘抗锯齿", Control::AaSamples => "玻璃累积步进", Control::AaStrength => "AA 强度",
+    Control::ParticleBrightnessRamp => "粒子亮度 Ramp", Control::ParticleSizeRamp => "粒子大小 Ramp", Control::ParticleSaturationRamp => "粒子饱和度 Ramp",
+    Control::AntiAlias => "边缘抗锯齿", Control::AaStrength => "AA 强度",
     Control::AaThreshold => "AA 阈值", Control::AaRadius => "AA 半径",
-    Control::Glass => "玻璃", Control::EdgeWidth => "反射边宽",
+    Control::Glass => "玻璃", Control::EdgeWidth => "光学边宽",
     Control::GlassRed => "玻璃颜色 R", Control::GlassGreen => "玻璃颜色 G", Control::GlassBlue => "玻璃颜色 B",
     Control::Opacity => "玻璃不透明度", Control::Sharpen => "锐化", Control::ReflectionStrength => "反射强度",
     Control::ReflectionRoughness => "反射粗糙度", Control::BackgroundBlur => "毛玻璃粗糙度",
-    Control::Bloom => "Bloom", Control::Denoise => "降噪", Control::Exposure => "曝光",
-    Control::GlassSamples => "玻璃采样/帧", Control::Roulette => "俄罗斯轮盘赌",
-    Control::RouletteStart => "RR 起始反弹", Control::RouletteVariance => "RR 方差抑制", Control::Resample => "重新采样", Control::Defaults => "恢复默认",
+    Control::Exposure => "曝光", Control::Defaults => "恢复默认",
+    Control::Target => "对象", Control::UiBrightness => "光源亮度", Control::UiRed => "光源颜色 R (倍率)", Control::UiGreen => "光源颜色 G (倍率)", Control::UiBlue => "光源颜色 B (倍率)", Control::GlassBrightness => "透射亮度",
 } }
 fn value(c: Control, v: &PanelValues) -> f32 { match c {
-    Control::CurveBrightnessRamp | Control::CurveWidthRamp | Control::CurveSaturationRamp | Control::ParticleBrightnessRamp | Control::ParticleSizeRamp | Control::ParticleSaturationRamp | Control::GlowRamp => 0.0,
+    Control::CurveBrightnessRamp | Control::CurveWidthRamp | Control::CurveSaturationRamp | Control::ParticleBrightnessRamp | Control::ParticleSizeRamp | Control::ParticleSaturationRamp => 0.0,
     Control::Paused => v.paused as u8 as f32, Control::MotionSpeed => v.motion_speed,
     Control::CurveBrightness => v.curve_brightness, Control::CurveWidth => v.curve_width, Control::CurveSaturation => v.curve_saturation,
     Control::ParticleBrightness => v.particle_brightness, Control::ParticleSize => v.particle_size, Control::ParticleSaturation => v.particle_saturation,
-    Control::AntiAlias => v.anti_alias as u8 as f32, Control::AaSamples => v.aa_samples as f32,
+    Control::AntiAlias => v.anti_alias as u8 as f32,
     Control::AaStrength => v.aa_strength, Control::AaThreshold => v.aa_threshold, Control::AaRadius => v.aa_radius,
     Control::Glass => v.glass as u8 as f32,
     Control::EdgeWidth => v.glass_edge_width, Control::GlassRed => v.glass_color[0],
     Control::GlassGreen => v.glass_color[1], Control::GlassBlue => v.glass_color[2],
     Control::Opacity => v.glass_opacity, Control::Sharpen => v.sharpen,
     Control::ReflectionStrength => v.reflection_strength, Control::ReflectionRoughness => v.reflection_roughness,
-    Control::BackgroundBlur => v.background_blur, Control::Bloom => v.bloom as u8 as f32,
-    Control::Denoise => v.denoise as u8 as f32, Control::Exposure => v.exposure,
-    Control::GlassSamples => v.glass_samples as f32, Control::Roulette => v.roulette as u8 as f32,
-    Control::RouletteStart => v.roulette_start as f32, Control::RouletteVariance => v.roulette_variance, Control::Resample | Control::Defaults => 0.0,
+    Control::BackgroundBlur => v.background_blur,
+    Control::Exposure => v.exposure,
+    Control::Defaults => 0.0,
+    Control::Target => v.target_index as f32, Control::UiBrightness => v.ui_brightness,
+    Control::UiRed => v.ui_color[0], Control::UiGreen => v.ui_color[1], Control::UiBlue => v.ui_color[2],
+    Control::GlassBrightness => v.glass_brightness,
 } }
+impl PanelValues { pub fn get(&self, control: Control) -> f32 { value(control, self) } }
 fn fraction(c: Control, v: f32) -> f32 {
     let Some(r) = range(c) else { return 0.0; };
     (r.constrain(v).unwrap_or(r.min) - r.min) / (r.max - r.min)
@@ -150,30 +161,55 @@ fn track(size: (u32, u32)) -> (f32, f32) {
     (p.x + inset, (p.width - inset * 2.0).max(1.0))
 }
 #[derive(Clone, Copy)]
-struct Drag { control: Control, before: f32, last: f32 }
+struct Drag { control: Control, before: f32, last: f32, inherited: bool }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Focus { Category(Category), Section(usize), Control(Control) }
 #[derive(Clone, Copy)]
-struct Item { focus: Focus, top: f32, height: f32 }
-pub struct Panel { open: bool, focus: Option<Focus>, category: Category, scroll: [SmoothScroll; 6], collapsed: [bool; SECTION_COUNT], drag: Option<Drag>, editor: RampEditor }
+struct Item { focus: Focus, top: f32, height: f32, body_clip: Option<(f32, f32)>, selectable: bool }
+impl Item {
+    fn new(focus: Focus, top: f32, height: f32) -> Self {
+        Self { focus, top, height, body_clip: None, selectable: true }
+    }
+    fn end(self) -> f32 {
+        let bottom = self.top + self.height;
+        self.body_clip.map_or(bottom, |(_, end)| bottom.min(end))
+    }
+    fn clip(self, view: Rect, scroll: f32) -> Rect { list_clip(view, scroll, self.top, self.end()) }
+    fn fully_visible(self, view: Rect, scroll: f32) -> bool {
+        // Reveal computes scroll by subtracting the viewport height; allow the
+        // subpixel floating-point round trip at its boundary.
+        self.selectable && self.top >= scroll && self.top + self.height <= scroll + view.height + 0.0001
+    }
+}
+fn list_clip(view: Rect, scroll: f32, top: f32, bottom: f32) -> Rect {
+    let y = (view.y + (top - scroll)).max(view.y);
+    let end = (view.y + (bottom - scroll)).min(view.y + view.height);
+    Rect { y, height: (end - y).max(0.0), ..view }
+}
+struct ListLayout { items: Vec<Item>, height: f32 }
+pub struct Panel { open: bool, focus: Option<Focus>, category: Category, scroll: [SmoothScroll; CATEGORIES.len()], folds: [Disclosure; SECTION_COUNT], drag: Option<Drag>, editor: RampEditor, target_index: u32 }
 impl Default for Panel {
-    fn default() -> Self { Self { open: false, focus: None, category: Category::Render, scroll: std::array::from_fn(|_| SmoothScroll::default()), collapsed: [false; SECTION_COUNT], drag: None, editor: RampEditor::default() } }
+    fn default() -> Self { Self { open: false, focus: None, category: Category::Render, scroll: std::array::from_fn(|_| SmoothScroll::default()), folds: std::array::from_fn(|_| Disclosure::new(true)), drag: None, editor: RampEditor::default(), target_index: 0 } }
 }
 impl Panel {
     pub fn is_open(&self) -> bool { self.open }
     pub fn toggle(&mut self) -> Option<PanelEdit> {
-        let edit = self.cancel_drag(); self.open = !self.open; self.focus = None; edit
+        let edit = self.cancel_drag();
+        self.advance_folds(0.0, true);
+        self.open = !self.open; self.focus = None; edit
     }
     pub fn cancel_drag(&mut self) -> Option<PanelEdit> {
         self.cancel_scrolling();
-        self.editor.cancel().or_else(|| self.drag.take().map(|d| PanelEdit::scalar(d.control, d.before)))
+        self.editor.cancel().or_else(|| self.drag.take().map(|d| if d.inherited { PanelEdit::inherit(d.control) } else { PanelEdit::scalar(d.control, d.before) }))
     }
     pub fn is_dragging(&self) -> bool { self.drag.is_some() || self.editor.is_dragging() }
     /// Cancel the active transaction and reconcile focus after a surface size change.
     pub fn reflow(&mut self, size: (u32, u32)) -> Option<PanelEdit> {
         let rollback = self.cancel_drag();
-        if !compact(size) {
-            if matches!(self.focus, Some(Focus::Section(_) | Focus::Control(_))) && !self.items().iter().any(|item| Some(item.focus) == self.focus) { self.focus = None; }
+        if compact(size) {
+            self.advance_folds(0.0, true);
+        } else {
+            if matches!(self.focus, Some(Focus::Section(_) | Focus::Control(_))) && !self.layout().items.iter().any(|item| item.selectable && Some(item.focus) == self.focus) { self.focus = None; }
             let i = self.category.index();
             self.sync_scroll_bounds(size);
             self.scroll[i].cancel();
@@ -186,6 +222,7 @@ impl Panel {
     }
     pub fn pointer_down(&mut self, position: [f32; 2], size: (u32, u32), values: &PanelValues) -> (bool, Option<PanelEdit>) {
         self.cancel_scrolling();
+        if !self.is_dragging() { self.set_target(values.target_index); }
         if self.open && compact(size) { return (true, self.cancel_drag()); }
         if self.is_dragging() { return (true, None); }
         if !self.contains(position, size) { return (false, None); }
@@ -202,14 +239,24 @@ impl Panel {
         }
         let view = self.list_viewport(size);
         if !view.has(position) { return (true, None); }
-        let y = position[1] - view.y + self.current_scroll(size);
-        let Some(item) = self.items().into_iter().find(|item| y >= item.top && y < item.top + item.height) else { return (true, None); };
+        let layout = self.layout();
+        let scroll = self.scroll_position(view, &layout);
+        let Some(item) = layout.items.into_iter().find(|item| {
+            (matches!(item.focus, Focus::Section(_)) || item.fully_visible(view, scroll))
+                && item.clip(view, scroll).has(position)
+        }) else { return (true, None); };
         self.focus = Some(item.focus);
         let c = match item.focus {
             Focus::Section(id) => return (true, self.toggle_section(id)),
             Focus::Control(c) => c,
             Focus::Category(_) => return (true, None),
         };
+        if c == Control::Target {
+            self.editor.close();
+            let next = (values.target_index as usize + 1) % crate::appearance::UI_TARGETS.len();
+            self.set_target(next as u32);
+            return (true, Some(PanelEdit::scalar(c, next as f32)));
+        }
         if c.ramp_target().is_some() { self.editor.select(c, values); self.reveal(Focus::Control(c), size); return (true, None); }
         let before = value(c, values);
         if slider(c) {
@@ -217,10 +264,10 @@ impl Panel {
             let Some(next) = from_fraction(c, (position[0] - x) / w) else { return (true, None); };
             let r = range(c).expect("slider range");
             let before = if before.is_finite() && (r.min..=r.max).contains(&before) { before } else { next };
-            self.drag = Some(Drag { control: c, before, last: next });
+            self.drag = Some(Drag { control: c, before, last: next, inherited: values.target_index != 0 && values.override_mask & (1u64 << c as u32) == 0 });
             (true, Some(PanelEdit::scalar(c, next)))
         } else {
-            let next = match c { Control::Resample | Control::Defaults => 0.0, _ => if before > 0.5 { 0.0 } else { 1.0 } };
+            let next = match c { Control::Defaults => 0.0, _ => if before > 0.5 { 0.0 } else { 1.0 } };
             (true, Some(PanelEdit::scalar(c, next)))
         }
     }
@@ -254,17 +301,17 @@ impl Panel {
     pub fn scroll_smooth_at(&mut self, delta: f32, position: [f32; 2], size: (u32, u32), precise: bool) -> bool {
         if !self.open { return false; }
         if compact(size) { return true; }
-        if !delta.is_finite() { return false; }
-        if self.editor.contains(position, size) {
-            if !self.is_dragging() { self.editor.scroll_smooth(delta,size,precise); }
-            return true;
-        }
-        if !self.is_dragging() { self.sync_scroll_bounds(size); self.scroll[self.category.index()].scroll_by(f64::from(delta), precise); }
-        true
+        if !delta.is_finite() || delta == 0.0 || self.is_dragging() { return false; }
+        if self.editor.contains(position, size) { return self.editor.scroll_smooth(delta, size, precise); }
+        if !self.list_viewport(size).has(position) { return false; }
+        // The moving list changes its scroll range every frame, retiring smooth
+        // targets. Follow the wheel directly during the fold; the Ramp keeps its own track.
+        let direct = precise || self.folds_moving();
+        self.sync_scroll_bounds(size) | self.scroll[self.category.index()].scroll_by(f64::from(delta), direct)
     }
-    fn sync_scroll_bounds(&mut self, size: (u32,u32)) {
+    fn sync_scroll_bounds(&mut self, size: (u32,u32)) -> bool {
         let max = f64::from(self.max_scroll(size));
-        self.scroll[self.category.index()].set_bounds(0.0, max);
+        self.scroll[self.category.index()].set_bounds(0.0, max)
     }
     pub fn cancel_scrolling(&mut self) -> bool {
         let mut active = self.editor.cancel_scrolling();
@@ -274,68 +321,146 @@ impl Panel {
     pub fn scroll_animating(&self) -> bool {
         self.open && (self.scroll[self.category.index()].is_animating() || self.editor.scroll_animating())
     }
+    fn folds_moving(&self) -> bool {
+        self.open && self.visible_sections().any(|s| self.folds[s.id].moving())
+    }
+    pub fn motion_animating(&self) -> bool {
+        self.scroll_animating() || self.folds_moving()
+    }
+    /// Settle the disclosure intent without spending hidden/inactive time or continuing wheel momentum.
+    pub fn settle_motion(&mut self, size: (u32,u32)) -> bool {
+        self.cancel_scrolling();
+        self.update_folds(0.0, size, true)
+    }
     pub fn advance_scroll(&mut self, dt: f64, size: (u32,u32), animate: bool) -> bool {
-        if !self.open || compact(size) || self.is_dragging() { self.cancel_scrolling(); return false; }
+        if !self.open || compact(size) { return self.settle_motion(size); }
+        let folded = self.update_folds(dt, size, !animate);
+        if self.is_dragging() { self.cancel_scrolling(); return folded; }
+        folded | self.sync_scroll_bounds(size) | self.scroll[self.category.index()].advance(dt, animate)
+            | self.editor.advance_scroll(dt, size, animate)
+    }
+    fn advance_folds(&mut self, dt: f64, immediate: bool) -> bool {
+        let mut changed = false;
+        for section in sections(self.category) {
+            changed |= self.folds[section.id].advance(dt, immediate);
+        }
+        changed
+    }
+    fn update_folds(&mut self, dt: f64, size: (u32,u32), immediate: bool) -> bool {
+        if !self.open || compact(size) { self.advance_folds(0.0, true); return false; }
+        if !self.folds_moving() { return false; }
+        // Keep an already-visible focus (including a captured slider) reachable as rows reflow.
+        // Do not undo a user scroll away from focus.
+        let keep = self.focus.filter(|&focus| self.focus_visible(focus, size));
+        if !self.advance_folds(dt, immediate) { return false; }
         self.sync_scroll_bounds(size);
-        self.scroll[self.category.index()].advance(dt, animate) | self.editor.advance_scroll(dt, size, animate)
+        if let Some(focus) = keep { self.reveal(focus, size); }
+        true
     }
     fn list_viewport(&self, size: (u32, u32)) -> Rect {
         let mut view = viewport(size);
         let height = self.editor.height(size);
         view.y += height; view.height = (view.height - height).max(0.0); view
     }
-    fn items(&self) -> Vec<Item> {
-        let mut items = Vec::new(); let mut top = 0.0;
-        for section in sections(self.category) {
-            items.push(Item { focus: Focus::Section(section.id), top, height: SECTION_ROW }); top += SECTION_ROW;
-            if !self.collapsed[section.id] {
-                for &c in section.controls {
-                    let height = if slider(c) { ROW } else { SHORT_ROW };
-                    items.push(Item { focus: Focus::Control(c), top, height }); top += height;
-                }
-            }
+    fn target_id(&self) -> u64 {
+        crate::appearance::UI_TARGETS.get(self.target_index as usize).map_or(0, |v| v.0)
+    }
+    fn set_target(&mut self, index: u32) {
+        if self.target_index != index {
+            self.advance_folds(0.0, true);
+            self.target_index = index;
         }
-        items
+    }
+    fn visible_sections(&self) -> impl Iterator<Item = &'static crate::panel_layout::Section> {
+        let id = self.target_id();
+        sections(self.category).iter().filter(move |s| id == 0 || s.controls.iter().any(|&c| crate::appearance::supported(id, c)))
+    }
+    fn layout(&self) -> ListLayout {
+        let mut items = vec![Item::new(Focus::Control(Control::Target), 0.0, SHORT_ROW)];
+        let mut top = SHORT_ROW;
+        let id = self.target_id();
+        for section in self.visible_sections() {
+            items.push(Item::new(Focus::Section(section.id), top, SECTION_ROW));
+            top += SECTION_ROW;
+            let fold = &self.folds[section.id];
+            if fold.amount <= 0.0 { continue; }
+            let rows = section.controls.iter().copied().filter(|&c| id == 0 || crate::appearance::supported(id, c))
+                .map(|c| (c, if slider(c) { ROW } else { SHORT_ROW }));
+            let shown = rows.clone().map(|(_, h)| h).sum::<f32>() * fold.amount;
+            let end = top + shown;
+            let mut offset = 0.0;
+            for (c, height) in rows {
+                if offset >= shown { break; }
+                let mut item = Item::new(Focus::Control(c), top + offset, height);
+                offset += height;
+                item.selectable = fold.open && offset <= shown;
+                item.body_clip = (fold.amount < 1.0).then_some((top, end));
+                items.push(item);
+            }
+            top = end;
+        }
+        if id != 0 {
+            items.push(Item::new(Focus::Control(Control::Defaults), top, SHORT_ROW));
+            top += SHORT_ROW;
+        }
+        ListLayout { items, height: top }
     }
     fn max_scroll(&self, size: (u32, u32)) -> f32 {
-        let total = self.items().last().map_or(0.0, |i| i.top + i.height);
-        (total - self.list_viewport(size).height).max(0.0)
+        (self.layout().height - self.list_viewport(size).height).max(0.0)
     }
-    fn current_scroll(&self, size: (u32,u32)) -> f32 { (self.scroll[self.category.index()].position() as f32).clamp(0.0, self.max_scroll(size)) }
+    fn scroll_position(&self, view: Rect, layout: &ListLayout) -> f32 {
+        (self.scroll[self.category.index()].position() as f32).clamp(0.0, (layout.height - view.height).max(0.0))
+    }
+    fn focus_visible(&self, focus: Focus, size: (u32,u32)) -> bool {
+        let layout = self.layout();
+        let view = self.list_viewport(size);
+        let scroll = self.scroll_position(view, &layout);
+        layout.items.iter().any(|i| i.focus == focus && (i.fully_visible(view, scroll)
+            || (matches!(focus, Focus::Section(_)) && i.clip(view, scroll).height > 0.0)))
+    }
     fn reveal(&mut self, focus: Focus, size: (u32, u32)) {
-        let Some(item) = self.items().into_iter().find(|i| i.focus == focus) else { return; };
-        let height = self.list_viewport(size).height; let i = self.category.index();
-        let mut scroll = self.current_scroll(size);
+        let layout = self.layout();
+        let Some(item) = layout.items.iter().find(|i| i.selectable && i.focus == focus) else { return; };
+        let view = self.list_viewport(size); let i = self.category.index();
+        let mut scroll = self.scroll_position(view, &layout);
         if item.top < scroll { scroll = item.top; }
-        if item.top + item.height > scroll + height { scroll = item.top + item.height - height; }
-        self.sync_scroll_bounds(size);
+        if item.top + item.height > scroll + view.height { scroll = item.top + item.height - view.height; }
+        self.scroll[i].set_bounds(0.0, f64::from((layout.height - view.height).max(0.0)));
         self.scroll[i].jump_to(f64::from(scroll));
     }
+    #[cfg(test)]
+    fn items(&self) -> Vec<Item> { self.layout().items }
+    #[cfg(test)]
+    fn current_scroll(&self, size: (u32,u32)) -> f32 { self.scroll_position(self.list_viewport(size), &self.layout()) }
     fn change_category(&mut self, category: Category) -> Option<PanelEdit> {
         self.focus = Some(Focus::Category(category));
         if self.category == category { return None; }
         let rollback = self.cancel_drag().or_else(|| self.editor.close());
         self.editor.close();
+        self.advance_folds(0.0, true);
         self.category = category; rollback
     }
     fn toggle_section(&mut self, id: usize) -> Option<PanelEdit> {
         let rollback = self.cancel_drag();
-        if !self.collapsed[id] {
+        if self.folds[id].open {
             if let Some(section) = sections(self.category).iter().find(|s| s.id == id) {
                 if self.editor.control().is_some_and(|c| section.controls.contains(&c)) { self.editor.close(); }
                 if matches!(self.focus, Some(Focus::Control(c)) if section.controls.contains(&c)) { self.focus = Some(Focus::Section(id)); }
             }
         }
-        self.collapsed[id] = !self.collapsed[id]; rollback
+        self.folds[id].toggle(false);
+        rollback
     }
     pub fn key(&mut self, key: PanelKey, shift: bool, values: &PanelValues, size: (u32, u32)) -> Option<PanelEdit> {
         if !self.open { return None; }
         if compact(size) { return self.cancel_drag(); }
         self.cancel_scrolling();
+        if !self.is_dragging() { self.set_target(values.target_index); }
         if matches!(key, PanelKey::Tab) {
             let rollback = self.cancel_drag();
             let mut order: Vec<Focus> = CATEGORIES.iter().copied().map(Focus::Category).collect();
-            order.extend(self.items().iter().map(|i| i.focus));
+            let height = self.list_viewport(size).height;
+            order.extend(self.layout().items.iter().filter(|i| i.selectable && i.height <= height).map(|i| i.focus));
             let index = self.focus.and_then(|f| order.iter().position(|&x| x == f));
             let next = match (index, shift) { (None, false) => 0, (None, true) => order.len()-1, (Some(i), false) => (i+1)%order.len(), (Some(i), true) => (i+order.len()-1)%order.len() };
             self.focus = Some(order[next]); self.reveal(order[next], size); return rollback;
@@ -343,17 +468,28 @@ impl Panel {
         if self.is_dragging() { return None; }
         let c = match self.focus? {
             Focus::Category(category) => { if matches!(key, PanelKey::Activate) { return self.change_category(category); } return None; },
-            Focus::Section(id) => { if matches!(key, PanelKey::Activate) { return self.toggle_section(id); } return None; },
+            Focus::Section(id) => {
+                if matches!(key, PanelKey::Activate) && self.focus_visible(Focus::Section(id), size) { return self.toggle_section(id); }
+                return None;
+            },
             Focus::Control(c) => c,
         };
-        if !self.items().iter().any(|item| item.focus == Focus::Control(c)) { return None; }
-        if c.ramp_target().is_some() {
-            if self.editor.control() != Some(c) {
-                if matches!(key, PanelKey::Activate) { self.editor.select(c, values); self.reveal(Focus::Control(c), size); }
-                return None;
-            }
+        // The editor has its own viewport and focus; its anchor row can scroll independently.
+        if self.editor.control() == Some(c) {
             return self.editor.key(key, shift, values, size);
         }
+        if !self.focus_visible(Focus::Control(c), size) { return None; }
+        if c == Control::Target {
+            let count = crate::appearance::UI_TARGETS.len() as u32;
+            let next = match key { PanelKey::Left => (values.target_index + count - 1) % count, PanelKey::Right | PanelKey::Activate => (values.target_index + 1) % count, PanelKey::Home => 0, PanelKey::End => count - 1, _ => return None };
+            self.editor.close(); self.set_target(next);
+            return Some(PanelEdit::scalar(c, next as f32));
+        }
+        if c.ramp_target().is_some() {
+            if matches!(key, PanelKey::Activate) { self.editor.select(c, values); self.reveal(Focus::Control(c), size); }
+            return None;
+        }
+        if values.target_index != 0 && matches!(key, PanelKey::Delete) && c != Control::Defaults { return Some(PanelEdit::inherit(c)); }
         let current = value(c, values);
         let next = if slider(c) {
             let r = range(c)?;
@@ -361,7 +497,7 @@ impl Panel {
             r.constrain(match key { PanelKey::Left => current-r.step, PanelKey::Right => current+r.step, PanelKey::Home => r.min, PanelKey::End => r.max, _ => return None })?
         } else {
             if !matches!(key, PanelKey::Activate) { return None; }
-            match c { Control::Resample | Control::Defaults => 0.0, _ => if current > 0.5 { 0.0 } else { 1.0 } }
+            match c { Control::Defaults => 0.0, _ => if current > 0.5 { 0.0 } else { 1.0 } }
         };
         Some(PanelEdit::scalar(c, next))
     }
@@ -389,30 +525,40 @@ impl Panel {
             text(&mut out, [tab.x+10.0, tab.y+4.0], category.label().into(), fg, 13.0, header);
         }
         self.editor.draw(&mut out, size, values, forced_colors);
-        let scroll = self.current_scroll(size);
-        for item in self.items() {
-            let y = view.y + item.top - scroll;
-            if y + item.height <= view.y || y >= view.y + view.height { continue; }
+        let layout = self.layout();
+        let scroll = self.scroll_position(view, &layout);
+        for item in layout.items {
+            let y = view.y + (item.top - scroll);
+            if item.clip(view, scroll).height <= 0.0 { continue; }
+            // All children share their moving group's scissor. Settled groups
+            // still batch under the list scissor.
+            let view = item.body_clip.map_or(view, |(top, end)| list_clip(view, scroll, top, end));
             let inset = 12.0_f32.min(p.width * 0.25);
             let row = Rect { x: p.x+inset, y: y+2.0, width: (p.width-inset*2.0).max(0.0), height: item.height-4.0 };
-            if self.focus == Some(item.focus) {
+            if item.selectable && self.focus == Some(item.focus) {
                 for edge in [Rect { height: 1.0, ..row }, Rect { y: row.y+row.height-1.0, height: 1.0, ..row }, Rect { width: 1.0, ..row }, Rect { x: row.x+row.width-1.0, width: 1.0, ..row }] { rect(&mut out, edge, accent, view); }
             }
             let c = match item.focus {
                 Focus::Section(id) => {
                     if let Some(section) = sections(self.category).iter().find(|s| s.id == id) {
-                        text(&mut out, [p.x+16.0,y+5.0], format!("{}  {}", if self.collapsed[id] { "▸" } else { "▾" }, section.label), accent, 13.0, view);
+                        text(&mut out, [p.x+16.0,y+5.0], format!("{}  {}", if self.folds[id].open { "▾" } else { "▸" }, section.label), accent, 13.0, view);
                     }
                     continue;
                 }
                 Focus::Control(c) => c,
                 Focus::Category(_) => continue,
             };
-            text(&mut out, [p.x+20.0, y+4.0], label(c).into(), fg, 14.0, view);
+            let target = crate::appearance::UI_TARGETS.get(values.target_index as usize).unwrap_or(&crate::appearance::UI_TARGETS[0]);
+            let title = if c == Control::Defaults && values.target_index != 0 { "恢复继承".into() } else if values.target_index != 0 && crate::appearance::supported(target.0,c) { format!("{} · {}", label(c), if values.override_mask & (1u64 << c as u32) != 0 { "覆盖" } else { "继承" }) } else { label(c).into() };
+            text(&mut out, [p.x+20.0, y+4.0], title, fg, 14.0, view);
             let v = value(c, values);
+            if c == Control::Target {
+                text(&mut out, [p.x+(p.width-130.0).max(20.0), y+6.0], format!("{} ›", target.1), accent, 13.0, view);
+                continue;
+            }
             if slider(c) {
                 let (x, w) = track(size); let f = fraction(c, v);
-                let display = if matches!(c, Control::GlassRed | Control::GlassGreen | Control::GlassBlue) { format!("{:.0}", (v * 255.0).round()) } else if matches!(c, Control::GlassSamples | Control::RouletteStart | Control::AaSamples) { format!("{v:.0}") } else if c == Control::AaThreshold { format!("{v:.4}") } else if matches!(c, Control::EdgeWidth | Control::AaThreshold) { format!("{v:.3}") } else { format!("{v:.2}") };
+                let display = if matches!(c, Control::GlassRed | Control::GlassGreen | Control::GlassBlue) { format!("{:.0}", (v * 255.0).round()) } else if c == Control::AaThreshold { format!("{v:.4}") } else if c == Control::EdgeWidth { format!("{v:.3}") } else { format!("{v:.2}") };
                 text(&mut out, [p.x+(p.width-72.0).max(20.0), y+6.0], display, muted, 13.0, view);
                 rect(&mut out, Rect { x, y:y+32.0, width:w, height:3.0 }, muted, view);
                 rect(&mut out, Rect { x, y:y+32.0, width:w*f, height:3.0 }, accent, view);
@@ -420,12 +566,12 @@ impl Panel {
             } else if c.ramp_target().is_some() {
                 let count = values.ramps.get(c.ramp_target().unwrap()).stops().len();
                 text(&mut out, [p.x+(p.width-100.0).max(20.0), y+6.0], format!("{count} 点 · 编辑"), accent, 12.0, view);
-            } else if !matches!(c, Control::Resample | Control::Defaults) {
+            } else if c != Control::Defaults {
                 text(&mut out, [p.x+(p.width-64.0).max(20.0), y+6.0], if v > 0.5 { "开" } else { "关" }.into(), accent, 14.0, view);
             }
         }
         let foot = Rect { x:p.x, y:view.y+view.height, width:p.width, height:(p.height-view.y-view.height).max(0.0) };
-        text(&mut out, [p.x+16.0, foot.y+6.0], "仅本实例内存 · 高采样较耗时".into(), muted, 12.0, foot);
+        text(&mut out, [p.x+16.0, foot.y+6.0], "Delete 恢复继承".into(), muted, 12.0, foot);
         out
     }
 }
@@ -442,12 +588,110 @@ mod layout_tests {
         assert!(displayed>0.0 && displayed<120.0);
         p.cancel_scrolling(); p.advance_scroll(1.0,size,true);
         assert_eq!(p.current_scroll(size),displayed); assert!(!p.scroll_animating());
-        p.scroll_smooth_at(20.0,pos,size,true); assert_eq!(p.current_scroll(size),displayed+20.0);
+        p.scroll_smooth_at(20.0,pos,size,true); assert!((p.current_scroll(size)-(displayed+20.0)).abs()<0.0001);
         p.scroll_smooth_at(40.0,pos,size,false); p.toggle(); assert!(!p.scroll_animating());
+    }
+
+    #[test]
+    fn wheel_routes_to_ramp_or_list_once_and_ignores_panel_chrome() {
+        let size = (500, 320);
+        let mut p = Panel::default();
+        p.toggle();
+        p.change_category(Category::Curves);
+        p.editor.select(Control::CurveWidthRamp, &PanelValues::default());
+        let ramp = viewport(size);
+        let list = p.list_viewport(size);
+        assert!(!p.scroll_smooth_at(80.0, [list.x + 5.0, ramp.y - 1.0], size, false));
+        assert!(p.scroll_smooth_at(80.0, [ramp.x + 5.0, ramp.y + 5.0], size, false));
+        assert!(p.editor.scroll_animating());
+        assert!(!p.scroll[p.category.index()].is_animating());
+        assert!(p.scroll_smooth_at(80.0, [list.x + 5.0, list.y + 5.0], size, false));
+        assert!(p.scroll[p.category.index()].is_animating());
+        p.advance_scroll(0.02, size, true);
+        assert!(p.current_scroll(size) > 0.0);
     }
     use super::*;
     use crate::panel_layout::category_for;
 
+    #[test]
+    fn fold_reverses_in_place_and_partial_rows_are_draw_only() {
+        let size = (800, 800);
+        let values = PanelValues::default();
+        let mut p = Panel::default(); p.toggle();
+        let header = Focus::Section(9);
+        let control = Focus::Control(Control::Sharpen);
+        let view = p.list_viewport(size);
+        let header_y = p.items().into_iter().find(|i| i.focus == header).unwrap().top + view.y;
+        let header_hit = [view.x + 30.0, header_y + 8.0];
+        assert_eq!(p.pointer_down(header_hit, size, &values), (true, None));
+        assert!(p.motion_animating());
+        assert!(!p.scroll_animating());
+        assert!(p.advance_scroll(0.0425, size, true));
+        let row = p.items().into_iter().find(|i| i.focus == control).unwrap();
+        let clip = row.clip(view, 0.0);
+        assert!(clip.height > 0.0 && clip.height < row.height);
+        let next = p.items().into_iter().find(|i| i.focus == Focus::Section(10)).unwrap();
+        assert_eq!(next.top, row.end());
+        assert!(p.draw(size, &values, false).commands.iter().any(|c| matches!(c,
+            DrawCommand::Text { text, clip: r, .. } if text == label(Control::Sharpen)
+                && [r.x, r.y, r.width, r.height] == [clip.x, clip.y, clip.width, clip.height])));
+        let row_hit = [header_hit[0], clip.y + clip.height * 0.5];
+        assert_eq!(p.pointer_down(row_hit, size, &values), (true, None));
+        assert_eq!(p.focus, Some(header));
+        let amount = p.folds[9].amount;
+        assert_eq!(p.pointer_down(header_hit, size, &values), (true, None));
+        assert_eq!(p.folds[9].amount, amount);
+        assert!(p.advance_scroll(0.02, size, true));
+        assert!(p.folds[9].amount > amount && p.folds[9].amount < 1.0);
+        assert_eq!(p.pointer_down(row_hit, size, &values), (true, None));
+        assert_eq!(p.key(PanelKey::Tab, false, &values, size), None);
+        assert_eq!(p.focus, Some(Focus::Section(10)));
+        assert!(p.advance_scroll(0.18, size, true));
+        assert!(!p.motion_animating());
+        assert_eq!(p.pointer_down(row_hit, size, &values).1.unwrap().control, Control::Sharpen);
+    }
+
+    #[test]
+    fn fold_intent_settles_on_immediate_draw_or_navigation() {
+        let size = (800, 800);
+        let mut p = Panel::default(); p.toggle();
+        for category in CATEGORIES {
+            p.change_category(category);
+            let id = sections(category)[0].id;
+            p.toggle_section(id);
+            assert!(p.advance_scroll(0.0, size, false));
+            assert_eq!(p.folds[id].amount, 0.0);
+            assert!(!p.motion_animating());
+            p.toggle_section(id);
+            assert!(p.advance_scroll(0.09, size, true));
+            assert!(p.folds[id].amount > 0.0 && p.folds[id].amount < 1.0);
+            p.change_category(if category == Category::Scene { Category::Render } else { Category::Scene });
+            assert_eq!(p.folds[id].amount, 1.0);
+            assert!(!p.motion_animating());
+        }
+        p.toggle_section(0);
+        assert!(p.settle_motion(size));
+        assert!(!p.advance_scroll(1.0, size, true));
+        p.toggle_section(0);
+        p.reflow((259, 180));
+        assert_eq!(p.folds[0].amount, 1.0);
+        assert!(!p.motion_animating());
+        p.toggle_section(0);
+        p.toggle();
+        assert_eq!(p.folds[0].amount, 0.0);
+        assert!(!p.motion_animating());
+    }
+
+    #[test]
+    fn instance_fields_offer_delete_to_restore_inheritance() {
+        let mut panel = Panel::default(); panel.toggle(); panel.change_category(Category::Glass);
+        let values = PanelValues { target_index: 3, ..PanelValues::default() };
+        panel.set_target(values.target_index);
+        panel.focus = Some(Focus::Control(Control::GlassBrightness));
+        panel.reveal(panel.focus.unwrap(), (800, 800));
+        assert_eq!(panel.key(PanelKey::Delete, false, &values, (800, 800)), Some(PanelEdit::inherit(Control::GlassBrightness)));
+        assert!(!panel.items().iter().any(|i| i.focus == Focus::Control(Control::Exposure)));
+    }
     #[test]
     fn every_control_is_visible_in_its_category_and_tab_order() {
         let mut panel = Panel::default(); panel.toggle();
@@ -456,7 +700,7 @@ mod layout_tests {
             panel.change_category(category);
             let items = panel.items();
             let controls: Vec<_> = items.iter().filter_map(|item| match item.focus { Focus::Control(c) => Some(c), _ => None }).collect();
-            assert!(controls.iter().all(|&c| category_for(c) == category));
+            assert!(controls.iter().all(|&c| c == Control::Target || category_for(c) == category));
             panel.focus = None;
             let mut seen = Vec::new();
             for _ in 0..CATEGORIES.len() + items.len() {
@@ -465,7 +709,7 @@ mod layout_tests {
             }
             for c in controls { assert!(seen.contains(&Focus::Control(c))); }
         }
-        for &c in CONTROLS {
+        for c in persistent_controls().iter().copied().chain([Control::Defaults]) {
             panel.change_category(category_for(c));
             assert!(panel.items().iter().any(|item| item.focus == Focus::Control(c)));
         }
@@ -475,7 +719,8 @@ mod layout_tests {
         let mut panel = Panel::default(); panel.toggle(); let size = (800,180);
         panel.scroll(1000.0,size); let render_scroll = panel.current_scroll(size);
         panel.toggle_section(8);
-        assert!(!panel.items().iter().any(|i| i.focus == Focus::Control(Control::GlowRamp)));
+        assert!(panel.advance_scroll(0.0, size, false));
+        assert!(!panel.items().iter().any(|i| i.focus == Focus::Control(Control::Exposure)));
         panel.focus = Some(Focus::Section(8));
         panel.key(PanelKey::Tab,false,&PanelValues::default(),size);
         assert_eq!(panel.focus, Some(Focus::Section(9)));
@@ -516,33 +761,35 @@ mod layout_tests {
     fn ramp_activation_close_and_navigation_are_explicit() {
         let mut p = Panel::default(); p.toggle();
         let values = PanelValues::default(); let size = (800, 800);
-        p.focus = Some(Focus::Control(Control::GlowRamp));
+        p.change_category(Category::Curves);
+        p.focus = Some(Focus::Control(Control::CurveWidthRamp));
         assert_eq!(p.key(PanelKey::Right, false, &values, size), None);
         assert_eq!(p.editor.control(), None);
         assert_eq!(p.key(PanelKey::Activate, false, &values, size), None);
-        assert_eq!(p.editor.control(), Some(Control::GlowRamp));
+        assert_eq!(p.editor.control(), Some(Control::CurveWidthRamp));
         assert!(p.key(PanelKey::Activate, false, &values, size).unwrap().ramp.is_some());
         assert_eq!(p.pointer_down([790.0, viewport(size).y + 5.0], size, &values), (true, None));
-        assert_eq!(p.focus, Some(Focus::Control(Control::GlowRamp)));
+        assert_eq!(p.focus, Some(Focus::Control(Control::CurveWidthRamp)));
         assert_eq!(p.editor.control(), None);
         assert_eq!(p.key(PanelKey::Right, false, &values, size), None);
         assert_eq!(p.editor.control(), None);
         assert_eq!(p.key(PanelKey::Activate, false, &values, size), None);
-        assert_eq!(p.editor.control(), Some(Control::GlowRamp));
+        assert_eq!(p.editor.control(), Some(Control::CurveWidthRamp));
     }
     #[test]
     fn collapsing_and_category_change_retire_hidden_control_and_cancel() {
         let mut p = Panel::default(); p.toggle();
         let values = PanelValues::default(); let size = (800, 800);
-        p.focus = Some(Focus::Control(Control::GlowRamp));
+        p.change_category(Category::Curves);
+        p.focus = Some(Focus::Control(Control::CurveWidthRamp));
         p.key(PanelKey::Activate, false, &values, size);
         p.pointer_down([500.0, viewport(size).y + 40.0], size, &values);
         assert!(p.is_dragging());
-        assert_eq!(p.toggle_section(8), Some(PanelEdit::ramp(Control::GlowRamp, *values.ramps.get(RampTarget::Glow))));
-        assert_eq!(p.focus, Some(Focus::Section(8)));
+        assert_eq!(p.toggle_section(3), Some(PanelEdit::ramp(Control::CurveWidthRamp, *values.ramps.get(RampTarget::CurveWidth))));
+        assert_eq!(p.focus, Some(Focus::Section(3)));
         assert_eq!(p.editor.control(), None);
         assert_eq!(p.key(PanelKey::Right, false, &values, size), None);
-        p.focus = Some(Focus::Control(Control::GlowRamp));
+        p.focus = Some(Focus::Control(Control::CurveWidthRamp));
         assert_eq!(p.key(PanelKey::Activate, false, &values, size), None);
         assert_eq!(p.editor.control(), None);
         assert_eq!(p.change_category(Category::Glass), None);
@@ -553,7 +800,9 @@ mod layout_tests {
     fn ramp_capture_tab_rolls_back_and_small_viewport_scroll_is_independent() {
         let mut p = Panel::default(); p.toggle(); let size = (420, 240);
         let values = PanelValues::default();
-        p.focus = Some(Focus::Control(Control::GlowRamp));
+        p.change_category(Category::Curves);
+        p.focus = Some(Focus::Control(Control::CurveWidthRamp));
+        p.reveal(p.focus.unwrap(), size);
         p.key(PanelKey::Activate, false, &values, size);
         let list_scroll = p.current_scroll(size);
         p.scroll_at(500.0, [300.0, viewport(size).y + 5.0], size);
@@ -561,7 +810,7 @@ mod layout_tests {
         p.scroll_at(-500.0, [300.0, viewport(size).y + 5.0], size);
         p.pointer_down([300.0, viewport(size).y + 40.0], size, &values);
         assert!(p.is_dragging());
-        assert_eq!(p.key(PanelKey::Tab, false, &values, size), Some(PanelEdit::ramp(Control::GlowRamp, *values.ramps.get(RampTarget::Glow))));
+        assert_eq!(p.key(PanelKey::Tab, false, &values, size), Some(PanelEdit::ramp(Control::CurveWidthRamp, *values.ramps.get(RampTarget::CurveWidth))));
         assert!(!p.is_dragging());
         assert_eq!(p.pointer_up([300.0, 100.0], size), None);
         assert!(p.scroll(10000.0, size));
@@ -575,7 +824,8 @@ mod layout_tests {
     #[test]
     fn ramp_open_close_and_resize_reveal_focused_control() {
         let mut p = Panel::default(); p.toggle(); let values = PanelValues::default(); let size = (420,240);
-        p.focus = Some(Focus::Control(Control::GlowRamp)); p.reveal(p.focus.unwrap(),size);
+        p.change_category(Category::Curves);
+        p.focus = Some(Focus::Control(Control::CurveWidthRamp)); p.reveal(p.focus.unwrap(),size);
         let item = p.items().into_iter().find(|i| Some(i.focus) == p.focus).unwrap();
         let y = p.list_viewport(size).y + item.top - p.current_scroll(size) + 5.0;
         assert_eq!(p.pointer_down([100.0,y],size,&values),(true,None));
@@ -592,10 +842,11 @@ mod layout_tests {
     #[test]
     fn compact_consumes_input_and_restores_state_on_reflow() {
         let mut p=Panel::default(); p.toggle(); let values=PanelValues::default(); let full=(420,240);
-        p.focus=Some(Focus::Control(Control::GlowRamp)); p.key(PanelKey::Activate,false,&values,full);
+        p.change_category(Category::Curves);
+        p.focus=Some(Focus::Control(Control::CurveWidthRamp)); p.reveal(p.focus.unwrap(), full); p.key(PanelKey::Activate,false,&values,full);
         p.pointer_down([100.0,viewport(full).y+40.0],full,&values);
         assert!(p.is_dragging());
-        assert_eq!(p.reflow((420,78)),Some(PanelEdit::ramp(Control::GlowRamp,*values.ramps.get(RampTarget::Glow))));
+        assert_eq!(p.reflow((420,78)),Some(PanelEdit::ramp(Control::CurveWidthRamp,*values.ramps.get(RampTarget::CurveWidth))));
         for size in [(420,48),(420,78),(58,240),(259,180)] {
             assert!(compact(size));
             assert!(p.contains([1.0,1.0],size));
@@ -608,19 +859,19 @@ mod layout_tests {
             assert_eq!(texts,vec!["请放大窗口调参"]);
         }
         assert!(!compact(full)); assert!(!compact((500,180)));
-        assert_eq!(p.editor.control(),Some(Control::GlowRamp));
-        assert_eq!(p.focus,Some(Focus::Control(Control::GlowRamp)));
+        assert_eq!(p.editor.control(),Some(Control::CurveWidthRamp));
+        assert_eq!(p.focus,Some(Focus::Control(Control::CurveWidthRamp)));
         p.reflow(full); assert_focused_visible(&p,full);
     }
     #[test]
     fn switching_category_closes_editor_without_changing_ramp() {
         let mut panel = Panel::default(); panel.toggle(); let size = (800,240); let values = PanelValues::default();
-        panel.editor.select(Control::GlowRamp,&values);
-        let old = *values.ramps.get(RampTarget::Glow);
+        panel.editor.select(Control::CurveWidthRamp,&values);
+        let old = *values.ramps.get(RampTarget::CurveWidth);
         assert!(panel.editor.height(size)>0.0);
         assert_eq!(panel.change_category(Category::Curves),None);
         assert_eq!(panel.editor.control(),None);
-        assert_eq!(*values.ramps.get(RampTarget::Glow),old);
+        assert_eq!(*values.ramps.get(RampTarget::CurveWidth),old);
         assert!(panel.list_viewport(size).height > 0.0);
     }
 }
@@ -633,24 +884,39 @@ mod numeric_tests {
         assert_eq!(PanelValues::default(), PanelValues {
             ramps: RampSet::default(), paused: false, curve_brightness: 1.0, curve_width: 1.0, curve_saturation: 1.0,
             particle_brightness: 1.0, particle_size: 1.0, particle_saturation: 1.0, motion_speed: 1.0,
-            anti_alias: true, aa_samples: 8, aa_strength: 0.75, aa_threshold: 0.0625, aa_radius: 1.0,
+            anti_alias: true, aa_strength: 0.75, aa_threshold: 0.0625, aa_radius: 1.0,
             glass: true, glass_edge_width: 0.005, glass_color: [1.0; 3],
-            glass_opacity: 0.0, reflection_strength: 0.04, reflection_roughness: 0.0,
-            background_blur: 0.0, bloom: false, denoise: false, exposure: 0.0,
-            sharpen: 2.0, glass_samples: 40, roulette: true, roulette_start: 1,
-            roulette_variance: 0.0,
+            glass_opacity: 0.0, reflection_strength: 0.4, reflection_roughness: 0.1,
+            background_blur: 0.0, exposure: 0.0, sharpen: 2.0,
+            ui_brightness: 1.0, ui_color: [1.0; 3], glass_brightness: 1.0, target_index: 0, override_mask: 0,
         });
+    }
+    #[test]
+    fn render_tab_click_and_focus_expose_only_active_controls() {
+        use Control::*;
+        let values = PanelValues::default();
+        let size = (800, 800);
+        let mut p = Panel::default(); p.toggle();
+        let pane = panel_rect(size);
+        assert_eq!(p.pointer_down([pane.x + 4.0, header_height(size) - 4.0], size, &values), (true, None));
+        assert_eq!(p.category, Category::Glass);
+        assert_eq!(p.pointer_down([pane.x + pane.width - 4.0, header_height(size) - 4.0], size, &values), (true, None));
+        assert_eq!(p.focus, Some(Focus::Category(Category::Render)));
+        let controls: Vec<_> = p.items().iter().filter_map(|item| match item.focus {
+            Focus::Control(c) => Some(c), _ => None,
+        }).collect();
+        assert_eq!(controls, [Target, Exposure, UiBrightness, UiRed, UiGreen, UiBlue, Sharpen, AntiAlias, AaStrength, AaThreshold, AaRadius]);
     }
     #[test]
     fn compact_viewport_keeps_control_space() {
         for h in [1, 48, 78, 120, 240] { let v = viewport((420, h)); assert!(v.height > 0.0); assert!(v.y + v.height <= h as f32); }
     }
     #[test]
-    fn ranges_and_samples_are_bounded() {
-        assert_eq!(from_fraction(Control::ReflectionStrength, -1.0), Some(0.04));
-        assert_eq!(from_fraction(Control::ReflectionStrength, 2.0), Some(0.40));
+    fn optical_and_color_ranges_are_bounded() {
+        assert_eq!(from_fraction(Control::ReflectionStrength, -1.0), Some(0.0));
+        assert_eq!(from_fraction(Control::ReflectionStrength, 2.0), Some(4.0));
         assert_eq!(from_fraction(Control::EdgeWidth, f32::NAN), None);
-        for (c, min, max) in [(Control::EdgeWidth, 0.004, 0.070), (Control::GlassRed, 0.0, 1.0), (Control::GlassGreen, 0.0, 1.0), (Control::GlassBlue, 0.0, 1.0), (Control::GlassSamples, 1.0, 512.0), (Control::RouletteStart, 1.0, 12.0)] {
+        for (c, min, max) in [(Control::EdgeWidth, 0.004, 0.070), (Control::GlassRed, 0.0, 1.0), (Control::GlassGreen, 0.0, 1.0), (Control::GlassBlue, 0.0, 1.0), (Control::UiRed, 0.0, 1.0), (Control::UiGreen, 0.0, 1.0), (Control::UiBlue, 0.0, 1.0)] {
             let r = range(c).unwrap();
             assert_eq!((r.min, r.max), (min, max));
             for i in 0..=100 {
@@ -659,8 +925,6 @@ mod numeric_tests {
                 assert!(((v - min) / r.step - ((v - min) / r.step).round()).abs() < 0.001);
             }
         }
-        assert_eq!(PanelValues::default().glass_samples, 40);
-        assert_eq!(from_fraction(Control::GlassSamples, 1.0), Some(512.0));
     }
     #[test]
     fn scene_and_aa_ranges_and_toggle() {
@@ -668,7 +932,7 @@ mod numeric_tests {
             (Control::CurveBrightness, 0.0, 4.0, 0.05), (Control::CurveWidth, 0.25, 4.0, 0.05),
             (Control::CurveSaturation, 0.0, 2.0, 0.05), (Control::ParticleBrightness, 0.0, 6.0, 0.05),
             (Control::ParticleSize, 0.25, 4.0, 0.05), (Control::ParticleSaturation, 0.0, 2.0, 0.05),
-            (Control::MotionSpeed, 0.0, 3.0, 0.05), (Control::AaSamples, 1.0, 16.0, 1.0),
+            (Control::MotionSpeed, 0.0, 3.0, 0.05),
             (Control::AaStrength, 0.0, 1.0, 0.05), (Control::AaThreshold, 0.01, 0.25, 0.005),
             (Control::AaRadius, 0.5, 2.0, 0.1),
         ] {
@@ -679,13 +943,14 @@ mod numeric_tests {
         let values = PanelValues::default(); let size = (500, 180);
         p.change_category(crate::panel_layout::category_for(Control::AntiAlias));
         p.focus = Some(Focus::Control(Control::AntiAlias));
+        p.reveal(p.focus.unwrap(), size);
         assert_eq!(p.key(PanelKey::Activate, false, &values, size), Some(PanelEdit::scalar(Control::AntiAlias, 0.0)));
     }
     #[test]
     fn new_sliders_are_bounded_keyboard_accessible_and_cancel_exactly() {
-        let values = PanelValues { curve_brightness: 1.123, particle_size: 1.234, motion_speed: 1.111, aa_threshold: 0.0625, aa_strength: 0.723, glass_edge_width: 0.0203, glass_color: [0.123, 0.234, 0.345], glass_samples: 16, roulette_start: 3, roulette_variance: 0.123, glass_opacity: 0.123, sharpen: 0.373, ..PanelValues::default() };
+        let values = PanelValues { curve_brightness: 1.123, particle_size: 1.234, motion_speed: 1.111, aa_threshold: 0.0625, aa_strength: 0.723, glass_edge_width: 0.0203, glass_color: [0.123, 0.234, 0.345], glass_opacity: 0.123, sharpen: 0.373, ..PanelValues::default() };
         let size = (800, 1400);
-        for &c in CONTROLS.iter().filter(|&&c| slider(c)) {
+        for &c in persistent_controls().iter().filter(|&&c| slider(c)) {
             let r = range(c).unwrap();
             assert_eq!(from_fraction(c, f32::NAN), None);
             assert_eq!(from_fraction(c, f32::INFINITY), None);

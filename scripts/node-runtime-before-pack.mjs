@@ -40,6 +40,12 @@ export async function beforePack(context) {
   if (retained.some((entry) => entry && typeof entry === 'object' && typeof entry.to === 'string' && /^(?:\.\/)?node(?:[\\/]|$)/.test(entry.to))) {
     throw new Error('Node runtime: extraResources already targets node')
   }
+  // The desktop build owns these three output trees. In particular, the
+  // native dev launcher stages another complete build under out/.pion-native-build-*.
+  if (Array.isArray(config.files) && config.files.includes('out/**')) {
+    config.files = config.files.flatMap(pattern => pattern === 'out/**'
+      ? ['out/main/**/*', 'out/preload/**/*', 'out/renderer/**/*'] : [pattern])
+  }
   const resource = { from: destination, to: 'node' }
   config.extraResources = [...retained, resource]
   installedResources.set(config, resource)

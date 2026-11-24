@@ -267,6 +267,20 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
   }
   return {
     selected: selectedTarget,
+    captureRewindSource(intent: NativeConversationTarget, key: NativeDraftKey, expectedRevision: number): () => void {
+      const receipt = selected
+      const id = nativeDraftKeyId(key)
+      if (!receipt || !sameTarget(intent, receipt.target) || !sameScope(key, receipt.scope)) fail()
+      const generation = receipt.loadGeneration
+      const guard = current(receipt)
+      const check = () => {
+        guard()
+        if (pending.size || !receipt.writable || receipt.clearTarget || receipt.loadGeneration !== generation
+          || !receipt.key || nativeDraftKeyId(receipt.key) !== id || receipt.revision !== expectedRevision || uncertainWrites.has(id)) fail()
+      }
+      check()
+      return check
+    },
     acceptedSend(originalTarget: NativeConversationTarget, actualTarget?: NativeConversationTarget): void {
       owner()
       const original = target(originalTarget)

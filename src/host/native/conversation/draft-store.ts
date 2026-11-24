@@ -12,6 +12,7 @@ import {
   nativeDraftKeyId, parseNativeDraftParams, validateNativeDraftKey,
   type NativeDraftKey, type NativeDraftParameters, type NativeDraftWriteReceipt
 } from '../../../shared/desktop-protocol/native-drafts'
+import { isNativeP4RevertTicket, type NativeP4RevertReceipt } from '../../../shared/desktop-protocol/native-p4-sessions'
 import type { NativeAttachmentSnapshot } from '../media/attachments'
 import type { NativeTextReferenceSnapshot } from '../media/text-references'
 
@@ -32,7 +33,11 @@ interface StoredSnapshot {
   references: Array<{ name: string; path: string; blob: BlobReceipt }>
 }
 interface RecordEntry { key: NativeDraftKey; revision: number; snapshot: StoredSnapshot | null }
-interface Journal { version: 1; records: RecordEntry[] }
+type RewindRecord = { key: NativeDraftKey; ticket: string } & (
+  { phase: 'unknown'; snapshot: StoredSnapshot } |
+  { phase: 'accepted'; revision: number; leafId: string } |
+  { phase: 'recovered'; revision: number })
+interface Journal { version: 1; records: RecordEntry[]; rewinds?: RewindRecord[] }
 const blobName = /^blob-[0-9a-f-]{36}$/
 const hash = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
 function fail(): never { throw new Error('Native draft operation rejected') }
@@ -50,7 +55,7 @@ function blob(value: unknown, max: number): asserts value is BlobReceipt {
     || !Number.isSafeInteger(value.bytes) || (value.bytes as number) < 0 || (value.bytes as number) > max
     || typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256)) fail()
 }
-function validateSnapshot(value: NativeDraftSnapshot): void {
+export function validateNativeDraftSnapshot(value: NativeDraftSnapshot): void {
   if (!value || typeof value.text !== 'string' || value.text.includes('\0') || value.text.length > 12_000
     || !Array.isArray(value.attachments) || value.attachments.length > IMAGES.count
     || !Array.isArray(value.references) || value.references.length > REFS.count) fail()
@@ -69,10 +74,10 @@ function validateSnapshot(value: NativeDraftSnapshot): void {
   if (budget > REFS.messageBytes || budget > IMAGES.encodedCharacters) fail()
 }
 
-/** One instance under the composition's participating ProfileWriter. Immutable
- * wx blobs + atomic metadata journal; tombstones retain CAS across restarts.
- * No SDK/source file reads. No record-count pruning or unknown-blob cleanup.
- * userData must be explicit; the profile owner supplies single-writer admission.
+/** Connection-owned draft store for an explicit profile path. Immutable wx blobs
+ * and an atomic metadata journal; tombstones retain revisions across restarts.
+ * The queue serializes this store only. No SDK/source reads, record-count pruning,
+ * or unknown-blob cleanup.
  */
 export class NativeDraftStore {
   private readonly directory: string
@@ -142,7 +147,7 @@ export class NativeDraftStore {
     await this.files.mkdir(this.directory, { recursive: true, mode: 0o700 }); current()
     await this.parents(current)
   }
-  private async read(path: string, current: NativeDraftGuard, expected?: BlobReceipt): Promise<Buffer> {
+  private async read(path: string, current: NativeDraftGuard, expected?: BlobReceipt, observed?: string): Promise<Buffer> {
     const parents = await this.parents(current)
     let handle: FileHandle | undefined
     try {
@@ -150,7 +155,7 @@ export class NativeDraftStore {
       current()
       const before = await handle.stat({ bigint: true }); current()
       const identity = stamp(before)
-      if (expected && before.size !== BigInt(expected.bytes)) fail()
+      if ((observed !== undefined && identity !== observed) || (expected && before.size !== BigInt(expected.bytes))) fail()
       const bytes = await handle.readFile(); current()
       const after = await handle.stat({ bigint: true }); current()
       const atPath = await this.files.lstat(path, { bigint: true }); current()
@@ -165,13 +170,9 @@ export class NativeDraftStore {
     // Writer-owned canonical JSON also rejects duplicate keys and lossy numeric
     // spellings without imposing a whole-profile record/byte-count ceiling.
     if (`${JSON.stringify(value, null, 2)}\n` !== source) fail()
-    if (!fields(value, ['version', 'records']) || value.version !== 1 || !Array.isArray(value.records)) fail()
-    const ids = new Set<string>()
-    for (const r of value.records) {
-      if (!fields(r, ['key', 'revision', 'snapshot']) || !Number.isSafeInteger(r.revision) || (r.revision as number) < 1) fail()
-      const id = nativeDraftKeyId(validateNativeDraftKey(r.key)); if (ids.has(id)) fail(); ids.add(id)
-      if (r.snapshot === null) continue
-      const s = r.snapshot
+    if ((!fields(value, ['version', 'records']) && !fields(value, ['version', 'records', 'rewinds']))
+      || value.version !== 1 || !Array.isArray(value.records)) fail()
+    const snapshot = (s: unknown): void => {
       if (!fields(s, ['text', 'attachments', 'references']) || typeof s.text !== 'string' || s.text.length > 12_000 || s.text.includes('\0')
         || !Array.isArray(s.attachments) || s.attachments.length > IMAGES.count || !Array.isArray(s.references) || s.references.length > REFS.count) fail()
       for (const a of s.attachments) {
@@ -183,20 +184,60 @@ export class NativeDraftStore {
         blob(r.blob, REFS.bytes)
       }
     }
+    const records = new Map<string, { revision: number; snapshot: unknown }>()
+    for (const r of value.records) {
+      if (!fields(r, ['key', 'revision', 'snapshot']) || !Number.isSafeInteger(r.revision) || (r.revision as number) < 1) fail()
+      const id = nativeDraftKeyId(validateNativeDraftKey(r.key)); if (records.has(id)) fail()
+      if (r.snapshot !== null) snapshot(r.snapshot)
+      records.set(id, { revision: r.revision as number, snapshot: r.snapshot })
+    }
+    if (Object.hasOwn(value, 'rewinds')) {
+      if (!Array.isArray(value.rewinds)) fail()
+      const keys = new Set<string>(), tickets = new Set<string>()
+      for (const r of value.rewinds) {
+        if (!r || !isNativeP4RevertTicket(r.ticket) || tickets.has(r.ticket)) fail()
+        tickets.add(r.ticket)
+        const key = validateNativeDraftKey(r.key), id = nativeDraftKeyId(key)
+        if (!key.sessionPath || !key.sessionId || keys.has(id)) fail()
+        keys.add(id)
+        if (r.phase === 'unknown') {
+          if (!fields(r, ['key', 'ticket', 'phase', 'snapshot'])) fail()
+          snapshot(r.snapshot)
+          const backup = r.snapshot as StoredSnapshot
+          if (backup.references.length || (!backup.text.trim() && !backup.attachments.length)
+            || backup.attachments.some(a => a.blob.bytes === 0)) fail()
+        } else {
+          const accepted = r.phase === 'accepted'
+          if ((!accepted && r.phase !== 'recovered') || !fields(r, ['key', 'ticket', 'phase', 'revision', ...(accepted ? ['leafId'] : [])])
+            || !Number.isSafeInteger(r.revision) || (r.revision as number) < 1 || (accepted && (!label(r.leafId) || r.leafId.length > 200))) fail()
+          const draft = records.get(id), revision = r.revision as number
+          if (!draft || draft.revision < revision || (draft.revision === revision && draft.snapshot === null)) fail()
+        }
+      }
+    }
     return value as unknown as Journal
   }
   private async journal(current: NativeDraftGuard): Promise<Journal> {
     if (this.document) return this.document
-    let bytes: Buffer
-    try { bytes = await this.read(this.metadata, current) } catch (error) {
+    try {
+      const parents = await this.parents(current, true)
+      let observed: BigIntStats
+      try { observed = await this.files.lstat(this.metadata, { bigint: true }) } catch (error) {
+        current()
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || await this.parents(current, true) !== parents) throw error
+        current()
+        return this.document = { version: 1, records: [] }
+      }
+      // ENOENT after observing a manifest is a failed read, never a blank journal.
+      const bytes = await this.read(this.metadata, current, undefined, stamp(observed))
+      if (await this.parents(current) !== parents) fail()
+      const data = this.parse(bytes)
       current()
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return this.document = { version: 1, records: [] }
+      return this.document = data
+    } catch (error) {
+      current()
       this.blocked ??= { error }; throw error
     }
-    let data: Journal
-    try { data = this.parse(bytes) } catch (error) { this.blocked = { error }; throw error }
-    current()
-    return this.document = data
   }
   private record(data: Journal, key: NativeDraftKey): RecordEntry | undefined {
     const id = nativeDraftKeyId(key)
@@ -218,21 +259,158 @@ export class NativeDraftStore {
     current()
     return { file, bytes: bytes.length, sha256: hash(bytes) }
   }
-  private async publish(candidate: Journal, current: NativeDraftGuard): Promise<void> {
+  private async publish(candidate: Journal, current: NativeDraftGuard, durability?: 'stage' | 'rewind'): Promise<void> {
+    const parents = await this.parents(current)
     const temporary = join(this.directory, `.journal-${randomUUID()}.tmp`)
     // Same staged closed-file transaction as atomic-json-file, retaining the
     // actual FileHandle/close Promise on failure for the profile exit barrier.
     await this.writeClosed(temporary, Buffer.from(`${JSON.stringify(candidate, null, 2)}\n`), current)
+    if (await this.parents(current) !== parents) fail()
     try { current() } catch (error) {
       await this.files.unlink(temporary)
       throw new AtomicJsonPrecommitError(error)
     }
-    try { await this.files.rename(temporary, this.metadata) } catch (error) {
+    try {
+      await this.files.rename(temporary, this.metadata)
+      if (durability) {
+        // Settle the already-issued rename even if the display/owner retires.
+        // Only a completed directory sync is a positive rewind publication.
+        const checkParents = async () => { if (await this.parents(() => {}) !== parents) fail() }
+        await checkParents()
+        await this.syncDirectory(this.directory)
+        if (durability === 'stage') await this.syncDirectory(dirname(this.directory))
+        await checkParents()
+      }
+    } catch (error) {
       this.uncertainPublication = { error }; this.blocked = { error }; throw error
     }
-    // rename is the positive fact. Cache it BEFORE any late owner check.
+    // Cache the positive fact BEFORE any late owner check.
     this.document = candidate
     current()
+  }
+  private rewind(data: Journal, key: NativeDraftKey): RewindRecord | undefined {
+    const id = nativeDraftKeyId(key)
+    return data.rewinds?.find(r => nativeDraftKeyId(r.key) === id)
+  }
+  private withRewind(data: Journal, key: NativeDraftKey, entry: RewindRecord): Journal {
+    const previous = this.rewind(data, key)
+    return { ...data, rewinds: [...(data.rewinds ?? []).filter(r => r !== previous), entry] }
+  }
+  private rewindReceipt(r: RewindRecord): NativeP4RevertReceipt {
+    const { ticket, phase } = r
+    if (phase === 'unknown') return { ticket, phase, recoveryAvailable: true }
+    const draft = { key: { ...r.key }, revision: r.revision, present: true }
+    return phase === 'accepted' ? { ticket, phase, draft, leafId: r.leafId } : { ticket, phase, draft }
+  }
+  private empty(data: Journal, key: NativeDraftKey, expected: number): RecordEntry | undefined {
+    const previous = this.record(data, key)
+    // A present snapshot (even empty-looking) is an existing draft. UI must
+    // explicitly save/resolve/clear it outside this transaction first.
+    if (!key.sessionPath || !key.sessionId || !Number.isSafeInteger(expected) || expected >= Number.MAX_SAFE_INTEGER
+      || (previous?.revision ?? 0) !== expected || (previous && previous.snapshot !== null)) fail()
+    return previous
+  }
+  private async readSnapshot(stored: StoredSnapshot, current: NativeDraftGuard): Promise<NativeDraftSnapshot> {
+    const snapshot: NativeDraftSnapshot = { text: stored.text, attachments: [], references: [] }
+    for (const a of stored.attachments) snapshot.attachments.push({ name: a.name, mimeType: a.mimeType,
+      bytes: Uint8Array.from(await this.read(join(this.directory, a.blob.file), current, a.blob)) })
+    for (const r of stored.references) snapshot.references.push({ name: r.name, path: r.path,
+      content: new TextDecoder('utf-8', { fatal: true }).decode(await this.read(join(this.directory, r.blob.file), current, r.blob)) })
+    validateNativeDraftSnapshot(snapshot)
+    return snapshot
+  }
+  private async syncDirectory(path: string): Promise<void> {
+    const handle = await this.files.open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+    try { await handle.sync() } finally { await this.close(handle) }
+  }
+  checkRewindEmpty(rawKey: NativeDraftKey, expected: number, guard: NativeDraftGuard): Promise<void> {
+    const key = validateNativeDraftKey(rawKey)
+    return this.enqueue(guard, async current => {
+      const data = await this.journal(current); current()
+      this.empty(data, key, expected)
+      if (this.rewind(data, key)?.phase === 'unknown') fail()
+    })
+  }
+  rewindStatus(rawKey: NativeDraftKey, guard: NativeDraftGuard): Promise<NativeP4RevertReceipt> {
+    const key = validateNativeDraftKey(rawKey)
+    return this.enqueue(guard, async current => {
+      const data = await this.journal(current); current()
+      const r = this.rewind(data, key)
+      return r ? this.rewindReceipt(r) : { phase: 'none' }
+    })
+  }
+  private async promoteRewind(data: Journal, r: Extract<RewindRecord, { phase: 'unknown' }>, expected: number,
+    current: NativeDraftGuard, leafId?: string): Promise<NativeP4RevertReceipt> {
+    const { key, ticket, snapshot } = r
+    const previous = this.empty(data, key, expected)
+    const revision = expected + 1
+    const fact: RewindRecord = leafId === undefined ? { key, ticket, phase: 'recovered', revision }
+      : { key, ticket, phase: 'accepted', revision, leafId }
+    // Atomic move: the former recovery blobs now belong to the normal draft.
+    await this.publish({ ...this.withRewind(data, key, fact), records: [...data.records.filter(v => v !== previous), { key, revision, snapshot }] }, current, 'rewind')
+    return this.rewindReceipt(fact)
+  }
+  recoverRewind(rawKey: NativeDraftKey, ticket: string, expected: number, guard: NativeDraftGuard): Promise<NativeP4RevertReceipt> {
+    const key = validateNativeDraftKey(rawKey)
+    return this.enqueue(guard, async current => {
+      const data = await this.journal(current); current()
+      const r = this.rewind(data, key)
+      if (r?.phase !== 'unknown' || r.ticket !== ticket) fail()
+      this.empty(data, key, expected)
+      await this.readSnapshot(r.snapshot, current); current()
+      return this.promoteRewind(data, r, expected, current)
+    })
+  }
+  /** Holds the draft CAS lane through writer stop and actual append. No normal
+   * draft is published before the SDK's verified marker. */
+  commitRewind(rawKey: NativeDraftKey, ticket: string, expected: number, payload: NativeDraftSnapshot,
+    guard: NativeDraftGuard, assertOwner: NativeDraftGuard,
+    invoke: (beforeAppend: NativeDraftGuard) => Promise<string | undefined>): Promise<NativeP4RevertReceipt> {
+    const key = validateNativeDraftKey(rawKey)
+    let invoked = false
+    // Once armed, settle the original journal key under the still-owned Store
+    // lane, independently of the lifetime of the display and draft load lease.
+    return this.enqueue(() => { if (invoked) assertOwner(); else guard() }, async current => {
+      const data = await this.journal(current); current()
+      const previousRewind = this.rewind(data, key)
+      this.empty(data, key, expected)
+      if (previousRewind?.phase === 'unknown' || !isNativeP4RevertTicket(ticket) || data.rewinds?.some(r => r.ticket === ticket)
+        || payload.references.length || (!payload.text.trim() && !payload.attachments.length)) fail()
+      validateNativeDraftSnapshot(payload)
+      await this.ensureDirectory(current)
+      const snapshot: StoredSnapshot = { text: payload.text, attachments: [], references: [] }
+      for (const a of payload.attachments) snapshot.attachments.push({ name: a.name, mimeType: a.mimeType, blob: await this.writeBlob(a.bytes, current) })
+      const record = { key, ticket, phase: 'unknown' as const, snapshot }
+      const staged = this.withRewind(data, key, record)
+      let dispatched = false
+      let inFlight = false
+      try {
+        await this.publish(staged, current, 'stage')
+        current()
+        dispatched = inFlight = true
+        let leafId: string | undefined
+        try {
+          leafId = await invoke(() => {
+            if (!inFlight) fail()
+            current()
+            if (this.document !== staged || this.rewind(staged, key) !== record || invoked) fail()
+            this.empty(staged, key, expected)
+            invoked = true
+          })
+        } finally { inFlight = false }
+        if (!invoked || !label(leafId) || leafId.length > 200) fail()
+        current()
+        return await this.promoteRewind(staged, record, expected, current, leafId)
+      } catch {
+        // A missing/failed receipt after dispatch is ambiguous. Never replace
+        // or clear that backup, even if the beforeAppend callback was unseen.
+        const fact = this.document && this.rewind(this.document, key)
+        if (fact?.ticket === ticket && fact.phase === 'accepted') return this.rewindReceipt(fact)
+        const retained = this.document === staged
+        if (retained && !this.blocked) return { ticket, phase: 'unknown', recoveryAvailable: true }
+        return dispatched || retained || this.uncertainPublication ? { ticket, phase: 'unknown' } : { ticket, phase: 'pre-mutation-rejected' }
+      }
+    })
   }
   /** Recover stable local UUIDs after restart without loading private content. */
   list(guard: NativeDraftGuard): Promise<NativeDraftWriteReceipt[]> {
@@ -249,13 +427,7 @@ export class NativeDraftStore {
       let snapshot: NativeDraftSnapshot | null = null
       if (record?.snapshot) {
         try {
-          const stored = record.snapshot
-          snapshot = { text: stored.text, attachments: [], references: [] }
-          for (const a of stored.attachments) snapshot.attachments.push({ name: a.name, mimeType: a.mimeType,
-            bytes: Uint8Array.from(await this.read(join(this.directory, a.blob.file), current, a.blob)) })
-          for (const r of stored.references) snapshot.references.push({ name: r.name, path: r.path,
-            content: new TextDecoder('utf-8', { fatal: true }).decode(await this.read(join(this.directory, r.blob.file), current, r.blob)) })
-          validateSnapshot(snapshot)
+          snapshot = await this.readSnapshot(record.snapshot, current)
         } catch (error) { current(); this.blocked = { error }; throw error }
       }
       // Caller guard MUST capture the original empty draft/text/IME revision.
@@ -276,13 +448,13 @@ export class NativeDraftStore {
         attachments: inputs.attachments.map(a => ({ ...a, bytes: Uint8Array.from(a.bytes) })),
         references: inputs.references.map(r => ({ ...r })) }
       if (payload.attachments.length !== params.attachmentIds.length || payload.references.length !== params.referenceIds.length) fail()
-      validateSnapshot(payload)
+      validateNativeDraftSnapshot(payload)
       await this.ensureDirectory(current)
       const stored: StoredSnapshot = { text: payload.text, attachments: [], references: [] }
       for (const a of payload.attachments) stored.attachments.push({ name: a.name, mimeType: a.mimeType, blob: await this.writeBlob(a.bytes, current) })
       for (const r of payload.references) stored.references.push({ name: r.name, path: r.path, blob: await this.writeBlob(Buffer.from(r.content, 'utf8'), current) })
       const revision = params.expectedRevision + 1
-      const candidate: Journal = { version: 1, records: [...data.records.filter(r => r !== previous), { key: params.key, revision, snapshot: stored }] }
+      const candidate: Journal = { ...data, records: [...data.records.filter(r => r !== previous), { key: params.key, revision, snapshot: stored }] }
       await this.publish(candidate, current)
       return { key: params.key, revision, present: true }
     })
@@ -295,7 +467,7 @@ export class NativeDraftStore {
       if ((previous?.revision ?? 0) !== params.expectedRevision || params.expectedRevision >= Number.MAX_SAFE_INTEGER) fail()
       await this.ensureDirectory(current)
       const revision = params.expectedRevision + 1
-      await this.publish({ version: 1, records: [...data.records.filter(r => r !== previous), { key: params.key, revision, snapshot: null }] }, current)
+      await this.publish({ ...data, records: [...data.records.filter(r => r !== previous), { key: params.key, revision, snapshot: null }] }, current)
       return { key: params.key, revision, present: false }
     })
   }

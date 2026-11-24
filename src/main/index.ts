@@ -7,7 +7,6 @@ import { SqliteToolReceiptArchive } from './agent/tool-receipt-archive'
 import { AppSettings } from './app-settings'
 import type { HostEventSink } from '../host/event-sink'
 import { ConnectionOwner } from '../host/connection-owner'
-import { ProfileWriter } from '../host/profile-writer'
 import { formatSessionCompletionNotification, formatToolPermissionNotification,
   type NotificationSessionContext, type SessionCompletionNotice } from './system-notifications'
 import { RunStore } from './run-store'
@@ -15,7 +14,6 @@ import { getAgentDir } from '@earendil-works/pi-coding-agent'
 import { UsageLedger } from './usage-ledger'
 import { VerificationService } from './verification'
 import { GitService } from './git-service'
-import { PiWorkflowWorkerRunner, VerificationWorkflowRunner, WorkflowManager } from './workflow-manager'
 import { createNodeAgentRuntime } from '../host/agent-runtime'
 import { selectNodeExecutable } from '../host/node-runtime-paths'
 import { pionRuntimePath } from './pi-runtime'
@@ -57,10 +55,8 @@ const userDataOverride = process.env.PION_USER_DATA_DIR?.trim()
 if (userDataOverride) app.setPath('userData', resolve(userDataOverride))
 
 const hostOwner = new ConnectionOwner()
-let profileWriter: ProfileWriter | undefined
-let profileServicesStarted = false
-let settleProfileAdmission!: () => void
-const profileAdmission = new Promise<void>(resolve => { settleProfileAdmission = resolve })
+// Quit before startup must not flush stores that have not begun loading.
+let startupLoadsStarted = false
 const domainIpcMain: Pick<typeof ipcMain, 'handle' | 'on'> = {
   handle(channel, listener) {
     ipcMain.handle(channel, (event, ...args) => hostOwner.run(() => listener(event, ...args)))
@@ -259,20 +255,7 @@ bridge.configureComputerUseAgent({
   // No default trusted target/takeover guard: Agent input fails closed.
 })
 const verification = new VerificationService(join(app.getPath('userData'), 'pion-verification.json'))
-const workflows = new WorkflowManager({
-  filePath: join(app.getPath('userData'), 'pion-workflows.json'),
-  worktreeRoot: join(app.getPath('userData'), 'workflow-worktrees'),
-  permissionExtensionPath: () => bridge.getToolPermissionExtensionPath(),
-  workerRunner: new PiWorkflowWorkerRunner(() => bridge.getToolPermissionExtensionPath(), {
-    runtimeFactory,
-    sdkAgentDir,
-    attachPolicyPipe: (stream, options) => bridge.attachOwnedPolicyPipe(stream, options)
-  }),
-  verification: new VerificationWorkflowRunner(verification),
-  projectTrusted: (cwd) => bridge.getProjectTrust(cwd).decision === 'trusted'
-})
 terminals.setMutationGuard(() => bridge.assertWorktreeMutationAvailable())
-workflows.setMutationGuard(() => bridge.assertWorktreeMutationAvailable())
 verification.setMutationGuard(() => bridge.assertWorktreeMutationAvailable())
 const git = new GitService()
 const plugins = new PluginManager({ getAgentDir: () => sdkAgentDir, nodeExecutable })
@@ -404,14 +387,12 @@ function createWindow(): void {
     if (mainWindowId === ownerId) mainWindowId = undefined
     bridge.unbind(win)
     verification.unbind(windowEvents)
-    workflows.unbind(windowEvents)
     git.unbind(windowEvents)
   })
   windowEffects.bind(win)
   terminals.bind(win)
   bridge.bind(win)
   verification.bind(windowEvents)
-  workflows.bind(windowEvents)
   git.bind(windowEvents)
 
   win.webContents.on('did-fail-load', (_e, code, desc, url) => {
@@ -468,7 +449,6 @@ function registerIpc(): void {
   registerAgentIpc({ ipcMain: domainIpcMain, bridge, projects, pushProjects, getMainWindowId,
     assertWorktreeDeletionIdle: (cwd) => {
       terminals.assertWorktreeDeletionIdle(cwd)
-      workflows.assertWorktreeDeletionIdle(cwd)
       verification.assertWorktreeDeletionIdle(cwd)
     }
   })
@@ -493,18 +473,6 @@ function registerIpc(): void {
     (_event, cwd: string, updates: Partial<Omit<VerificationPolicy, 'cwd'>>) =>
       verification.setPolicy(cwd, updates)
   )
-
-  // bounded multi-agent workflows ------------------------------------------
-  handle(IPC.WorkflowList, (_event, cwd?: string) => workflows.list(cwd))
-  handle(IPC.WorkflowCreate, (_event, request) => bridge.withSessionOperation(() => workflows.create(request)))
-  handle(IPC.WorkflowStart, (_event, id: string) => bridge.withSessionOperation(() => workflows.start(id)))
-  handle(IPC.WorkflowApprovePlan, (_event, id: string) => bridge.withSessionOperation(() => workflows.approvePlan(id)))
-  handle(IPC.WorkflowRepair, (_event, id: string) => bridge.withSessionOperation(() => workflows.repair(id)))
-  handle(IPC.WorkflowWaiveTests, (_event, id: string) => bridge.withSessionOperation(() => workflows.waiveTests(id)))
-  handle(IPC.WorkflowResume, (_event, id: string) => bridge.withSessionOperation(() => workflows.resume(id)))
-  handle(IPC.WorkflowCancel, (_event, id: string) => workflows.cancel(id))
-  handle(IPC.WorkflowMerge, (_event, id: string) => bridge.withSessionOperation(() => workflows.merge(id)))
-  handle(IPC.WorkflowCleanup, (_event, id: string) => bridge.withSessionOperation(() => workflows.cleanup(id)))
 
   // plugin store --------------------------------------------------------------
   handle(IPC.PluginsCatalog, () => plugins.getCatalog())
@@ -575,10 +543,7 @@ function registerIpc(): void {
 void hostOwner.run(async () => {
   await app.whenReady()
   hostOwner.assertCurrent()
-  profileWriter = await ProfileWriter.acquire(app.getPath('userData'))
-  hostOwner.assertCurrent()
-  profileServicesStarted = true
-  settleProfileAdmission()
+  startupLoadsStarted = true
   const loads = await Promise.allSettled([
     appSettings.load().catch(() => {
       const message = 'Pion 设置读取失败，已保留原文件。本次使用默认设置，后续保存前会重新读取。'
@@ -586,8 +551,7 @@ void hostOwner.run(async () => {
       if (hostOwner.isCurrent) dialog.showErrorBox('Pion 设置读取失败', message)
     }),
     bridge.loadToolPermissions(),
-    verification.load().catch(console.warn),
-    workflows.load().catch(console.warn)
+    verification.load().catch(console.warn)
   ])
   const errors = loads.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
   if (errors.length) throw new AggregateError(errors, '宿主初始化未完成')
@@ -603,7 +567,7 @@ void hostOwner.run(async () => {
     await windowShutdown.catch(() => undefined)
     if (hostOwner.isCurrent && !computerUseQuitting && BrowserWindow.getAllWindows().length === 0) createWindow()
   })
-}).finally(settleProfileAdmission).catch(error => {
+}).catch(error => {
   if (hostOwner.isCurrent) {
     console.error('[pion] initialization failed:', error)
     app.quit()
@@ -629,7 +593,7 @@ app.on('window-all-closed', () => {
   if (captureQuitSettled) return
   // macOS keeps the application alive: only drain/stop reusable owners here.
   windowShutdown = windowShutdown.catch(() => undefined).then(() => settleApplicationCleanup([
-    () => bridge.stop(), () => verification.flush(), () => workflows.flush()
+    () => bridge.stop(), () => verification.flush()
   ]))
   void windowShutdown.catch((error) => console.error('[pion] window shutdown incomplete:', error))
   if (process.platform !== 'darwin') app.quit()
@@ -658,8 +622,7 @@ app.on('before-quit', (event) => {
         },
         () => windowShutdown.catch(() => undefined).then(() => settleApplicationCleanup([
           () => bridge.stop(),
-          () => profileAdmission.then(() => profileServicesStarted
-            ? settleApplicationCleanup([() => verification.shutdown(), () => workflows.shutdown()]) : undefined)
+          () => startupLoadsStarted ? verification.shutdown() : undefined
         ])),
         () => terminals.shutdown(), () => git.shutdown(), () => plugins.shutdown()
       ])
@@ -668,7 +631,7 @@ app.on('before-quit', (event) => {
         async () => {
           await resources.catch(() => undefined)
           await hostOwner.drain()
-          if (!profileServicesStarted) return
+          if (!startupLoadsStarted) return
           await settleApplicationCleanup([
             () => bridge.shutdownServices(), () => runStore.shutdown(), () => appSettings.shutdown(),
             () => subagentSettings.shutdown(), () => questionSettings.shutdown(), () => themeSettings.shutdown(),
@@ -677,9 +640,8 @@ app.on('before-quit', (event) => {
           ])
           await usageLedger.flush()
         }
-      ]).then(async () => {
+      ]).then(() => {
         toolReceiptArchive.close()
-        if (profileWriter) await profileWriter.release(async () => {})
         captureQuitSettled = true
         app.quit()
       }).catch(error => console.error('[pion] shutdown unverified:', error))

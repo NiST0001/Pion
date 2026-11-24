@@ -1,14 +1,40 @@
 # 原生开发 wrapper 与业务库
 
-[`src/main.rs`](src/main.rs) 是 `pion-native-dev` 统一开发 wrapper，由 [`scripts/dev-native.mjs`](../../scripts/dev-native.mjs) 启动。当前 Linux Wayland 窗口调用 `glass_window::run_with_preferences`，GPUI 承载 `gpui-base::Textarea` 和按钮；背景与输入框底板复用 `raytrace::Renderer`，F12 在 GPUI 内容之后叠加。业务后端保持休眠，显式业务路径仍会校验。Node 诊断 sidecar、休眠业务 owner 及诊断/业务各自的实际关闭屏障继续保留。独立光追 bin 使用同一渲染器，入口及渲染细节见 [`../raytrace/README.md`](../raytrace/README.md)。
+> GPUI 与独立窗口共用确定性玻璃光学：单套正权重低通背景金字塔供透射作类高斯重建，零模糊精确旁路。最近玻璃的平面和倒角共用单一有限面 GGX，页签与斜边无附加浅瓣；倒角透射按有限路径出射、内反射及实际弦长累积磨砂方差。后方倒影 W 按像素足迹积分倒角覆盖：保留分离、有限且无遮挡的背景路径，以及侧栏→透明接合顶栏或输入框→后壁的一段真实有限穿玻璃弦段和首界面响应。不透明或未获几何认证的路径为暗。窄角向核心保留随背景运动出现的亮峰，无壁纸亮部提取；平面磨砂保持；直视灯在玻璃滤镜之后按最终目标像素覆盖率合成于前景，共用曝光与输出转换，再绘文字与 F12。无全屏 Bloom、跨帧玻璃历史或预热。
+
+[`src/main.rs`](src/main.rs) 是 `pion-native-dev` 统一开发 wrapper，由 [`scripts/dev-native.mjs`](../../scripts/dev-native.mjs) 启动。当前 Linux Wayland 窗口调用 `glass_window::run_with_preferences`，GPUI 承载 `gpui-base::Textarea` 和按钮；背景与输入框底板复用 `raytrace::Renderer`，F12 在 GPUI 内容之后叠加。默认保持诊断预览，业务 owner 休眠；Node 诊断 sidecar 与诊断/业务各自的实际关闭屏障继续保留。独立光追 bin 使用同一渲染器，入口及渲染细节见 [`../raytrace/README.md`](../raytrace/README.md)。
 
 [`src/lib.rs`](src/lib.rs) 保留协议、所有权、业务纯数据模型与原生适配，包含会话和历史投影、主题、认证状态、终端状态、显示与停靠布局、剪贴板等模块；这些库的保留与当前窗口的业务绘制分开。`Cargo.toml` 同时依赖 [`raytrace`](../raytrace/Cargo.toml) 和纯计算库 [`ui`](../ui/README.md)，后者也由 raytrace 使用。
 
-`src/composer_view.rs` 仅保存本地草稿，发送/上传保持关闭，输入框上方无状态提示或占位行；附件按钮通过 `src/system/file_picker.rs` 私有持真实系统选择请求并仅保存本地路径，实际 receiver 收口前保 owner/退出屏障。`src/controls/icons.rs` 统一纯白几何十字/发送箭头；稳定按钮槽的 `ButtonGeometry` 一次实测共用中心/姿态，图标、玻璃与柔光同源且命中框固定，实际 framebuffer/scale 保分数 DPI 对齐。`src/controls/` 复用纯 `ui::animation` 供悬浮、mouse-down/held/up/out 椭圆按压/恢复（X +6%/Y −18%）、几何居中十字与选择期双尺度轮廓柔光，减少动效/forced-colors 静态；`src/glass_window.rs` 按实际布局映射玻璃，借用 GPUI 的设备、队列和 target，不另建可见窗口。`../gpui-wgpu/` 保留固定上游与 Apache-2.0 来源，补同帧回调与 atlas 黑描边；设备与原窗口关闭屏障独立于业务 owner。细节及验证见[输入框接线](../../docs/native/gpui-glass-composer.md)。
+`src/composer_view.rs` 保持内存草稿，文本发送仅在显式交互模式开放；预览的附件按钮通过 `src/system/file_picker.rs` 私有持真实系统选择请求并仅保存本地路径，实际 receiver 收口前保 owner/退出屏障。`src/controls/icons.rs` 统一纯白几何十字/发送箭头；稳定按钮槽的 `ButtonGeometry` 一次实测共用中心/姿态，图标与玻璃同源且命中框固定，实际 framebuffer/scale 保分数 DPI 对齐。`src/controls/` 复用纯 `ui::animation` 保附件 hover 轻放大/90° 旋转与几何居中十字，移除按压/快击压扁；附件 HDR core 仅真实 picker 选择期启用，常态/hover/归位期功率0而白十字继续显示；选择期转180°并保持、选择或取消立即关光并归0，unknown 冻结原 owner与光源状态；减少动效/forced-colors 静态；`src/glass_window.rs` 按实际布局映射玻璃，借用 GPUI 的设备、队列和 target，不另建可见窗口。`../gpui-wgpu/` 保留固定上游与 Apache-2.0 来源，补同帧回调与 atlas 黑描边；设备与原窗口关闭屏障独立于业务 owner。细节及历史验证见[输入框接线](../../docs/native/gpui-glass-composer.md)。
 
-`src/controls/scroll.rs` 提供可复用 `SmoothScrollHandle` 与精确输入分类；数值模型归纯 `ui::scroll`，原 ScrollHandle 继续持布局/scrollbar/reveal，内容子节点消费避免父 Div 双滚。当前 F12 六分类/Ramp 接相同数值模型与既有宿主帧回调，轮滚平滑、precise pixel/touch 直接；原 Textarea caret/IME 保持。光学引导残差降噪归 raytrace，共用 scratch 与原 HDR 历史，具体范围见光追说明。
+业务首阶段由 `src/backend_workspace.rs` 接既有私有 sidecar。内部二进制须提供[四项显式绝对业务路径](../../docs/development.md#当前玻璃工作区显式业务入口)，固定单一 cwd（可选 `--read-only-cwd`，默认启动目录），不猜测 profile 或 SDK 根。只读模式接真实会话列表和最新历史；额外 `--interactive` 开放文本发送、流式回复、停止及所属会话权限/提问卡片。工作台、业务设置、高级阅读和附件发送留待后续。锁定离线构建及定向回归已通过；尚未开窗、请求真实模型或认证，历史收据限各自快照。
 
-背景图片沿 `background_image.rs` 解码，视频沿 `background_video.rs` 复用显式系统 FFmpeg/ffprobe，`video_clock.rs` 按真实 PTS 调度。图片与视频互斥、probe 跳过；视频限明确 SDR BT.709/sRGB、无旋转的本地 flat 容器，静音且只播一次。媒体沿有限后方平面供 cover 显示与真实光学命中共读，F12/输入框保持原组件；输入框布局度量 1.5 倍、正文/占位按实测编辑区保浅色细黑描边，按钮及其他控件文字保原样，辉光默认关闭；视频 source/sequence 与实际 helper/stdio/join 关闭屏障归所属窗口。
+[接线记录](../../docs/native/gpui-glass-composer.md)中的 GPU、窗口和交互证据仅覆盖各自快照。
+
+`src/controls/scroll.rs` 提供可复用 `SmoothScrollHandle` 与精确输入分类；数值模型归纯 `ui::scroll`，原 ScrollHandle 继续持布局/scrollbar/reveal，内容子节点消费避免父 Div 双滚。侧栏会话/设置、溢出的 Textarea 及 F12 五分类/Ramp 共用该模型与既有宿主帧回调。离散轮滚平滑，precise pixel/touch、减少动效及 forced-colors 即时；Textarea 保 caret/IME，marked text、失焦、交互阻塞或 picker 占用时停用编辑器平滑。六条 Scene Ramp 保留，资源准入见[渲染说明](../raytrace/README.md)。
+
+`src/sidebar/` 当前为用户批准的本地演示侧栏：32 个本地样本 Bot 各有一个 HDR 标记，基色蓝金交替，选中细环名义外径 48、线宽 1.75 logical px；首对中心距名义 192、其余 96 logical px。Bot 轨道在固定底栏上方独立滚动、裁剪和命中。标记和出线在实测下缘的最多 150 logical px 区段逐渐熄灭，依据当前滚动位置；完全熄灭的按键退出命中和焦点，末尾留滚动余量。连线沿用起点基色和原灯 ID，ID 250 自身的尾段渐隐保留。强制色彩沿用高对比静态标记。底环固定在侧栏底部，以单行输入框的初始附件中心为基准，多行输入和附件动效均不移底环；Bot 模式发金光、普通模式发蓝光，两色沿用状态金波与顶栏蓝灯的线性基色。换模式时底环用 360ms 平滑变色，反向从显示色接续，设置保持聊天目标色；减少动效即时切换。左键底环或按 Ctrl+Tab 在 Bot 与普通会话间切换；长按快捷键仅触发一次，顶栏 Tab 和 Ctrl+数字保留。右键底环打开软件设置。设置选项沿原侧栏飞入，输入框下移；底环或 Esc 返回并保留草稿。设置页只显示分区标题。普通会话树沿用侧栏玻璃：标题 20px，项目「旅行手账」用 28px 粗体，分支、文件夹与会话用 21px。窄窗收紧缩进，长名称省略。悬停蓝环约 160ms 渐亮，离开约 220ms 渐暗；选中会话显示直径 36 logical px 的实体圆玻璃，金线贴近圆周倒角，仅两段局部细波游动，径向振幅加倍。两种效果独立，按实测标记与滚动区裁剪。项目、分支、文件夹双向折展，展开 135ms、收起 85ms，只裁剪完整字号的子行，移动中可反向；减少动效和强制色彩保留即时折展与静态标记。展开/选择仅内存，稳定 cwd/path 身份，无会话扫描、SDK、RPC 或业务派发。原 Composer Entity/草稿/IME 保持，五分类 F12 打开时禁侧栏交互；共享纯动效与宿主帧回调，无新增 timer/thread。界面省去演示角标/后缀与方向调试按钮，真实Bot/会话来源接线继续另行准入。侧栏两模式宽约117.33/416 logical px、窄窗沿可用空间收拢，实测玻璃为3002，上下左贴窗、零外inset和零圆角，常态描边退出，宽度变化与绘制共帧；`src/topbar.rs` 常驻“对话/记忆/状态”本地页签，身份稳定。Ctrl+1…9 按当前槽位选择，空槽忽略，Tab 按顺序循环；主键按满 0.4 秒可拖动；按下后标题亮度随 0–0.4 秒进度上升，白色亮芯与顶栏蓝亮边在满 0.4 秒时达到峰值并保持；松手从当前显示亮度在 200ms 内渐暗；开始拖动或失去布局归属时立即收光。仅在实测标题范围复用字形 atlas，分区边界保持原样；无倒计时、进度条或额外提示文字；减少动效或 forced-colors 改用静态粗体。落入顶栏有效槽位才提交排序。页签文字 22 logical px，选中时沿用常规文字颜色，无文字下划线；梯形灯标记选中项，键盘焦点用半粗字重。ID 9000 是填充圆角梯形光源（四角名义半径 0.8 logical px，上底/下底×高 48/80×5.5 logical px，下底齐实测顶栏下沿，短栏自适应），沿实测槽滑动并收窄；独立基准源功率为 1.87。单灯面按实测座面与倒角唇口调整 Z 向间距，照亮外露下倒角，源功率保持；直视沿同一轮廓作正方形物理像素 SDR 边缘积分。右上两项已移除。真实玻璃为3003，高 91 logical px，贴顶且横跨内容区；常态描边和悬浮外边距退出。两者与输入框/附件复用材质模型与确定性光学，各玻璃可单独覆盖材质字段，F12 禁交互。「对话」分区不可见时，输入框、附件和状态页头完全退出且无占位；再显示时沿用原 Composer Entity 和草稿。零 XY 圆角独立于光学 bevel；CPU 按 min(halfX, halfY, halfZ) 限制边宽，shader SDF、解析求交与法线同源，两板名义厚 0.15、前面 Z=0.295。实测贴合时侧栏深度固定，顶栏左面在实测接缝平切、前面下座至侧栏倒角唇口后，保持单层归属；脱离时保独立几何。接缝反光、左下断面、顶栏倒角过渡及动态亮峰观感待验，见[光追说明](../raytrace/README.md)。
+
+「技能与工具」及「归档」入口使用 `gpui-base::Dialog` 打开主窗内二级对话框，保持侧栏高度不变；归档支持独立搜索、打开、恢复。对话编辑器首行输入 `/` 显示共享目录的前缀候选，在当前 Chat 分区内按实测输入框位置布局。上下键浏览，Enter/Tab 或点击补全命令词，Esc 隐藏。此版仅补全，保草稿及原生 IME，无业务调用。
+
+拖入工作区可预览四边切分或不同分区间的中心交换。分隔玻璃占用竖向 16 / 横向 14 logical px 的实际布局空间；拖动非按钮区域或聚焦后按对应方向键调整相邻分区尺寸。分隔玻璃、选中会话圆玻璃与聊天气泡等共用现有裁剪临时光学表面列表，每帧合计至多 64 个描述符，沿用已支持的通道，无纯色填充或新增 pass；forced-colors 使用静态高对比分隔条。关闭按钮沿可见分隔条的中线居中成对排列，竖条上方为 ‹、下方为 ›，横条沿长度左右排且箭头分别指向上、下分区；仅一个按钮时位于中点。箭头加约 1 logical px 的黑色外描边，中心留出实际灯芯；强制色彩保高对比白箭头。指针移入后红光 160ms 渐亮，移出后 220ms 渐暗，反向从当前显示亮度接续；激活只关闭本区，原页签仍可在剩余分区选择，草稿保留。窗口过窄时暂显当前页签的单区，保留分区尺寸与偏好，空间恢复后还原分区。
+
+`src/chat_view.rs` 绘本地聊天样本：用户在右、AI 在左，正文 19 logical px，各有头像框。状态页头、详情抽屉与编辑行共用对话页单块 Composer 玻璃 3000，状态区无额外底色。102 logical px 单行编辑区加 52/38 px 状态页头时，收起外沿分别为 77/70 px 半圆端帽；抽屉展开或编辑多行沿用初始半径，按实测尺寸收限。宽裕时外壳最大宽随初始总高同比例变化，窄窗保常规 24 px 边距。折展沿宿主帧时钟，页头随玻璃自然升降，阶段标签横向布局保持；完整详情视口下沿锚在编辑行上方，详情动效仅改裁剪与透明度。展开与滚动按路由留在内存。`chat_wave.rs` 的金波沿实测阶段滑动，独立蓝波追随局部指针。相对固定导线的振幅加倍，紧凑栏按标签净空收限；基准功率仍为 2.56/2.32，静止导线仅描绘和实测灯芯分离的像素区间。状态抽屉复用 135/85ms 折展。两波与导线间合为一张预裁剪的有限微发光薄膜，与有限渐变胶囊灯一起参与 GGX 反射和直视合成，无额外光晕。
+
+详情与本地回放保键盘操作、语义标签和下划线焦点，IME 组合守原输入所有权。减少动效改即时折展及静态步进；forced-colors 保高对比提示并撤灯，隐藏、失焦或 F12 门控状态动效。真实 picker 按发起会话静态投影并接管回放，撤除波灯；等待或未知时禁重播，原请求 owner 保持。灯或玻璃输入变化时，光学全帧 dispatch 一次并直接 resolve 到当帧目标；光学命中时跳过 dispatch。静态壁纸仅在输入已接纳且未变、复制与预算门满足时建立或复用精确底图。
+
+`PION_FRAME_PROFILE=1` 启用 Wayland GPUI 宿主的有界 CPU 采样（固定目标尺寸、预热、样本上限和期限），计时止于 `present` 返回；显示延迟需另取合成器反馈。
+
+背景图片沿 `background_image.rs` 解码，视频沿 `background_video.rs` 复用显式系统 FFmpeg/ffprobe，`video_clock.rs` 按真实 PTS 调度。图片与视频互斥、probe 跳过；视频限明确 SDR BT.709/sRGB、无旋转的本地 flat 容器，静音且只播一次。媒体先经 sRGB 解码，完整留在有限后方平面供原图居中 cover 与折射使用；壁纸亮部留在背景，F12/输入框保持原组件；输入框布局度量 1.5 倍；GPUI 全帧可描边字形和独立绘制的 F12 文字保原填充并加约 1 logical px 黑描边；GPUI 的 forced-colors、彩色字形、图片/SVG、光标与非字形装饰沿原路径；视频 source/sequence 与实际 helper/stdio/join 关闭屏障归所属窗口。
+
+## 外观设置
+
+F12 对象选择器按名称提供全局及已登记的稳定实例，包括基础玻璃 3000–3003 和原有限光源；聊天的可见描述符独立于选择器。玻璃的 RGB、不透明度、边宽、反射强度、反射粗糙度、模糊、启用和透射亮度可逐字段覆盖；附件另有本体亮度。已登记普通光源可覆盖亮度和 RGB 倍率，退休 ID 300–303、9001 按未知字段保留。未覆盖字段跟随全局；局部 Delete 清除当前字段覆盖，局部 Defaults 清除该对象覆盖，全局 Defaults 重置全局并保留局部覆盖。曝光、AA 和 Ramp 等保留全局控制；变更实时预览，取消还原。
+
+统一启动器默认使用工作树 `native/gpui/ui-preferences.local.json`（Git 忽略）；配置 `uiPreferences` 或 `--ui-preferences ABS` 可显式覆盖，probe 跳过设置。直接运行 bin 未指定路径时只保内存，无 HOME 回退。version 1 JSON 保存全局、稀疏实例覆盖及六条 Scene Ramp 的稳定 ID、next_id 和插值；退休键 `source_diffuse_range`、`source_diffuse_ramp`、`diffuse_range_ramp` 按未知原始数据保留，确认保存时亦保留且不应用；首次坏读保源并禁写，界面仍可编辑内存。确认变更或拖动松开时保存，取消回滚且不保存预览；同目录独占临时文件、sync、rename，参与式锁与外部修改检查守发布，关闭未知沿原 owner 保留。启动只读；兼容的页签顺序和分区布局仅在明确提交并成功写入后跨启动恢复；明确关闭分区时保存布局，临时单区显示不写入偏好。写入失败保本窗内存状态。过时的已知传输键读取时忽略，仅在确认保存时清除，未知键和值原样保留。 `reflection_strength`、`reflection_roughness` 键及用户值继续使用。
+
+源空间扩散、旧镜面、混合和过渡收据各守原快照。
 
 ## 历史探针
 

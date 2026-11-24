@@ -1,9 +1,8 @@
 import { lazy, Suspense } from 'react'
 import type { ComponentProps, ReactElement } from 'react'
 import { ConfirmDialog } from '../features/common/ConfirmDialog'
-import { OperationsModal } from '../features/operations/OperationsModal'
+import { OperationsModal, type OperationsPanelKind } from '../features/operations/OperationsModal'
 import { VerificationPanel } from '../features/operations/VerificationPanel'
-import { WorkflowPanel } from '../features/operations/WorkflowPanel'
 
 type ConfirmationProps = Pick<ComponentProps<typeof ConfirmDialog>, 'open' | 'onConfirm' | 'onCancel'> & {
   busy: boolean
@@ -32,13 +31,12 @@ const LazyUsageOverviewModal = lazy(() => import('../features/operations/UsageOv
 
 interface WorkbenchDialogsProps {
   operations: {
-    kind: ComponentProps<typeof OperationsModal>['kind'] | null
+    kind: OperationsPanelKind | null
     onClose: ComponentProps<typeof OperationsModal>['onClose']
     usage?: {
       mounted: boolean
       api?: ComponentProps<typeof LazyUsageOverviewModal>['api']
     }
-    workflow: Omit<ComponentProps<typeof WorkflowPanel>, 'embedded'>
     verification: Omit<ComponentProps<typeof VerificationPanel>, 'embedded'>
   }
   confirmations: {
@@ -69,10 +67,9 @@ export function WorkbenchDialogs({
 }: WorkbenchDialogsProps): ReactElement {
   return (
     <>
-      {operations.kind && operations.kind !== 'stats' && (
-        <OperationsModal kind={operations.kind} onClose={operations.onClose}>
-          {operations.kind === 'agents' && <WorkflowPanel embedded {...operations.workflow} />}
-          {operations.kind === 'verification' && <VerificationPanel embedded {...operations.verification} />}
+      {operations.kind === 'verification' && (
+        <OperationsModal kind="verification" onClose={operations.onClose}>
+          <VerificationPanel embedded {...operations.verification} />
         </OperationsModal>
       )}
 

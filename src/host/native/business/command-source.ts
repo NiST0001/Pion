@@ -59,6 +59,15 @@ export function createNativeP4CommandSource(ports: NativeP4CommandSourceDependen
       if (pending.size) throw new Error('Native command source still pending')
       return track(ports.bridge.withSessionOperation(() => ports.bridge.prepareNativeCommandLease(scope.target, scope.stableCheck)))
     },
+    async readChangelog(context) {
+      const scope = capture(context)
+      if (!scope) throw new Error('Native command selection unavailable')
+      if (pending.size) throw new Error('Native command source still pending')
+      scope.check()
+      const result = await track(ports.bridge.getPiChangelog(context.ownerId))
+      scope.check()
+      return result
+    },
     executeDesktopCommand(raw, lease, context) {
       const scope = capture(context)
       if (!scope) throw new Error('Native command selection unavailable')

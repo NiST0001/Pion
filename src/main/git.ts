@@ -176,9 +176,9 @@ export async function renameGitBranch(cwd: string, oldBranchName: string, newBra
     ?? { name: newName, cwd: requestedCwd, gitBranch: newName, isMain: false }
 }
 
-type ProjectWorktreeDirectory = '.pion-worktrees' | '.pion-workflow-worktrees'
+const PROJECT_WORKTREE_DIRECTORY = '.pion-worktrees'
 
-async function excludeWorktreeDirectory(root: string, directoryName: ProjectWorktreeDirectory, hooks?: NativeWorktreeHooks): Promise<void> {
+async function excludeWorktreeDirectory(root: string, hooks?: NativeWorktreeHooks): Promise<void> {
   const excludePath = resolve(root, (await runGit(root, ['rev-parse', '--path-format=absolute', '--git-path', 'info/exclude'], { trim: false })).replace(gitPathLineEnding, ''))
   const maxBytes = 1024n * 1024n
   const invalidFile = () => new Error('Git 本地排除文件不是稳定的普通文件')
@@ -223,7 +223,7 @@ async function excludeWorktreeDirectory(root: string, directoryName: ProjectWork
     if (length !== Number(snapshot.size)) throw invalidFile()
     await checkSnapshot()
     const content = buffer.subarray(0, length).toString('utf8')
-    const rule = `/${directoryName}/`
+    const rule = `/${PROJECT_WORKTREE_DIRECTORY}/`
     if (content.split(/\r?\n/).includes(rule)) return
     if (snapshot.nlink !== 1n) throw invalidFile()
     const eol = content.includes('\r\n') ? '\r\n' : '\n'
@@ -261,10 +261,10 @@ async function worktreeDirectoryIdentity(path: string): Promise<string> {
   return `${stat.dev}:${stat.ino}`
 }
 
-async function prepareProjectWorktreeDirectory(root: string, directoryName: ProjectWorktreeDirectory, hooks?: NativeWorktreeHooks): Promise<string> {
+async function prepareProjectWorktreeDirectory(root: string, hooks?: NativeWorktreeHooks): Promise<string> {
   // Ignore locally before creating anything in the working tree; never edit .gitignore.
-  await excludeWorktreeDirectory(root, directoryName, hooks)
-  const worktreeRoot = join(root, directoryName)
+  await excludeWorktreeDirectory(root, hooks)
+  const worktreeRoot = join(root, PROJECT_WORKTREE_DIRECTORY)
   try {
     // Non-recursive mkdir cannot silently follow an existing directory symlink.
     await beforeWorktreeWrite(hooks)
@@ -274,20 +274,11 @@ async function prepareProjectWorktreeDirectory(root: string, directoryName: Proj
   }
   await worktreeDirectoryIdentity(worktreeRoot)
   try {
-    await runGit(root, ['check-ignore', '--quiet', '--no-index', '--', `${directoryName}/`])
+    await runGit(root, ['check-ignore', '--quiet', '--no-index', '--', `${PROJECT_WORKTREE_DIRECTORY}/`])
   } catch {
-    throw new Error(`项目规则未忽略 ${directoryName}/，请先检查 Git 忽略配置`)
+    throw new Error(`项目规则未忽略 ${PROJECT_WORKTREE_DIRECTORY}/，请先检查 Git 忽略配置`)
   }
   return worktreeRoot
-}
-
-/** Shared by branch and workflow creation; metadata stays outside these worktrees. */
-export async function ensureProjectWorktreeDirectory(
-  cwd: string, directoryName: ProjectWorktreeDirectory = '.pion-worktrees'
-): Promise<string> {
-  if (directoryName !== '.pion-worktrees' && directoryName !== '.pion-workflow-worktrees') throw new Error('工作树管理目录无效')
-  const { root } = await projectWorktreeContext(cwd)
-  return prepareProjectWorktreeDirectory(root, directoryName)
 }
 
 /** Create a new branch and its worktree under <primary-project>/.pion-worktrees/. */
@@ -303,7 +294,7 @@ export async function createWorktreeBranch(cwd: string, branchName: string, hook
     if (current.root !== root || current.requestedRoot !== requestedRoot) throw new Error('Registered main worktree changed')
     await hooks.beforeEachWrite()
   } }
-  const worktreeRoot = await prepareProjectWorktreeDirectory(root, '.pion-worktrees', guardedHooks)
+  const worktreeRoot = await prepareProjectWorktreeDirectory(root, guardedHooks)
   const rootIdentity = await worktreeDirectoryIdentity(worktreeRoot)
   const cleanedName = name.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'branch'
   const safeName = /^(?:\.{1,2}|\.git)$/i.test(cleanedName) ? 'branch' : cleanedName

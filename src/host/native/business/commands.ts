@@ -1,7 +1,8 @@
 import type { NativeBusinessContext, NativeBusinessDomain } from './types'
 import type { SessionCommandInfo, SessionCommandTarget, PiChangelog } from '../../../shared/slash-command-protocol'
-import { NATIVE_P4_COMMAND_NAVIGATION as NAVIGATION, NATIVE_P4_COMMAND_OPERATIONS, nativeP4CommandCatalog, parseNativeP4CommandArgs, parseNativeP4Slash,
-  sameNativeP4CommandScope, type NativeP4CommandScope, type NativeP4CommandResult } from '../../../shared/desktop-protocol/native-p4-commands'
+import { isRetiredSlashCommand, RETIRED_SLASH_COMMAND_NOTICE } from '../../../shared/slash-commands'
+import { NATIVE_CHANGELOG_MAX_BYTES, NATIVE_P4_COMMAND_NAVIGATION as NAVIGATION, NATIVE_P4_COMMAND_OPERATIONS, nativeP4CommandCatalog, parseNativeP4CommandArgs, parseNativeP4Slash,
+  sameNativeP4CommandScope, type NativeCommandChangelog, type NativeP4CommandScope, type NativeP4CommandResult } from '../../../shared/desktop-protocol/native-p4-commands'
 
 /** Captured synchronously from an ALREADY ACTIVE backend/client. The private
  * composition retains original backend/client/owner/selection/run/leaf identities.
@@ -21,6 +22,7 @@ export interface NativeP4CommandsPorts {
   /** Explicit existing-client metadata RPCs only; constructors/list stay cache-only. */
   prepareExisting?(context: NativeBusinessContext): Promise<NativeP4CommandLease | null>
   clipboardAvailable?: boolean
+  readChangelog?(context: NativeBusinessContext): Promise<PiChangelog>
   executeDesktopCommand(rawSlash: string, lease: NativeP4CommandLease, context: NativeBusinessContext): Promise<string>
 }
 /** Existing public Bridge APIs, deliberately excluding connect, prompt, auth and
@@ -31,11 +33,21 @@ export interface NativeP4CommandBridge {
   getSessionCommandInfo(target: SessionCommandTarget, ownerId: number, nativeGuard?: () => void): Promise<SessionCommandInfo>
   copyLastAssistantText(target: SessionCommandTarget, ownerId: number, nativeGuard?: () => void): Promise<boolean>
   exportSessionForCommand(target: SessionCommandTarget, path: string | undefined, ownerId: number, nativeGuard?: () => void): Promise<string>
-  getPiChangelog(ownerId: number): Promise<PiChangelog>
   renameSession(name: string, path?: string, intent?: { assertCurrent(): void; beforeMutation(): void; committed(): void }): Promise<void>
 }
 const display = (text: string, scope?: NativeP4CommandScope): NativeP4CommandResult => ({ status: 'display',
   text: text.slice(0, 16000).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ''), ...(scope ? { scope } : {}) })
+function projectChangelog({ version, markdown }: PiChangelog): NativeCommandChangelog {
+  if (!version || version.length > 128 || /[^\w.+-]/.test(version)) throw new Error('Invalid Pi version')
+  // Keep a UTF-8-safe prefix within the native reading surface's byte budget.
+  const bytes = Buffer.from(markdown.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ''), 'utf8')
+  let end = Math.min(bytes.length, NATIVE_CHANGELOG_MAX_BYTES)
+  while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--
+  const text = bytes.toString('utf8', 0, end)
+  if (!text.trim()) throw new Error('Empty Pi changelog')
+  return { version, markdown: text, truncated: end < bytes.length }
+}
+const retiredCommand = (): NativeP4CommandResult => ({ status: 'unsupported', text: RETIRED_SLASH_COMMAND_NOTICE })
 const unavailable = (): NativeP4CommandResult => ({ status: 'unavailable', text: '当前已有后端或原选择未确认；未启动新后端。' })
 /** Publication is a settled positive fact even when its display intent retires.
  * Reject stale UI delivery while retaining that fact in the original operation error. */
@@ -62,12 +74,19 @@ export function createNativeP4DesktopCommandExecutor(bridge: NativeP4CommandBrid
       check()
       let result: string
       switch (name) {
-        case 'session': result = JSON.stringify(await bridge.getSessionCommandInfo(target, context.ownerId, check)); break
+        case 'session': {
+          // Bind every stats RPC to the originally selected, idle existing client.
+          const idle = () => { check(); lease.assertIdle() }
+          idle()
+          const info = await bridge.getSessionCommandInfo(target, context.ownerId, idle)
+          idle()
+          result = JSON.stringify(info)
+          break
+        }
         case 'copy': result = await bridge.copyLastAssistantText(target, context.ownerId, check) ? '已复制最后一条助手正文。' : '当前分支暂无助手正文。'; break
         case 'export':
           lease.assertIdle()
           result = await bridge.exportSessionForCommand(target, argument || undefined, context.ownerId, check); break
-        case 'changelog': { const value = await bridge.getPiChangelog(context.ownerId); result = `${value.version}\n${value.markdown}`; break }
         case 'name':
           if (!argument) { result = (await bridge.getSessionCommandInfo(target, context.ownerId, check)).sessionName ?? '会话名称未知'; break }
           lease.assertIdle()
@@ -95,13 +114,14 @@ export function createNativeP4DesktopCommandExecutor(bridge: NativeP4CommandBrid
  * leaves the original draft and attachment/reference IDs untouched. */
 export async function executeNativeP4ComposerCommand(ports: NativeP4CommandsPorts,
   domain: Pick<NativeBusinessDomain, 'execute'>, rawSlash: string, context: NativeBusinessContext): Promise<NativeP4CommandResult | null> {
+  if (isRetiredSlashCommand(rawSlash)) { context.assertCurrent(); return retiredCommand() }
   const parsed = parseNativeP4Slash(rawSlash)
   if (!parsed) return null
   context.assertCurrent()
-  let lease = NAVIGATION[parsed.name] ? null : ports.captureExisting(context)
+  let lease = parsed.name === 'changelog' || NAVIGATION[parsed.name] ? null : ports.captureExisting(context)
   // A real Send is the explicit preparation intent. Pure local/status commands
   // remain cache-only; unknown resources never prepare or connect a backend.
-  if (!lease && ['session', 'name', 'compact', 'export', 'changelog'].includes(parsed.name) && ports.prepareExisting) {
+  if (!lease && ['session', 'name', 'compact', 'export'].includes(parsed.name) && ports.prepareExisting) {
     lease = await ports.prepareExisting(context)
     context.assertCurrent()
   }
@@ -142,6 +162,7 @@ export function createNativeP4CommandsDomain(ports: NativeP4CommandsPorts): Omit
           && target.sessionId === lease.scope.sessionId && target.selectionRevision === lease.scope.selectionRevision ? { ...lease.scope } : undefined
         return { ...display('核心命令由原生消费；资源命令继续交 SDK。', scope), commands: catalog() }
       }
+      if (isRetiredSlashCommand(args.rawSlash!)) return retiredCommand()
       const parsed = parseNativeP4Slash(args.rawSlash!)!
       if (pending) throw new Error('Command still pending')
       if (/[\r\n\u2028\u2029\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(parsed.argument)) return display('命令参数含非法控制字符；原草稿与附件保留。')
@@ -163,8 +184,20 @@ export function createNativeP4CommandsDomain(ports: NativeP4CommandsPorts): Omit
             ...(['login', 'logout'].includes(parsed.name) ? { authIntent: parsed.name as 'login' | 'logout' } : {}) } }
       }
       if (parsed.name === 'help') return { ...display('选择目录项、输入参数，再点击执行。'), commands: catalog() }
-      if (parsed.name === 'hotkeys') return display('聊天输入框：Enter 发送；Shift+Enter 换行；Tab 按当前所属后端入队。命令面板仅点击执行。')
       if (parsed.name === 'credits') return display('Pion · MIT License。第三方依赖、字体和素材遵循各自许可；完整发行许可门继续保留。')
+      if (parsed.name === 'changelog') {
+        if (/[\r\n\u2028\u2029\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(args.rawSlash!)) {
+          return display('命令参数含非法控制字符；原草稿与附件保留。')
+        }
+        if (!ports.readChangelog || !context.target || args.scope) return unavailable()
+        const work = ports.readChangelog({ ...context, assertCurrent: check })
+        pending = work
+        try {
+          const value = await work
+          check()
+          return { ...display(`Pi SDK ${value.version}`), changelog: projectChangelog(value) }
+        } finally { if (pending === work) pending = undefined }
+      }
       const lease = ports.captureExisting(context)
       if (!lease) return unavailable()
       lease.assertCurrent()
@@ -180,6 +213,8 @@ export function createNativeP4CommandsDomain(ports: NativeP4CommandsPorts): Omit
       try {
         const result = await work
         assertCommandDisplayCurrent(parsed.name, result, check)
+        // Keep the complete typed SDK projection or reject it; never slice its JSON.
+        if (parsed.name === 'session') return result.length <= 16000 ? { status: 'display', text: result } : unavailable()
         return display(result)
       }
       finally { if (pending === work) pending = undefined }

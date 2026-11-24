@@ -173,8 +173,6 @@ pub struct Curve {
     /// Energy before the scene's exposure curve; separate from coverage.
     pub intensity: f32,
     pub light_taper: f32,
-    /// Multiplies the shared material halo radius, independently of core width.
-    pub glow_spread: f32,
     pub highlight: Option<FlowHighlight>,
     pub luminance: Option<CurveLuminance>,
     pub opacity_profile: Option<CurveLuminance>,
@@ -182,7 +180,7 @@ pub struct Curve {
 impl Curve {
     pub fn new(track: Arc<CurveTrack>, appearance: AppearanceId) -> Self {
         Self { track, appearance, width: 1.0, opacity: 1.0, intensity: 1.0,
-            light_taper: 0.0, glow_spread: 1.0, highlight: None, luminance: None, opacity_profile: None }
+            light_taper: 0.0, highlight: None, luminance: None, opacity_profile: None }
     }
     pub fn samples(&self, seconds: f64) -> impl ExactSizeIterator<Item = CurveSample> + '_ {
         let highlight = self.highlight.map(|flow| flow.prepare(seconds));

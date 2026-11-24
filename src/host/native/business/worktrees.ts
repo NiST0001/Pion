@@ -1,9 +1,9 @@
 import type { BranchInfo } from '../../../shared/types'
-import type { NativeGitWorktreeArgs, NativeGitWorktreeResult } from '../../../shared/desktop-protocol/native-p4-git'
+import type { NativeGitWorktreeArgs, NativeGitWorktreeOperation, NativeGitWorktreeResult } from '../../../shared/desktop-protocol/native-p4-git'
 
 /** Inject the composition's original Bridge lifecycle wrapper. No Git implementation
  * lives here. The wrapper owns original createBranch/deleteBranch and holds all
- * Agent/Verification/Workflow gates through actual exit/stdio/FS close. Native Node
+ * Agent and verification gates through actual exit/stdio/FS close. Native Node
  * currently has no PTY: this is an explicit configuration receipt, never an empty
  * synthetic list. An enabled terminal service must supply its real lifecycle gate.
  *
@@ -20,7 +20,7 @@ export interface NativeWorktreeLifecyclePort {
   terminal: { kind: 'disabled' } | { kind: 'enabled'; assertIdle(cwd: string): void | Promise<void> }
   assertReady(cwd: string): void
   run(request: {
-    operation: 'createWorktree' | 'deleteWorktree'; args: NativeGitWorktreeArgs
+    operation: NativeGitWorktreeOperation; args: NativeGitWorktreeArgs
     ownerId: number; mainRoot: string; expectedHead: string; registry: readonly BranchInfo[]
     beforeFirstWrite(): Promise<void>; assertCurrent(): void
   }): Promise<NativeGitWorktreeResult & { closeReceipt: 'fs-and-child-stdio-closed' }>
@@ -36,6 +36,14 @@ export async function invokeNativeWorktreeLifecycle(
   request.assertCurrent()
   const result = await port.run(request)
   if (result.closeReceipt !== 'fs-and-child-stdio-closed') throw new Error('Worktree lifecycle close unknown')
+  if (request.operation === 'renameBranch') {
+    if (result.operation !== 'renameBranch' || result.cwd !== target || result.branch !== request.args.branch
+      || !request.args.newBranch || result.newBranch !== request.args.newBranch || result.refreshRequired !== true
+      || !['completed', 'completed-review-unavailable'].includes(result.outcome)
+      || result.worktree !== 'unchanged' || result.branchState !== 'renamed') throw new Error('Invalid branch rename effects receipt')
+    const { closeReceipt: _, ...effects } = result
+    return effects
+  }
   if (result.operation !== request.operation || result.branch !== request.args.branch || result.refreshRequired !== true
     || !['completed', 'partial', 'unknown'].includes(result.outcome)
     || !['created', 'removed', 'unchanged', 'unknown'].includes(result.worktree)

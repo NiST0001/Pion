@@ -6,9 +6,11 @@
 //! alone establish no provenance. Decode frames with agent_wire::parse_json.
 //! A new selection requires fresh state verification, including A→B→A. The
 //! explicit rebind path preserves same-backend associations only after that receipt.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use crate::history_projection::{collect_tool_receipts, root_tool, tool_id, tool_path, tool_detail, tool_summary, ToolCallReceipt, TOOL_LIMIT};
+use crate::tool_activity::{ToolActivityCall, ToolStatus};
 use serde_json::Value;
-use crate::chat_state::{ChatScope, ChatState, Entry, EntryId, Role};
+use crate::chat_state::{ChatScope, ChatState, Entry, EntryId, Role, ThinkingSummary};
 use crate::conversation_time::{MessageTime, TurnTiming};
 
 const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -21,6 +23,7 @@ const TEXT_LIMIT: usize = 256 * 1024;
 pub struct LiveToolReceipts {
     connection: u64, selection: u64, cwd: String, path: String,
     backend_id: String, revision: u64, entries: Vec<Value>,
+    calls: Vec<ToolCallReceipt>, conflicts: BTreeSet<String>,
 }
 impl LiveToolReceipts {
     pub fn from_state(connection: u64, selection: u64, cwd: &str, path: &str, info: &Value) -> Result<Self> {
@@ -31,7 +34,7 @@ impl LiveToolReceipts {
         let version = revision(&state["revision"]).ok_or(LiveError::InvalidSource)?;
         let events = state["events"].as_array().filter(|v| v.len() <= 2048).ok_or(LiveError::Budget)?;
         let mut next = Self { connection, selection, cwd: cwd.into(), path: path.into(), backend_id: backend.into(),
-            revision: version, entries: Vec::new() };
+            revision: version, entries: Vec::new(), calls: Vec::new(), conflicts: BTreeSet::new() };
         for event in events { next.append(event)?; }
         Ok(next)
     }
@@ -67,24 +70,46 @@ impl LiveToolReceipts {
         let Some(entry) = event.get("_pionSdkToolEntry") else { return Ok(()); };
         let id = identity(&entry["id"]).ok_or(LiveError::InvalidEvent)?;
         if event["entry"]["data"]["entryId"].as_str() != Some(id) { return Err(LiveError::IdentityConflict); }
-        if !matches!(entry["message"]["role"].as_str(), Some("assistant" | "toolResult")) { return Ok(()); }
+        let message = &entry["message"];
+        if !root_tool(message) { return Ok(()); }
         validate_display_receipts(entry)?;
-        // Clipped result bodies wait for history; an incomplete prefix never
-        // becomes a purported complete tool-result receipt.
-        if display_clipped(&entry["message"])?
-            || crate::history_projection::live_field_clipped(&entry["message"], "outputText")
-            || entry["message"]["content"].as_array().is_some_and(|parts|
-            parts.iter().any(|part| display_clipped(part).unwrap_or(true))) { return Ok(()); }
-        if let Some(old) = self.entries.iter().find(|old| old["id"].as_str() == Some(id)) {
-            return if old == entry { Ok(()) } else { Err(LiveError::IdentityConflict) };
+        let narrow = match message["role"].as_str() {
+            Some("assistant") => {
+                let Some(parts) = message["content"].as_array() else { return Ok(()); };
+                let parts: Vec<_> = parts.iter().filter(|part| part["type"] == "toolCall" && root_tool(part))
+                    .filter_map(|part| {
+                        let id = tool_id(&part["id"])?;
+                        let name = tool_id(&part["name"]);
+                        let path = name.and_then(|name| tool_path(part, name));
+                        Some(serde_json::json!({"type":"toolCall","id":id,"name":name,"path":path}))
+                    }).take(TOOL_LIMIT + 1).collect();
+                serde_json::json!({"role":"assistant","content":parts})
+            },
+            Some("toolResult") => {
+                let Some(call) = tool_id(&message["toolCallId"]) else { return Ok(()); };
+                let mut narrow = serde_json::json!({"role":"toolResult","toolCallId":call,
+                    "isError":message["isError"].as_bool(),"_pionToolSummary":tool_summary(message).0});
+                if let Some(name) = message.get("toolName") { narrow["toolName"] = serde_json::json!(tool_id(name)); }
+                narrow
+            },
+            _ => return Ok(()),
+        };
+        let entry = serde_json::json!({"id":id,"message":narrow});
+        if self.entries.contains(&entry) || self.entries.len() >= TOOL_LIMIT { return Ok(()); }
+        self.entries.push(entry);
+        // Optional activity may saturate; preserve the transcript transaction.
+        // Exact replays coalesce, but distinct claims to one entry stay ambiguous.
+        if crate::agent_wire::encode(&serde_json::json!(&self.entries)).is_ok()
+            && let Ok((calls, conflicts)) = collect_tool_receipts(&self.entries, false) {
+            self.calls = calls;
+            self.conflicts = conflicts;
+        } else {
+            self.entries.pop();
         }
-        if self.entries.len() >= 2048 { return Err(LiveError::Budget); }
-        self.entries.push(entry.clone());
-        self.receipts()?; Ok(())
+        Ok(())
     }
-    pub fn receipts(&self) -> Result<Vec<crate::history_projection::ToolCallReceipt>> {
-        crate::history_projection::tool_receipts(&serde_json::json!({"page":{"entries":self.entries}}))
-            .map_err(|_| LiveError::Budget)
+    pub fn receipts(&self) -> Result<Vec<ToolCallReceipt>> {
+        Ok(self.calls.clone())
     }
 }
 
@@ -118,8 +143,8 @@ pub struct LiveOutcome {
 enum RowKey { Message(String), Tool(String), Persisted(String) }
 #[derive(Clone)]
 struct Row {
-    identity: LiveIdentity, entry_input_id: Option<String>, role: Role, text: String, thinking: String,
-    thinking_id: Option<EntryId>, final_body: bool, text_truncated: bool, thinking_truncated: bool,
+    identity: LiveIdentity, entry_input_id: Option<String>, role: Role, text: String,
+    final_body: bool, text_truncated: bool,
     time: MessageTime,
 }
 #[derive(Clone)]
@@ -127,6 +152,19 @@ pub struct LiveProjection {
     scope: ChatScope, backend_id: String, revision: u64,
     hydrated_revision: Option<u64>, serial: u64, display_revision: u64,
     retired: bool, rows: BTreeMap<RowKey, Row>,
+    tools: LiveToolReceipts,
+    tool_claims: BTreeMap<RowKey, Vec<ToolCallReceipt>>,
+    conflicting_claims: BTreeSet<String>,
+    execution: BTreeMap<String, Option<Execution>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Execution {
+    name: String,
+    ended: bool,
+    is_error: Option<bool>,
+    summary: Option<String>,
+    truncated: bool,
 }
 fn bounded(s: &str, limit: usize) -> bool {
     !s.is_empty() && !s.contains('\0') && s.encode_utf16().count() <= limit
@@ -148,46 +186,51 @@ fn display_clipped(value: &Value) -> Result<bool> {
 fn validate_display_receipts(value: &Value) -> Result<()> {
     match value {
         Value::Object(object) => {
+            if value["type"].as_str().is_some_and(crate::history_projection::opaque_reasoning_type) {
+                // Some SDK events also carry a public assistant message. Its
+                // summary is independently parsed by the message projector.
+                return Ok(());
+            }
             display_clipped(value)?;
-            for child in object.values() { validate_display_receipts(child)?; }
+            for (field, child) in object {
+                match field.as_str() {
+                    ThinkingSummary::FIELD | "thinking" | "thinkingSignature" | "textSignature" | "signature"
+                    | "analysis" | "reasoning" | "reasoning_content" | "encrypted_content" | "redacted_thinking"
+                    | "redactedThinking" | "encryptedContent" => {},
+                    _ => validate_display_receipts(child)?,
+                }
+            }
         },
         Value::Array(array) => for child in array { validate_display_receipts(child)?; },
         _ => {},
     }
     Ok(())
 }
-fn body(message: &Value) -> Result<(String, String, bool, bool)> {
+fn body(message: &Value) -> Result<(String, bool)> {
     use crate::history_projection::{display_field_clipped, live_field_clipped};
-    let mut text = String::new(); let mut thinking = String::new();
+    let mut text = String::new();
     let mut text_clipped = display_field_clipped(message, "content").map_err(|_| LiveError::InvalidEvent)?
         || live_field_clipped(message, "text");
-    let mut thinking_clipped = live_field_clipped(message, "thinking");
     match message.get("content") {
         Some(Value::String(s)) => text.push_str(s),
         Some(Value::Array(parts)) if parts.len() <= 2048 => for part in parts {
-            let clipped = display_clipped(part)?;
             match part["type"].as_str() {
                 Some("text") => {
-                    text_clipped |= clipped;
+                    text_clipped |= display_clipped(part)?;
                     if let Some(s) = part["text"].as_str() { text.push_str(s); } else { text_clipped = true; }
                 },
-                Some("thinking") => {
-                    thinking_clipped |= clipped;
-                    if let Some(s) = part["thinking"].as_str().or_else(|| part["text"].as_str()) {
-                        thinking.push_str(s);
-                    } else { thinking_clipped = true; }
-                },
-                // Images, URLs, signatures, arguments and details stay opaque.
+                // Reasoning blocks and other non-text data stay opaque.
                 Some("image" | "toolCall") => {},
-                _ => { text_clipped = true; thinking_clipped = true; },
+                Some(kind) if crate::history_projection::opaque_reasoning_type(kind) => {},
+                _ => { text_clipped = true; },
             }
-            if text.len() > TEXT_LIMIT || thinking.len() > TEXT_LIMIT { return Err(LiveError::Budget); }
+            if text.len() > TEXT_LIMIT { return Err(LiveError::Budget); }
         },
         None => {},
-        _ => { text_clipped = true; thinking_clipped = true; },
+        _ => { text_clipped = true; },
     }
-    if text.len() > TEXT_LIMIT || thinking.len() > TEXT_LIMIT { return Err(LiveError::Budget); }
-    Ok((text, thinking, text_clipped, thinking_clipped))
+    if text.len() > TEXT_LIMIT { return Err(LiveError::Budget); }
+    Ok((text, text_clipped))
 }
 impl LiveProjection {
     /// `backend_id` is the real LiveSessionProjection UUID, separate from the
@@ -195,14 +238,111 @@ impl LiveProjection {
     pub fn new(scope: ChatScope, backend_id: String) -> Result<Self> {
         ChatState::new(scope.clone()).map_err(LiveError::Display)?;
         if !bounded(&backend_id, 512) { return Err(LiveError::InvalidSource); }
+        let tools = LiveToolReceipts { connection: scope.connection, selection: scope.selection, cwd: scope.cwd.clone(),
+            path: scope.session_path.clone(), backend_id: backend_id.clone(), revision: 0,
+            entries: Vec::new(), calls: Vec::new(), conflicts: BTreeSet::new() };
         Ok(Self { scope, backend_id, revision: 0, hydrated_revision: None, serial: 0,
-            display_revision: 0, retired: false, rows: BTreeMap::new() })
+            display_revision: 0, retired: false, rows: BTreeMap::new(), tools, tool_claims: BTreeMap::new(), conflicting_claims: BTreeSet::new(), execution: BTreeMap::new() })
     }
     pub fn scope(&self) -> &ChatScope { &self.scope }
     pub fn backend_id(&self) -> &str { &self.backend_id }
     pub fn revision(&self) -> u64 { self.revision }
     pub fn identities(&self) -> impl Iterator<Item = &LiveIdentity> {
         self.rows.values().map(|row| &row.identity)
+    }
+    /// Merge final assistant membership with positive SDK append receipts. A
+    /// scoped execution event can enrich a call, never introduce an anchor.
+    pub fn tool_calls(&self) -> (Vec<(EntryId, ToolCallReceipt)>, BTreeSet<String>) {
+        let mut calls = Vec::new();
+        let mut conflicts = self.tools.conflicts.clone();
+        conflicts.extend(self.conflicting_claims.iter().cloned());
+        let mut retained = BTreeMap::<&str, Vec<&ToolCallReceipt>>::new();
+        for call in &self.tools.calls {
+            retained.entry(&call.entry_id).or_default().push(call);
+        }
+        for (key, row) in &self.rows {
+            if row.role != Role::Assistant { continue; }
+            if let Some(verified) = row.identity.sdk_entry_id.as_deref().and_then(|id| retained.remove(id)) {
+                for call in verified {
+                    if self.tool_claims.get(key).is_some_and(|claims| claims.iter().any(|claim|
+                        claim.call_id == call.call_id && (claim.name != call.name
+                            || claim.path.as_ref().zip(call.path.as_ref()).is_some_and(|(a, b)| a != b)))) {
+                        conflicts.insert(call.call_id.clone());
+                    }
+                    calls.push((row.identity.display_id.clone(), call.clone()));
+                }
+            } else if let Some(claims) = self.tool_claims.get(key) {
+                calls.extend(claims.iter().map(|call| (row.identity.display_id.clone(), call.clone())));
+            }
+        }
+        let mut ids = BTreeSet::new();
+        for (_, call) in &calls {
+            if !ids.insert(&call.call_id) { conflicts.insert(call.call_id.clone()); }
+        }
+        (calls, conflicts)
+    }
+
+    /// Prefer a real SDK result (including empty or redacted content) over a
+    /// transient execution report. No lifecycle or idle hint supplies success.
+    pub fn display_tool_call(&self, receipt: &ToolCallReceipt) -> Option<ToolActivityCall> {
+        if self.conflicting_claims.contains(&receipt.call_id) || self.tools.conflicts.contains(&receipt.call_id) {
+            return None;
+        }
+        let mut call = ToolActivityCall::from(receipt);
+        if let Some(execution) = self.execution.get(&receipt.call_id) {
+            let execution = execution.as_ref().filter(|execution| execution.name == receipt.name)?;
+            if call.result_entry_id.is_some() {
+                if receipt.is_error.zip(execution.is_error).is_some_and(|(a, b)| a != b) { return None; }
+            } else {
+                call.status = if execution.ended { ToolStatus::from_result(execution.is_error) } else { ToolStatus::Running };
+                call.summary.clone_from(&execution.summary);
+                call.summary_truncated = execution.truncated;
+            }
+        }
+        Some(call)
+    }
+
+    fn observe_execution(&mut self, event: &Value, snapshot: bool) {
+        if !root_tool(event) { return; }
+        let (Some(id), Some(name)) = (tool_id(&event["toolCallId"]), tool_id(&event["toolName"])) else { return; };
+        let (payload, started, ended) = match event["type"].as_str() {
+            Some("tool_execution_start") => (&Value::Null, true, false),
+            Some("tool_execution_update") => (&event["partialResult"], false, false),
+            Some("tool_execution_end") => (&event["result"], false, true),
+            _ => return,
+        };
+        let is_error = if ended { event["isError"].as_bool() } else { None };
+        if !root_tool(payload) || payload.get("toolCallId").is_some_and(|other| tool_id(other) != Some(id))
+            || payload.get("toolName").is_some_and(|other| tool_id(other) != Some(name))
+            || payload.get("isError").is_some_and(|other| other.as_bool().is_none() || other.as_bool() != is_error) {
+            if let Some(slot) = self.execution.get_mut(id) { *slot = None; }
+            return;
+        }
+        let (summary, truncated) = if ended && !snapshot { tool_detail(event) } else if ended { tool_summary(event) } else { (None, false) };
+        let next = Execution { name: name.to_owned(), ended, is_error, summary, truncated };
+        if let Some(slot) = self.execution.get_mut(id) {
+            let Some(prior) = slot else { return; };
+            if prior.name != name || (started && !snapshot)
+                || (prior.ended && ended && (prior.is_error.zip(is_error).is_some_and(|(a,b)| a != b)
+                    || prior.summary.as_ref().zip(next.summary.as_ref()).is_some_and(|(a,b)| a != b))) {
+                *slot = None;
+            } else if ended && !prior.ended {
+                *slot = Some(next);
+            } else if ended {
+                prior.is_error = prior.is_error.or(is_error);
+                if prior.summary.is_none() && next.summary.is_some() {
+                    prior.summary = next.summary;
+                    prior.truncated = next.truncated;
+                }
+            }
+        } else if self.execution.len() < TOOL_LIMIT {
+            self.execution.insert(id.to_owned(), Some(next));
+        }
+    }
+
+    /// Actual SDK object input token, for joining a verified persisted receipt only.
+    pub fn entry_input_id(&self, display_id: &EntryId) -> Option<&str> {
+        self.rows.values().find(|row| &row.identity.display_id == display_id)?.entry_input_id.as_deref()
     }
     /// Permanent retirement on disconnect/selection replacement. Does not assert
     /// that any request, process, model call or billing has stopped.
@@ -229,7 +369,10 @@ impl LiveProjection {
         let backend = info["liveState"]["backendId"].as_str().ok_or(LiveError::InvalidSource)?;
         let mut staged = if backend == self.backend_id {
             let mut next = self.clone(); next.scope = scope.clone(); next.retired = false;
-            next.hydrated_revision = None; next
+            next.hydrated_revision = None;
+            next.tools.connection = scope.connection;
+            next.tools.selection = scope.selection;
+            next
         } else { Self::new(scope.clone(), backend.to_owned())? };
         let out = staged.accept_session_state(scope, display, info)?;
         *self = staged; Ok(out)
@@ -269,9 +412,8 @@ impl LiveProjection {
         // Reconcile against the pre-replay body, within this same verified source
         // and revision transaction, before publishing either projection.
         for (key, old) in &self.rows {
-            if let Some(row) = staged.rows.get_mut(key).filter(|row| row.text_truncated || row.thinking_truncated) {
+            if let Some(row) = staged.rows.get_mut(key).filter(|row| row.text_truncated) {
                 if row.text_truncated && old.text.len() > row.text.len() { row.text.clone_from(&old.text); }
-                if row.thinking_truncated && old.thinking.len() > row.thinking.len() { row.thinking.clone_from(&old.thinking); }
                 row.final_body |= old.final_body;
                 staged.emit(&mut chat, key, &mut out)?;
             }
@@ -290,24 +432,17 @@ impl LiveProjection {
         self.rows.insert(key.clone(), Row { identity: LiveIdentity { display_id,
             live_message_id: match key { RowKey::Message(id) => Some(id.clone()), _ => None },
             sdk_entry_id: None, tool_call_id: match key { RowKey::Tool(id) => Some(id.clone()), _ => None } },
-            entry_input_id: None, role, text: String::new(), thinking: String::new(), thinking_id: None,
-            final_body: false, text_truncated: false, thinking_truncated: false, time: MessageTime::default() });
+            entry_input_id: None, role, text: String::new(),
+            final_body: false, text_truncated: false, time: MessageTime::default() });
         Ok(())
     }
     fn emit(&mut self, display: &mut ChatState, key: &RowKey, out: &mut LiveOutcome) -> Result<()> {
-        let needs_thinking = self.rows.get(key).is_some_and(|r| !r.thinking.is_empty() && r.thinking_id.is_none());
-        if needs_thinking { let id = self.local_id()?; self.rows.get_mut(key).unwrap().thinking_id = Some(id); }
         let row = self.rows.get(key).ok_or(LiveError::InvalidEvent)?;
-        let mut entries = Vec::new();
-        if let Some(id) = &row.thinking_id { entries.push(Entry { id: id.clone(), role: Role::Thinking,
-            text: row.thinking.clone(), final_body: row.final_body, truncated: row.thinking_truncated }); }
-        entries.push(Entry { id: row.identity.display_id.clone(), role: row.role, text: row.text.clone(),
-            final_body: row.final_body, truncated: row.text_truncated });
-        for entry in entries {
-            self.display_revision = self.display_revision.checked_add(1).ok_or(LiveError::Budget)?;
-            display.apply_live(&self.scope, self.display_revision, entry).map_err(LiveError::Display)?;
-            out.projected += 1;
-        }
+        let entry = Entry { id: row.identity.display_id.clone(), role: row.role, text: row.text.clone(),
+            final_body: row.final_body, truncated: row.text_truncated };
+        self.display_revision = self.display_revision.checked_add(1).ok_or(LiveError::Budget)?;
+        display.apply_live(&self.scope, self.display_revision, entry).map_err(LiveError::Display)?;
+        out.projected += 1;
         if row.role == Role::User {
             let mut time = row.time.clone();
             // A live user clock is real SDK data; an ending additionally needs
@@ -333,6 +468,8 @@ impl LiveProjection {
     fn project(&mut self, display: &mut ChatState, event: &Value, snapshot: bool, inherited_clipped: bool,
         current: &mut Option<RowKey>, out: &mut LiveOutcome) -> Result<()> {
         if private(event) {
+            // Optional activity evidence never blocks message/timing projection.
+            let _ = self.tools.append(event);
             // Bind an assistant row only through the original SDK object token
             // and the separate positive append receipt, before generic private
             // consumption. No flattened display ID enters the SDK identity slot.
@@ -356,23 +493,42 @@ impl LiveProjection {
             // Only the existing root host annotation associates a timing custom
             // append with a live row. Never match a body, position or SDK clock.
             let entry = &event["entry"];
-            if event["type"].as_str() == Some("entry_appended")
+            if event.get("widgetKey").is_none() && event.get("widgetLines").is_none()
+                && event["type"].as_str() == Some("entry_appended")
                 && entry["type"].as_str() == Some("custom")
                 && entry["customType"].as_str() == Some("pion-turn-timing")
                 && !event.get("parentToolCallId").is_some_and(|v| !v.is_null() && v.as_str() != Some("")) {
                 if let Some(source) = identity(&entry["_pionLiveMessageId"]) {
                     let key = RowKey::Message(source.to_owned());
-                    if let Some(row) = self.rows.get_mut(&key).filter(|row| row.role == Role::User) {
+                    if let Some(row) = self.rows.get(&key).filter(|row| row.role == Role::User) {
+                        let timestamp = row.time.timestamp;
                         let data = &entry["data"];
-                        if entry["_pionTurnTimingRejected"].as_bool() == Some(true) {
-                            row.time.merge(MessageTime::with_turn(row.time.timestamp, None));
-                        } else if data["version"].as_u64() == Some(1) && identity(&entry["id"]).is_some()
-                            && identity(&data["inputId"]).is_some() && row.identity.sdk_entry_id.is_some()
-                            && identity(&data["userEntryId"]) == row.identity.sdk_entry_id.as_deref() {
-                            if let Some(timing) = TurnTiming::parse(data).filter(|t| Some(t.started_at) == row.time.timestamp) {
-                                row.time.merge(MessageTime::with_turn(row.time.timestamp, Some(timing)));
+                        let turn = if entry["_pionTurnTimingRejected"].as_bool() == Some(true) {
+                            None
+                        } else {
+                            let receipt = identity(&data["userEntryId"]).and_then(|sdk| {
+                                (data["version"].as_u64() == Some(1) && identity(&entry["id"]).is_some()
+                                    && identity(&data["inputId"]).is_some())
+                                    .then(|| TurnTiming::parse(data)).flatten().map(|timing| (sdk, timing))
+                            });
+                            let Some((sdk, timing)) = receipt else {
+                                out.consumed_private += 1;
+                                return Ok(());
+                            };
+                            // The host only annotates a positive receipt after resolving
+                            // its SDK input and append. It can bind a live-only row before
+                            // any history page or snapshot arrives. The clock checks the
+                            // receipt after association by live ID; it never selects a row.
+                            if Some(timing.started_at) != timestamp { None } else {
+                                match self.bind(display, &key, sdk) {
+                                    Ok(()) => Some(timing),
+                                    Err(LiveError::IdentityConflict) => None,
+                                    Err(error) => return Err(error),
+                                }
                             }
-                        }
+                        };
+                        let row = self.rows.get_mut(&key).unwrap();
+                        row.time.merge(MessageTime::with_turn(timestamp, turn));
                         display.apply_time(&self.scope, &row.identity.display_id, row.time.clone());
                     }
                 }
@@ -389,6 +545,7 @@ impl LiveProjection {
                 && event["message"]["role"].as_str() == Some("toolResult"))
             || (event["type"].as_str() == Some("entry_appended")
                 && event["entry"]["message"]["role"].as_str() == Some("toolResult")) {
+            self.observe_execution(event, snapshot);
             out.unsupported += 1; return Ok(());
         }
         let event_clipped = display_clipped(event)? || inherited_clipped;
@@ -409,58 +566,88 @@ impl LiveProjection {
                     if row.entry_input_id.as_deref().is_some_and(|old| old != input) { return Err(LiveError::IdentityConflict); }
                     row.entry_input_id = Some(input.into());
                 }
-                if let Some(sdk) = identity(&message["_pionLiveEntryId"]) { self.bind(display, &key, sdk)?; }
+                let sdk = identity(&message["_pionLiveEntryId"]);
+                if let Some(sdk) = sdk { self.bind(display, &key, sdk)?; }
+                let row = self.rows.get_mut(&key).unwrap();
+                if role == Role::User {
+                    let mut time = MessageTime::from_message(message);
+                    if sdk.is_none() && matches!(&time.turn, Some(Some(_))) { time.turn = None; }
+                    row.time.merge(time);
+                }
                 let ended = event["type"].as_str() == Some("message_end");
-                if !ended && self.rows[&key].final_body { *current = Some(key); return Ok(()); }
-                let (mut text, mut thinking, text_clipped, thinking_clipped) = body(message)?;
-                let mut text_clipped = text_clipped || event_clipped;
-                let thinking_clipped = thinking_clipped || event_clipped;
-                // Errors are plain inert text, never duplicated from agent_end.
-                if ended && message["stopReason"].as_str() == Some("error") {
-                    if let Some(error) = message["errorMessage"].as_str() {
-                        text_clipped |= crate::history_projection::live_field_clipped(message, "error")
-                            || crate::history_projection::display_field_clipped(message, "errorMessage").map_err(|_| LiveError::InvalidEvent)?;
-                        if !text.is_empty() { text.push('\n'); } text.push_str(error);
+                if ended && role == Role::Assistant && root_tool(message) && message["content"].is_array()
+                    && !crate::history_projection::live_field_clipped(message, "toolCalls")
+                    && !event_clipped && !display_clipped(message)? {
+                    // Use the actual live source token only for the internal
+                    // parser; the published anchor remains a typed EntryId.
+                    let raw = serde_json::json!({"id":source,"message":message});
+                    if let Ok((calls, conflicts)) = collect_tool_receipts(&[raw], false) {
+                        let prior = self.tool_claims.get(&key).map_or(0, Vec::len);
+                        if self.tool_claims.values().map(Vec::len).sum::<usize>() - prior + calls.len() <= TOOL_LIMIT
+                            && self.conflicting_claims.len() + conflicts.len() <= TOOL_LIMIT {
+                            if calls.is_empty() {
+                                // A compact state replay can omit tool blocks.
+                                if !snapshot { self.tool_claims.remove(&key); }
+                            } else { self.tool_claims.insert(key.clone(), calls); }
+                            self.conflicting_claims.extend(conflicts);
+                        }
                     }
                 }
+                if !ended && row.final_body {
+                    // A replayed start may only carry a timing update/retraction
+                    // for a final user body. Apply it without replaying the body.
+                    if role == Role::User {
+                        display.apply_time(&self.scope, &row.identity.display_id, row.time.clone());
+                    }
+                    *current = Some(key);
+                    return Ok(());
+                }
+                let (mut text, text_clipped) = body(message)?;
+                let text_clipped = text_clipped || event_clipped;
                 if text.len() > TEXT_LIMIT { return Err(LiveError::Budget); }
                 let row = self.rows.get_mut(&key).unwrap();
                 // Snapshot starts rebuild their own deltas first; reconcile the
                 // old row after replay to avoid appending a prefix twice.
                 if !snapshot || ended {
                     if text_clipped && row.text.len() > text.len() { text.clone_from(&row.text); }
-                    if thinking_clipped && row.thinking.len() > thinking.len() { thinking.clone_from(&row.thinking); }
                 }
-                row.text = text; row.thinking = thinking; row.final_body = ended || role == Role::User;
-                row.text_truncated = text_clipped; row.thinking_truncated = thinking_clipped;
-                if role == Role::User { row.time.merge(MessageTime::from_message(message)); }
+                row.text = text; row.final_body = ended || role == Role::User;
+                row.text_truncated = text_clipped;
                 *current = Some(key.clone()); self.emit(display, &key, out)?;
+                if ended && role == Role::Assistant {
+                    let id = &self.rows[&key].identity.display_id;
+                    display.set_assistant_error(id, crate::history_projection::assistant_error(message));
+                    if let Some(summary) = ThinkingSummary::from_message(message) {
+                        display.apply_thinking_summary(&self.scope, id, summary);
+                    }
+                }
             },
             Some("message_update") => {
-                let key = identity(&event["_pionLiveMessageId"]).map(|s| RowKey::Message(s.to_owned()))
-                    .or_else(|| if snapshot { current.clone() } else { None });
+                let message = &event["message"];
+                let event_id = event.get("_pionLiveMessageId");
+                let message_id = message.get("_pionLiveMessageId");
+                if event_id.zip(message_id).is_some_and(|(a, b)| a != b) {
+                    out.unsupported += 1; return Ok(());
+                }
+                let source = event_id.or(message_id);
+                let key = match source {
+                    Some(source) => identity(source).map(|id| RowKey::Message(id.to_owned())),
+                    None if snapshot => current.clone(),
+                    None => None,
+                };
                 let Some(key) = key else { out.unsupported += 1; return Ok(()); };
                 let Some(row) = self.rows.get_mut(&key) else { out.unsupported += 1; return Ok(()); };
                 if row.role != Role::Assistant || row.final_body { return Ok(()); }
                 let sub = &event["assistantMessageEvent"];
-                let clipped = display_clipped(sub)? | display_clipped(&sub["error"])? | event_clipped
-                    | crate::history_projection::live_field_clipped(&sub["error"], "error");
                 match sub["type"].as_str() {
-                    Some("text_delta" | "thinking_delta") => {
+                    Some("text_delta") => {
                         let delta = sub["delta"].as_str().ok_or(LiveError::InvalidEvent)?;
-                        let target = if sub["type"].as_str() == Some("text_delta") { &mut row.text } else { &mut row.thinking };
-                        if target.len().saturating_add(delta.len()) > TEXT_LIMIT { return Err(LiveError::Budget); }
-                        target.push_str(delta);
-                        if sub["type"].as_str() == Some("text_delta") { row.text_truncated |= clipped; }
-                        else { row.thinking_truncated |= clipped; }
+                        if row.text.len().saturating_add(delta.len()) > TEXT_LIMIT { return Err(LiveError::Budget); }
+                        row.text.push_str(delta);
+                        row.text_truncated |= display_clipped(sub)? || event_clipped;
                     },
-                    Some("error") => {
-                        if let Some(error) = sub["error"]["errorMessage"].as_str() {
-                            if error.len() > TEXT_LIMIT { return Err(LiveError::Budget); }
-                            if !clipped || error.len() >= row.text.len() { row.text = error.to_owned(); }
-                        }
-                        row.text_truncated |= clipped;
-                    },
+                    // Stream diagnostics carry no final assistant identity or authority.
+                    Some("error") => return Ok(()),
                     _ => { out.unsupported += 1; return Ok(()); },
                 }
                 self.emit(display, &key, out)?;
@@ -486,12 +673,11 @@ impl LiveProjection {
                     // association to an earlier unbound live row.
                     self.create(&key, role)?;
                     self.bind(display, &key, sdk)?;
-                    let (text, thinking, text_clipped, thinking_clipped) = body(message)?;
+                    let (text, text_clipped) = body(message)?;
                     let row = self.rows.get_mut(&key).unwrap();
-                    row.text = text; row.thinking = thinking;
+                    row.text = text;
                     let inherited = event_clipped || display_clipped(entry)?;
                     row.text_truncated = text_clipped || inherited;
-                    row.thinking_truncated = thinking_clipped || inherited;
                     row.final_body = role == Role::User || matches!(message["stopReason"].as_str(), Some("stop" | "length" | "toolUse" | "error" | "aborted"));
                     self.emit(display, &key, out)?;
                 } else { out.unsupported += 1; }
@@ -510,7 +696,7 @@ impl LiveProjection {
                 let ended = event["type"].as_str() == Some("tool_execution_end");
                 if self.rows[&key].final_body && !ended { return Ok(()); }
                 let result = if ended { &event["result"] } else { &event["partialResult"] };
-                let (text, _, clipped, _) = body(result)?;
+                let (text, clipped) = body(result)?;
                 let row = self.rows.get_mut(&key).unwrap();
                 let clipped = clipped || event_clipped;
                 if !clipped || text.len() >= row.text.len() { row.text = text; }
@@ -550,7 +736,7 @@ mod tests {
         tools.accept_event(1, 2, &result).unwrap();
         let calls = tools.receipts().unwrap();
         assert_eq!(calls[0].result_entry_id.as_deref(), Some("result-sdk"));
-        assert_eq!(calls[0].result.as_deref(), Some("original error"));
+        assert_eq!(calls[0].result, None); // generic activity uses host summary metadata only
         assert_eq!(calls[0].is_error, Some(true));
         assert_eq!(tools.accept_event(1, 2, &result), Err(LiveError::Stale));
         let (mut display, mut chat) = setup();
@@ -614,13 +800,13 @@ mod tests {
                 "_pionLiveMessageId":"a","content":[{"type":"text","text":"draft"},{"type":"thinking","thinking":"reasoning"}]}})).unwrap();
             accept(&mut p, &mut chat, 2, json!({"type":"message_end","message":{"role":"assistant",
                 "_pionLiveMessageId":"a","stopReason":"stop","content":[],"_pionLiveTruncatedFields":fields}})).unwrap();
-            for (role, name, old) in [(Role::Assistant, "text", "draft"), (Role::Thinking, "thinking", "reasoning")] {
-                let entry = chat.entries().iter().find(|entry| entry.role == role).unwrap();
-                let clipped = fields.as_array().unwrap().iter().any(|field| field.as_str() == Some(name));
-                assert_eq!(entry.text, if clipped { old } else { "" });
-                assert_eq!(entry.truncated, clipped);
-                assert!(entry.final_body);
-            }
+            assert_eq!(chat.entries().len(), 1);
+            let entry = &chat.entries()[0];
+            let clipped = fields.as_array().unwrap().iter().any(|field| field.as_str() == Some("text"));
+            assert_eq!(entry.text, if clipped { "draft" } else { "" });
+            assert_eq!(entry.truncated, clipped);
+            assert!(entry.final_body);
+            assert!(chat.thinking_summary(&entry.id).is_none());
             accept(&mut p, &mut chat, 3, json!({"type":"message_end","message":{"role":"assistant",
                 "_pionLiveMessageId":"a","content":[]}})).unwrap();
             assert!(chat.entries().iter().all(|entry| entry.text.is_empty() && !entry.truncated));
@@ -638,7 +824,7 @@ mod tests {
         assert!(chat.entries()[0].final_body); assert!(!chat.entries()[0].truncated);
     }
     #[test]
-    fn main_clipped_snapshot_rebuilds_deltas_once_and_clears_complete_empty_thinking() {
+    fn main_clipped_snapshot_rebuilds_text_deltas_once_without_projecting_raw_thinking() {
         let (mut p, mut chat) = setup();
         accept(&mut p, &mut chat, 1, json!({"type":"message_start","message":{"role":"assistant",
             "_pionLiveMessageId":"a","content":[{"type":"text","text":"complete draft"},{"type":"thinking","thinking":"old thinking"}]}})).unwrap();
@@ -650,8 +836,8 @@ mod tests {
         p.accept_session_state(&chat.scope().clone(), &mut chat, &info).unwrap();
         let body = chat.entries().iter().find(|entry| entry.role == Role::Assistant).unwrap();
         assert_eq!(body.text, "complete draft"); assert!(body.truncated);
-        let thinking = chat.entries().iter().find(|entry| entry.role == Role::Thinking).unwrap();
-        assert!(thinking.text.is_empty()); assert!(!thinking.truncated);
+        assert!(chat.thinking_summary(&body.id).is_none());
+        assert_eq!(chat.entries().len(), 1);
         accept(&mut p, &mut chat, 3, json!({"type":"message_update","_pionLiveMessageId":"a",
             "assistantMessageEvent":{"type":"text_delta","delta":" suffix"}})).unwrap();
         let body = chat.entries().iter().find(|entry| entry.role == Role::Assistant).unwrap();
@@ -666,8 +852,35 @@ mod tests {
             "_pionLiveMessageId":"a","content":[{"type":"thinking","thinking":"prefix","_pionDisplayTruncation":clip("thinking")}]}})).unwrap();
         let body = chat.entries().iter().find(|entry| entry.role == Role::Assistant).unwrap();
         assert!(body.text.is_empty()); assert!(!body.truncated);
-        let thinking = chat.entries().iter().find(|entry| entry.role == Role::Thinking).unwrap();
-        assert_eq!(thinking.text, "complete reasoning"); assert!(thinking.truncated);
+        assert!(chat.thinking_summary(&body.id).is_none());
+        assert_eq!(chat.entries().len(), 1);
+    }
+    #[test]
+    fn public_summary_tracks_the_assistant_key_and_preserves_explicit_empty_final() {
+        let (mut p, mut chat) = setup();
+        accept(&mut p, &mut chat, 1, json!({"type":"message_start","message":{"role":"assistant",
+            "_pionLiveMessageId":"a","content":[],"_pionThinkingSummary":{"source":"openai-responses","text":"visible draft","partial":false}}})).unwrap();
+        let id = chat.entries()[0].id.clone();
+        let key = chat.render_key(&id);
+        assert!(chat.thinking_summary(&id).is_none());
+        accept(&mut p, &mut chat, 2, json!({"type":"message_update","_pionLiveMessageId":"a",
+            "message":{"role":"assistant","_pionThinkingSummary":{"source":"openai-responses","text":"draft update","partial":false}},
+            "assistantMessageEvent":{"type":"thinking_delta","delta":"private"}})).unwrap();
+        assert!(chat.thinking_summary(&id).is_none());
+        accept(&mut p, &mut chat, 3, json!({"type":"message_end","message":{"role":"assistant",
+            "_pionLiveMessageId":"a","content":[],"_pionThinkingSummary":{"source":"openai-responses","text":"visible","partial":true}}})).unwrap();
+        let partial = chat.thinking_summary(&id).unwrap();
+        assert_eq!(partial.text, "visible");
+        assert!(partial.partial);
+        accept(&mut p, &mut chat, 4, json!({"type":"message_end","message":{"role":"assistant",
+            "_pionLiveMessageId":"a","_pionLiveEntryId":"verified","content":[],
+            "_pionThinkingSummary":{"source":"openai-responses","text":"","partial":false}}})).unwrap();
+        let sdk = EntryId::Sdk("verified".into());
+        assert_eq!(chat.render_key(&sdk), key);
+        assert!(chat.thinking_summary(&id).is_none());
+        let final_summary = chat.thinking_summary(&sdk).unwrap();
+        assert!(final_summary.text.is_empty());
+        assert!(!final_summary.partial);
     }
     #[test]
     fn malformed_display_receipts_fail_atomically() {
@@ -702,12 +915,12 @@ mod tests {
         accept(&mut p, &mut chat, 1, json!({"type":"message_start","message":{"role":"user","_pionLiveMessageId":"user-live","timestamp":1000,"content":"hello","_pionDisplayTruncation":clip("content")}})).unwrap();
         let key = chat.render_key(&chat.entries()[0].id);
         assert_eq!(chat.message_time(&chat.entries()[0].id).unwrap().timestamp, Some(1000.));
-        accept(&mut p, &mut chat, 2, json!({"type":"entry_appended","entry":{"type":"message","id":"user-entry","message":{"role":"user","_pionLiveMessageId":"user-live","timestamp":1000}}})).unwrap();
+        assert!(matches!(&chat.entries()[0].id, EntryId::Live(_)));
         let id = EntryId::Sdk("user-entry".into());
-        assert_eq!(chat.render_key(&id), key);
         let receipt = json!({"type":"entry_appended","entry":{"type":"custom","id":"turn-receipt","customType":"pion-turn-timing","_pionLiveMessageId":"user-live",
             "data":{"version":1,"inputId":"runtime:1","userEntryId":"user-entry","startedAt":1000,"finishedAt":3000,"durationMs":2000,"outcome":"completed"}}});
         accept(&mut p, &mut chat, 3, receipt).unwrap();
+        assert_eq!(chat.render_key(&id), key);
         assert_eq!(chat.turn_time(&id).unwrap().duration_ms, Some(2000.));
         assert_eq!(chat.entries().len(), 1);
         // Missing timing in an older-shaped snapshot never erases a known ending.
@@ -715,8 +928,11 @@ mod tests {
             "events":[{"type":"message_end","message":{"role":"user","_pionLiveMessageId":"user-live","_pionLiveEntryId":"user-entry","timestamp":1000,"content":"hello"}}]}});
         p.accept_session_state(&chat.scope().clone(), &mut chat, &info).unwrap();
         assert_eq!(chat.turn_time(&id).unwrap().finished_at, 3000.);
-        accept(&mut p, &mut chat, 4, json!({"type":"message_end","message":{"role":"user","_pionLiveMessageId":"user-live","timestamp":1000,"_pionTurnTiming":null,"content":"hello"}})).unwrap();
+        let retracted = json!({"sessionFile":"/sdk/a.jsonl","liveState":{"backendId":"actual-backend","cwd":"/work","sessionPath":"/sdk/a.jsonl","revision":4,
+            "events":[{"type":"message_start","message":{"role":"user","_pionLiveMessageId":"user-live","timestamp":1000,"_pionTurnTiming":null,"content":"old snapshot body"}}]}});
+        p.accept_session_state(&chat.scope().clone(), &mut chat, &retracted).unwrap();
         assert!(chat.turn_time(&id).is_none());
+        assert_eq!(chat.entries()[0].text, "hello");
         assert_eq!(chat.render_key(&id), key);
     }
     #[test]

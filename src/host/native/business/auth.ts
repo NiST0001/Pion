@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ProviderAuthService } from '../../../main/provider-auth'
 import type { ProviderAuthUi } from '../../../main/agent/provider-auth-ui'
-import type { NativeP4AuthState } from '../../../shared/desktop-protocol/native-p4-auth'
+import { isNativeP4UserCode, type NativeP4AuthState, type NativeP4DeviceCodeReveal } from '../../../shared/desktop-protocol/native-p4-auth'
 
 /** Composition captures these objects from its real ProviderAuthService/UI request
  * store, never from RPC. Keep the original request object as receipt even when
@@ -10,6 +10,7 @@ export interface NativeP4AuthSourceSnapshot {
   /** Stable original facade state/event receipt; rotate on every state change. */
   receipt: object
   state: ReturnType<ProviderAuthUi['getState']>
+  deviceCode?: { receipt: object; userCode: string } | null
   challenge: null | {
     receipt: object
     requestId: string
@@ -61,8 +62,15 @@ function safeUrl(value: string): string | null {
     return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password && value.length <= 8192 ? url.href : null
   } catch { return null }
 }
+function activeDeviceCode(snapshot: NativeP4AuthSourceSnapshot, id: string, provider: string) {
+  const state = snapshot.state
+  const device = snapshot.deviceCode
+  return state?.operationId === id && state.providerId === provider && state.authType === 'oauth'
+    && state.phase === 'waiting' && !snapshot.challenge && device && isNativeP4UserCode(device.userCode) ? device : null
+}
 export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
   let retired = false
+  let revision = 0
   let current: { id: string; provider: string; operation: 'login' | 'logout'; source: NativeP4AuthSource; cancelling: boolean; settled: boolean; failed: boolean } | null = null
   let actual: Promise<void> | null = null
   let opening: Promise<void> | null = null
@@ -70,11 +78,14 @@ export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
   let publishedChallenge: { receipt: object; requestId: string } | null = null
   let publishedLinks: { id: string; url: string; sourceState: object }[] = []
   const assertOwner = () => { if (retired) throw new Error('Auth owner retired'); ports.assertOwner() }
-  const clearRequests = () => { publishedChallenge = null; publishedLinks = [] }
+  let publishedDevice: { id: string; receipt: object } | null = null
+  const clearRequests = () => { publishedChallenge = null; publishedLinks = []; publishedDevice = null }
   const changed = () => { try { ports.changed?.() } catch { /* observers never retire the actual operation */ } }
   function read(): NativeP4AuthState {
     assertOwner()
-    const base: NativeP4AuthState = { availability: 'available', scope: 'global', operationId: current?.id ?? null,
+    // Both the event sink and the RPC handlers sample here, before transport scheduling.
+    if (revision === Number.MAX_SAFE_INTEGER) throw new Error('Auth snapshot revisions exhausted')
+    const base: NativeP4AuthState = { revision: ++revision, availability: 'available', scope: 'global', operationId: current?.id ?? null,
       provider: current?.provider ?? null, authType: current?.operation === 'login' ? 'oauth' : null,
       phase: 'idle', actualPending: actual !== null || opening !== null, message: '', challenge: null,
       links: [], openUrlAvailability: ports.openExternal ? 'available' : 'unsupported' }
@@ -84,13 +95,21 @@ export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
     base.providers = (catalogue ?? []).map(provider => ({ id: provider.id,
       oauthInteractive: provider.authMethods.some(method => method.type === 'oauth' && method.interactive) }))
     if (!current) return base
-    base.phase = !current.settled ? current.cancelling ? 'cancelling' : 'waiting' : current.cancelling ? 'cancelled' : current.failed ? 'failed' : 'completed'
-    base.message = current.settled ? '认证操作已收口；凭据状态请显式刷新确认' : current.cancelling ? '已请求取消；等待真实操作收口' : '等待提供商认证'
+    const cancelling = current.cancelling && (!current.settled || opening !== null)
+    base.phase = cancelling ? 'cancelling' : !current.settled ? 'waiting'
+      : !current.failed ? 'completed' : current.cancelling ? 'cancelled' : 'failed'
+    base.message = cancelling ? '已请求取消；等待真实操作收口'
+      : current.settled ? '认证操作已收口；凭据状态请显式刷新确认'
+      : current.operation === 'logout' ? '正在登出；请等待操作收口' : '等待提供商认证'
     publishedChallenge = null
-    if (current.settled || current.cancelling) { clearRequests(); return base }
+    if (current.settled || current.cancelling || current.operation === 'logout') { clearRequests(); return base }
     const snapshot = current.source.read(); assertOwner()
     // The facade state must belong to the exact service operation, never a session UI.
     if (snapshot.state?.operationId !== current.id || snapshot.state.providerId !== current.provider || snapshot.state.authType !== 'oauth') { clearRequests(); return base }
+    const device = activeDeviceCode(snapshot, current.id, current.provider)
+    publishedDevice = device ? (publishedDevice?.receipt === device.receipt ? publishedDevice
+      : { id: randomUUID(), receipt: device.receipt }) : null
+    if (publishedDevice) base.deviceCodeId = publishedDevice.id
     const challenge = snapshot.challenge
     if (challenge && !consumedChallenges.has(challenge.receipt)) {
       if (challenge.options && (challenge.options.length > 200 || challenge.options.some(option => option.length > 4000) || challenge.options.reduce((sum, option) => sum + option.length, 0) > 16000)) throw new Error('Auth challenge exceeds budget')
@@ -109,16 +128,26 @@ export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
       const previous = previousLinks.find(item => item.url === url && item.sourceState === snapshot.receipt)
       return [{ id: previous?.id ?? randomUUID(), url, sourceState: snapshot.receipt }]
     })
-    base.links = publishedLinks.map(link => ({ id: link.id, label: text(links.find(item => safeUrl(item.url) === link.url)?.label ?? '打开认证页面', 200) }))
+    base.links = publishedLinks.map(link => ({ id: link.id, label: '打开认证页面' }))
     return base
   }
   function match(operationId: unknown) {
     assertOwner()
-    if (!current || current.id !== operationId || current.settled || current.cancelling) throw new Error('Auth operation expired')
+    if (!current || current.operation !== 'login' || current.id !== operationId || current.settled || current.cancelling) throw new Error('Auth operation expired')
     return current
   }
   return {
     read,
+    revealDeviceCode(operationId: string, deviceCodeId: string): NativeP4DeviceCodeReveal {
+      const entry = match(operationId)
+      const published = publishedDevice
+      const latest = entry.source.read(); assertOwner()
+      const device = activeDeviceCode(latest, entry.id, entry.provider)
+      if (!published || published.id !== deviceCodeId || !device || published.receipt !== device.receipt) {
+        throw new Error('Auth device code unavailable')
+      }
+      return { operationId: entry.id, deviceCodeId: published.id, userCode: device.userCode }
+    },
     async prepare(): Promise<NativeP4AuthState> {
       assertOwner()
       if (!ports.prepare) throw new Error('Auth directory initialization unsupported')
@@ -146,12 +175,14 @@ export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
         const source = ports.begin(operation, provider, authType, id)
         const entry = { id, provider, operation, source, cancelling: false, settled: false, failed: false }
         current = entry; clearRequests()
-        void Promise.resolve(source.completion).then(() => { entry.settled = true }, () => { entry.failed = true; entry.settled = true }).finally(() => {
+        const finish = (failed: boolean) => {
+          entry.failed = failed; entry.settled = true
           if (actual === reservation) actual = null
           clearRequests(); release(); changed()
-        })
+        }
+        void Promise.resolve(source.completion).then(() => finish(false), () => finish(true))
         // Retirement may have happened synchronously inside the adapter.
-        if (retired) { entry.cancelling = true; try { source.cancel() } catch { /* retain actual service Promise */ } }
+        if (retired && operation === 'login') { entry.cancelling = true; try { source.cancel() } catch { /* retain actual service Promise */ } }
       } catch (error) { if (actual === reservation) actual = null; release(); throw error }
       return read()
     },
@@ -159,6 +190,8 @@ export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
       assertOwner()
       const entry = current
       if (!entry || entry.id !== operationId || (entry.settled && !opening && !entry.cancelling)) throw new Error('Auth operation expired')
+      // The canonical logout has no abort signal and may commit after this RPC.
+      if (entry.operation === 'logout') throw new Error('Logout cannot be cancelled')
       if (entry.cancelling) return read()
       entry.cancelling = true; clearRequests()
       // Request each cancellation once, retaining both original actual Promises.
@@ -205,7 +238,7 @@ export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
     },
     retire(): void {
       retired = true; clearRequests()
-      if (current && !current.cancelling) {
+      if (current?.operation === 'login' && !current.cancelling) {
         current.cancelling = true
         try { if (!current.settled) current.source.cancel() } catch { /* retain original service Promise */ }
         try { if (opening) ports.cancelExternal?.() } catch { /* retain original opener Promise */ }

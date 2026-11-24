@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactElement, ReactNode } from 'react'
 import { ArrowUp, AtSign, Hammer, ListTodo, ShieldAlert, Square } from 'lucide-react'
 import type { AgentMode, ImageContent, SlashCommandInfo } from '../../../../shared/types'
-import { parseDesktopSlashCommand } from '../../../../shared/slash-commands'
+import { isRetiredSlashCommand, parseDesktopSlashCommand, RETIRED_SLASH_COMMAND_NOTICE } from '../../../../shared/slash-commands'
 
 import { REFERENCE_TRIGGER_RE } from './composerReferences'
 import { ComposerAttachments } from './ComposerAttachments'
@@ -251,11 +251,13 @@ export function Composer({
 
   const slashMatch = value.match(/^\s*\/([^\s]*)$/)
   const slashQuery = slashMatch?.[1].toLowerCase() ?? null
+  const retiredCommand = isRetiredSlashCommand(value)
   const commandOptions = useMemo(() => slashQuery === null
     ? []
-    : commands.filter((command) => command.name.toLowerCase().startsWith(slashQuery)), [commands, slashQuery])
-  const showCommandMenu = !disabled && commandOptions.length > 0
-  const showReferenceMenu = !disabled && !showCommandMenu && referenceMatch !== null
+    : commands.filter((command) => command.name.toLowerCase().startsWith(slashQuery)
+      && !isRetiredSlashCommand(`/${command.name}`)), [commands, slashQuery])
+  const showCommandMenu = !disabled && !retiredCommand && commandOptions.length > 0
+  const showReferenceMenu = !disabled && !retiredCommand && !showCommandMenu && referenceMatch !== null
   const invokedCommandName = parseDesktopSlashCommand(value)?.name
     ?? value.trim().match(/^\/([^\s]+)(?:\s+[\s\S]*)?$/)?.[1]?.toLowerCase()
   const nativeCommandReady = Boolean(invokedCommandName && nativeCommandNames.some((name) => name.toLowerCase() === invokedCommandName))
@@ -275,6 +277,7 @@ export function Composer({
   }, [slashQuery])
 
   const submit = useCallback(() => {
+    if (isRetiredSlashCommand(valueRef.current)) return
     const references = getReferenceDraft()
     const text = valueRef.current === restoredTextRef.current ? valueRef.current : valueRef.current.trim()
     if ((text.trim() === '' && references.references.length === 0) || disabled || references.reading || (sendDisabled && !localCommandReady)) return
@@ -287,6 +290,7 @@ export function Composer({
   }, [getReferenceDraft, buildMessage, disabled, sendDisabled, localCommandReady, nativeCommandReady, onSend, clearValue, clearReferences])
 
   const queue = useCallback(() => {
+    if (isRetiredSlashCommand(valueRef.current)) return
     const references = getReferenceDraft()
     const text = valueRef.current === restoredTextRef.current ? valueRef.current : valueRef.current.trim()
     if ((text.trim() === '' && references.references.length === 0) || disabled || references.reading || (sendDisabled && !localCommandReady)) return
@@ -490,6 +494,7 @@ export function Composer({
             aria-label="选择图像或参考文件"
             onChange={handleFileInputChange}
           />
+          {retiredCommand && <div className="composer-attachment-error" role="status">{RETIRED_SLASH_COMMAND_NOTICE}</div>}
           {(pendingReferences.length > 0 || referenceError || readingReferences) && (
             <ComposerAttachments
               references={pendingReferences}
@@ -584,11 +589,12 @@ export function Composer({
           <button
             className={`send-button${busy ? ' stop-mode' : ''}`}
             onClick={busy ? onAbort : submit}
-            disabled={!busy && (disabled || readingReferences || (sendDisabled && !localCommandReady) || (value.trim() === '' && pendingReferences.length === 0))}
+            disabled={!busy && (disabled || retiredCommand || readingReferences || (sendDisabled && !localCommandReady) || (value.trim() === '' && pendingReferences.length === 0))}
             aria-label={busy ? '停止当前会话' : '发送消息 · Enter 直接发送'}
             title={busy
               ? `停止当前会话 · ${contextLabel}`
-              : `${sendDisabled && !localCommandReady ? 'Agent 正在准备，输入内容会保留' : 'Enter 直接发送'} · ${contextLabel}`}
+              : `${retiredCommand ? RETIRED_SLASH_COMMAND_NOTICE
+                : sendDisabled && !localCommandReady ? 'Agent 正在准备，输入内容会保留' : 'Enter 直接发送'} · ${contextLabel}`}
           >
             {busy
               ? <Square size={14} fill="currentColor" strokeWidth={0} />

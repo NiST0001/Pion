@@ -1,24 +1,26 @@
 // Pure synthetic metadata/files only. No supplied Node/addon execution or user profile IO.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { NATIVE_ENTRIES, RELEASE_BLOCKERS, buildNativeService, checkNativeCandidate, forbiddenComponent,
+import { fileURLToPath } from 'node:url'
+import Ajv2020 from 'ajv/dist/2020.js'
+import { NATIVE_ENTRIES, RELEASE_BLOCKERS, requiredSdkFiles, buildNativeService, checkNativeCandidate, forbiddenComponent,
   inspectNativePlan, packagePath, prepareNativeCandidate, readCandidateFile, sha256, validateNativeManifest, verifyBinaryTarget, verifyNativeBundle } from '../../scripts/native-package.mjs'
 import { nativePackageCli, parseNativePackageArgs } from '../../scripts/native-package-cli.mjs'
 import { auditNativeWebview, auditRuntime, auditSources } from '../../scripts/native-webview-audit.mjs'
 
 const identity = { version: 'v24.1.0', modules: '137', platform: 'linux', arch: 'x64', sha256: 'a'.repeat(64) }
-function planFixture() {
+function planFixture(sdkVersion = '1.4.0') {
   const paths = [
     ['bin/pion-native', 'gpui'], ['node/bin/node', 'node'],
     ...Object.keys(NATIVE_ENTRIES).map(name => [`service/${name}.mjs`, 'service']),
-    ...['package.json', 'dist/modes/rpc/rpc-client.js', 'dist/modes/rpc/rpc-client.d.ts'].map(path => [`service/node_modules/@earendil-works/pi-coding-agent/${path}`, 'sdk']),
+    ...requiredSdkFiles(sdkVersion).map(path => [path, 'sdk']),
     ...['node-probe.json', 'bundle-receipt.json', 'production-dependencies.json', 'rust-dependencies.json', 'license-evidence.json'].map(path => [`metadata/${path}`, 'metadata'])
   ]
   return { schemaVersion: 2, platform: 'linux', arch: 'x64', output: resolve('/synthetic-output/new-candidate'), node: { ...identity },
-    sdk: { version: '1.4.0', hostPatchVersion: 1 }, pty: { status: 'unavailable' },
+    sdk: { version: sdkVersion, hostPatchVersion: 1 }, pty: { status: 'unavailable' },
     files: paths.map(([path, component], index) => ({ path, component, source: resolve('/synthetic-sources', `${index}.fixture`),
       version: component === 'node' ? identity.version : '1.4.0', size: 1, sha256: identity.sha256,
       executable: component === 'node' || component === 'gpui', license: 'MIT', provenance: 'synthetic fixture' })) }
@@ -44,6 +46,26 @@ test('manifest schema 2 defines exact entry identities and hard release blocker'
   assert.equal(schema.properties.release.const, 'blocked')
   assert.deepEqual(schema.properties.entries.required.sort(), Object.keys(NATIVE_ENTRIES).sort())
   assert.throws(() => validateNativeManifest({ schemaVersion: 2 }), /Invalid schemaVersion/)
+})
+
+test('manifest schema accepts exact SDK/host patch pairs and rejects mixed SDK packages', async () => {
+  const schema = JSON.parse(await readFile(new URL('../../native-runtime.manifest.schema.json', import.meta.url), 'utf8'))
+  const validate = new Ajv2020({ strict: false }).compile(schema)
+  for (const [version, other] of [['1.4.0', '1.5.2'], ['1.5.2', '1.4.0']]) {
+    const { output: _output, files, ...plan } = planFixture(version)
+    const manifest = { ...plan, release: 'blocked', blockers: RELEASE_BLOCKERS,
+      entries: Object.fromEntries(Object.keys(NATIVE_ENTRIES).map(name => [name, `service/${name}.mjs`])),
+      files: files.map(({ source: _source, ...file }) => ({ ...file, version: file.component === 'sdk' ? version : file.version })) }
+    assert.equal(validate(manifest), true, JSON.stringify(validate.errors))
+    for (const name of ['pi-coding-agent', 'pi-ai']) {
+      const identity = manifest.files.find(file => file.path.endsWith(`/${name}/package.json`))
+      identity.version = other
+      assert.equal(validate(manifest), false, `${version} manifest with ${name}@${other}`)
+      identity.version = version
+    }
+    assert.equal(validate({ ...manifest, sdk: { version, hostPatchVersion: 2 } }), false)
+    assert.equal(validate({ ...manifest, sdk: { version: `^${version}`, hostPatchVersion: 1 } }), false)
+  }
 })
 
 test('schema 2 inspect validates explicit supplied target facts without touching source bytes', () => {
@@ -72,7 +94,7 @@ test('single-batch receipt rejects private module duplication and stripped polic
     receipt.outputs.push({ path, sha256: sha256(bytes) })
     receipt.metafile.outputs[`service/${path}`] = { entryPoint: source, imports: [], exports: [], inputs: {} }
   }
-  receipt.metafile.outputs['service/data-migration.mjs'].exports = ['createMigrationTool', 'captureInstallationGuard']
+  receipt.metafile.outputs['service/data-migration.mjs'].exports = ['createMigrationTool', 'createNativeDataMigration']
   receipt.metafile.outputs['service/policy-client.mjs'].exports = ['recordPermissionIntent', 'takePermissionIntent']
   const setReceipt = () => snapshots.set('metadata/bundle-receipt.json', Buffer.from(JSON.stringify(receipt)))
   setReceipt(); assert.equal(verifyNativeBundle(snapshots).schemaVersion, 2)
@@ -104,6 +126,14 @@ test('paths, sensitive payloads, forbidden engines, missing provenance and ident
     const plan = planFixture(); plan.files[2].path = path
     assert.throws(() => inspectNativePlan(plan), /Excluded/)
   }
+  for (const source of ['/synthetic-sources/out/.pion-native-build-a/main/chunk.mjs', '/synthetic-sources/profile/state.bin', '/synthetic-sources/state.tmp']) {
+    const plan = planFixture(); plan.files[2].source = resolve(source)
+    assert.throws(() => inspectNativePlan(plan), /Excluded/)
+  }
+  for (const path of ['bin/pion-native', ...requiredSdkFiles('1.4.0'), 'metadata/license-evidence.json']) {
+    const plan = planFixture(); plan.files.find(file => file.path === path).path = path.toUpperCase()
+    assert.throws(() => inspectNativePlan(plan), /controlled layout|Case-colliding|Missing explicit/)
+  }
   const unknown = planFixture(); unknown.files[0].license = 'pending'
   assert.throws(() => inspectNativePlan(unknown), /metadata/)
   const missing = planFixture(); missing.files.pop()
@@ -115,7 +145,7 @@ test('paths, sensitive payloads, forbidden engines, missing provenance and ident
 })
 
 test('only explicit fixture bytes are read; checksum mismatch precedes output creation', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'pion-package-fixture-'))
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'pion-package-fixture-'))
   try {
     await mkdir(join(root, 'source'))
     const source = join(root, 'source', 'fixture')
@@ -127,7 +157,7 @@ test('only explicit fixture bytes are read; checksum mismatch precedes output cr
 })
 
 test('actual candidate allowlist rejects unlisted payloads before claiming a closed package', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'pion-package-closure-'))
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'pion-package-closure-'))
   try {
     const { output: _output, ...plan } = planFixture()
     const manifest = { ...plan, files: plan.files.map(({ source: _source, ...file }) => file),
@@ -136,6 +166,106 @@ test('actual candidate allowlist rejects unlisted payloads before claiming a clo
     await writeFile(join(root, 'native-runtime.manifest.json'), JSON.stringify(manifest))
     await writeFile(join(root, 'unlisted.zip'), 'synthetic archive')
     await assert.rejects(checkNativeCandidate(root), /Unlisted/)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('plan requires the exact supported version and matching per-version catalog entries', () => {
+  const plan = planFixture('1.5.2')
+  assert.equal(inspectNativePlan(plan).status, 'pending')
+  plan.files = plan.files.filter(file => !file.path.endsWith('/pi-ai-schemas.js'))
+  assert.throws(() => inspectNativePlan(plan), /Missing explicit.*pi-ai-schemas/)
+  for (const version of ['1.5.3', '^1.5.2', 'latest']) {
+    plan.sdk.version = version
+    assert.throws(() => inspectNativePlan(plan), /Pinned SDK/)
+  }
+})
+
+for (const [sdkVersion, sdkModules] of [
+  ['1.4.0', process.env.PION_TEST_SDK_140_NODE_MODULES ?? fileURLToPath(new URL('../../node_modules/', import.meta.url))],
+  ['1.5.2', process.env.PION_TEST_SDK_152_NODE_MODULES]
+]) test(`temporary mixed fixture (${sdkVersion}) binds checked bytes and rejects tampering`, {
+  skip: process.platform !== 'linux' || (!sdkModules && 'Set PION_TEST_SDK_152_NODE_MODULES to an offline patched SDK fixture')
+}, async () => {
+  // SDK payloads are copied from already-staged packages; no code is imported or run.
+  // GPUI, Node, probe, bundle and license evidence are synthetic.
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'pion-package-roundtrip-'))
+  try {
+    const plan = planFixture(sdkVersion); plan.output = join(root, 'candidate')
+    const sourceRoot = join(root, 'inputs')
+    await mkdir(sourceRoot)
+    const put = async (path, value, options = {}) => {
+      const bytes = Buffer.isBuffer(value) ? value : Buffer.from(JSON.stringify(value))
+      let file = plan.files.find(file => file.path === path)
+      if (!file) { file = { path, executable: false, license: 'MIT', provenance: 'synthetic fixture', version: '1', ...options }; plan.files.push(file) }
+      Object.assign(file, { source: join(sourceRoot, String(plan.files.indexOf(file))), size: bytes.length, sha256: sha256(bytes) })
+      await writeFile(file.source, bytes)
+      return { path, sha256: file.sha256 }
+    }
+    const elf = Buffer.alloc(64)
+    Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1]).copy(elf); elf.writeUInt16LE(62, 18)
+    await put('bin/pion-native', elf)
+    plan.node.sha256 = (await put('node/bin/node', elf)).sha256
+    await put('metadata/node-probe.json', plan.node)
+    const bundle = { schemaVersion: 2, mode: 'single-batch-esm-splitting', outputs: [], metafile: { inputs: {}, outputs: {} } }
+    for (const [name, entryPoint] of Object.entries(NATIVE_ENTRIES)) {
+      const path = `${name}.mjs`
+      const exports = name === 'data-migration' ? ['createMigrationTool', 'createNativeDataMigration']
+        : name === 'policy-client' ? ['recordPermissionIntent', 'takePermissionIntent'] : []
+      const { sha256 } = await put(`service/${path}`, Buffer.from(`// fixture ${name}`))
+      bundle.outputs.push({ path, sha256 }); bundle.metafile.outputs[`service/${path}`] = { entryPoint, exports }
+    }
+    await put('metadata/bundle-receipt.json', bundle)
+    const notice = { license: 'MIT', ...await put('licenses/fixture.txt', Buffer.from('Fixture notice only'), { component: 'license' }) }
+    const component = (ecosystem, name, version, files, extra = {}) => ({ id: name, ecosystem, name, version,
+      declared: 'MIT', selected: 'MIT', files, notices: [notice], sources: [], ...extra })
+    const crate = { name: 'fixture-crate', version: '1', license: 'MIT', checksum: 'b'.repeat(64) }
+    const components = [component('cargo', crate.name, crate.version, ['bin/pion-native'], { checksum: crate.checksum }),
+      component('runtime', 'node', plan.node.version, ['node/bin/node'], { identity: plan.node }),
+      component('project', 'fixture-project', '1', Object.keys(NATIVE_ENTRIES).map(name => `service/${name}.mjs`))]
+    const npm = []
+    const sdkFiles = requiredSdkFiles(sdkVersion)
+    const sdkInput = path => readFile(join(sdkModules, path.slice('service/node_modules/'.length)))
+    for (const [name, version] of [['@earendil-works/pi-coding-agent', sdkVersion], ['@earendil-works/pi-ai', sdkVersion], ['typebox', '1.3.7']]) {
+      const files = sdkFiles.filter(path => path.startsWith(`service/node_modules/${name}/`))
+      npm.push({ name, version, license: 'MIT' })
+      components.push(component('npm', name, version, files))
+      for (const path of files) await put(path, await sdkInput(path), { version })
+    }
+    await put('metadata/production-dependencies.json', npm)
+    await put('metadata/rust-dependencies.json', [crate])
+    await put('metadata/license-evidence.json', { schemaVersion: 1, target: { platform: 'linux', arch: 'x64' }, components })
+    const aiPackage = sdkFiles.find(path => path.endsWith('/pi-ai/package.json'))
+    const aiIdentity = await sdkInput(aiPackage)
+    await put(aiPackage, { ...JSON.parse(aiIdentity), version: sdkVersion === '1.4.0' ? '1.5.2' : '1.4.0' })
+    await assert.rejects(prepareNativeCandidate(plan), /catalog SDK version unsupported or mismatched/)
+    await put(aiPackage, aiIdentity)
+    const catalogPayload = sdkFiles.find(path => path.endsWith('/providers/model-schema.js'))
+    const pinned = await sdkInput(catalogPayload)
+    await put(catalogPayload, Buffer.concat([pinned, Buffer.from('\n// modified')]))
+    await assert.rejects(prepareNativeCandidate(plan), /catalog SDK source mismatch/)
+    await put(catalogPayload, pinned)
+    const prepared = await prepareNativeCandidate(plan)
+    await assert.rejects(prepareNativeCandidate(plan), { code: 'EEXIST' })
+    const args = ['--check', '--candidate', plan.output, '--manifest-sha256', prepared.manifestSha256]
+    const checked = await nativePackageCli(args)
+    assert.equal(checked.root, plan.output)
+    assert.equal(checked.release, 'blocked')
+    assert.equal(checked.manifestSha256, prepared.manifestSha256)
+    assert.equal(checked.manifest.files.some(file => Object.hasOwn(file, 'source')), false)
+    await assert.rejects(checkNativeCandidate(plan.output, { expectedManifestSha256: '0'.repeat(64) }), /digest mismatch/)
+    const alias = join(root, 'alias')
+    await symlink(plan.output, alias, 'dir')
+    await assert.rejects(checkNativeCandidate(alias), /Canonical candidate root/)
+    const extra = join(plan.output, '.pion-native-build-fixture')
+    await mkdir(extra)
+    await assert.rejects(nativePackageCli(args), /Unlisted/)
+    await rm(extra, { recursive: true })
+    const payload = join(plan.output, sdkFiles.find(path => path.endsWith('template.html')))
+    await chmod(payload, 0o755)
+    await assert.rejects(nativePackageCli(args), /executable mode mismatch/)
+    await chmod(payload, 0o644)
+    await writeFile(payload, 'modified SDK payload')
+    await assert.rejects(nativePackageCli(args), /sha256\/size mismatch/)
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 

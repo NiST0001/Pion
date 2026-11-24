@@ -32,7 +32,7 @@ async function fixture(readOnly = true) {
     nodeExecutable: join(root, 'absent-node'), runtimeEntry: join(root, 'absent-runtime'), readOnly }
   const service = await openAgentService(paths, () => {})
   services.push(service)
-  return { service, paths, marker: join(paths.userData, '.pion-profile-writer.lock') }
+  return { service, paths }
 }
 beforeEach(() => {
   for (const mock of Object.values(reader)) mock.mockReset()
@@ -77,8 +77,8 @@ it('lazily binds the fixed root and forwards the exact target/page/index without
   await expect(lstat(paths.nodeExecutable)).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
-it('retires the reader and rejects late owner results while pending reads hold the marker', async () => {
-  const { service, marker } = await fixture()
+it('retires the reader and rejects late owner results while draining pending reads', async () => {
+  const { service } = await fixture()
   const entered = deferred<void>()
   const read = deferred<unknown>()
   let guard!: () => void
@@ -91,18 +91,17 @@ it('retires the reader and rejects late owner results while pending reads hold t
   expect(() => guard()).toThrow('retired')
   let closed = false
   const closing = service.shutdown().then(() => { closed = true })
-  await expect(lstat(marker)).resolves.toBeDefined()
+  await new Promise<void>(resolve => setImmediate(resolve))
   expect(closed).toBe(false)
   await expect(service.request({ kind: 'request', id: 2, method: 'session.history.index', params: indexParams })).rejects.toThrow('retired')
   expect(reader.index).not.toHaveBeenCalled()
   read.resolve({ target, sourceRevision: 'late' })
   await rejected
   await closing
-  await expect(lstat(marker)).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
-it('waits for actual reader shutdown and retains the marker on unknown close without retry', async () => {
-  const { service, marker } = await fixture()
+it('waits for actual reader shutdown and reports unknown close without retry', async () => {
+  const { service } = await fixture()
   reader.index.mockResolvedValue({ target, sourceRevision: 'receipt', index: {} })
   await service.request({ kind: 'request', id: 1, method: 'session.history.index', params: indexParams })
   const close = deferred<void>()
@@ -111,11 +110,10 @@ it('waits for actual reader shutdown and retains the marker on unknown close wit
   const closing = service.shutdown()
   const rejected = expect(closing).rejects.toThrow('shutdown unverified')
   await entered.promise
-  await expect(lstat(marker)).resolves.toBeDefined()
+  await expect(service.request({ kind: 'request', id: 2, method: 'control.status', params: null })).rejects.toThrow('retired')
   close.resolve()
   await rejected
-  await expect(lstat(marker)).resolves.toBeDefined()
-  await expect(service.shutdown()).rejects.toThrow('shutdown unverified')
+  expect(service.shutdown()).toBe(closing)
   expect(reader.shutdown).toHaveBeenCalledTimes(1)
 })
 

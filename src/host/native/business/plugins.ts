@@ -236,8 +236,12 @@ export function createNativeP5PluginsDomain(ports: NativeP5PluginsPorts): Native
     const item = catalog.items.find(v => v.source === a.source)
     const url = a.kind === 'package' ? item?.packageUrl : item?.npmUrl
     if (!url || !isOfficialPluginUrl(url, a.kind)) throw error('invalid-link')
-    try { await ports.opener(url, () => live(context)) } catch { throw error('open-failed') }
-    live(context)
+    const snapshot = catalog
+    const guard = () => {
+      live(context)
+      if (catalog !== snapshot) throw error('stale-snapshot')
+    }
+    try { await ports.opener(url, guard); guard() } catch { throw error('open-failed') }
     return { kind: 'opened', source: a.source }
   }
   return {

@@ -195,7 +195,7 @@ export interface BackendRecord {
   startPromise: Promise<void>
 }
 
-export type SessionCompletedListener = (info: SessionCompletionNotice) => void
+export type SessionCompletedListener = (info: SessionCompletionNotice, assertSource: () => void) => void
 export type ToolPermissionRequestedListener = (request: ToolPermissionRequest, context?: NotificationSessionContext) => void
 export type RunCompletedListener = (run: RunOperation) => void | Promise<void>
 

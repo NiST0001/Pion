@@ -2,27 +2,22 @@
 use std::sync::{mpsc, Arc, Weak, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
 
-const STAGES: usize = 16;
+const STAGES: usize = Stage::Resolve as usize + 1;
 const STRIDE: u64 = 256;
 const SIZE: u64 = STAGES as u64 * STRIDE;
-const LABELS: [&str; STAGES] = ["trace", "background_downsample", "background_horizontal", "background_vertical", "composite", "denoise_small", "denoise_wide", "bloom_extract", "bloom_horizontal", "bloom_vertical", "resolve", "fog_prefix", "background_raster", "background_seed", "fog_advect", "fog_compose"];
+const LABELS: [&str; STAGES] = ["fog_advect", "fog_compose", "fog_prefix", "background_raster", "frost_pyramid", "lens_optics", "resolve"];
 
 #[derive(Clone, Copy)]
 #[repr(u32)]
 pub(crate) enum Stage {
-    Trace, BackgroundDownsample, BackgroundHorizontal, BackgroundVertical, Composite,
-    DenoiseSmall, DenoiseWide, BloomExtract, BloomHorizontal, BloomVertical, Resolve,
-    FogPrefix, BackgroundRaster, BackgroundSeed, FogAdvect, FogCompose,
+    FogAdvect, FogCompose, FogPrefix, BackgroundRaster, FrostPyramid, LensOptics, Resolve,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct FrameInfo {
     pub viewport: (u32, u32),
-    pub sequence: u32,
-    pub base_budget: u32,
-    pub glass_budget: u32,
+    pub sequence: u64,
     pub moving: bool,
-    pub sampled: bool,
 }
 
 #[derive(Default)]
@@ -78,15 +73,10 @@ struct Aggregate {
     since: Option<Instant>,
     first: Option<FrameInfo>,
     last: Option<FrameInfo>,
-    seq_min: u32,
-    seq_max: u32,
-    base_min: u32,
-    base_max: u32,
-    glass_min: u32,
-    glass_max: u32,
+    seq_min: u64,
+    seq_max: u64,
     frames: u64,
     moving: u64,
-    sampled: u64,
     mixed_viewport: bool,
     passes: [PassStats; STAGES],
 }
@@ -96,16 +86,12 @@ impl Aggregate {
         if self.frames == 0 {
             self.first = Some(info);
             self.seq_min = info.sequence; self.seq_max = info.sequence;
-            self.base_min = info.base_budget; self.base_max = info.base_budget;
-            self.glass_min = info.glass_budget; self.glass_max = info.glass_budget;
         } else {
             self.mixed_viewport |= self.first.unwrap().viewport != info.viewport;
             self.seq_min = self.seq_min.min(info.sequence); self.seq_max = self.seq_max.max(info.sequence);
-            self.base_min = self.base_min.min(info.base_budget); self.base_max = self.base_max.max(info.base_budget);
-            self.glass_min = self.glass_min.min(info.glass_budget); self.glass_max = self.glass_max.max(info.glass_budget);
         }
         self.last = Some(info); self.frames += 1;
-        self.moving += u64::from(info.moving); self.sampled += u64::from(info.sampled);
+        self.moving += u64::from(info.moving);
         for (i, stats) in self.passes.iter_mut().enumerate() {
             if mask & (1u16 << i) == 0 { continue; }
             let offset = i * STRIDE as usize;
@@ -128,7 +114,7 @@ impl Aggregate {
                 let _ = write!(phases, " {label}_ms(count={},mean={:.3},max={:.3},invalid={})", s.count, s.sum_ms / s.count as f64, s.max_ms, s.invalid);
             }
         }
-        eprintln!("[pion-raytrace] gpu pass_execution_only static_idle={} frames={} viewport={}x{}{} seq_min/max={}/{} background_ray_budget_min/max={}/{} glass_budget_min/max={}/{} moving={}/{} sampled={}/{}{}", static_idle, self.frames, info.viewport.0, info.viewport.1, if self.mixed_viewport { "(mixed)" } else { "" }, self.seq_min, self.seq_max, self.base_min, self.base_max, self.glass_min, self.glass_max, self.moving, self.frames, self.sampled, self.frames, phases);
+        eprintln!("[pion-raytrace] gpu pass_intervals_only static_idle={} frames={} viewport={}x{}{} seq_min/max={}/{} moving={}/{}{}", static_idle, self.frames, info.viewport.0, info.viewport.1, if self.mixed_viewport { "(mixed)" } else { "" }, self.seq_min, self.seq_max, self.moving, self.frames, phases);
         *self = Self::default();
     }
 }
@@ -243,39 +229,30 @@ mod tests {
     }
     #[test]
     fn stride_and_mask_only_count_written_pairs() {
-        assert_eq!(STAGES * 2, 32);
-        assert_eq!(SIZE, 4096);
-        assert_eq!(SIZE * 3 * 2, 24576);
+        assert_eq!(STAGES * 2, 14);
+        assert_eq!(SIZE, 1792);
+        assert_eq!(SIZE * 3 * 2, 10752);
         assert!(STAGES <= u16::BITS as usize);
-        assert_eq!(Stage::Resolve as usize, 10);
-        assert_eq!(Stage::FogPrefix as usize, 11);
-        assert_eq!(Stage::BackgroundRaster as usize, 12);
-        assert_eq!(Stage::BackgroundSeed as usize, 13);
-        assert_eq!(Stage::FogAdvect as usize, 14);
-        assert_eq!(Stage::FogCompose as usize, 15);
-        assert_eq!(LABELS[14], "fog_advect");
-        assert_eq!(LABELS[15], "fog_compose");
+        let frost = Stage::FrostPyramid as usize;
+        let resolve = Stage::Resolve as usize;
+        assert_eq!(LABELS[frost], "frost_pyramid");
+        assert_eq!(LABELS[resolve], "resolve");
         let mut bytes = vec![0; SIZE as usize];
-        let offset = Stage::Resolve as usize * STRIDE as usize;
-        bytes[offset..offset + 8].copy_from_slice(&1u64.to_ne_bytes());
-        bytes[offset + 8..offset + 16].copy_from_slice(&11u64.to_ne_bytes());
+        for (i, end) in [(frost, 21u64), (resolve, 11u64)] {
+            let offset = i * STRIDE as usize;
+            bytes[offset..offset + 8].copy_from_slice(&1u64.to_ne_bytes());
+            bytes[offset + 8..offset + 16].copy_from_slice(&end.to_ne_bytes());
+        }
         let mut a = Aggregate::default();
-        a.record(FrameInfo { viewport: (1, 1), sequence: 1, base_budget: 1, glass_budget: 1, moving: false, sampled: true }, 1 << Stage::Resolve as u32, &bytes, 1.0);
-        assert_eq!(a.passes[0].count, 0);
-        assert_eq!(a.passes[10].count, 1);
-        assert_eq!(a.passes[10].sum_ms, 0.00001);
-        let last = Stage::FogCompose as usize;
-        let offset = last * STRIDE as usize;
-        bytes[offset..offset + 8].copy_from_slice(&2u64.to_ne_bytes());
-        bytes[offset + 8..offset + 16].copy_from_slice(&12u64.to_ne_bytes());
-        a.record(FrameInfo { viewport: (1, 1), sequence: 2, base_budget: 0, glass_budget: 64, moving: false, sampled: true }, 1u16 << last, &bytes, 1.0);
-        assert_eq!(a.passes[last].count, 1);
-        assert_eq!(a.passes[last].sum_ms, 0.00001);
-        assert_eq!(a.passes[10].count, 1);
-        // Stale bytes in the readback slot are ignored when the stage is absent.
-        a.record(FrameInfo { viewport: (1, 1), sequence: 3, base_budget: 0, glass_budget: 64, moving: false, sampled: true }, 1u16 << Stage::FogAdvect as u32, &bytes, 1.0);
-        assert_eq!(a.passes[last].count, 1);
-        assert_eq!(a.passes[last].invalid, 0);
-        assert_eq!(a.passes[Stage::FogAdvect as usize].count, 1);
+        let frame = FrameInfo { viewport: (1, 1), sequence: 7, moving: true };
+        a.record(frame, (1 << frost) | (1 << resolve), &bytes, 1.0);
+        // Cached frost writes no new pair. Ignore its stale bytes even if the slot is reused.
+        a.record(FrameInfo { sequence: 4, moving: false, ..frame }, 1 << resolve, &bytes, 1.0);
+        assert_eq!((a.seq_min, a.seq_max, a.frames, a.moving), (4, 7, 2, 1));
+        assert_eq!(a.passes[frost].count, 1);
+        assert_eq!(a.passes[frost].sum_ms, 0.00002);
+        assert_eq!(a.passes[frost].invalid, 0);
+        assert_eq!(a.passes[resolve].count, 2);
+        assert_eq!(a.passes[Stage::LensOptics as usize].count, 0);
     }
 }

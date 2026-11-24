@@ -1,5 +1,5 @@
 import type { SessionTask } from '../types'
-import type { NativeHistoryTarget } from './native-history'
+import { parseNativeHistoryParams, type NativeHistoryTarget } from './native-history'
 
 /** Display-only full branch projection; never a live task-state receipt. */
 export interface NativeP4PersistedTaskDisplay {
@@ -19,7 +19,7 @@ export interface NativeP4PersistedTasksSnapshot {
 import type { RunOperationState, RunToolTiming, TokenUsage } from '../operations'
 import type { SubagentSessionRow, SubagentSessionSummary } from '../subagent-sessions'
 
-export const NATIVE_P4_TASK_OPERATIONS = ['snapshot', 'run.detail', 'subagent.list', 'subagent.detail'] as const
+export const NATIVE_P4_TASK_OPERATIONS = ['snapshot', 'history.read', 'run.detail', 'subagent.list', 'subagent.detail'] as const
 export type NativeP4TaskOperation = typeof NATIVE_P4_TASK_OPERATIONS[number]
 /** Captured from an existing backend; this DTO never creates a runtime. */
 export interface NativeP4TaskScope {
@@ -31,7 +31,7 @@ export interface NativeP4TaskScope {
   usageBackendId?: string
   revision: number
 }
-export interface NativeP4TaskArgs { id?: string; backendId?: string; revision?: number }
+export interface NativeP4TaskArgs { id?: string; backendId?: string; revision?: number; historyTarget?: NativeHistoryTarget }
 export interface NativeP4Run {
   id: string
   revision: number
@@ -67,9 +67,13 @@ export function parseNativeP4TaskArgs(operation: string, value: unknown): Native
     || !value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid tasks request')
   const args = value as Record<string, unknown>
   const detail = operation.endsWith('.detail')
-  const keys = detail ? ['id', 'backendId', 'revision'] : []
+  const keys = detail ? ['id', 'backendId', 'revision'] : operation === 'history.read' ? ['historyTarget'] : []
   if (Object.keys(args).length !== keys.length || keys.some(key => !Object.hasOwn(args, key))) throw new Error('Invalid tasks arguments')
   if (detail && (!validId(args.id) || !validId(args.backendId) || !Number.isSafeInteger(args.revision) || (args.revision as number) < 0)) throw new Error('Invalid tasks identity')
+  if (operation === 'history.read') {
+    const { target } = parseNativeHistoryParams('session.history.index', JSON.stringify({ target: args.historyTarget, sourceRevision: null }))
+    return { historyTarget: target }
+  }
   return args as NativeP4TaskArgs
 }
 function validId(value: unknown): value is string {

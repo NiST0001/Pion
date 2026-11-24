@@ -15,7 +15,7 @@ export interface NativeDisplayDocument {
   sourceSnapshot: RendererMigrationSnapshot
   themeId: ThemeId | null
   visibility: Partial<Record<DockPanel, boolean>>
-  /** Valid v3 metadata. The current simplified Root has no full dock-tree consumer. */
+  /** Migrated v3 metadata; user edits are stored separately from the import. */
   layout: DockLayout | null
   preferences: NativeDisplayPreferences
   favorites: string[]
@@ -134,6 +134,15 @@ export function projectRendererDisplay(snapshot: RendererMigrationSnapshot): { d
   return { display, reading }
 }
 
+export type NativeDockEdit = { layout: DockLayout; visibility: Record<DockPanel, boolean> }
+export function parseNativeDockEdit(value: unknown): NativeDockEdit {
+  if (!object(value) || Object.keys(value).length !== 2 || !object(value.layout) || value.layout.version !== 3) return fail()
+  const visibility = value.visibility
+  if (!object(visibility) || Object.keys(visibility).length !== DOCK_PANELS.length
+    || !DOCK_PANELS.every(panel => typeof visibility[panel] === 'boolean') || visibility.chat !== true) return fail()
+  return { layout: normalizeDockLayout(value.layout), visibility: visibility as NativeDockEdit['visibility'] }
+}
+
 /** Known fields are checked against the retained source. Extensions stay private and unmodified. */
 export function parseNativeDisplayDocument(raw: string): NativeDisplayDocument {
   if (new TextEncoder().encode(raw).length > NATIVE_DISPLAY_LIMITS.fileBytes) return fail()
@@ -149,6 +158,7 @@ export function parseNativeDisplayDocument(raw: string): NativeDisplayDocument {
       ? value[key].filter(item => item !== 'legacy-reading-reference') : value[key]
     if (JSON.stringify(actual) !== JSON.stringify(display[key])) return fail()
   }
+  if (Object.hasOwn(value, 'nativeDockV1')) parseNativeDockEdit(value.nativeDockV1)
   return value as NativeDisplayDocument
 }
 
@@ -158,6 +168,7 @@ export function nativeDisplayResponse(document?: NativeDisplayDocument): NativeD
     preserved: { favorites: document.favorites.length, sort: document.sort.length, reading: document.reading, unsupported: [...document.unsupported] } }
     : { version: 1, state: 'absent', themeId: null, visibility: {}, layout: null, preferences: {},
       preserved: { favorites: 0, sort: 0, reading: 0, unsupported: [] } }
+  if (document && Object.hasOwn(document, 'nativeDockV1')) Object.assign(response, parseNativeDockEdit(document.nativeDockV1))
   if (new TextEncoder().encode(JSON.stringify(response)).length > NATIVE_DISPLAY_LIMITS.responseBytes) return fail()
   return structuredClone(response)
 }

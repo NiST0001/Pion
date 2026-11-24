@@ -10,17 +10,19 @@ function deferred<T>() {
 }
 const catalogue = 'a'.repeat(64)
 const target = { cwd: '/worktree', sessionPath: '/session.jsonl', sessionId: 'sdk-id', selectionRevision: 3 }
+const policy = { cwd: '/worktree', policyRoot: '/policy-owner', source: 'inherited' as const, sourceCwd: '/policy-owner', revision: catalogue,
+  rules: { read: 'deny', write: 'ask', shell: 'deny', network: 'ask', external: 'deny' } as const }
 function harness() {
+  const readPolicy = vi.fn().mockResolvedValue(policy)
   const bridge: NativeP4CapabilitiesPorts['bridge'] = {
     getCapabilitySettings: vi.fn().mockResolvedValue({ revision: 8, catalogueRevision: catalogue, items: [], application: { state: 'pending', requestedRevision: 8, appliedRevision: 7 } }),
     updateCapabilitySettings: vi.fn().mockResolvedValue({ revision: 9 }),
-    getToolPermissionPolicy: vi.fn().mockResolvedValue({ cwd: '/policy-owner', source: 'saved', rules: { read: 'deny', write: 'ask', shell: 'deny', network: 'ask', external: 'deny' } }),
-    setToolPermissionPolicy: vi.fn().mockResolvedValue({ source: 'saved' })
+    setNativeToolPermissionPolicy: vi.fn().mockResolvedValue(policy)
   }
   const questions = { get: vi.fn().mockResolvedValue({ timeoutMinutes: 10 }), set: vi.fn().mockResolvedValue({ timeoutMinutes: null }) }
   let current = true
   const ctx: NativeBusinessContext = { target, ownerId: 17, intentRevision: 5, assertCurrent() { if (!current) throw new Error('stale-owner') } }
-  return { bridge, questions, ctx, domain: createNativeP4CapabilitiesDomain({ bridge, questions }), retireSelection() { current = false } }
+  return { bridge, readPolicy, questions, ctx, domain: createNativeP4CapabilitiesDomain({ bridge, readPolicy, questions }), retireSelection() { current = false } }
 }
 describe('native P4 capabilities domain (source-first)', () => {
   it('strictly rejects unknown fields, accessors, aliases, malformed changes and approval payloads', () => {
@@ -55,19 +57,21 @@ describe('native P4 capabilities domain (source-first)', () => {
   })
   it('keeps policy ownership and inherited categories in the real Store, reset uses null', async () => {
     const h = harness()
-    expect(await h.domain.execute('policy.get', {}, h.ctx)).toMatchObject({ cwd: '/policy-owner', rules: { read: 'deny' } })
-    await h.domain.execute('policy.set', { rules: { write: 'ask' } }, h.ctx)
-    expect(h.bridge.setToolPermissionPolicy).toHaveBeenLastCalledWith('/worktree', { write: 'ask' }, expect.any(Function))
-    await h.domain.execute('policy.reset', {}, h.ctx)
-    expect(h.bridge.setToolPermissionPolicy).toHaveBeenLastCalledWith('/worktree', null, expect.any(Function))
+    expect(await h.domain.execute('policy.get', {}, h.ctx)).toEqual(policy)
+    expect(h.readPolicy).toHaveBeenCalledWith('/worktree', expect.any(Function))
+    await h.domain.execute('policy.set', { expectedRevision: catalogue, rules: { write: 'ask' } }, h.ctx)
+    expect(h.bridge.setNativeToolPermissionPolicy).toHaveBeenLastCalledWith('/worktree', { write: 'ask' }, catalogue, expect.any(Function))
+    expect(() => parse('policy.reset', {})).toThrow()
+    await h.domain.execute('policy.reset', { expectedRevision: catalogue }, h.ctx)
+    expect(h.bridge.setNativeToolPermissionPolicy).toHaveBeenLastCalledWith('/worktree', null, catalogue, expect.any(Function))
   })
   it.each(['policy.set', 'policy.reset'])('forwards captured selection and owner guards to %s publication', async operation => {
     const h = harness()
     let incarnation = 1
     const captured = incarnation
     const ctx = { ...h.ctx, assertCurrent() { if (incarnation !== captured) throw new Error('stale-incarnation') } }
-    await h.domain.execute(operation, operation === 'policy.set' ? { rules: { write: 'deny' } } : {}, ctx)
-    const check = vi.mocked(h.bridge.setToolPermissionPolicy).mock.calls[0][2]!
+    await h.domain.execute(operation, { expectedRevision: catalogue, ...(operation === 'policy.set' ? { rules: { write: 'deny' } } : {}) }, ctx)
+    const check = vi.mocked(h.bridge.setNativeToolPermissionPolicy).mock.calls[0][3]
     expect(() => check()).not.toThrow()
     incarnation++ // A -> B -> A retains the target value, with a retired incarnation.
     expect(() => check()).toThrow('stale-incarnation')
@@ -84,7 +88,7 @@ describe('native P4 capabilities domain (source-first)', () => {
     const mode = { backendId: 'backend-A', mode: 'build' as const, yolo: false, active: true }
     const lease = { assertCurrent: vi.fn(), read: vi.fn(() => mode), setPlan: vi.fn(() => wait.promise), setYolo: vi.fn(async () => {}) }
     const captureModeControl = vi.fn(() => lease)
-    const domain = createNativeP4CapabilitiesDomain({ bridge: h.bridge, captureModeControl })
+    const domain = createNativeP4CapabilitiesDomain({ bridge: h.bridge, readPolicy: h.readPolicy, captureModeControl })
     expect(await domain.execute('mode.get', {}, h.ctx)).toEqual(mode)
     const pending = domain.execute('plan.set', { expectedBackendId: 'backend-A', enabled: true }, h.ctx)
     expect(captureModeControl).toHaveBeenCalledWith(h.ctx)
@@ -101,7 +105,7 @@ describe('native P4 capabilities domain (source-first)', () => {
     const lease = { assertCurrent: vi.fn(), read: vi.fn(() => ({ backendId, mode: 'build' as const, yolo: false, active: true })),
       setPlan: vi.fn(async () => {}), setYolo: vi.fn(async () => {}) }
     const captureModeControl = vi.fn(() => lease)
-    const domain = createNativeP4CapabilitiesDomain({ bridge: h.bridge, captureModeControl })
+    const domain = createNativeP4CapabilitiesDomain({ bridge: h.bridge, readPolicy: h.readPolicy, captureModeControl })
     const snapshot = await domain.execute('mode.get', {}, h.ctx) as { backendId: string }
     const args = { expectedBackendId: snapshot.backendId, enabled: false }
     backendId = 'backend-restarted'
@@ -120,7 +124,7 @@ describe('native P4 capabilities domain (source-first)', () => {
     const ctx = { ...h.ctx, assertCurrent() { if (incarnation !== captured) throw new Error('stale-incarnation') } }
     const lease = { assertCurrent: vi.fn(), read: vi.fn(() => ({ backendId: 'backend-A', mode: null, yolo: false, active: false })),
       setPlan: vi.fn(async () => {}), setYolo: vi.fn(async () => {}) }
-    const domain = createNativeP4CapabilitiesDomain({ bridge: h.bridge, captureModeControl: () => lease })
+    const domain = createNativeP4CapabilitiesDomain({ bridge: h.bridge, readPolicy: h.readPolicy, captureModeControl: () => lease })
     const args = { expectedBackendId: 'backend-A', enabled: true }
     await expect(domain.execute('plan.set', args, ctx)).rejects.toThrow('inactive')
     incarnation += 2
@@ -132,18 +136,18 @@ describe('native P4 capabilities domain (source-first)', () => {
     let backendId = 'backend-A'
     const lease = { assertCurrent: vi.fn(), read: () => ({ backendId, mode: null, yolo: false, active: true }),
       setPlan: vi.fn(() => wait.promise), setYolo: vi.fn(async () => {}) }
-    const domain = createNativeP4CapabilitiesDomain({ bridge: h.bridge, captureModeControl: () => lease })
+    const domain = createNativeP4CapabilitiesDomain({ bridge: h.bridge, readPolicy: h.readPolicy, captureModeControl: () => lease })
     const pending = domain.execute('plan.set', { expectedBackendId: backendId, enabled: true }, h.ctx)
     backendId = 'backend-restarted'; wait.resolve()
     await expect(pending).rejects.toThrow('backend-mismatch')
   })
   it('fences every completed await and retains real mutation pending across scope retirement', async () => {
-    const h = harness(); const wait = deferred<Awaited<ReturnType<typeof h.bridge.setToolPermissionPolicy>>>()
-    vi.mocked(h.bridge.setToolPermissionPolicy).mockReturnValue(wait.promise)
-    const first = h.domain.execute('policy.set', { rules: { read: 'deny' } }, h.ctx)
-    expect(() => h.domain.execute('policy.reset', {}, h.ctx)).toThrow('operation-pending')
+    const h = harness(); const wait = deferred<typeof policy>()
+    vi.mocked(h.bridge.setNativeToolPermissionPolicy).mockReturnValue(wait.promise)
+    const first = h.domain.execute('policy.set', { expectedRevision: catalogue, rules: { read: 'deny' } }, h.ctx)
+    expect(() => h.domain.execute('policy.reset', { expectedRevision: catalogue }, h.ctx)).toThrow('operation-pending')
     h.retireSelection()
-    wait.resolve({ cwd: '/policy-owner', source: 'saved', rules: { read: 'deny', write: 'ask', shell: 'deny', network: 'ask', external: 'deny' } })
+    wait.resolve(policy)
     await expect(first).rejects.toThrow('stale-owner')
   })
   it('passes question write guard to existing Store and refuses missing exact target', async () => {

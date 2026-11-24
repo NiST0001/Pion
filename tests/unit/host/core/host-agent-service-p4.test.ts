@@ -8,7 +8,6 @@ import { openAgentService } from '../../../../src/host/agent-service'
 import { AgentBridge } from '../../../../src/main/agent/agent-bridge'
 import { CommandRunner } from '../../../../src/main/command-runner'
 import { VerificationService } from '../../../../src/main/verification'
-import { WorkflowManager } from '../../../../src/main/workflow-manager'
 import { SessionOrganizationStore } from '../../../../src/main/session-organization'
 import { SubagentSettingsStore } from '../../../../src/main/subagent-settings'
 import { AppSettings } from '../../../../src/main/app-settings'
@@ -35,7 +34,7 @@ async function open(readOnly = false) {
   const root = await mkdtemp(join(tmpdir(), 'pion-p4-integration-')); roots.push(root)
   const paths = { userData: join(root, 'profile'), sdkAgentDir: join(root, 'unopened-sdk'),
     nodeExecutable: join(root, 'absent-node'), runtimeEntry: join(root, 'absent-runtime'), readOnly }
-  // Every exercised Git/workflow execution is a mock; unexpected process dispatch fails.
+  // Every exercised Git/verification execution is a mock; unexpected process dispatch fails.
   vi.spyOn(CommandRunner.prototype, 'run').mockRejectedValue(new Error('Actual exec forbidden in integration fixture'))
   return { root, paths, service: await openAgentService(paths, () => {}) }
 }
@@ -108,7 +107,7 @@ it('shares one complete catalog snapshot across provider and subagent ports and 
   } finally { await h.service.shutdown() }
 })
 
-it('retires catalog publication and retains the profile through the actual metadata read and catalog shutdown', async () => {
+it('retires catalog publication and waits for the actual metadata read and catalog shutdown', async () => {
   const metadata = deferred<NativeModelCatalogMetadata>()
   const entered = deferred<void>(), catalogClose = deferred<void>()
   catalogPorts.read.mockImplementation(() => { entered.resolve(); return metadata.promise })
@@ -121,11 +120,12 @@ it('retires catalog publication and retains the profile through the actual metad
     const closing = h.service.shutdown()
     await vi.waitFor(() => expect(catalogPorts.retire).toHaveBeenCalled())
     expect(catalogPorts.shutdown).not.toHaveBeenCalled()
-    await expect(lstat(join(h.paths.userData, '.pion-profile-writer.lock'))).resolves.toBeTruthy()
+    let closed = false
+    void closing.then(() => { closed = true }, () => { closed = true })
     metadata.resolve({ source: 'fixed-sdk-builtin-and-models-json', providers: [], models: [] })
     await rejected
     await vi.waitFor(() => expect(catalogPorts.shutdown).toHaveBeenCalledOnce())
-    await expect(lstat(join(h.paths.userData, '.pion-profile-writer.lock'))).resolves.toBeTruthy()
+    expect(closed).toBe(false)
     catalogClose.resolve(); await closing
     await expect(lstat(join(h.paths.userData, '.pion-profile-writer.lock'))).rejects.toMatchObject({ code: 'ENOENT' })
   } finally { metadata.resolve({ source: 'fixed-sdk-builtin-and-models-json', providers: [], models: [] }); catalogClose.resolve(); await h.service.shutdown() }
@@ -162,7 +162,6 @@ it('composes all eight domains with cache-only metadata and explicit auth port a
     { projectCwd: h.root, path: join(h.root, 'session.jsonl'), id: 'session', preview: '', timestamp: '2025-01-01', mtime: 1, messageCount: 0 }
   ])
   const verification = vi.spyOn(VerificationService.prototype, 'listRuns').mockReturnValue([])
-  const workflows = vi.spyOn(WorkflowManager.prototype, 'list').mockReturnValue([])
   const models = vi.spyOn(AgentBridge.prototype, 'captureNativeModelControl').mockReturnValue(null)
   try {
     await h.service.request({ kind: 'request', id: 1, method: 'conversation.select', params: { target } })
@@ -194,7 +193,7 @@ it('composes all eight domains with cache-only metadata and explicit auth port a
     expect(discovered).toHaveBeenCalledWith(h.root)
     await expect(business('workflows', 'verification.list')).resolves.toMatchObject({ domain: 'workflows', payload: { runs: [] } })
     expect(verification).toHaveBeenCalledWith(h.root, undefined)
-    expect(workflows).not.toHaveBeenCalled()
+    await expect(business('workflows', 'workflow.list')).rejects.toThrow(/unsupported/i)
     // Domain parse runs before any Git port. No live Git command runs here.
     await expect(business('git', 'status', { cwd: '/foreign' })).rejects.toThrow()
     expect(CommandRunner.prototype.run).not.toHaveBeenCalled()
@@ -253,14 +252,16 @@ it('holds business requests, domain shutdown and both explicit stores before pro
     const rejected = expect(request).rejects.toThrow()
     await entered.promise
     const closing = h.service.shutdown()
-    await expect(lstat(join(h.paths.userData, '.pion-profile-writer.lock'))).resolves.toBeTruthy()
+    let closed = false
+    void closing.then(() => { closed = true }, () => { closed = true })
+    await new Promise<void>(resolve => setImmediate(resolve))
     expect(organization).not.toHaveBeenCalled()
     pending.resolve({ timeoutMinutes: 10 })
     await rejected
     // Store shutdown is admitted only after the actual domain operation drains.
     await vi.waitFor(() => expect(organization).toHaveBeenCalledOnce())
     expect(subagents).toHaveBeenCalledOnce()
-    await expect(lstat(join(h.paths.userData, '.pion-profile-writer.lock'))).resolves.toBeTruthy()
+    expect(closed).toBe(false)
     organizationClose.resolve(); subagentClose.resolve()
     await closing
     await expect(lstat(join(h.paths.userData, '.pion-profile-writer.lock'))).rejects.toMatchObject({ code: 'ENOENT' })

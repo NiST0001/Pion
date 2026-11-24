@@ -9,7 +9,7 @@ import {
 
 export type AssertNativeReadingCurrent = () => void
 
-/** One instance per ProfileWriter; inject its explicit userData child path.
+/** One instance per connection; inject its explicit userData child path.
  * No SDK, credential, environment-root or source-session access is performed.
  * Serial admission includes reads, so an old get never replaces a later set.
  */

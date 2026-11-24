@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { lstat, realpath, type FileHandle } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import type { CommandRunner } from '../../../main/command-runner'
-import { withScopedWorktreeRunner, type NativeWorktreeHooks } from '../../../main/git'
+import { renameGitBranch, withScopedWorktreeRunner, type NativeWorktreeHooks } from '../../../main/git'
 import { parseDeletionWorktrees } from '../../../main/git/branch-delete'
 import type { ReadonlyGitRunner } from '../../../main/git/process'
 import type { NativeWorktreeHelperScope } from './worktree-source'
@@ -12,6 +12,9 @@ const CONFIG = ['--no-lazy-fetch', '--no-pager', '-c', 'core.fsmonitor=false', '
 const FILTER = ['config', '--null', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process|required)$']
 const same = (a: readonly string[], b: readonly string[]): boolean => JSON.stringify(a) === JSON.stringify(b)
 const hash = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+const RENAME_STATUS = ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none']
+const HEAD_REFS = ['for-each-ref', '--format=%(refname)', 'refs/heads/']
+const IN_PROGRESS = ['MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'sequencer', 'BISECT_START']
 /** Conservative hook signal: this can only retain a lease, never certify closure. */
 export class NativeWorktreeHookCloseUnknown extends Error {}
 type WorktreeRequest = Parameters<NativeWorktreeHelperScope['run']>[0]
@@ -66,13 +69,20 @@ export function createNativeWorktreeHelperScope(options: {
         }
         const rootIdentity = await identity(request.mainRoot)
         const requestedIdentity = await identity(request.args.root)
+        const newName = request.operation === 'renameBranch' ? request.args.newBranch : undefined
+        if (request.operation === 'renameBranch' && (!newName || request.args.cwd !== request.args.root)) throw new Error('Invalid native branch rename target')
+        let renameClosed = false
         const execute: ReadonlyGitRunner = async (cwd, args, processOptions) => {
           check()
           if (!allowedRoots.has(cwd) || resolve(cwd) !== cwd || processOptions.input !== undefined || processOptions.env !== undefined) throw new Error('Worktree helper scope escaped')
           const name = request.args.branch
           const ref = `refs/heads/${name}`
           const checkIgnore = same(args, ['check-ignore', '--quiet', '--no-index', '--', '.pion-worktrees/'])
-          const read = same(args, ['worktree', 'list', '--porcelain', '-z'])
+          const renameRead = newName !== undefined && cwd === request.args.root && (
+            same(args, ['check-ref-format', '--branch', newName]) || same(args, ['show-ref', '--verify', '--quiet', ref])
+            || same(args, ['rev-parse', '--absolute-git-dir']) || same(args, HEAD_REFS) || same(args, RENAME_STATUS)
+            || same(args, ['rev-parse', '--verify', `refs/heads/${newName}`]))
+          const read = renameRead || same(args, ['worktree', 'list', '--porcelain', '-z'])
             || same(args, ['check-ref-format', '--branch', name])
             || same(args, ['branch', '--show-current'])
             || same(args, ['symbolic-ref', '--quiet', 'HEAD'])
@@ -94,8 +104,17 @@ export function createNativeWorktreeHelperScope(options: {
             && same(args, ['worktree', 'remove', '--', request.args.cwd!])
           const branchDelete = request.operation === 'deleteWorktree' && cwd === request.mainRoot
             && same(args, ['branch', '-d', '--', name])
-          if (!read && !add && !remove && !branchDelete) throw new Error('Unsupported original worktree helper argv')
+          const rename = newName !== undefined && cwd === request.args.root && same(args, ['branch', '-m', name, newName])
+          if (!read && !add && !remove && !branchDelete && !rename) throw new Error('Unsupported original worktree helper argv')
           if (add || remove || branchDelete) { await guard(); writeAttempted = true }
+          if (rename) {
+            if (writeAttempted) throw new Error('Branch rename already admitted')
+            await request.beforeFirstWrite()
+            await guard()
+            await assertRenameReady(cwd, name, newName!)
+            check(); options.assertMutationReady(cwd); options.assertMutationReady(request.mainRoot)
+            writeAttempted = true
+          }
           // Explicitly refuse repositories with custom conversion programs. No
           // hook/filter/submodule/network fallback is available in this scope.
           if (add || args[0] === 'status') {
@@ -135,7 +154,9 @@ export function createNativeWorktreeHelperScope(options: {
           heldCommands.delete(command)
           const ok = !result.cancelled && !result.timedOut && !result.signal && !result.spawnError && result.exitCode === 0
           if (remove && ok) removed = true
+          if (rename && ok) renameClosed = true
           if (result.cancelled || result.timedOut || result.signal || result.spawnError
+            || (newName !== undefined && !rename && stderr.length > 0)
             || stdout.includes('\ufffd') || stderr.includes('\ufffd') || (!ok && !(processOptions.allowExitCodes ?? []).includes(result.exitCode ?? -1))) {
             throw Object.assign(new Error('Original worktree helper command failed; refresh required'), { code: result.exitCode, stdout, stderr })
           }
@@ -158,6 +179,46 @@ export function createNativeWorktreeHelperScope(options: {
           await assertExternalIdle()
           await assertExpectedHead()
           check(); options.assertMutationReady(request.args.root); options.assertMutationReady(request.mainRoot)
+        }
+        const registeredRename = async (cwd: string, branch: string): Promise<void> => {
+          const records = parseDeletionWorktrees((await execute(cwd, ['worktree', 'list', '--porcelain', '-z'], {})).toString('utf8'))
+          const matching = records.filter(record => record.branch === branch)
+          if (records[0]?.path !== request.mainRoot || matching.length !== 1 || matching[0].path !== cwd
+            || matching[0].head !== request.expectedHead || matching[0].detached || matching[0].locked || matching[0].prunable
+            || await identity(cwd) !== requestedIdentity || await line(cwd, ['rev-parse', '--show-toplevel']) !== cwd
+            || await line(cwd, ['symbolic-ref', '--quiet', 'HEAD']) !== `refs/heads/${branch}`
+            || await line(cwd, ['rev-parse', '--verify', `refs/heads/${branch}`]) !== request.expectedHead) {
+            throw new Error('Branch rename checkout/registration changed')
+          }
+        }
+        const localRefs = async (cwd: string): Promise<string[]> => {
+          const refs = (await execute(cwd, HEAD_REFS, {})).toString('utf8')
+          const names = refs.slice(0, -1).split('\n')
+          if (!refs.endsWith('\n') || names.some(ref => !/^refs\/heads\/[^\x00-\x20\x7f]+$/.test(ref))
+            || new Set(names).size !== names.length) throw new Error('Local branch refs unavailable')
+          return names
+        }
+        const assertRenameReady = async (cwd: string, oldName: string, newName: string): Promise<void> => {
+          const gitDir = await line(cwd, ['rev-parse', '--absolute-git-dir'])
+          const gitIdentity = await identity(gitDir)
+          for (const marker of IN_PROGRESS) {
+            try { await lstat(join(gitDir, marker)) }
+            catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+              throw error
+            }
+            throw new Error('Finish the current Git operation before renaming')
+          }
+          if ((await execute(cwd, RENAME_STATUS, {})).length !== 0) throw new Error('Branch rename requires clean status')
+          const refs = await localRefs(cwd)
+          const oldRef = `refs/heads/${oldName}`, newRef = `refs/heads/${newName}`
+          if (!refs.includes(oldRef) || refs.some(ref => ref === newRef || ref.startsWith(`${newRef}/`) || newRef.startsWith(`${ref}/`))) {
+            throw new Error('Old branch missing or new branch conflicts with local refs')
+          }
+          await registeredRename(cwd, oldName)
+          if (await identity(gitDir) !== gitIdentity || await line(cwd, ['rev-parse', '--absolute-git-dir']) !== gitDir) {
+            throw new Error('Git metadata identity changed')
+          }
         }
         const hooks: NativeWorktreeHooks = {
           expectedHead: request.expectedHead,
@@ -183,6 +244,24 @@ export function createNativeWorktreeHelperScope(options: {
               if (heldHandles.size || heldCommands.size || closeUnknown) { await never; throw new Error('Unknown metadata close') }
               return { operation: request.operation, outcome: 'completed' as const, cwd: branch.cwd, branch: request.args.branch,
                 worktree: 'created' as const, branchState: 'created' as const, refreshRequired: true as const, closeReceipt: 'fs-and-child-stdio-closed' as const }
+            }
+            if (request.operation === 'renameBranch' && newName) {
+              let verified = false
+              try {
+                // Reuse main's validation and non-force move of ref/reflog/config.
+                // Its legacy list fallback supplies no native registration proof.
+                await renameGitBranch(request.args.root, request.args.branch, newName)
+                if (!renameClosed) throw new Error('Rename lacks successful child close')
+                await registeredRename(request.args.root, newName)
+                const refs = await localRefs(request.args.root)
+                verified = refs.includes(`refs/heads/${newName}`) && !refs.includes(`refs/heads/${request.args.branch}`)
+              } catch (error) {
+                if (!renameClosed) throw error
+              }
+              if (heldHandles.size || heldCommands.size || closeUnknown) { await never; throw new Error('Unknown branch rename close') }
+              return { operation: request.operation, outcome: verified ? 'completed' as const : 'completed-review-unavailable' as const,
+                cwd: request.args.root, branch: request.args.branch, newBranch: newName, worktree: 'unchanged' as const,
+                branchState: 'renamed' as const, refreshRequired: true as const, closeReceipt: 'fs-and-child-stdio-closed' as const }
             }
             const result = await original.deleteBranch({ projectCwd: request.mainRoot, cwd: request.args.cwd!, name: request.args.branch }, request.ownerId, assertExternalIdle, hooks)
             if (heldHandles.size || heldCommands.size || closeUnknown) { await never; throw new Error('Unknown metadata close') }

@@ -1,6 +1,6 @@
-import { SUBAGENT_THINKING_LEVELS, validateSubagentModelSelection, type SubagentSettings } from '../subagents'
+import { SUBAGENT_LIMITS, SUBAGENT_THINKING_LEVELS, validateSubagentModelSelection, type SubagentSettings } from '../subagents'
 
-export const NATIVE_P4_MODEL_OPERATIONS = ['snapshot', 'pageSnapshot', 'resolveCommand', 'setModel', 'setThinking', 'setProviderVisible', 'setSubagentDefaults', 'login', 'logout', 'cancelAuth', 'authState', 'prepareAuth', 'replyAuth', 'openAuthUrl'] as const
+export const NATIVE_P4_MODEL_OPERATIONS = ['snapshot', 'pageSnapshot', 'resolveCommand', 'setModel', 'setThinking', 'setProviderVisible', 'setSubagentDefaults', 'setSubagentSettings', 'login', 'logout', 'cancelAuth', 'authState', 'prepareAuth', 'replyAuth', 'openAuthUrl'] as const
 export type NativeP4ModelsOperation = typeof NATIVE_P4_MODEL_OPERATIONS[number]
 export interface NativeP4ModelIdentity { provider: string; id: string; transport: string }
 export interface NativeP4ModelOption extends NativeP4ModelIdentity { name?: string; reasoning: boolean }
@@ -49,6 +49,7 @@ export interface NativeP4ModelsSnapshot {
   subagentModels: { provider: string; id: string }[]
   authentication: 'unsupported' | 'available'
 }
+export type NativeP4SubagentSettings = Pick<SubagentSettings, keyof typeof SUBAGENT_LIMITS>
 export type NativeP4ModelArgs = Record<string, unknown>
 function object(value: unknown): NativeP4ModelArgs {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) throw new Error('Invalid models arguments')
@@ -60,19 +61,27 @@ export function nativeModelText(value: unknown, max = 256): string {
   return value
 }
 function exact(args: NativeP4ModelArgs, keys: string[]): void {
-  if (Object.keys(args).length !== keys.length || keys.some(key => !Object.hasOwn(args, key))) throw new Error('Invalid models fields')
+  if (Reflect.ownKeys(args).length !== keys.length || keys.some(key => !Object.prototype.propertyIsEnumerable.call(args, key))) throw new Error('Invalid models fields')
+}
+function pageOffset(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value % NATIVE_P4_MODELS_PAGE_SIZE !== 0) throw new Error('Invalid models page offset')
+  return value
 }
 export function parseNativeP4ModelsArgs(operation: string, value: unknown): NativeP4ModelArgs {
   const args = object(value)
   switch (operation) {
-    case 'snapshot': case 'authState': case 'prepareAuth': exact(args, []); return {}
+    case 'snapshot': case 'prepareAuth': exact(args, []); return {}
+    case 'authState':
+      if (Object.keys(args).length === 0) return {}
+      exact(args, ['operationId', 'deviceCodeId'])
+      for (const id of [args.operationId, args.deviceCodeId]) {
+        if (typeof id !== 'string' || id.length !== 36 || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) throw new Error('Invalid auth device receipt')
+      }
+      return { operationId: args.operationId, deviceCodeId: args.deviceCodeId }
     case 'pageSnapshot': {
       exact(args, ['snapshotId', 'provider', 'providerOffset', 'modelOffset', ...(Object.hasOwn(args, 'runtimeActual') ? ['runtimeActual'] : [])])
       if (Object.hasOwn(args, 'runtimeActual') && args.runtimeActual !== true) throw new Error('Invalid runtime snapshot intent')
-      for (const key of ['providerOffset', 'modelOffset']) {
-        if (!Number.isSafeInteger(args[key]) || (args[key] as number) < 0 || (args[key] as number) % NATIVE_P4_MODELS_PAGE_SIZE !== 0) throw new Error('Invalid models page offset')
-      }
-      return { snapshotId: nativeModelText(args.snapshotId), provider: args.provider === null ? null : nativeModelText(args.provider, 128), providerOffset: args.providerOffset, modelOffset: args.modelOffset, ...(args.runtimeActual === true ? { runtimeActual: true } : {}) }
+      return { snapshotId: nativeModelText(args.snapshotId), provider: args.provider === null ? null : nativeModelText(args.provider, 128), providerOffset: pageOffset(args.providerOffset), modelOffset: pageOffset(args.modelOffset), ...(args.runtimeActual === true ? { runtimeActual: true } : {}) }
     }
     case 'resolveCommand': {
       exact(args, ['backendId', 'kind', 'arg', 'snapshotId', 'provider', 'providerOffset', 'modelOffset'])
@@ -95,10 +104,25 @@ export function parseNativeP4ModelsArgs(operation: string, value: unknown): Nati
     case 'setThinking':
       exact(args, ['backendId', 'level'])
       return { backendId: nativeModelText(args.backendId), level: nativeModelText(args.level, 64) }
-    case 'setProviderVisible':
-      exact(args, ['provider', 'visible'])
+    case 'setProviderVisible': {
+      const paged = Object.hasOwn(args, 'snapshotId') || Object.hasOwn(args, 'providerOffset')
+      exact(args, paged ? ['provider', 'visible', 'snapshotId', 'providerOffset'] : ['provider', 'visible'])
       if (typeof args.visible !== 'boolean') throw new Error('Invalid provider visibility')
-      return { provider: nativeModelText(args.provider, 128), visible: args.visible }
+      return { provider: nativeModelText(args.provider, 128), visible: args.visible,
+        ...(paged ? { snapshotId: nativeModelText(args.snapshotId), providerOffset: pageOffset(args.providerOffset) } : {}) }
+    }
+    case 'setSubagentSettings': {
+      const keys = Object.keys(SUBAGENT_LIMITS) as (keyof NativeP4SubagentSettings)[]
+      exact(args, keys)
+      const result = {} as NativeP4SubagentSettings
+      for (const key of keys) {
+        const number = args[key]
+        const { min, max } = SUBAGENT_LIMITS[key]
+        if (typeof number !== 'number' || !Number.isInteger(number) || number < min || number > max) throw new Error(`Invalid subagent limit: ${key}`)
+        result[key] = number
+      }
+      return result
+    }
     case 'setSubagentDefaults': {
       // Both fields are explicit: omitted values never turn into inherit/null.
       exact(args, ['model', 'thinking'])

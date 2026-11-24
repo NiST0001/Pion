@@ -102,8 +102,8 @@ function normalizePolicy(cwd: string, value?: Partial<VerificationPolicy>): Veri
     cwd: resolve(cwd),
     autoRun: value?.autoRun === true,
     autoRepair: value?.autoRepair === true,
-    maxRepairAttempts: Math.max(0, Math.min(3, Math.round(value?.maxRepairAttempts ?? 2))),
-    selectedKinds: selectedKinds.length > 0 ? selectedKinds : [...KINDS]
+    maxRepairAttempts: Math.max(0, Math.min(3, Math.round(Number.isFinite(value?.maxRepairAttempts) ? value!.maxRepairAttempts! : 2))),
+    selectedKinds: selectedKinds.length > 0 ? [...new Set(selectedKinds)] : [...KINDS]
   }
 }
 
@@ -163,6 +163,9 @@ export class VerificationCommandExitError extends Error {
   constructor() { super('验证命令实际收尾尚未确认') }
 }
 
+type RepairHandler = (run: VerificationRun, prompt: string, signal: AbortSignal | undefined,
+  assertCurrent: () => void, register: (run: RunOperation) => void) => Promise<RunOperation | null>
+
 export class VerificationService {
   private readonly runner: CommandRunner
   private readonly runs = new Map<string, VerificationRun>()
@@ -175,9 +178,9 @@ export class VerificationService {
   private readonly unconfirmedCommandRuns = new Map<string, string>()
   private closed = false
   private shutdownPromise?: Promise<void>
-  private mutationGuard?: () => void
+  private mutationGuard?: (cwd: string) => void
 
-  setMutationGuard(guard: () => void): void { this.mutationGuard = guard }
+  setMutationGuard(guard: (cwd: string) => void): void { this.mutationGuard = guard }
 
   assertWorktreeDeletionIdle(cwd: string): void {
     const root = resolve(cwd)
@@ -188,8 +191,11 @@ export class VerificationService {
     }
   }
   private readonly planCache = new Map<string, VerificationPlan>()
-  private readonly autoRepairAgentAttempts = new Map<string, { attempt: number; signal?: AbortSignal }>()
-  private autoRepairHandler?: (run: VerificationRun, prompt: string, signal?: AbortSignal) => Promise<RunOperation | null>
+  private readonly completionTasks = new Set<Promise<void>>()
+  private readonly autoRepairAgentAttempts = new Map<string, {
+    attempt: number; signal?: AbortSignal; sourceId: string; cwd: string; sessionPath?: string
+  }>()
+  private autoRepairHandler?: RepairHandler
   private sink: HostEventSink | null = null
   private loading?: Promise<void>
   private storageError?: Error
@@ -212,7 +218,7 @@ export class VerificationService {
   }
 
   setAutoRepairHandler(
-    handler: (run: VerificationRun, prompt: string, signal?: AbortSignal) => Promise<RunOperation | null>
+    handler: RepairHandler
   ): void {
     this.autoRepairHandler = handler
   }
@@ -359,7 +365,7 @@ export class VerificationService {
     return structuredClone(this.policies.get(root) ?? normalizePolicy(root, DEFAULT_POLICY))
   }
 
-  async setPolicy(cwd: string, updates: Partial<Omit<VerificationPolicy, 'cwd'>>): Promise<VerificationPolicy> {
+  async setPolicy(cwd: string, updates: Partial<Omit<VerificationPolicy, 'cwd'>>, assertCurrent?: () => void): Promise<VerificationPolicy> {
     if (this.loading) await this.loading
     if (this.closed) throw new Error('验证服务已关闭')
     if (this.storageError) throw this.storageError
@@ -367,7 +373,10 @@ export class VerificationService {
     const patch = structuredClone(updates)
     return this.queueWrite(async () => {
       const policy = normalizePolicy(root, { ...this.getPolicy(root), ...patch })
-      await this.save(new Map(this.policies).set(root, policy))
+      await this.save(new Map(this.policies).set(root, policy), assertCurrent && (() => {
+        if (this.closed) throw new Error('验证服务已关闭')
+        assertCurrent()
+      }))
       this.policies.set(root, policy)
       return structuredClone(policy)
     })
@@ -384,12 +393,13 @@ export class VerificationService {
       .map(cloneRun)
   }
 
-  async start(cwd: string, options: StartVerificationOptions = {}, signal?: AbortSignal): Promise<VerificationRun> {
+  async start(cwd: string, options: StartVerificationOptions = {}, signal?: AbortSignal, assertAdmission?: () => void): Promise<VerificationRun> {
+    const root = resolve(cwd)
     throwIfAborted(signal)
-    this.mutationGuard?.()
+    assertAdmission?.()
+    this.mutationGuard?.(root)
     throwIfAborted(signal)
     if (this.closed) throw new Error('验证服务已关闭')
-    const root = resolve(cwd)
     if ([...this.unconfirmedCommandRuns.values()].includes(root)) throw new VerificationCommandExitError()
     let finish!: () => void
     const settled = new Promise<void>((done) => { finish = done })
@@ -401,8 +411,8 @@ export class VerificationService {
       throwIfAborted(signal)
       if (this.closed) throw new Error('验证服务已关闭')
       if (this.storageError) throw this.storageError
-      this.mutationGuard?.()
-      return await this.startReserved(root, options, signal)
+      this.mutationGuard?.(root)
+      return await this.startReserved(root, options, signal, assertAdmission)
     } finally {
       starts.delete(settled)
       if (!starts.size) this.pendingStarts.delete(root)
@@ -410,7 +420,7 @@ export class VerificationService {
     }
   }
 
-  private async startReserved(cwd: string, options: StartVerificationOptions, signal?: AbortSignal): Promise<VerificationRun> {
+  private async startReserved(cwd: string, options: StartVerificationOptions, signal?: AbortSignal, assertAdmission?: () => void): Promise<VerificationRun> {
     const root = resolve(cwd)
     let ownedRun: VerificationRun | undefined
     const onAbort = (): void => {
@@ -431,7 +441,8 @@ export class VerificationService {
       throwIfAborted(signal)
       if (this.closed) throw new Error('验证服务已关闭')
       if ([...this.unconfirmedCommandRuns.values()].includes(root)) throw new VerificationCommandExitError()
-      this.mutationGuard?.()
+      this.mutationGuard?.(root)
+      assertAdmission?.()
       throwIfAborted(signal)
       const concurrentId = this.activeByCwd.get(root)
       if (concurrentId) {
@@ -523,6 +534,7 @@ export class VerificationService {
     if (this.shutdownPromise) return this.shutdownPromise
     this.closed = true
     this.sink = null
+    this.autoRepairAgentAttempts.clear()
     this.shutdownPromise = this.shutdownReserved()
     return this.shutdownPromise
   }
@@ -532,7 +544,8 @@ export class VerificationService {
     // remain joined. Closing admission prevents those discoveries from dispatching.
     const results = await Promise.allSettled([
       ...[...this.executions.keys()].map((id) => this.cancel(id)),
-      ...[...this.pendingStarts.values()].flatMap((starts) => [...starts])
+      ...[...this.pendingStarts.values()].flatMap((starts) => [...starts]),
+      ...this.completionTasks
     ])
     const executions = [...this.executions.entries()]
     results.push(...await Promise.allSettled([
@@ -586,22 +599,34 @@ export class VerificationService {
   }
 
   async handleAgentRunCompleted(run: RunOperation): Promise<void> {
-    if (this.closed) return
-    const repair = this.autoRepairAgentAttempts.get(run.id)
-    this.autoRepairAgentAttempts.delete(run.id)
-    const policy = this.getPolicy(run.cwd)
-    if (repair?.signal?.aborted || !policy.autoRun || run.state !== 'completed') return
-    const repairAttempt = repair?.attempt ?? 0
-    try {
-      await this.start(run.cwd, {
-        kinds: policy.selectedKinds,
-        sessionPath: run.sessionPath,
-        sourceRunId: run.id,
-        repairAttempt
-      })
-    } catch (error) {
-      console.error('[pion] automatic verification could not start:', error)
-    }
+    if (this.closed || run.state !== 'completed' || run.settledAt === undefined
+      || !Number.isSafeInteger(run.settledAt) || run.settledAt <= 0) return
+    const { id, cwd, sessionPath, kind } = run
+    const repair = this.autoRepairAgentAttempts.get(id)
+    if (repair && (repair.cwd !== cwd || repair.sessionPath !== sessionPath)) return
+    this.autoRepairAgentAttempts.delete(id)
+    // An unregistered repair (including a manual request) has no automatic
+    // chain receipt. Never treat it or a repeated completion as attempt zero.
+    if ((kind === 'verification-repair' && !repair) || repair?.signal?.aborted || !this.getPolicy(cwd).autoRun) return
+    const task = Promise.resolve().then(async () => {
+      try {
+        // Join source command, persistence and repair dispatch receipts before
+        // admitting the follow-up, even if the repair settles during dispatch.
+        if (repair) await this.waitForRun(repair.sourceId)
+        if (this.closed || repair?.signal?.aborted || !this.getPolicy(cwd).autoRun) return
+        await this.start(cwd, {
+          sessionPath,
+          sourceRunId: id,
+          repairAttempt: repair?.attempt ?? 0
+        }, repair?.signal, () => {
+          if (!this.getPolicy(cwd).autoRun) throw new Error('自动验证已停用或取消')
+        })
+      } catch (error) {
+        console.error('[pion] automatic verification could not start:', error)
+      }
+    })
+    this.completionTasks.add(task)
+    try { await task } finally { this.completionTasks.delete(task) }
   }
 
   private async execute(runId: string, signal?: AbortSignal): Promise<void> {
@@ -623,7 +648,7 @@ export class VerificationService {
       run.revision += 1
       this.changed(run)
       if (cancelled()) { step.state = 'cancelled'; break }
-      this.mutationGuard?.()
+      this.mutationGuard?.(run.cwd)
       if (cancelled()) { step.state = 'cancelled'; break }
       const result = await this.runner.run(`${run.id}:${step.id}`, step, (chunk) => {
         if (cancelled() || this.runs.get(runId) !== run || step.state !== 'running') return
@@ -631,7 +656,7 @@ export class VerificationService {
         if (!text) return
         const combined = `${step.outputTail}${text}`
         step.outputTruncated ||= combined.length > MAX_STEP_OUTPUT
-        step.outputTail = combined.slice(-MAX_STEP_OUTPUT)
+        step.outputTail = combined.slice(-MAX_STEP_OUTPUT).replace(/^[\uDC00-\uDFFF]/, '')
         const update: VerificationLogUpdate = {
           runId: run.id,
           stepId: step.id,
@@ -691,18 +716,33 @@ export class VerificationService {
     const policy = this.getPolicy(run.cwd)
     if (
       run.state === 'failed'
+      && run.sessionPath
       && policy.autoRepair
       && run.repairAttempt < policy.maxRepairAttempts
       && run.repairPrompt
       && this.autoRepairHandler
     ) {
       try {
-        this.mutationGuard?.()
-        if (cancelled()) return
-        const agentRun = await this.autoRepairHandler(cloneRun(run), run.repairPrompt, signal)
-        // Retain the real repair identity even if it returns after revocation;
-        // its eventual completion must not restart an automatic verify loop.
-        if (agentRun) this.autoRepairAgentAttempts.set(agentRun.id, { attempt: run.repairAttempt + 1, signal })
+        const guard = () => {
+          const current = this.getPolicy(run.cwd)
+          if (cancelled() || !current.autoRepair || run.repairAttempt >= current.maxRepairAttempts) {
+            throw new Error('自动修复已停用或取消')
+          }
+          this.mutationGuard?.(run.cwd)
+        }
+        guard()
+        let registered = false
+        const register = (agentRun: RunOperation) => {
+          if (this.closed || registered || agentRun.cwd !== run.cwd || agentRun.sessionPath !== run.sessionPath
+            || agentRun.kind !== 'verification-repair') return
+          registered = true
+          this.autoRepairAgentAttempts.set(agentRun.id, {
+            attempt: run.repairAttempt + 1, signal, sourceId: run.id, cwd: run.cwd, sessionPath: run.sessionPath
+          })
+        }
+        const agentRun = await this.autoRepairHandler(cloneRun(run), run.repairPrompt, signal, guard, register)
+        // Compatibility with compositions that only return the dispatch receipt.
+        if (agentRun && !registered) register(agentRun)
       } catch (error) {
         console.error('[pion] automatic verification repair could not start:', error)
       }
@@ -711,7 +751,7 @@ export class VerificationService {
 
   private buildRepairPrompt(run: VerificationRun): string {
     const failed = run.steps.find((step) => step.state === 'failed')
-    const diagnostics = failed?.outputTail.slice(-8_000) ?? '没有捕获到命令输出。'
+    const diagnostics = failed?.outputTail.slice(-8_000).replace(/^[\uDC00-\uDFFF]/, '') ?? '没有捕获到命令输出。'
     return [
       '自动验证失败，请修复实现并重新运行相关验证。',
       failed ? `失败步骤：${failed.label}（${failed.executable} ${failed.args.join(' ')}）` : '验证步骤失败。',
@@ -738,6 +778,9 @@ export class VerificationService {
         && !this.executions.has(victim.id) && !this.unconfirmedCommandRuns.has(victim.id)) {
         this.runs.delete(victim.id)
         this.executionResults.delete(victim.id)
+        for (const [id, receipt] of this.autoRepairAgentAttempts) {
+          if (receipt.sourceId === victim.id) this.autoRepairAgentAttempts.delete(id)
+        }
       }
     }
   }
@@ -761,13 +804,13 @@ export class VerificationService {
     return this.queueWrite(() => this.save())
   }
 
-  private save(policies = this.policies): Promise<void> {
+  private save(policies = this.policies, assertCurrent?: () => void): Promise<void> {
     const payload: VerificationFile = {
       version: 1,
       policies: Object.fromEntries(policies),
       runs: [...this.runs.values()].sort((left, right) => left.createdAt - right.createdAt)
     }
-    return writeAtomicJson(this.filePath, payload)
+    return writeAtomicJson(this.filePath, payload, assertCurrent)
   }
 
   private queueWrite<T>(save: () => Promise<T>): Promise<T> {

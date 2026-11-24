@@ -12,7 +12,18 @@ interface WorktreeRecord {
 }
 
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+const LEGACY_ROLE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const LEGACY_CANDIDATE_BRANCH = /^pion\/[0-9a-f]{8}\/candidate$/i
 function fail(message: string): never { throw new Error(message) }
+
+function isHistoricalRoleWorktree(target: string, branch: string): boolean {
+  // Retain the deletion gate without loading retired workflow state. Recognize
+  // both layouts and the candidate ref even if its worktree was moved.
+  const parts = target.split(sep).map((part) => part.toLowerCase())
+  return LEGACY_CANDIDATE_BRANCH.test(branch) || parts.some((part, index) =>
+    part === '.pion-workflow-worktrees' || (part === 'workflow-worktrees'
+      && (index === parts.length - 1 || LEGACY_ROLE_ID.test(parts[index + 1]))))
+}
 
 /** -z fields are terminated by NUL, and records by an additional NUL. Never split paths on LF. */
 export function parseDeletionWorktrees(output: string): WorktreeRecord[] {
@@ -92,6 +103,7 @@ export async function prepareWorktreeBranchDeletion(
   const root = pathInput(projectCwd)
   const target = pathInput(targetCwd)
   const name = branchInput(branchName)
+  if (isHistoricalRoleWorktree(target, name)) fail('历史工作流工作树或候选分支已保留')
   if (typeof assertIdle !== 'function') fail('缺少工作树空闲检查')
   // Only the primary project's managed direct children may sit inside the root.
   // Real paths and the registered primary worktree are verified below.

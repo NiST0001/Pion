@@ -16,6 +16,7 @@ impl SmoothScroll {
     pub fn position(&self) -> f64 { self.position }
     pub fn target(&self) -> f64 { self.target }
     /// A changed extent retires old momentum; identical layout keeps it.
+    /// Returns whether clamping changed the displayed position.
     pub fn set_bounds(&mut self, min: f64, max: f64) -> bool {
         if !min.is_finite() || !max.is_finite() || min > max || (min == self.min && max == self.max) { return false; }
         self.min = min; self.max = max;
@@ -32,15 +33,19 @@ impl SmoothScroll {
         let active = self.is_animating();
         self.target = self.position; self.velocity = 0.0; active
     }
+    /// Returns whether the packet changed the position or pending motion.
     pub fn scroll_by(&mut self, delta: f64, precise: bool) -> bool {
         if !delta.is_finite() || delta == 0.0 { return false; }
-        if precise { return self.jump_to(self.position + delta); }
-        if (self.target - self.position) * delta < 0.0 { self.cancel(); }
-        let next = self.target + delta;
-        if !next.is_finite() { return false; }
-        let next = next.clamp(self.min, self.max);
+        if precise {
+            let next = self.position + delta;
+            if !next.is_finite() { return false; }
+            return self.cancel() | self.jump_to(next);
+        }
+        let reversed = (self.target - self.position) * delta < 0.0;
+        if reversed { self.cancel(); }
+        let next = (self.target + delta).clamp(self.min, self.max);
         let changed = next != self.target;
-        self.target = next; changed
+        self.target = next; changed || reversed
     }
     pub fn is_animating(&self) -> bool { self.position != self.target || self.velocity != 0.0 }
     /// Closed-form critical damping; resume gaps never become a large leap.
@@ -85,6 +90,29 @@ mod tests {
         s.jump_to(-30.0); assert!(!s.is_animating());
         s.scroll_by(-70.0, false); s.set_bounds(-200.0, 0.0); assert!(s.is_animating());
         s.set_bounds(-20.0, 0.0); assert_eq!(s.position(), -20.0); assert!(!s.is_animating());
+    }
+    #[test]
+    fn burst_accumulates_before_first_frame_and_new_extent_discards_the_burst() {
+        let mut s = SmoothScroll::default();
+        s.set_bounds(0.0, 200.0);
+        for _ in 0..3 { assert!(s.scroll_by(20.0, false)); }
+        assert_eq!((s.position(), s.target()), (0.0, 60.0));
+        assert!(s.advance(0.016, true));
+        let displayed = s.position();
+        assert!(!s.set_bounds(0.0, 100.0));
+        assert_eq!((s.position(), s.target()), (displayed, displayed));
+        assert!(!s.advance(0.016, true));
+    }
+    #[test]
+    fn opposing_packet_at_the_display_bound_retires_unpresented_motion() {
+        for precise in [false, true] {
+            let mut s = SmoothScroll::default();
+            s.set_bounds(0.0, 100.0);
+            assert!(s.scroll_by(40.0, false));
+            assert!(s.scroll_by(-20.0, precise));
+            assert_eq!(s.position(), 0.0);
+            assert!(!s.is_animating());
+        }
     }
     #[test]
     fn invalid_values_and_time_do_not_poison_state() {

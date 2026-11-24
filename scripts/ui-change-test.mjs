@@ -599,8 +599,8 @@ for (let i = 0; i < 50; i++) {
 }
 await check('斜杠命令菜单可打开', `!!document.querySelector('.slash-command-menu') && document.querySelectorAll('.slash-command-option').length > 0`)
 await check('斜杠命令含 Pi 内置命令', `(() => { const names = [...document.querySelectorAll('.slash-command-name')].map((element) => element.textContent); const builtin = [...document.querySelectorAll('.slash-command-option')].filter((element) => element.querySelector('.slash-command-source')?.textContent === 'Pi 内置').map((element) => element.querySelector('.slash-command-name')?.textContent); return ['/compact', '/new', '/name', '/clone'].every((name) => names.includes(name) && builtin.includes(name)); })()`)
-await check('斜杠命令含 Pion 验证与多 Agent 面板', `(() => { const pion = [...document.querySelectorAll('.slash-command-option')].filter((element) => element.querySelector('.slash-command-source')?.textContent === 'Pion 内置').map((element) => element.querySelector('.slash-command-name')?.textContent); return ['/verify', '/agents'].every((name) => pion.includes(name)); })()`)
-await check('验证与多 Agent 不常驻输入区', `!document.querySelector('.composer-dock > .verification-panel') && !document.querySelector('.composer-dock > .workflow-panel')`)
+await check('斜杠菜单保留项目验证并移除旧工作流', `(() => { const options = [...document.querySelectorAll('.slash-command-option')]; const name = (row) => row.querySelector('.slash-command-name')?.textContent; return options.some((row) => name(row) === '/verify' && row.querySelector('.slash-command-source')?.textContent === 'Pion 内置') && !options.some((row) => name(row) === '/agents'); })()`)
+await check('验证面板不常驻输入区', `!document.querySelector('.composer-dock > .verification-panel')`)
 await check('斜杠命令含计划模式', `Array.from(document.querySelectorAll('.slash-command-name')).some((element) => element.textContent === '/plan')`)
 await evaluate(`(() => { const input = document.querySelector('.composer-row textarea'); const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set; setter?.call(input, '/pl'); input?.dispatchEvent(new Event('input', { bubbles: true })); input?.focus(); return true })()`)
 await sleep(120)

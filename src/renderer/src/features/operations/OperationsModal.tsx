@@ -1,11 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useRef } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Archive, BarChart3, ShieldCheck, Users, X } from 'lucide-react'
+import { Archive, BarChart3, ShieldCheck, X } from 'lucide-react'
 import { containModalTab, isTopmostModalDialog } from '../../utils/dialogFocus'
 import { ownsPionSelectKey } from '../common/PionSelect'
 
-export type OperationsPanelKind = 'verification' | 'agents' | 'stats'
+export type OperationsPanelKind = 'verification' | 'stats'
 
 const MODAL_DIALOG_SELECTOR = '[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]'
 
@@ -23,8 +23,8 @@ export function OperationsModal({
   const titleId = useId()
   const onCloseRef = useRef(onClose)
   const composingRef = useRef(false)
-  const title = kind === 'archive' ? '归档会话' : kind === 'stats' ? '使用总览' : kind === 'verification' ? '项目自动验证' : '隔离多 Agent'
-  const command = kind === 'archive' ? undefined : kind === 'stats' ? '/stats' : kind === 'verification' ? '/verify' : '/agents'
+  const title = kind === 'archive' ? '归档会话' : kind === 'stats' ? '使用总览' : '项目自动验证'
+  const command = kind === 'archive' ? undefined : kind === 'stats' ? '/stats' : '/verify'
 
   useLayoutEffect(() => { onCloseRef.current = onClose }, [onClose])
 
@@ -106,7 +106,7 @@ export function OperationsModal({
       >
         <header className="operations-modal-head">
           <span className="operations-modal-icon">
-            {kind === 'archive' ? <Archive size={15} /> : kind === 'stats' ? <BarChart3 size={15} /> : kind === 'verification' ? <ShieldCheck size={15} /> : <Users size={15} />}
+            {kind === 'archive' ? <Archive size={15} /> : kind === 'stats' ? <BarChart3 size={15} /> : <ShieldCheck size={15} />}
           </span>
           <div>
             <h2 id={titleId}>{title}</h2>

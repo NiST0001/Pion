@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use crate::p7_display::{DockNode, Visibility};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect { pub x: f32, pub y: f32, pub width: f32, pub height: f32 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Dock { pub root: DockNode, pub visible: BTreeMap<String, bool> }
 fn panel(name: &str) -> DockNode { DockNode::Panel(name.into()) }
 fn split(axis: &str, ratio: f64, first: DockNode, second: DockNode) -> DockNode {
@@ -28,6 +28,43 @@ impl Dock {
             ("terminal", visibility.terminal), ("gitCommitTree", visibility.git_commit_tree)] {
             if let Some(value) = value { self.set(name, value); }
         }
+    }
+    pub fn exchange(&mut self, a: &str, b: &str) -> bool {
+        if a == b || !self.shown(a) || !self.shown(b) { return false; }
+        fn swap(node: &mut DockNode, a: &str, b: &str) {
+            match node {
+                DockNode::Panel(name) if name == a => *name = b.into(),
+                DockNode::Panel(name) if name == b => *name = a.into(),
+                DockNode::Panel(_) => {},
+                DockNode::Split { first, second, .. } => { swap(first, a, b); swap(second, a, b); }
+            }
+        }
+        swap(&mut self.root, a, b);
+        true
+    }
+    pub fn resize(&mut self, path: u8, ratio: f64) -> bool {
+        fn node_at(node: &mut DockNode, path: u8) -> Option<&mut DockNode> {
+            if path == 1 { return Some(node); }
+            if path == 0 { return None; }
+            let DockNode::Split { first, second, .. } = node_at(node, path / 2)? else { return None; };
+            Some(if path % 2 == 0 { first } else { second })
+        }
+        let Some(DockNode::Split { ratio: current, .. }) = node_at(&mut self.root, path) else { return false; };
+        if !ratio.is_finite() { return false; }
+        let ratio = ratio.clamp(0.08, 0.92);
+        if *current == ratio { return false; }
+        *current = ratio; true
+    }
+    pub fn edit_json(&self) -> serde_json::Value {
+        use serde_json::{Value, json};
+        fn node_json(node: &DockNode) -> Value {
+            match node {
+                DockNode::Panel(panel) => json!({"type":"panel", "panel":panel}),
+                DockNode::Split { axis, ratio, first, second } => json!({"type":"split", "axis":axis, "ratio":ratio,
+                    "first":node_json(first), "second":node_json(second)}),
+            }
+        }
+        json!({"layout":{"version":3, "root":node_json(&self.root)}, "visibility":self.visible})
     }
     pub fn rectangles(&self) -> BTreeMap<String, Rect> {
         fn present(dock: &Dock, node: &DockNode) -> bool { match node {

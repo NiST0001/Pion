@@ -1,9 +1,9 @@
-//! Raster camera background. The original scene remains authoritative for secondary rays.
+//! Raster scene background and fog prefix for direct view and lens composition.
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
-use crate::{gpu_types::{GpuPrimitive, CAPSULE, SPHERE}, scene::Scene};
+use crate::{gpu_types::{GpuPrimitive, GpuUniforms, CAPSULE, SPHERE}, scene::Scene};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -205,7 +205,7 @@ fn vertex_buffer(device: &wgpu::Device, vertices: &[Vertex]) -> wgpu::Buffer {
 }
 fn entry(binding: u32, visibility: wgpu::ShaderStages, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry { wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None } }
 fn uniform(visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
-    entry(0,visibility,wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: std::num::NonZeroU64::new(176) })
+    entry(0,visibility,wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<GpuUniforms>() as u64) })
 }
 fn texture(binding: u32, stage: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
     entry(binding,stage,wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false })
@@ -221,7 +221,7 @@ impl Background {
         let count = vertices.len() as u32;
         let prefix = device.create_texture(&wgpu::TextureDescriptor { label: Some("background-fog-prefix"), size: wgpu::Extent3d { width:80,height:50,depth_or_array_layers:13 }, mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D3,format:wgpu::TextureFormat::Rgba16Float,usage:wgpu::TextureUsages::STORAGE_BINDING|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[] });
         let prefix_view = prefix.create_view(&Default::default());
-        // The frame owns this scratch image: raster -> seed/trace -> denoise.
+        // The frame owns this raster target; the lens samples it when media is absent.
         let target_view = target_view.clone();
         let c = wgpu::ShaderStages::COMPUTE;
         let prefix_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label:Some("fog-prefix-layout"),entries:&[uniform(c),texture(1,c),sampler(2,c),entry(3,c,wgpu::BindingType::StorageTexture { access:wgpu::StorageTextureAccess::WriteOnly,format:wgpu::TextureFormat::Rgba16Float,view_dimension:wgpu::TextureViewDimension::D3 })] });

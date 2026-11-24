@@ -1,13 +1,12 @@
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Type as SchemaType } from 'typebox'
-import { StringEnum as SchemaEnum } from '@earendil-works/pi-ai'
 import { randomUUID as createTaskUUID } from 'node:crypto'
 import type { ExtensionAPI, ExtensionFactory } from '@earendil-works/pi-coding-agent'
 
 /** Compiled, application-owned factory; publish is never exposed on ExtensionAPI. */
 export function createNativeTaskFactory(publish: (tasks: unknown, manager: unknown, entry?: unknown) => Promise<void>): ExtensionFactory {
-  return pi => ownedNativeTaskFactory(pi, { Type: SchemaType, StringEnum: SchemaEnum, randomUUID: createTaskUUID }, publish)
+  return pi => ownedNativeTaskFactory(pi, { Type: SchemaType, randomUUID: createTaskUUID }, publish)
 }
 
 /**
@@ -37,14 +36,14 @@ export async function ensureNativeTaskExtension(userData: string): Promise<strin
 
 /** Exported for source-level regression tests without loading Electron. */
 export function nativeTaskExtensionSource(): string {
-  return `import { StringEnum } from "@earendil-works/pi-ai";\nimport { Type } from "typebox";\nimport { randomUUID } from "node:crypto";\nexport default function (pi) { return (${ownedNativeTaskFactory.toString()})(pi, { Type, StringEnum, randomUUID }); }\n`
+  return `import { Type } from "typebox";\nimport { randomUUID } from "node:crypto";\nexport default function (pi) { return (${ownedNativeTaskFactory.toString()})(pi, { Type, randomUUID }); }\n`
 }
 
-function ownedNativeTaskFactory(pi: ExtensionAPI, dependencies: { Type: typeof SchemaType; StringEnum: typeof SchemaEnum; randomUUID: typeof createTaskUUID }, publish?: (tasks: unknown, manager: unknown, entry?: unknown) => Promise<void>) {
-const { Type, StringEnum, randomUUID } = dependencies
+function ownedNativeTaskFactory(pi: ExtensionAPI, dependencies: { Type: typeof SchemaType; randomUUID: typeof createTaskUUID }, publish?: (tasks: unknown, manager: unknown, entry?: unknown) => Promise<void>) {
+const { Type, randomUUID } = dependencies
 const TOOL_NAME = "pion_task";
-const ACTIONS = ["clear", "create", "update", "delete", "list", "get"];
-const STATUSES = ["pending", "in_progress", "completed", "deleted"];
+const ACTIONS = ["clear", "create", "update", "delete", "list", "get"] as const;
+const STATUSES = ["pending", "in_progress", "completed", "deleted"] as const;
 const POLICY = [
   "## Pion native task continuity policy",
   "- Use pion_task as the only task-management tool. Never call todo or rely on an external todo plugin.",
@@ -60,13 +59,14 @@ const POLICY = [
   "- Pending work, including waiting for authorization, survives replies and new messages. Ordinary questions neither resume unrelated work nor reset a plan."
 ].join("\n");
 
+// Keep a provider-compatible string enum with TypeBox inference on both SDKs.
 const Params = Type.Object({
-  action: StringEnum(ACTIONS),
+  action: Type.Enum([...ACTIONS], { type: "string" }),
   id: Type.Optional(Type.Number({ description: "Task id for update, delete, or get" })),
   subject: Type.Optional(Type.String({ description: "Short imperative task title" })),
   description: Type.Optional(Type.String({ description: "Optional task details" })),
   activeForm: Type.Optional(Type.String({ description: "Present-continuous label while in progress" })),
-  status: Type.Optional(StringEnum(STATUSES)),
+  status: Type.Optional(Type.Enum([...STATUSES], { type: "string" })),
   blockedBy: Type.Optional(Type.Array(Type.Number())),
   addBlockedBy: Type.Optional(Type.Array(Type.Number())),
   removeBlockedBy: Type.Optional(Type.Array(Type.Number())),
