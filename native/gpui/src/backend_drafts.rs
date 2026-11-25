@@ -177,7 +177,6 @@ struct StagedDestination {
 }
 
 struct RewindDraft {
-    origin: Selection,
     ticket: String,
     cas: u64,
     entity: gpui::EntityId,
@@ -188,7 +187,7 @@ struct RewindDraft {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum RewindPhase { Commit, Unknown { available: bool }, Staged(u64) }
+enum RewindPhase { Unknown { available: bool }, Staged(u64) }
 
 impl RewindDraft {
     fn stage(&mut self, revision: u64, journal: &mut Persistence) {
@@ -200,9 +199,6 @@ impl RewindDraft {
         journal.needs_bind = false;
     }
 }
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum RewindSettlement { Rejected, Staged(u64), Unknown }
 
 /// One exact vacant editor/journal incarnation, tied to the Workspace flight.
 #[derive(Clone, PartialEq, Eq)]
@@ -342,36 +338,9 @@ impl BackendDrafts {
             && p.drained(&content(editor)) && p.revision < SAFE).then_some(p.revision)
     }
 
-    pub(crate) fn begin_rewind(&mut self, s: &Selection, entity: gpui::EntityId, editor: DraftReceipt, cas: u64, ticket: &str) -> bool {
-        if !uuid_v4(ticket) || self.rewind_vacancy(s, &editor) != Some(cas) { return false; }
-        self.sources.get_mut(&source_id(s).unwrap()).unwrap().rewind = Some(RewindDraft {
-            origin: s.clone(), ticket: ticket.to_owned(), cas, entity, editor,
-            phase: RewindPhase::Commit, checked: false, rebind_attempt: None,
-        });
-        true
-    }
-
-    pub(crate) fn settle_rewind(&mut self, s: &Selection, result: RewindSettlement) {
-        // Settle the actual originating key; visible selection can already differ.
-        let Some(a) = source_id(s).and_then(|id| self.sources.get_mut(&id)) else { return; };
-        let Some(r) = a.rewind.as_mut().filter(|r| &r.origin == s && r.phase == RewindPhase::Commit) else { return; };
-        match result {
-            RewindSettlement::Rejected => a.rewind = None,
-            RewindSettlement::Staged(revision) if r.cas.checked_add(1) == Some(revision) => r.stage(revision, &mut a.journal),
-            _ => {
-                r.phase = RewindPhase::Unknown { available: false };
-                a.lock(REWIND_UNKNOWN);
-            }
-        }
-    }
-
     pub(crate) fn rewind_frozen(&self, s: &Selection) -> bool {
         source_id(s).and_then(|id| self.sources.get(&id))
             .is_some_and(|a| a.selection.route == s.route && a.rewind.is_some())
-    }
-
-    pub(crate) fn rewind_unknown(&self, s: &Selection) -> bool {
-        self.source(s).and_then(|a| a.rewind.as_ref()).is_some_and(|r| matches!(r.phase, RewindPhase::Unknown { .. }))
     }
 
     /// Supply Root's exact cached input entity and full live receipt, with no
@@ -427,7 +396,7 @@ impl BackendDrafts {
         if let Some(r) = &mut a.rewind {
             r.phase = RewindPhase::Unknown { available };
         } else {
-            a.rewind = Some(RewindDraft { origin: guard.selection.clone(), ticket: ticket.to_owned(), cas: guard.cas,
+            a.rewind = Some(RewindDraft { ticket: ticket.to_owned(), cas: guard.cas,
                 entity: guard.entity, editor: guard.editor.clone(), phase: RewindPhase::Unknown { available },
                 checked: false, rebind_attempt: None });
             a.lock(REWIND_UNKNOWN);
@@ -1009,10 +978,6 @@ impl BackendDrafts {
                 if matches!(event, OwnerEvent::Closed { .. }) {
                     for a in self.sources.values_mut() {
                         a.journal.owner_closed(owner_epoch);
-                        if let Some(r) = a.rewind.as_mut().filter(|r| r.phase == RewindPhase::Commit) {
-                            r.phase = RewindPhase::Unknown { available: false };
-                            a.lock(REWIND_UNKNOWN);
-                        }
                         if a.sending.take().is_some() { a.lock(SEND_UNKNOWN); }
                         if a.journal.uncertain.is_some() || a.journal.clear.is_some()
                             || a.editor_update.as_ref().is_some_and(|u| u.allocated_target.is_some()) { a.lock(UNKNOWN); }
@@ -1460,6 +1425,67 @@ mod tests {
         let mut unverified = BackendDrafts::new(1);
         unverified.set_selection(Some(&s)).unwrap();
         assert_eq!(unverified.rewind_vacancy(&s, &empty), None);
+    }
+
+    #[test]
+    fn persisted_rewind_status_recovers_media_through_the_original_journal() {
+        use gpui::AppContext;
+
+        gpui_platform::headless().run(|cx| {
+            let input = cx.new(|_| ());
+            let entity = input.entity_id();
+            let s = selection();
+            let empty = DraftReceipt { revision: 3, text: String::new(), attachment_ids: vec![], reference_ids: vec![] };
+            let mut drafts = loaded_for_close(&s, &empty);
+            let ticket = "d80d353f-08d4-44f4-9c17-06f376b33c45";
+            let vacant = drafts.rewind_status_guard(&s, Some(entity), Some(&empty)).unwrap();
+            let pending = json!({"phase":"unknown", "ticket":ticket, "recoveryAvailable":true});
+            assert_eq!(drafts.finish_rewind_status(&vacant, Some(&pending), Some(entity), Some(&empty)), RewindStatus::Available);
+            assert!(drafts.rewind_frozen(&s));
+            assert!(!drafts.close_safe(&s, &empty));
+            let guard = drafts.rewind_status_guard(&s, Some(entity), Some(&empty)).unwrap();
+            assert!(drafts.rewind_recovery_args(&vacant, Some(entity), Some(&empty)).is_none());
+            let edited = DraftReceipt { revision: 4, text: "preserve edit".into(), ..empty.clone() };
+            assert!(drafts.rewind_recovery_args(&guard, Some(entity), Some(&edited)).is_none());
+            assert_eq!(drafts.rewind_recovery_args(&guard, Some(entity), Some(&empty)),
+                Some(json!({"ticket":ticket, "expectedDraftRevision":4, "confirmed":true})));
+            let recovered = json!({"phase":"recovered", "ticket":ticket,
+                "draft":{"key":key_for(&s).unwrap().wire(), "revision":5, "present":true}});
+            assert_eq!(drafts.finish_rewind_recovery(&guard, Some(&recovered), Some(entity), Some(&empty)), RewindStatus::Staged);
+            let tickets = Cell::new(0);
+            assert_eq!(drafts.request_source_via(&tickets, &s, Some(&empty), |_, _, _| panic!("editor recheck required")), Ok(None));
+            drafts.check_rewind_editor(&s, Some(entity), Some(&empty));
+            let load = drafts.request_source_via(&tickets, &s, Some(&empty), |method, _, _| {
+                assert_eq!(method, Method::DraftsLoad);
+                Ok(())
+            }).unwrap().unwrap();
+            let event = OwnerEvent::Response(Response { ticket:load, connection_epoch:1, id:load, method:Method::DraftsLoad,
+                result:Ok(json!({"key":key_for(&s).unwrap().wire(), "target":s.target.wire(s.revision),
+                    "revision":5, "present":true, "text":"recovered text",
+                    "attachments":[{"id":IMAGE, "name":"image.png", "mimeType":"image/png", "width":1, "height":1, "byteLength":4}],
+                    "references":[{"id":REFERENCE, "name":"note.txt", "path":"note.txt", "mimeType":"text/plain", "byteLength":4}]})) });
+            let Some(DraftEvent::Restore(update)) = drafts.handle_event(1, &event) else { panic!("recovery restore"); };
+            let restored = DraftReceipt { revision:4, text:"recovered text".into(),
+                attachment_ids:vec![IMAGE.into()], reference_ids:vec![REFERENCE.into()] };
+            assert!(drafts.adopt_editor(&update, Some(&empty), |text, media| {
+                assert_eq!(text, restored.text);
+                assert_eq!(media.attachment_ids(), restored.attachment_ids);
+                assert_eq!(media.reference_ids(), restored.reference_ids);
+                Some(restored.clone())
+            }).unwrap());
+            assert!(!drafts.rewind_frozen(&s));
+            assert!(drafts.saved_exact(&s, &restored));
+
+            // Closing the owner keeps a persisted unknown recovery locked.
+            let mut drafts = loaded_for_close(&s, &empty);
+            let guard = drafts.rewind_status_guard(&s, Some(entity), Some(&empty)).unwrap();
+            assert_eq!(drafts.finish_rewind_status(&guard, Some(&pending), Some(entity), Some(&empty)), RewindStatus::Available);
+            drafts.handle_event(1, &OwnerEvent::Closed { epoch:1 });
+            assert!(drafts.rewind_frozen(&s));
+            assert_eq!(drafts.error(&s), Some(REWIND_UNKNOWN));
+            assert!(!drafts.close_safe(&s, &empty));
+            assert!(drafts.rewind_status_guard(&s, Some(entity), Some(&empty)).is_none());
+        });
     }
 
     #[test]

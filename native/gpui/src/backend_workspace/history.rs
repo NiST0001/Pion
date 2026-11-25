@@ -125,22 +125,35 @@ impl Workspace {
         changed |= self.history_navigation.active != active;
         self.history_navigation.active = active;
         let (Some(input), Some(route), Some(browser)) = (edge, route, browser) else { return changed; };
-        if !allowed || !self.active || self.placement.is_some() || input.selection != selection
-            || browser.pending() || !view.history_edge_current(route, &input) { return changed; }
-        let action = match input.edge {
-            HistoryEdge::Top if browser.can_older() => HistoryAction::ScrollOlder,
-            HistoryEdge::Bottom if browser.can_newer() => HistoryAction::ScrollNewer,
+        if !allowed || !self.active || !window.is_window_active() || self.placement.is_some() || input.selection != selection
+            || browser.pending() || browser.error().is_some() || !view.history_edge_current(route, &input) { return changed; }
+        let (overlap, adjacent, boundary) = match input.edge {
+            HistoryEdge::Top if browser.can_older() =>
+                (HistoryAction::ScrollOlder, HistoryAction::Older, HistoryPlacement::Bottom),
+            HistoryEdge::Bottom if browser.can_newer() =>
+                (HistoryAction::ScrollNewer, HistoryAction::Newer, HistoryPlacement::Top),
             _ => return changed,
         };
-        let (entry_id, relative_y) = input.anchor.clone();
-        if !self.chat.can_overlap_history(&action, &entry_id) { return changed; }
+        // HistoryBrowser certifies the physical cursor and source revision for
+        // adjacent reads as well. A tool-only/unanchored window advances once
+        // per consumed physical input; its response never arms another read.
+        let (action, placement) = match input.anchor.as_ref()
+            .filter(|(entry, _)| self.chat.can_overlap_history(&overlap, entry)) {
+            Some((entry_id, relative_y)) => (overlap,
+                HistoryPlacement::Preserve { entry_id: entry_id.clone(), relative_y: *relative_y }),
+            None => (adjacent, boundary),
+        };
+        let anchor = match &placement {
+            HistoryPlacement::Preserve { entry_id, .. } => Some(entry_id.as_str()),
+            _ => None,
+        };
         let route = route.to_owned();
         let viewport = view.history_viewport(&route);
         self.reading.cancel_restore(&mut self.chat);
-        match self.chat.read_history(action, Some(&entry_id)) {
+        match self.chat.read_history(action, anchor) {
             Ok(ticket) => {
                 self.page.insert(ticket, PageFlight { route, selection, viewport,
-                    placement: HistoryPlacement::Preserve { entry_id, relative_y }, guard: PageGuard::Edge(input) });
+                    placement, guard: PageGuard::Edge(input) });
             }
             Err(_) => { self.notice = Some("历史读取未发出 · 保留原页"); }
         }

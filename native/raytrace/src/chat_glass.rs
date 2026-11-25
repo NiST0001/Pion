@@ -27,12 +27,24 @@ impl ChatGlass {
         (MAX_SURFACES * std::mem::size_of::<Patch>()) as u64;
 
     pub(super) fn new(surfaces: &[ChatGlassSurface], sidebar_lens: Option<ChatGlassSurface>) -> Result<Self, String> {
-        if surfaces.len() > MAX_SURFACES - sidebar_lens.is_some() as usize {
+        Self::with_depth(surfaces, &[], sidebar_lens)
+    }
+
+    pub(super) fn with_depth(surfaces: &[ChatGlassSurface], foreground: &[(ChatGlassSurface, f32)],
+        sidebar_lens: Option<ChatGlassSurface>) -> Result<Self, String> {
+        if foreground.len() > MAX_SURFACES - sidebar_lens.is_some() as usize ||
+            surfaces.len() > MAX_SURFACES - sidebar_lens.is_some() as usize - foreground.len() {
             return Err(format!("chat glass accepts at most {MAX_SURFACES} measured surfaces"));
         }
         let mut patches = Vec::new();
-        for (input, mounted) in surfaces.iter().copied().map(|s| (s, false))
-            .chain(sidebar_lens.map(|s| (s, true))) {
+        for (input, mounted, front_z) in surfaces.iter().copied().map(|s| (s, false, None))
+            .chain(foreground.iter().copied().map(|(s, z)| (s, false, Some(z))))
+            .chain(sidebar_lens.map(|s| (s, true, None))) {
+            if let Some(z) = front_z {
+                if !z.is_finite() || z <= scene::GLASS_FRONT_Z || z >= 2.5 {
+                    return Err("foreground glass depth must lie between structural glass and camera".into());
+                }
+            }
             let ChatGlassSurface { surface: s, clip: [l, t, r, b] } = input;
             let (center, mut half, corner) = s.world_geometry()?;
             if mounted {
@@ -73,6 +85,10 @@ impl ChatGlass {
                 // the lamp and shadows its return on the surrounding rail.
                 let half_z = (half[0] * MOUNTED_HALF_Z_PER_RADIUS).min(MOUNTED_MAX_HALF_Z);
                 (MOUNTED_REAR_Z + half_z, half_z, 1.0, half[0] * MOUNTED_ROLL_PER_RADIUS)
+            } else if let Some(front) = front_z {
+                let half_z = MOUNTED_MAX_HALF_Z.min(half[0]).min(half[1])
+                    .min((front - scene::GLASS_FRONT_Z) * 0.5);
+                (front - half_z, half_z, 0.0, corner)
             } else {
                 let half_z = scene::GLASS_FULL_THICKNESS * 0.5;
                 (scene::GLASS_FRONT_Z - half_z, half_z, 0.0, corner)
@@ -129,6 +145,45 @@ mod tests {
         assert_eq!(ChatGlass::new(&[whole; MAX_SURFACES], None).unwrap().count() as usize, MAX_SURFACES);
         assert!(ChatGlass::new(&[whole; MAX_SURFACES + 1], None).is_err());
         assert!(ChatGlass::new(&[ChatGlassSurface { clip: [1.0, 0.0, -1.0, 1.0], ..whole }], None).is_err());
+    }
+
+    #[test]
+    fn foreground_rectangles_keep_kind_zero_finite_depth_and_original_clip() {
+        let surface = ChatGlassSurface {
+            surface: GlassSurface { x: 12.0, y: 8.0, width: 80.0, height: 32.0,
+                viewport_width: 128.0, viewport_height: 64.0, corner_radius: 8.0 },
+            clip: [0.0, 12.0, 128.0, 64.0],
+        };
+        let legacy = ChatGlass::new(&[surface], None).unwrap();
+        let list = ChatGlass::with_depth(&[surface], &[(surface, 0.36), (surface, 0.62)], None).unwrap();
+        assert_eq!(list.count(), 3);
+        assert_eq!(list.mounted_tail(), 0);
+        for (patch, front) in list.patches[1..].iter().zip([0.36, 0.62]) {
+            assert_eq!(patch.half[3], 0.0);
+            assert!(patch.half[2] > 0.0 && patch.half[2] <= 0.020);
+            assert!((patch.center[2] + patch.half[2] - front).abs() < 1.0e-6);
+            assert!(patch.center[2] - patch.half[2] > scene::GLASS_FRONT_Z);
+            assert_eq!(patch.center[..2], legacy.patches[0].center[..2]);
+            assert_eq!(patch.clip, legacy.patches[0].clip);
+            assert_eq!(patch.center[3], legacy.patches[0].center[3]);
+        }
+        assert_eq!(ChatGlass::with_depth(&[], &[(surface, 0.36); MAX_SURFACES], None).unwrap().count(), 64);
+        assert!(ChatGlass::with_depth(&[surface], &[(surface, 0.36); MAX_SURFACES], None).is_err());
+        for depth in [f32::NAN, f32::INFINITY, scene::GLASS_FRONT_Z, 2.5] {
+            assert!(ChatGlass::with_depth(&[], &[(surface, depth)], None).is_err());
+        }
+        let hidden = ChatGlassSurface { clip: [0.0, 0.0, 12.0, 64.0], ..surface };
+        assert_eq!(ChatGlass::with_depth(&[], &[(hidden, 0.62)], None).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn foreground_shader_uses_finite_geometry_and_retained_transmission() {
+        let chat = include_str!("shaders/chat_glass.wgsl");
+        let optics = include_str!("shaders/lens_optics.wgsl");
+        assert!(chat.contains("if (chat_foreground(u.chat_patches[id]))"));
+        assert!(optics.contains("keep == 0u || chat_foreground(chat.surface)"));
+        assert!(optics.contains("chat_segment_hits(pane, origin, end, start)"));
+        assert!(optics.contains("disc = chat_sample_hit(point, mounted.mask)"));
     }
 
     #[test]

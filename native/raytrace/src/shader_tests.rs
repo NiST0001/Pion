@@ -1,6 +1,37 @@
 // SPDX-License-Identifier: MIT
 
 #[test]
+fn dot_matrix_is_a_compact_linear_background_pass() {
+    let source = include_str!("shaders/dot_matrix.wgsl");
+    let module = validate_shader("dot-matrix", source);
+    assert_struct_span(&module, "Params", 32);
+    assert_eq!(module.entry_points.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["vs", "fs"]);
+    assert!(source.contains("let columns = 100.0"));
+    assert!(source.contains("textureLoad(mask"));
+    assert!(!source.contains("textureStore"));
+    assert!(!source.contains("exp("));
+    // Alpha and time feed radiance only; all cells share a fixed core support.
+    assert!(source.contains("let cell_center = cell + vec2<f32>(0.5)"));
+    assert!(source.contains("let local = position.xy / spacing - cell_center"));
+    assert!(source.contains("let radius = 0.155"));
+    // The unlit floor is 35x dimmer; fully covered text keeps its original 1.635 energy.
+    assert!(source.contains("let energy = mix(0.001, 1.635, ink) * energy_field * p.brightness"));
+    assert!(source.contains("-> f32 {\n    switch mode"));
+    assert!(!source.contains("scatter"));
+    assert!(!source.contains("offset"));
+    assert!(!source.contains("var radius"));
+    assert!(!source.contains("let soft"));
+    assert!(source.contains("/ min(size.x, size.y)"));
+    assert!(source.contains("vec2<f32>(cos(p.direction), sin(p.direction))"));
+    assert!(source.contains("dot(pos, direction) * 3.5 - t * 0.19634954 * p.color_phase_enabled"));
+    assert!(source.contains("let t = select(p.time, 0.0, p.mode == 5u)"));
+    let renderer = include_str!("renderer.rs");
+    assert!(renderer.contains("self.write_uniforms(image_background || dots_active"));
+    assert!(renderer.contains("let procedural = !image_background && !dots_active"));
+    assert!(renderer.contains("let frost_dirty = background_dirty || !self.frame.frost_valid"));
+}
+
+#[test]
 fn media_display_transform_preserves_sdr_grays() {
     let resolve = include_str!("shaders/resolve.wgsl");
     assert!(resolve.contains("if ((u.counts.w & 2u) != 0u) { return min(c,vec3f(1.0)); }"));

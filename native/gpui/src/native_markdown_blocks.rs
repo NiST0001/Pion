@@ -48,6 +48,14 @@ type Definitions<'a> = HashMap<&'a str, &'a str>;
 
 const CODE_ACCENT: u32 = 0xffd99d;
 const CODE_BACKGROUND: u32 = 0x253238;
+// The renderer expands monochrome glyph ink by 1 logical px. Keep a
+// further logical pixel for fractional-DPI snapping inside ancestor masks.
+const INK_CLEARANCE: f32 = 2.;
+
+fn heading_metrics(level: u8) -> (f32, f32) {
+    let size = match level { 1 => 27., 2 => 23., 3 => 21., _ => 19. };
+    (size, size + 12.)
+}
 
 fn underline() -> UnderlineStyle {
     UnderlineStyle { thickness: px(1.), color: None, wavy: false }
@@ -262,11 +270,15 @@ impl OwnedBlocks {
                         link_text(label, layout, inline.links.clone(), open.clone(), render.selection.cloned()).into_any_element()
                     } else { label }
                 };
-                let body = div().min_w_0().child(leaf);
+                // Reserve ink space in layout for both the animated and settled
+                // leaf; keep their shared text/selection geometry untouched.
+                let body = div().min_w_0().px(px(INK_CLEARANCE)).py(px(INK_CLEARANCE)).child(leaf);
                 match kind {
                     TextKind::Prose => body,
-                    TextKind::Heading(level) => body.font_weight(FontWeight::BOLD)
-                        .text_size(px(match level { 1 => 27., 2 => 23., 3 => 21., _ => 19. })),
+                    TextKind::Heading(level) => {
+                        let (size, height) = heading_metrics(*level);
+                        body.font_weight(FontWeight::BOLD).text_size(px(size)).line_height(px(height))
+                    },
                     TextKind::Code => div().min_w_0().flex().flex_col().rounded(px(6.)).p_2()
                         .border_1().border_color(rule).when(!render.forced, |d| d.bg(rgb(CODE_BACKGROUND)))
                         .when_some(render.open, |d, action| d.child(div().flex().justify_end().mb_1()
@@ -276,7 +288,8 @@ impl OwnedBlocks {
             }
             Block::Quote(children) => self.column(children, render).pl_3().border_l_2().border_color(rule).into_any_element(),
             Block::List(items) => div().min_w_0().flex().flex_col().gap_1().children(items.iter().map(|(marker, item)| {
-                div().flex().min_w_0().gap_2().child(div().flex_none().child(marker.clone()))
+                div().flex().min_w_0().gap_2().child(div().flex_none()
+                    .px(px(INK_CLEARANCE)).py(px(INK_CLEARANCE)).child(marker.clone()))
                     .child(self.column(item, render).flex_1())
             })).into_any_element(),
             Block::Table(rows) => div().min_w_0().flex().flex_col().children(rows.iter().enumerate().map(|(i, cells)| {
@@ -299,7 +312,7 @@ fn code_copy_button(inline: &Inline, action: MarkdownLinkAction, forced: bool,
     // Use the same text as the styled leaf, without fences, trimming, or visual wraps.
     let text = inline.text.clone();
     Button::new(id).accessibility_label("复制代码").child("复制代码")
-        .px_2().h(px(24.)).text_size(px(12.)).border_1().rounded(px(5.))
+        .px_2().h(px(28.)).text_size(px(12.)).line_height(px(18.)).border_1().rounded(px(5.))
         .border_color(rgb(if forced { 0xffffff } else { MUTED }))
         .focus_visible(|style| style.border_color(rgb(0xffffff)))
         // Use the button's clipped, per-frame hitbox to mask text underneath,
@@ -369,6 +382,15 @@ fn visit_text(blocks: &[Block], visit: &mut impl FnMut(LeafKey, &SharedString)) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headings_keep_outline_clearance_without_inheriting_prose_line_height() {
+        for level in 1..=6 {
+            let (size, height) = heading_metrics(level);
+            assert!(height - size >= 2. * INK_CLEARANCE + 2.);
+        }
+        assert_eq!(heading_metrics(1).0, 27.);
+    }
 
     #[test]
     fn maintained_parser_projects_inert_formats() {

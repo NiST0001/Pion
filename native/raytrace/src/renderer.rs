@@ -206,6 +206,8 @@ pub struct Renderer {
     panel_gpu: Option<crate::panel_gpu::PanelGpu>,
     image_background: Option<crate::image_background::ImageBackground>,
     media_revision: Option<(u64, u64)>,
+    dot_matrix: Option<crate::dot_matrix::DotMatrix>,
+    dot_bloom: Option<crate::dot_bloom::DotBloom>,
     materials_dirty: bool,
     fog_dirty: bool,
     interaction: Interaction,
@@ -336,7 +338,7 @@ impl Renderer {
             glass_roughness: defaults.reflection_roughness, background_blur: defaults.background_blur,
             glass_edge_width: defaults.glass_edge_width, glass_surface: None, composer_visible: true, glass_color: defaults.glass_color,
             glass_opacity: defaults.glass_opacity, sharpen: defaults.sharpen, geometry_dirty: false,
-            background_geometry_dirty: false, panel_gpu: None, image_background: None, media_revision: None,
+            background_geometry_dirty: false, panel_gpu: None, image_background: None, media_revision: None, dot_matrix: None, dot_bloom: None,
             materials_dirty: false, fog_dirty: false, interaction: Interaction::default(),
             scene_seconds: 0.0, submitted_scene_seconds: 0.0, source_seconds: 0.0,
             aa: AntiAliasing::default(), scene_dirty: false, was_moving: false,
@@ -368,9 +370,12 @@ impl Renderer {
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
         let size = frame_size(width, height, &self.options, &self.device.limits())?;
         if (self.config.width, self.config.height) == (width, height) { return Ok(()); }
+        admit_frame_images(size, self.dot_matrix.is_some())?;
         self.check_error()?;
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let frame = FrameResources::new(&self.device, &self.pipelines, &self.uniform, &self.lens_input_uniform, &self.ui_material_buffer, &self.ui_lights_buffer, &self.ui_style_buffer, &self.buffers, &self.scene, size, self.image_background.as_ref().map(|image|image.view()));
+        let bloom_targets = frame.as_ref().ok().and_then(|frame| self.dot_bloom.as_ref().map(|bloom|
+            bloom.resized(&self.device, frame.background.view(), size)));
         let mut config = self.config.clone();
         config.width = width; config.height = height;
         if frame.is_ok() { if let Some(surface) = &self.surface { surface.configure(&self.device, &config); } }
@@ -381,6 +386,7 @@ impl Renderer {
         self.end_drag(false);
         self.config = config;
         self.frame = frame;
+        if let (Some(bloom), Some(targets)) = (&mut self.dot_bloom, bloom_targets) { bloom.replace_targets(targets); }
         // The next host prepaint supplies the new logical viewport measurements.
         self.chat_glass = Default::default();
         self.chat_dirty = false;
@@ -389,18 +395,20 @@ impl Renderer {
     }
     /// Optional host-owned resolve cache shares the renderer's frame image ceiling.
     pub fn admits_host_frame_image(&self, bytes: u64) -> bool {
-        frame_image_bytes(self.frame.size).and_then(|base| base.checked_add(bytes))
+        frame_image_bytes_with_dots(self.frame.size, self.dot_matrix.is_some()).and_then(|base| base.checked_add(bytes))
             .is_some_and(|total| total <= FRAME_IMAGE_BUDGET)
     }
     pub fn needs_frame(&self, moving: bool) -> bool {
-        let procedural = self.image_background.is_none();
+        let procedural = self.image_background.is_none() && self.dot_matrix.is_none();
+        let dots_dirty = self.dot_matrix.as_ref().is_some_and(|dots|
+            dots.dirty(self.frame.size, self.scene_seconds) || self.frame.background.is_dirty());
         moving || self.was_moving || self.capture_pending.as_ref().is_some_and(|request|
             request.expected_size.is_none_or(|size| size == (self.config.width, self.config.height)))
             || self.display_dirty || !self.frame.lens_valid || !self.frame.frost_valid || self.ui_dirty || self.geometry_dirty
             || self.ui_lights_upload.is_some() || self.ui_light_gains.is_none()
             || self.scene_dirty || self.materials_dirty || (self.glass && self.chat_dirty)
             || self.chat_coating() != self.accepted_chat_coating
-            || (procedural && (self.frame.background.is_dirty() || self.background_geometry_dirty || self.fog_dirty
+            || dots_dirty || (procedural && (self.frame.background.is_dirty() || self.background_geometry_dirty || self.fog_dirty
                 || self.buffers.fog.clock.plan(self.scene_seconds).is_some()))
     }
     fn global_panel_values(&self, paused: bool) -> crate::panel::PanelValues {
@@ -522,11 +530,16 @@ impl Renderer {
     pub fn set_scene_time(&mut self, seconds: f64) {
         if !seconds.is_finite() || seconds < self.source_seconds { return; }
         if self.image_background.is_some() { self.source_seconds = seconds; return; }
+        if self.dot_matrix.as_ref().is_some_and(|dots| !dots.animated()) {
+            self.source_seconds = seconds;
+            return;
+        }
         let next = phase_step(self.scene_seconds, seconds-self.source_seconds, self.scene.parameters.motion_speed);
         self.source_seconds = seconds;
         if !self.is_dragging() && next != self.scene_seconds {
             self.scene_seconds = next;
-            self.scene_dirty = true;
+            // Dot poses live entirely on the GPU; the legacy Scene stays at rest.
+            if self.dot_matrix.is_none() { self.scene_dirty = true; }
         }
     }
     pub fn begin_drag(&mut self, uv: [f32; 2], grab_radius: f32) -> bool {
@@ -553,7 +566,58 @@ impl Renderer {
         ended
     }
     pub fn is_dragging(&self) -> bool { self.interaction.is_dragging() }
-    pub fn motion_running(&self) -> bool { self.image_background.is_none() && self.scene.parameters.motion_speed > 0.0 }
+    pub fn motion_running(&self) -> bool {
+        self.image_background.is_none() && self.scene.parameters.motion_speed > 0.0
+            && self.dot_matrix.as_ref().is_none_or(|dots| dots.animated())
+    }
+    /// Install a host-prefitted, top-down alpha canvas (text or SVG) on the finite Z=0 backdrop.
+    /// The mask is bounded to 4 MiB; no IO, fonts, extracted lights or full-frame allocations.
+    pub fn set_dot_matrix_background(&mut self, width: u32, height: u32, alpha: &[u8],
+        animation: crate::dot_matrix::DotAnimation) -> Result<(), String> {
+        admit_frame_images(self.frame.size, true)?;
+        self.check_error()?;
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let created = crate::dot_matrix::DotMatrix::new(&self.device, &self.queue, width, height, alpha, animation);
+        let bloom = self.dot_bloom.is_none().then(|| crate::dot_bloom::DotBloom::new(
+            &self.device, self.frame.background.view(), self.frame.size));
+        let source = self.frame.frost.source_group(&self.device, &self.pipelines.frost,
+            &self.uniform, &self.lens_input_uniform, self.frame.background.view());
+        let optics = self.lens_optical_group(&self.ui_lights_buffer, None);
+        let validation = pollster::block_on(scope.pop());
+        let mut dots = created?;
+        if let Some(error) = validation { return Err(format!("dot matrix validation: {error}")); }
+        self.check_error()?;
+        if let Some(previous) = &self.dot_matrix { dots.set_style(previous.style())?; }
+        self.dot_matrix = Some(dots);
+        if let Some(bloom) = bloom { self.dot_bloom = Some(bloom); }
+        self.image_background = None;
+        self.media_revision = None;
+        self.frame.frost.source = source;
+        self.frame.lens_optics = optics;
+        self.frame.background.invalidate();
+        self.frame.frost_valid = false;
+        self.frame.lens_valid = false;
+        Ok(())
+    }
+    pub fn set_dot_matrix_animation(&mut self, animation: crate::dot_matrix::DotAnimation) -> Result<(), String> {
+        self.check_error()?;
+        let dots = self.dot_matrix.as_mut().ok_or("dot matrix background unavailable")?;
+        dots.set_animation(animation);
+        Ok(())
+    }
+    /// Change dot emission and background-only bloom without reallocating GPU resources.
+    pub fn set_dot_matrix_style(&mut self, style: crate::dot_matrix::DotStyle) -> Result<(), String> {
+        style.validate()?;
+        self.check_error()?;
+        let dots = self.dot_matrix.as_mut().ok_or("dot matrix background unavailable")?;
+        if dots.style() != style {
+            dots.set_style(style)?;
+            self.frame.background.invalidate();
+            self.frame.frost_valid = false;
+            self.frame.lens_valid = false;
+        }
+        Ok(())
+    }
     /// One explicit local image per instance. The original procedural scene stays available on restart.
     pub fn set_image_background(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
         if self.image_background.is_some() { return Err("image background already configured".into()); }
@@ -576,6 +640,10 @@ impl Renderer {
         self.frame.frost.source = source_group;
         self.frame.lens_optics = optics;
         self.image_background = Some(image);
+        self.dot_matrix = None;
+        // Wgpu retains submitted resource references through actual queue completion.
+        self.dot_bloom = None;
+        self.frame.lens_valid = false;
         self.media_revision = Some((source, sequence));
         self.frame.frost_valid = false;
         eprintln!("[pion-raytrace] media source={source} frame={sequence} {width}x{height}; finite cover plane");
@@ -675,6 +743,19 @@ impl Renderer {
     pub fn set_layout_glass(&mut self, surfaces: &[crate::glass_surface::ChatGlassSurface],
         sidebar_lens: Option<crate::glass_surface::ChatGlassSurface>) -> Result<bool, String> {
         let chat = chat_glass::ChatGlass::new(surfaces, sidebar_lens)?;
+        if self.chat_glass == chat { return Ok(false); }
+        self.chat_glass = chat;
+        self.chat_dirty = true;
+        Ok(true)
+    }
+
+    /// Replaces measured glass with ordinary patches and finite foreground slabs.
+    /// Foreground tuples carry world-space front Z; they share the original
+    /// 64-descriptor budget, clip, material and resolve path. Empty lists retire all.
+    /// Invalid depth or geometry leaves the previous snapshot intact.
+    pub fn set_depth_layout_glass(&mut self, surfaces: &[crate::glass_surface::ChatGlassSurface],
+        foreground: &[(crate::glass_surface::ChatGlassSurface, f32)]) -> Result<bool, String> {
+        let chat = chat_glass::ChatGlass::with_depth(surfaces, foreground, None)?;
         if self.chat_glass == chat { return Ok(false); }
         self.chat_glass = chat;
         self.chat_dirty = true;
@@ -853,6 +934,8 @@ impl Renderer {
             return Ok(());
         }
         let image_background = self.image_background.is_some();
+        let dots_active = self.dot_matrix.is_some();
+        let procedural = !image_background && !dots_active;
         if self.scene_dirty || self.geometry_dirty {
             let pose_changed = self.scene.set_pose(self.scene_seconds, self.interaction.offsets());
             self.geometry_dirty |= pose_changed;
@@ -881,14 +964,14 @@ impl Renderer {
             // The uniform count bounds the live range, so the old tail need not be uploaded.
             if !gpu.is_empty() { self.queue.write_buffer(&self.ui_lights_buffer, 0, bytemuck::cast_slice(gpu)); }
         }
-        let lighting_changed = self.fog_dirty && !image_background;
+        let lighting_changed = self.fog_dirty && procedural;
         if lighting_changed { self.buffers.fog.upload(&self.queue, &self.scene); }
-        let flow_step = if image_background { None } else { self.buffers.fog.clock.plan(self.scene_seconds) };
+        let flow_step = if procedural { self.buffers.fog.clock.plan(self.scene_seconds) } else { None };
         if let Some(step) = flow_step {
             self.buffers.fog.flow.prepare(&self.queue, step.dt, step.phase, step.reset);
         }
         let fog_changed = lighting_changed || flow_step.is_some();
-        if self.background_geometry_dirty && !image_background {
+        if self.background_geometry_dirty && procedural {
             if let Err(error) = self.frame.background.refresh(&self.device, &self.queue, &self.scene) {
                 let validation = pollster::block_on(scope.pop());
                 return Err(validation.map_or(error.clone(), |gpu| format!("{error}; GPU validation: {gpu}")));
@@ -896,7 +979,9 @@ impl Renderer {
         } else if fog_changed {
             self.frame.background.invalidate();
         }
-        let background_dirty = !image_background && self.frame.background.is_dirty();
+        let background_dirty = if let Some(dots) = &self.dot_matrix {
+            dots.dirty(self.frame.size, self.scene_seconds) || self.frame.background.is_dirty()
+        } else { !image_background && self.frame.background.is_dirty() };
         let frost_dirty = background_dirty || !self.frame.frost_valid;
         let chat_upload = self.glass && self.chat_dirty;
         if chat_upload { self.chat_glass.upload(&self.queue, &self.uniform); }
@@ -905,7 +990,7 @@ impl Renderer {
             && !self.display_dirty && self.chat_coating() == self.accepted_chat_coating && self.capture_pending.is_none() {
             self.plan_lamp_damage(&lens_slots)
         } else { None };
-        let (contact_opacity, _damage) = self.write_uniforms(image_background, &lens_slots, damage);
+        let (contact_opacity, _damage) = self.write_uniforms(image_background || dots_active, &lens_slots, damage);
         let lens_dirty = optical_invalid || self.ui_lights_upload.is_some() || self.frame.lens_contact_opacity != contact_opacity;
 
         if let Some(timing) = &mut timing { timing.mark(1); }
@@ -924,7 +1009,15 @@ impl Renderer {
         if fog_changed {
             self.buffers.fog.flow.encode_compose(&mut encoder, flow_step.is_some(), gpu_frame.as_mut().map(|frame| frame.compute_writes(Stage::FogCompose)));
         }
-        if background_dirty {
+        if background_dirty && dots_active {
+            self.dot_matrix.as_ref().expect("active dot matrix").encode(&self.queue, &mut encoder,
+                self.frame.background.view(), self.frame.size, self.scene_seconds);
+            if let Some(bloom) = &self.dot_bloom {
+                let gain = self.dot_matrix.as_ref().expect("active dot matrix").style().bloom;
+                bloom.encode(&self.queue, &mut encoder, self.frame.background.view(), self.frame.size, gain);
+            }
+        }
+        if background_dirty && !dots_active {
             let fog_query = gpu_frame.as_mut().map(|frame| {
                 let writes = frame.compute_writes(Stage::FogPrefix);
                 (writes.query_set.clone(), writes.beginning_of_pass_write_index, writes.end_of_pass_write_index)
@@ -1050,6 +1143,7 @@ impl Renderer {
             self.buffers.fog.flow.commit();
             self.buffers.fog.clock.commit(step);
         }
+        if let Some(dots) = &mut self.dot_matrix { dots.accept(self.frame.size, self.scene_seconds); }
         self.frame.background.mark_clean();
         self.frame.frost_valid = true;
         self.frame.lens_valid = true;
@@ -1254,10 +1348,18 @@ fn frame_size(width: u32, height: u32, options: &RenderOptions, limits: &wgpu::L
     if width == 0 || height == 0 || width > max || height > max { return Err("frame dimensions exceed GPU limits".into()); }
     let scaled = |n| ((f64::from(n) * f64::from(options.render_scale)).round() as u32).max(1);
     let size = (scaled(width), scaled(height));
-    if frame_image_bytes(size).is_none_or(|bytes| bytes > FRAME_IMAGE_BUDGET) {
+    admit_frame_images(size, false)?;
+    Ok(size)
+}
+fn admit_frame_images(size: (u32, u32), dots: bool) -> Result<(), String> {
+    if frame_image_bytes_with_dots(size, dots).is_none_or(|bytes| bytes > FRAME_IMAGE_BUDGET) {
         return Err("HDR frame images exceed the 1 GiB image budget; choose an explicit render scale".into());
     }
-    Ok(size)
+    Ok(())
+}
+fn frame_image_bytes_with_dots(size: (u32, u32), dots: bool) -> Option<u64> {
+    let base = frame_image_bytes(size)?;
+    if dots { base.checked_add(crate::dot_bloom::byte_size(size)?) } else { Some(base) }
 }
 fn frame_image_bytes(size: (u32, u32)) -> Option<u64> {
     let pixels = u64::from(size.0) * u64::from(size.1);
@@ -1410,6 +1512,20 @@ fn compute(encoder: &mut wgpu::CommandEncoder, pipeline: &wgpu::ComputePipeline,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dot_bloom_images_are_charged_only_for_active_dots() {
+        let size = (1921, 1081);
+        let base = frame_image_bytes(size).unwrap();
+        let bloom = crate::dot_bloom::byte_size(size).unwrap();
+        assert_eq!(frame_image_bytes_with_dots(size, false), Some(base));
+        assert_eq!(frame_image_bytes_with_dots(size, true), base.checked_add(bloom));
+        assert_eq!(bloom, 481 * 271 * 16);
+        // Find an otherwise admitted frame at the exact resource boundary.
+        let edge = (1..8192).map(|width| (width, 4096)).find(|&size|
+            admit_frame_images(size, false).is_ok() && admit_frame_images(size, true).is_err());
+        assert!(edge.is_some());
+    }
 
     fn damage_contains([a, b]: [u32; 2], x: u32, y: u32) -> bool {
         ((a & 65535)..(b & 65535)).contains(&x) && ((a >> 16)..(b >> 16)).contains(&y)

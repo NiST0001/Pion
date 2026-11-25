@@ -47,9 +47,6 @@ impl Recovery {
     pub(super) fn remember_unknown(&mut self, target: &ConversationTarget, ticket: &str) {
         if let Some(key) = session_key(target) { self.expected.insert(key, ticket.to_owned()); }
     }
-    pub(super) fn unresolved(&self, target: &ConversationTarget) -> bool {
-        session_key(target).is_some_and(|key| self.expected.contains_key(&key))
-    }
 }
 
 fn status_notice(payload: Option<&Value>, target: &ConversationTarget) -> &'static str {
@@ -152,7 +149,6 @@ impl Workspace {
             RewindClick::Status => {
                 if lane_busy { return; }
                 self.workbench.recovery.offer = None;
-                self.workbench.row = None;
                 let guard = if self.recovery_mutation_ready(&original, content, window, cx)
                     && let Some((entity, editor)) = self.recovery_editor(&original, content, window, cx)
                     && self.drafts.set_selection(Some(&original)).is_ok() {

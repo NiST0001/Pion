@@ -303,7 +303,10 @@ impl Workspace {
         let command = intent.command;
         if confirmed.as_ref().is_some_and(|before| *before != snapshot)
             || snapshot.conversation_mode() != self.chat.current_mode() {
-            self.command_notice = Some("当前模式已变化；请刷新运行状态后重新执行命令。".into());
+            // This consumed, receipt-bound command is one causal refresh hint.
+            // A failed State read remains a notice until another explicit intent.
+            self.chat.refresh_state_now();
+            self.command_notice = Some("当前模式已变化；已请求更新运行状态，草稿已保留。确认状态后可重新执行命令。".into());
             return;
         }
         let Some(current) = command.current(&snapshot) else { return; };

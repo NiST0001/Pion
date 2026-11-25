@@ -7,18 +7,17 @@ use crate::controls::primary_activation;
 
 use super::{
     SidebarView,
-    session_orbit::{MARK_BOX, SELECTED_GLASS_RADIUS},
+    session_orbit::MARK_BOX,
     session_route,
     tree::{DisplayRow, NodeKey, Row, SessionKey},
 };
 
 mod measured_row;
+mod selected_glass;
 use measured_row::MeasuredRow;
 
 const HEADER_HEIGHT: f32 = 48.;
 const TAIL: f32 = 10.;
-// Keep guides off the glass, including a quarter pixel of clearance.
-const ORBIT_OVERHANG: f32 = SELECTED_GLASS_RADIUS + 0.25 - MARK_BOX * 0.5;
 const MARK_GAP: f32 = 12.;
 
 struct Insets {
@@ -108,6 +107,8 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> Div {
         let enabled = self.session_rows_enabled() && window.is_visible() && window.is_window_active();
+        let selected_glass = crate::glass_window::RootView::selected_session_glass(&cx.entity(), window, cx);
+        if let Some(glass) = &selected_glass { glass.set(None); }
         let rows = self.tree.project_rows(&self.project.query);
         let searching = !self.project.query.is_empty();
         let heights = occupied_heights(&rows);
@@ -223,34 +224,44 @@ impl SidebarView {
             };
             let id = SharedString::from(id);
             let mark_x = insets.mark_x(depth);
+            let session = matches!(&row, Row::Session { .. });
+            // Session titles are presentation only; the marker owns every action.
+            let mut presentation = div().relative().w_full().h(px(height)).opacity(opacity)
+                .font_weight(weight).text_size(px(size)).line_height(px(size + 8.))
+                .text_color(color(ink));
             let mut button = Button::new(id.clone())
                 .relative()
                 .opacity(opacity)
                 .w_full()
                 .h(px(height))
                 .flex_none()
-                .pl(px(mark_x))
-                .pr(px(insets.gutter))
+                .pl(px(if session { 0. } else { mark_x }))
+                .pr(px(if session { 0. } else { insets.gutter }))
                 .gap(px(MARK_GAP))
                 .justify_start()
                 .items_center()
                 .overflow_hidden()
                 .font_weight(weight)
-                .text_size(px(size))
+                .text_size(px(size)).line_height(px(size + 8.))
                 .text_color(color(ink))
-                .focus_visible(|style| style.border_0().underline())
+                .focus_visible(move |style| {
+                    if session {
+                        style.rounded(px(selected_glass::CORNER)).border_1().border_color(rgb(0xffffff))
+                    } else {
+                        style.border_0().underline()
+                    }
+                })
                 .accessibility_label(match &row {
                     Row::Session { key, .. } => format!("{name}，{}", key.source()).into(),
                     _ => name.clone(),
                 });
-            // Draw only guides that clear the marker and its orbit.
+            // Draw only guides that clear the shared ring's marker slot.
             for level in 0..depth.min(insets.max_depth) {
                 let x = insets.mark_x(level) + (MARK_BOX - insets.guide) * 0.5;
-                if x + insets.guide > mark_x - ORBIT_OVERHANG {
+                if x + insets.guide > mark_x {
                     break;
                 }
-                button = button.child(
-                    div()
+                let guide = div()
                         .absolute()
                         .left(px(x))
                         .top(px(0.))
@@ -260,8 +271,12 @@ impl SidebarView {
                             rgba(0xffffff99)
                         } else {
                             rgba(0xa8c4d044)
-                        }),
-                );
+                        });
+                if session {
+                    presentation = presentation.child(guide);
+                } else {
+                    button = button.child(guide);
+                }
             }
             let (expanded, selected) = match &row {
                 Row::Group { expanded, .. } => (Some(*expanded), false),
@@ -272,6 +287,10 @@ impl SidebarView {
             } else {
                 button.selected(selected).aria_selected(selected)
             };
+            if selected && in_target && forced {
+                button = button.rounded(px(selected_glass::CORNER)).border_1().border_color(color(0xffffff));
+            }
+            let row_glass = (selected && in_target && !forced).then(|| selected_glass.clone()).flatten();
             let revealed = in_target && occupied >= height;
             let filtered_folder = self.tree.status_filter_active()
                 && matches!(&row, Row::Group { key: NodeKey::BackendFolder { .. }, .. });
@@ -283,8 +302,7 @@ impl SidebarView {
             let pending = matches!(&row, Row::Session { key: SessionKey::Backend { project, route }, .. }
                 if self.has_pending_marker(project, route));
             if pending {
-                button = button.accessibility_label(format!("{name}，有待处理请求"))
-                    .child(div().size(px(6.)).flex_none().rounded_full().bg(color(0x7acfff)));
+                button = button.accessibility_label(format!("{name}，有待处理请求"));
             }
             let label = div().min_w(px(0.)).truncate().child(name);
             #[cfg(test)]
@@ -302,7 +320,20 @@ impl SidebarView {
                 }
                 _ => label,
             };
-            button = button.child(label).when(enabled, |button| {
+            if session {
+                let title = div().absolute().left(px(mark_x + MARK_BOX + MARK_GAP))
+                    .right(px(insets.gutter)).top(px(0.)).h(px(height))
+                    .flex().items_center().gap(px(MARK_GAP))
+                    .overflow_hidden().occlude()
+                    .when(pending, |title| title.child(
+                        div().size(px(6.)).flex_none().rounded_full().bg(color(0x7acfff)),
+                    ))
+                    .child(label);
+                presentation = presentation.child(title);
+            } else {
+                button = button.child(label);
+            }
+            button = button.when(enabled, |button| {
                 button.when(guard_press, |button| button.capture_any_mouse_down(cx.listener(Self::guard_project_press)))
                     .on_click(cx.listener(move |this, event, window, cx| {
                     // The measured button owns pointer, keyboard and accessibility
@@ -339,6 +370,10 @@ impl SidebarView {
             });
             content = content.child(MeasuredRow {
                 button: Some(button),
+                presentation: session.then_some(presentation),
+                button_x: if session { mark_x } else { 0. },
+                button_width: session.then_some(MARK_BOX),
+                glass: row_glass,
                 menu,
                 occupied,
                 height,
@@ -466,7 +501,8 @@ mod tests {
                                     NodeKey::Branch("/demo/pion-feature"),
                                     false,
                                 );
-                                view.tree.advance_disclosures(0.09, false);
+                                // Half of the 135 ms opening travel: a 23 px aperture.
+                                view.tree.advance_disclosures(0.0675, false);
                             }
                             view
                         })
@@ -498,8 +534,14 @@ mod tests {
                     expected
                 );
                 assert_eq!(m.heading_size, px(20.));
-                assert_eq!(m.project_size, px(28.));
-                assert_eq!(m.title_size, px(21.));
+                // Occupied row slots remain measured across the whole scroll
+                // extent; labels are prepainted only inside the actual clip.
+                let row_visible = |index: usize| {
+                    let visible = m.rows[index].intersect(&scroll);
+                    visible.size.width > px(0.) && visible.size.height > px(0.)
+                };
+                assert_eq!(m.project_size, px(if row_visible(1) { 28. } else { 0. }));
+                assert_eq!(m.title_size, px(if row_visible(2) { 21. } else { 0. }));
                 assert!((m.clip.top() - scroll.top()).as_f32().abs() <= 1.);
                 assert!((m.clip.bottom() - scroll.bottom()).as_f32().abs() <= 1.);
                 let max = view.session_scroll.native().max_offset().y.as_f32();

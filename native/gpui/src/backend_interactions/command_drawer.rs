@@ -39,11 +39,13 @@ pub(super) struct Body {
     clone_actions: Vec<AnyElement>,
     resume_rows: Vec<AnyElement>,
     resume_cancel: Option<AnyElement>,
+    history_recovery: Vec<AnyElement>,
 }
 
 impl Body {
     pub(super) fn push(&mut self, action: WorkspaceAction, button: AnyElement) {
         match action {
+            WorkspaceAction::RetryHistory | WorkspaceAction::EarlierHistory | WorkspaceAction::LaterHistory => self.history_recovery.push(button),
             WorkspaceAction::Model(_, ModelAction::Choose(_) | ModelAction::Current(_)) => self.choices.push(button),
             WorkspaceAction::Model(..) => self.model_actions.push(button),
             WorkspaceAction::CloneSession(..) => self.clone_actions.push(button),
@@ -55,14 +57,20 @@ impl Body {
     }
 
     pub(super) fn render(self, controls: &WorkspaceControls, clone_label: Option<&SharedString>, palette: NativePalette, interactive: bool) -> Div {
-        let Self { choices, model_actions, mode_actions, clone_actions, resume_rows, resume_cancel } = self;
-        if choices.is_empty() && model_actions.is_empty() && mode_actions.is_empty() && clone_actions.is_empty() && resume_cancel.is_none() { return div(); }
+        let Self { choices, model_actions, mode_actions, clone_actions, resume_rows, resume_cancel, history_recovery } = self;
+        if choices.is_empty() && model_actions.is_empty() && mode_actions.is_empty() && clone_actions.is_empty()
+            && resume_cancel.is_none() && history_recovery.is_empty() { return div(); }
         let c = palette.colors();
         let heading = |label: String| div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(label);
         let row = |buttons: Vec<AnyElement>| div().min_w_0().flex().flex_wrap().gap_2().children(buttons);
         // The status disclosure supplies the glass, scroll aperture and motion.
         let mut body = div().w_full().min_w_0().flex().flex_col().gap_2().p_2()
             .text_size(px(12.)).text_color(rgb(c.text));
+        if !history_recovery.is_empty() {
+            body = body.child(div().id("backend-history-recovery").min_w_0().flex().flex_col().gap_1()
+                .child(div().child("历史读取失败 · 保留原页"))
+                .child(row(history_recovery)));
+        }
         if !choices.is_empty() || !model_actions.is_empty() {
             let mut lines = controls.model_label.as_deref().unwrap_or("模型与思考等级").lines();
             let picker = div().id("backend-model-picker").min_w_0().flex().flex_col().gap_1()

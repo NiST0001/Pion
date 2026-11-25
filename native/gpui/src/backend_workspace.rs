@@ -591,7 +591,6 @@ impl Workspace {
         if active == self.active { return false; }
         self.active = active;
         if !active {
-            self.retire_rewind_confirmation();
             self.retire_recovery_display(cx);
             self.set_auth_surface(false, cx);
             self.retire_inline_references(cx);
@@ -629,7 +628,6 @@ impl Workspace {
         self.notice = None;
         self.retire_inline_references(cx);
         if self.chat.route() != requested {
-            self.retire_rewind_confirmation();
             self.retire_recovery_display(cx);
             self.retire_queue_actions();
             self.retire_close_offer();
@@ -1650,15 +1648,25 @@ impl Workspace {
             }
             if let OwnerEvent::Response(response) = &event
                 && response.method == Method::HistoryPage
-                && let Some(flight) = self.page.get(&response.ticket)
-                && (!history_input_allowed || self.chat.selection_revision() != flight.selection
-                    || !flight.guard.current(content.read(cx), &flight.route)
-                    || self.chat.route() != Some(flight.route.as_str())
-                    || content.read(cx).history_viewport(&flight.route) != flight.viewport)
+                && let Some(flight) = self.page.get_mut(&response.ticket)
             {
-                // Any actual scroll or viewport move during the read keeps the
-                // old window rather than overriding the user's newer position.
-                self.chat.retire_history_page(response.ticket);
+                let current = content.read(cx).history_viewport(&flight.route);
+                if matches!(&flight.guard, PageGuard::Edge(_))
+                    && let (Some((before, offset)), Some((bounds, now))) = (flight.viewport, current)
+                    && before == bounds
+                    && let HistoryPlacement::Preserve { relative_y, .. } = &mut flight.placement
+                {
+                    // Same-direction wheel/touch movement during the actual
+                    // read stays attached to the original certified SDK row.
+                    *relative_y += now.y - offset.y;
+                    flight.viewport = current;
+                }
+                if !history_input_allowed || self.chat.selection_revision() != flight.selection
+                    || !flight.guard.current(content.read(cx), &flight.route)
+                    || self.chat.route() != Some(flight.route.as_str()) || current != flight.viewport
+                {
+                    self.chat.retire_history_page(response.ticket);
+                }
             }
             pending_target = self.pending_jump_receipt(&event).or(pending_target);
             let discovering_workspace = !self.chat.has_workspace();
@@ -2698,21 +2706,14 @@ impl Workspace {
                 actions.push((WorkspaceAction::DraftMedia, "附件与引用".into()));
             }
             if let Some(browser) = history {
-                if browser.can_older() { actions.push((WorkspaceAction::EarlierHistory, "更早".into())); }
-                if browser.can_newer() {
-                    actions.push((WorkspaceAction::LaterHistory, "更晚".into()));
-                }
-                if browser.error().is_some() && !browser.can_newer() {
+                if browser.error().is_some() {
+                    if browser.can_older() { actions.push((WorkspaceAction::EarlierHistory, "重试读取更早历史".into())); }
+                    if browser.can_newer() { actions.push((WorkspaceAction::LaterHistory, "重试读取更晚历史".into())); }
                     actions.push((WorkspaceAction::RetryHistory, "重读最近历史".into()));
                 }
             }
-            if self.chat.can_retry_draft_start() {
-                actions.push((WorkspaceAction::RefreshRuntime, "重试启动 Agent 运行时".into()));
-            }
-            if !self.chat.can_resume() && self.chat.interactive() && self.chat.session_path().is_some() && !self.chat.busy()
-                && !self.chat.can_send() && !self.chat.mutation_pending() && !self.chat.resume_unknown() {
-                actions.push((WorkspaceAction::RefreshRuntime, "刷新运行状态".into()));
-            }
+            // Runtime metadata is sampled by the matched selection/start/resume
+            // receipts. Publication never schedules retries from a stale/error state.
             if self.chat.draft_selection_ready() && scoped_draft.zip(editor.as_ref())
                 .is_some_and(|(s, editor)| s.route == route && self.drafts.can_retry(s, editor))
             {

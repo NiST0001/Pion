@@ -16,7 +16,7 @@ use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use gpui::{canvas, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, rgba, Bounds, Context, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Render, ScrollHandle, Window};
 use gpui_base::Button;
-use pion_raytrace_lab::glass_surface::{ChatGlassSurface, GlassSurface};
+use pion_raytrace_lab::glass_surface::GlassSurface;
 use pion_raytrace_lab::ui_material::{UiLight, UiLightShape};
 use pion_ui::{animation::ScalarTransition, effects::motion::MotionClock, sidebar::{SidebarMode, SidebarMotion}};
 use crate::controls::{primary_activation, SmoothScrollHandle};
@@ -31,12 +31,8 @@ pub(crate) mod organizer;
 #[derive(Default)]
 pub struct SidebarShared {
     pub glass: Option<GlassSurface>,
-    /// Mounted selection face, measured under the ordinary row's aperture.
-    pub selected_glass: Option<ChatGlassSurface>,
     pub lights: Vec<UiLight>,
     pub animating: bool,
-    /// Measured afresh in prepaint, even if the visible crop is dark at this phase.
-    pub session_orbit_tick: bool,
     pub session_hover_tick: bool,
     /// Take once in Root; only an accepted request can change destinations.
     pub settings_request: Option<bool>,
@@ -109,8 +105,6 @@ pub struct SidebarView {
     hover_last: Option<f64>,
     fold_last: Option<f64>,
     session_marks_blocked: bool,
-    orbit_seconds: f64,
-    orbit_last: Option<f64>,
     bot_scroll: SmoothScrollHandle,
     session_scroll: SmoothScrollHandle,
     row_menu: Option<session_menu::RowMenu>,
@@ -141,7 +135,7 @@ impl SidebarView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, shared: SidebarState, forced_colors: bool) -> Self {
         Self { shared, tree: Tree::demo(), backend_favorites: Default::default(), project: project::ProjectNavigation::new(window, cx, forced_colors),
             session_fades: Default::default(), hover_last: None, fold_last: None,
-            session_marks_blocked: false, orbit_seconds: 0., orbit_last: None,
+            session_marks_blocked: false,
             bot_scroll: SmoothScrollHandle::new(ScrollHandle::new()),
             session_scroll: SmoothScrollHandle::new(ScrollHandle::new()),
             row_menu: None,
@@ -180,7 +174,6 @@ impl SidebarView {
             self.session_scroll.cancel();
             self.session_fades.clear();
             self.hover_last = None;
-            self.orbit_last = None;
             self.fold_last = None;
         }
     }
@@ -257,8 +250,6 @@ impl SidebarView {
         let active = flight || pending_motion || unread_motion || self.footer_tint.moving(self.now) || self.selection.iter_mut().any(|v| v.active(self.now));
         let list = running && !flight && !marks_blocked && self.motion.mode() == SidebarMode::Sessions;
         let mut shared = self.shared.borrow_mut();
-        let orbit = list && !self.reduced && shared.session_orbit_tick;
-        self.orbit_seconds += admitted_delta(&mut self.orbit_last, self.now, orbit);
         let hover = list && !self.reduced && shared.session_hover_tick;
         let hover_dt = admitted_delta(&mut self.hover_last, self.now, hover);
         if hover { self.session_fades.advance(hover_dt, false); }
@@ -269,11 +260,10 @@ impl SidebarView {
         shared.animating = running && !self.reduced && (active || (fold && self.tree.disclosures_moving()));
         if !visible || self.forced_colors {
             shared.lights.clear();
-            shared.selected_glass = None;
         }
         if !visible { shared.glass = None; }
         drop(shared);
-        if changed || tint_changed || orbit || hover || fold || (running && active) { cx.notify(); }
+        if changed || tint_changed || hover || fold || (running && active) { cx.notify(); }
     }
 
     fn row_count(&self) -> usize {
@@ -384,7 +374,6 @@ impl SidebarView {
     }
 
     fn refresh_flight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.orbit_last = None;
         self.hover_last = None;
         self.fold_last = None;
         self.session_fades.clear();
@@ -510,6 +499,7 @@ fn bot_button_visible(bounds: Bounds<Pixels>, clip: Bounds<Pixels>) -> bool {
 
 impl Render for SidebarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(glass) = crate::glass_window::RootView::selected_session_glass(&cx.entity(), window, cx) { glass.set(None); }
         let width = self.width.sample(self.now).min((f32::from(window.viewport_size().width)-250.0).max(RAIL));
         let weights: [f32; BOT_COUNT] = std::array::from_fn(|i| self.selection[i].sample(self.now));
         let viewport = window.viewport_size();
@@ -541,8 +531,6 @@ impl Render for SidebarView {
             }
             let mut state = shared.borrow_mut();
             state.lights = out;
-            state.selected_glass = None;
-            state.session_orbit_tick = false;
             state.session_hover_tick = false; // Only measured, admitted rows re-arm these.
             state.glass = if visible {
                 glass_layout([f32::from(bounds.origin.x), f32::from(bounds.origin.y)],

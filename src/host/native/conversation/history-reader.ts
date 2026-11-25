@@ -209,7 +209,14 @@ function budget<T>(response: T): T {
   return response
 }
 interface Opened { path: string; handle: FileHandle; stamp: string; directory: boolean }
-interface Snapshot { entries: FileEntry[]; branch: SessionEntry[]; leafId: string | null; sourceRevision: string }
+interface Snapshot {
+  entries: FileEntry[]; branch: SessionEntry[]; leafId: string | null; sourceRevision: string
+  timings?: ReturnType<typeof sessionTurnTimings>
+  tools?: ReturnType<typeof resolveHistoryTools>
+}
+interface CachedSnapshot {
+  cwd: string; sessionId: string; sessionPath: string; rootIdentity: string; sourceStamp: string; snapshot: Snapshot
+}
 
 /** Explicit-root read-only v3 history. No SDK client, filesystem repair, auth,
  * model, profile writer or environment-derived root. Linux procfs anchors each
@@ -228,13 +235,16 @@ export class NativeHistoryReader {
   private rootIdentity: string | undefined
   private readonly pending = new Set<Promise<unknown>>()
   private readonly unknownCloses = new Set<FileHandle>()
+  // One fully verified source; raw SDK entries stay private to projections.
+  // Every request still opens/rechecks/closes the actual source.
+  private cachedSnapshot: CachedSnapshot | undefined
 
   constructor(sdkAgentDir: string) {
     if (!text(sdkAgentDir) || !isAbsolute(sdkAgentDir) || resolve(sdkAgentDir) !== sdkAgentDir) throw new TypeError('Explicit SDK root required')
     this.root = sdkAgentDir
   }
 
-  retire(): void { this.retired = true }
+  retire(): void { this.retired = true; this.cachedSnapshot = undefined }
 
   async shutdown(): Promise<void> {
     this.retire()
@@ -255,9 +265,11 @@ export class NativeHistoryReader {
       // Reuse the full selected-ancestry receipt validator, including version,
       // unique entry/input identity and exact SDK user clock checks. Page bounds
       // never truncate receipt lookup; abandoned branches remain excluded.
-      const timings = sessionTurnTimings(snapshot.branch, true)
+      const timings = snapshot.timings ??= sessionTurnTimings(snapshot.branch, true)
       const window = snapshot.branch.slice(start, end)
-      const tools = resolveHistoryTools(snapshot.branch, window)
+      // Validate duplicate IDs and ancestry once for the exact immutable branch.
+      // Projection and optional previews below still consume only this page's IDs.
+      const tools = snapshot.tools ??= resolveHistoryTools(snapshot.branch, snapshot.branch)
       const summaries = new Map<object, NonNullable<ReturnType<typeof historyToolSummary>>>()
       const entries = window.map(entry => {
         const row = visible(entry, timings.get(entry.id), true)
@@ -363,7 +375,9 @@ export class NativeHistoryReader {
       }
     }
     const opened: Opened[] = []
-    let bytes: Buffer
+    let bytes: Buffer | undefined
+    let cached: CachedSnapshot | undefined
+    let verifiedStamp: string | undefined
     let rootVerified = false
     let rootOpened = false
     try {
@@ -392,20 +406,30 @@ export class NativeHistoryReader {
       const size = (await source.handle.stat({ bigint: true })).size
       check()
       if (size <= 0n || size > BigInt(NATIVE_HISTORY_LIMITS.sourceBytes)) return fail()
-      const chunks: Buffer[] = []
-      let count = 0n
-      while (true) {
-        check()
-        const chunk = Buffer.alloc(64 * 1024)
-        const { bytesRead } = await source.handle.read(chunk, 0, chunk.length, null)
-        check()
-        if (!bytesRead) break
-        count += BigInt(bytesRead)
-        if (count > BigInt(NATIVE_HISTORY_LIMITS.sourceBytes) || count > size) return fail()
-        chunks.push(chunk.subarray(0, bytesRead))
+      verifiedStamp = source.stamp
+      cached = this.cachedSnapshot
+      if (cached && (cached.cwd !== target.cwd || cached.sessionId !== target.sessionId
+        || cached.sessionPath !== target.sessionPath || cached.rootIdentity !== this.rootIdentity
+        || cached.sourceStamp !== verifiedStamp)) cached = undefined
+      if (!cached) {
+        // Drop the old branch before reading a changed/replaced source, including
+        // a failed parse. A later restoration must earn a fresh snapshot.
+        this.cachedSnapshot = undefined
+        const chunks: Buffer[] = []
+        let count = 0n
+        while (true) {
+          check()
+          const chunk = Buffer.alloc(64 * 1024)
+          const { bytesRead } = await source.handle.read(chunk, 0, chunk.length, null)
+          check()
+          if (!bytesRead) break
+          count += BigInt(bytesRead)
+          if (count > BigInt(NATIVE_HISTORY_LIMITS.sourceBytes) || count > size) return fail()
+          chunks.push(chunk.subarray(0, bytesRead))
+        }
+        if (count !== size || count === 0n || count > BigInt(Number.MAX_SAFE_INTEGER)) return fail()
+        bytes = Buffer.concat(chunks)
       }
-      if (count !== size || count === 0n || count > BigInt(Number.MAX_SAFE_INTEGER)) return fail()
-      bytes = Buffer.concat(chunks)
       // Revoke verification for the entire final pass, including ancestors
       // before the root. Any source failure here permanently isolates the reader.
       rootVerified = false
@@ -421,6 +445,7 @@ export class NativeHistoryReader {
       }
       rootVerified = true
     } catch (error) {
+      this.cachedSnapshot = undefined
       // A pinned/opened root with incomplete verification stays isolated even
       // after restoration, including any failure in the final whole-source pass.
       if ((this.rootIdentity !== undefined || rootOpened) && !rootVerified) this.retire()
@@ -431,9 +456,17 @@ export class NativeHistoryReader {
       for (const source of opened.reverse()) {
         try { await source.handle.close() } catch { this.unknownCloses.add(source.handle) }
       }
-      if (this.unknownCloses.size) throw new NativeHistoryReadError(true)
+      if (this.unknownCloses.size) {
+        this.cachedSnapshot = undefined
+        throw new NativeHistoryReadError(true)
+      }
     }
     check()
+    if (cached) {
+      if (expectedRevision !== null && cached.snapshot.sourceRevision !== expectedRevision) return fail()
+      return cached.snapshot
+    }
+    if (!bytes || !verifiedStamp || !this.rootIdentity) return fail()
     const entries = verifiedEntries(bytes, target)
     const { SessionManager } = await import('@earendil-works/pi-coding-agent')
     check()
@@ -444,8 +477,11 @@ export class NativeHistoryReader {
     const leafId = manager.getLeafId()
     const branch = manager.getBranch()
     const sourceRevision = `nh1:${createHash('sha256').update(bytes).update('\0').update(JSON.stringify(leafId)).digest('hex')}`
-    if (expectedRevision !== null && sourceRevision !== expectedRevision) return fail()
     check()
-    return { entries, branch, leafId, sourceRevision }
+    const snapshot = { entries, branch, leafId, sourceRevision }
+    this.cachedSnapshot = { cwd: target.cwd, sessionId: target.sessionId, sessionPath: target.sessionPath,
+      rootIdentity: this.rootIdentity, sourceStamp: verifiedStamp, snapshot }
+    if (expectedRevision !== null && sourceRevision !== expectedRevision) return fail()
+    return snapshot
   }
 }

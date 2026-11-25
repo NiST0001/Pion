@@ -21,13 +21,19 @@ fn chat_mounted_tail() -> u32 {
 }
 
 fn chat_mounted_mask(candidates: vec2u) -> vec2u {
-    let tail = chat_mounted_tail();
-    if (tail == 0u) { return vec2u(0u); }
-    let id = tail - 1u;
     var mask = vec2u(0u);
-    mask[id / 32u] = candidates[id / 32u] & (1u << (id % 32u));
-    if (any(mask != vec2u(0u)) && u.chat_patches[id].half.w == 1.0) { return mask; }
-    return vec2u(0u);
+    for (var id = 0u; id < min(u.viewport.z, CHAT_CAPACITY); id++) {
+        if (chat_foreground(u.chat_patches[id])) {
+            mask[id / 32u] |= candidates[id / 32u] & (1u << (id % 32u));
+        }
+    }
+    return mask;
+}
+
+// Explicit-depth rectangles retain kind zero. Their center is in front of
+// the structural front (0.295); legacy patches keep their original depth.
+fn chat_foreground(slab: ChatPatch) -> bool {
+    return slab.half.w == 1.0 || slab.center.z > 0.295;
 }
 
 fn chat_shape(slab: ChatPatch) -> LensShape {

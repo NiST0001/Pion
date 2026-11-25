@@ -35,6 +35,9 @@ type Graphics = Rc<RefCell<GraphicsState>>;
 struct GraphicsState {
     renderer: Option<Renderer>,
     background: Option<DecodedBackground>,
+    dot_settings: crate::dot_background::DotSettings,
+    dot_active: bool,
+    dot_mask: Option<crate::dot_background::DotMask>,
     video: Option<VideoSource>,
     pending_video: Option<VideoFrame>,
     video_has_frame: bool,
@@ -54,6 +57,8 @@ struct GraphicsState {
     media_glass: OverlayGlass,
     slash_glass: OverlayGlass,
     history_bottom_glass: OverlayGlass,
+    selected_session_glass: OverlayGlass,
+    session_menu_glass: OverlayGlass,
     composer_hidden: bool,
     page_animating: bool,
     status_animating: bool,
@@ -94,19 +99,27 @@ struct LayoutInputs {
 
 struct LayoutGlass {
     ordinary: Vec<ChatGlassSurface>,
-    sidebar_lens: Option<ChatGlassSurface>,
+    front: Vec<(ChatGlassSurface, f32)>,
 }
 
 impl LayoutGlass {
+    #[cfg(test)]
     fn sync(previous: &mut Option<Self>, ordinary: impl Iterator<Item = ChatGlassSurface> + Clone,
-        sidebar_lens: Option<ChatGlassSurface>,
-        publish: impl FnOnce(&[ChatGlassSurface], Option<ChatGlassSurface>) -> Result<bool, String>,
+        publish: impl FnOnce(&[ChatGlassSurface]) -> Result<bool, String>,
     ) -> Result<bool, String> {
-        if previous.as_ref().is_some_and(|old| old.sidebar_lens == sidebar_lens &&
-            ordinary.clone().eq(old.ordinary.iter().copied())) { return Ok(false); }
+        Self::sync_depth(previous, ordinary, std::iter::empty(), |ordinary, _| publish(ordinary))
+    }
+
+    fn sync_depth(previous: &mut Option<Self>, ordinary: impl Iterator<Item = ChatGlassSurface> + Clone,
+        front: impl Iterator<Item = (ChatGlassSurface, f32)> + Clone,
+        publish: impl FnOnce(&[ChatGlassSurface], &[(ChatGlassSurface, f32)]) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        if previous.as_ref().is_some_and(|old|
+            ordinary.clone().eq(old.ordinary.iter().copied()) && front.clone().eq(old.front.iter().copied())) { return Ok(false); }
         let ordinary = ordinary.collect::<Vec<_>>();
-        let changed = publish(&ordinary, sidebar_lens)?;
-        *previous = Some(Self { ordinary, sidebar_lens });
+        let front = front.collect::<Vec<_>>();
+        let changed = publish(&ordinary, &front)?;
+        *previous = Some(Self { ordinary, front });
         Ok(changed)
     }
 }
@@ -173,6 +186,36 @@ impl AcceptedUnderlay {
 }
 
 impl GraphicsState {
+    fn apply_dot_background(&mut self, settings: &crate::dot_background::DotSettings,
+        mask: Option<crate::dot_background::DotMask>,
+    ) -> Result<(), String> {
+        settings.validate()?;
+        self.settle_clock();
+        let animation = settings.animation.parse()?;
+        if let Some(mask) = mask {
+            if let Some(video) = &mut self.video { video.finish_blocking()?; }
+            if let Some(renderer) = &mut self.renderer {
+                renderer.set_dot_matrix_background(mask.width, mask.height, &mask.alpha, animation)?;
+                renderer.set_dot_matrix_style(settings.style())?;
+                self.dot_mask = None;
+            } else {
+                self.dot_mask = Some(mask);
+            }
+        } else if let Some(renderer) = &mut self.renderer {
+            renderer.set_dot_matrix_style(settings.style())?;
+            renderer.set_dot_matrix_animation(animation)?;
+        }
+        self.dot_active = true;
+        self.video = None;
+        self.pending_video = None;
+        self.background = None;
+        self.video_has_frame = false;
+        self.dot_settings = settings.clone();
+        self.static_wallpaper = settings.animation == "static";
+        self.underlay = AcceptedUnderlay::default();
+        self.ui_store.save_dot_background(settings)
+            .map_err(|error| format!("背景已应用，保存失败：{error}"))
+    }
     fn moving(&self) -> bool {
         self.video.is_none() && self.active && !self.paused && !self.closing && !self.preferences.reduced_motion
             && !self.preferences.forced_colors && self.renderer.as_ref().is_none_or(Renderer::motion_running)
@@ -298,6 +341,11 @@ impl GraphicsState {
                     .set_image_background(background.width, background.height, &background.rgba)?;
             }
             self.background = None;
+            if let Some(mask) = self.dot_mask.take() {
+                self.renderer.as_mut().expect("initialized material renderer")
+                    .set_dot_matrix_background(mask.width, mask.height, &mask.alpha, self.dot_settings.animation.parse()?)?;
+                self.renderer.as_mut().expect("initialized material renderer").set_dot_matrix_style(self.dot_settings.style())?;
+            }
         }
         if frame.phase == FramePhase::Underlay || !self.static_wallpaper { self.settle_clock(); }
         if let Some(error) = &self.error { return Err(error.clone()); }
@@ -370,15 +418,18 @@ impl GraphicsState {
                 let dividers = self.divider_glass.get();
                 let overlays = [self.slash_glass.get(), self.project_glass.get(), self.media_glass.get()];
                 // The optional button face yields to the existing 64 layout slots.
+                // Front slabs have explicit physical depth, independent of paint order.
+                let front = [(self.selected_session_glass.get(), 0.36), (self.session_menu_glass.get(), 0.62)];
+                let front_count = front.iter().filter(|(surface, _)| surface.is_some()).count();
                 let occupied = chat.glass.len() + dividers.iter().flatten().count()
-                    + overlays.iter().flatten().count() + sidebar.selected_glass.is_some() as usize;
+                    + overlays.iter().flatten().count() + front_count;
                 let bottom = self.history_bottom_glass.get().filter(|_| occupied < 64);
                 let normalize_patch = |p: ChatGlassSurface| ChatGlassSurface { surface: normalize(p.surface), ..p };
-                // Ordinary patches keep their paint order. The circular lens has
-                // a separate role in the same descriptor budget, in front of 3002.
-                LayoutGlass::sync(&mut inputs.chat, chat.glass.iter().chain(dividers.iter().flatten())
-                    .chain(bottom.iter()).chain(overlays.iter().flatten()).copied().map(normalize_patch),
-                    sidebar.selected_glass.map(normalize_patch), |patches, lens| renderer.set_layout_glass(patches, lens))?;
+                // Ordinary patches keep their complete normalized paint order.
+                LayoutGlass::sync_depth(&mut inputs.chat, chat.glass.iter().chain(dividers.iter().flatten())
+                    .chain(bottom.iter()).chain(overlays.iter().flatten()).take(64 - front_count).copied().map(normalize_patch),
+                    front.into_iter().filter_map(|(surface, z)| surface.map(|surface| (normalize_patch(surface), z))),
+                    |patches, front| renderer.set_depth_layout_glass(patches, front))?;
                 // One ordered replacement per viewport, from all admitted hosts.
                 let close = self.dock_close_lights.get();
                 let lamps_changed = sync_layout_list(&mut inputs.lights, sidebar.lights.iter().chain(&topbar.lights)
@@ -622,6 +673,12 @@ impl RootView {
             || root.graphics.borrow().panel.is_open() || root.dock.resizing() || cx.has_active_drag()
             || !window.is_visible() || !window.is_window_active() || gpui_base::active_focus_trap(window,cx).is_some()
             || root.content.update(cx,|view,cx| view.navigation_blocked(window,cx,admit)))
+    }
+
+    pub(crate) fn selected_session_glass(owner: &Entity<SidebarView>, window: &Window, cx: &App) -> Option<OverlayGlass> {
+        let root = Self::for_window(window, cx)?;
+        let root = root.read(cx);
+        (root.sidebar == *owner).then(|| root.graphics.borrow().selected_session_glass.clone())
     }
 
     /// Reads only the adopted catalog and workbench scope. Sidebar input owns
@@ -1358,6 +1415,7 @@ impl RootView {
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.graphics.borrow_mut().update_window(window);
+        self.graphics.borrow().selected_session_glass.set(None);
         if self.divider_grab.is_some() && (!self.dock.resizing() || !self.divider_current(window)) {
             self.cancel_divider();
         }
@@ -1485,7 +1543,9 @@ impl Render for RootView {
             || chat_requested || footer_selecting || self.sidebar.read(cx).row_menu_history().is_some_and(|history| {
                 self.resolve_row_task_history(&history.target.cwd, &history.route).is_none_or(|(current, _, _)| &current != history)
             });
-        let row_menu = self.sidebar.update(cx, |view, cx| view.row_menu_overlay(menu_blocked, &project_glass, window, cx));
+        let session_menu_glass = self.graphics.borrow().session_menu_glass.clone();
+        session_menu_glass.set(None);
+        let row_menu = self.sidebar.update(cx, |view, cx| view.row_menu_overlay(menu_blocked, &session_menu_glass, window, cx));
         if row_menu.is_some() { self.content.update(cx, |view, cx| view.dismiss_slash(window, cx)); }
         sync_chat_page(&self.content, &self.sidebar, &self.dock, window, cx);
         let auth_visible = self.auth_surface_visible(window, cx);
@@ -1698,21 +1758,35 @@ mod status_pacing_tests {
     }
 
     #[test]
-    fn mounted_sidebar_lens_republishes_and_retires_with_an_unchanged_regular_list() {
-        let disc = ChatGlassSurface { surface: GlassSurface {
-            x: 20., y: 20., width: 34., height: 34., corner_radius: 17., viewport_width: 256., viewport_height: 160.,
+    fn ordinary_layout_tracks_geometry_clip_order_and_only_accepts_successful_publication() {
+        let patch = ChatGlassSurface { surface: GlassSurface {
+            x: 20., y: 20., width: 96., height: 40., corner_radius: 8., viewport_width: 256., viewport_height: 160.,
         }, clip: [0., 0., 256., 160.] };
+        let moved = ChatGlassSurface { surface: GlassSurface { x: 32., ..patch.surface }, ..patch };
+        let clipped = ChatGlassSurface { clip: [0., 0., 128., 160.], ..moved };
         let mut accepted = None;
-        let glass = || std::iter::once(disc);
         let mut admitted = Vec::new();
-        for (lens, changed) in [(None, true), (Some(disc), true), (Some(disc), false), (None, true)] {
-            assert_eq!(LayoutGlass::sync(&mut accepted, glass(), lens, |ordinary, mounted| {
-                assert_eq!(ordinary, &[disc]);
-                admitted.push(mounted);
+        // The first empty snapshot still retires the renderer's default layout.
+        for (ordinary, changed) in [
+            (vec![], true), (vec![], false), (vec![patch], true), (vec![patch], false),
+            (vec![moved], true), (vec![clipped], true), (vec![patch, clipped], true),
+            (vec![clipped, patch], true), (vec![clipped, patch], false),
+        ] {
+            assert_eq!(LayoutGlass::sync(&mut accepted, ordinary.iter().copied(), |items| {
+                assert_eq!(items, ordinary.as_slice());
+                admitted.push(items.to_vec());
                 Ok(true)
             }).unwrap(), changed);
         }
-        assert_eq!(admitted, [None, Some(disc), None]);
+        assert_eq!(admitted, [vec![], vec![patch], vec![moved], vec![clipped], vec![patch, clipped], vec![clipped, patch]]);
+        assert!(LayoutGlass::sync(&mut accepted, std::iter::empty(), |_| Err("rejected".into())).is_err());
+        assert_eq!(accepted.as_ref().unwrap().ordinary, [clipped, patch]);
+        // Effective renderer inputs may match even when the host snapshot changes.
+        assert!(!LayoutGlass::sync(&mut accepted, std::iter::empty(), |items| {
+            assert!(items.is_empty());
+            Ok(false)
+        }).unwrap());
+        assert!(accepted.as_ref().unwrap().ordinary.is_empty());
     }
 
     fn read_bgra(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture) -> Vec<u8> {
@@ -1774,7 +1848,7 @@ mod status_pacing_tests {
                     changes += u32::from(changed);
                     Ok(changed)
                 };
-                if reuse { LayoutGlass::sync(&mut layout.chat, items.into_iter(), None, |items, _| publish(items)).unwrap(); }
+                if reuse { LayoutGlass::sync(&mut layout.chat, items.into_iter(), |items| publish(items)).unwrap(); }
                 else { publish(&items).unwrap(); }
                 let target = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("fresh host fixture target"), size: wgpu::Extent3d { width: 256, height: 160, depth_or_array_layers: 1 },
@@ -1839,7 +1913,7 @@ fn schedule_tick(window: &Window, graphics: &Graphics, workspace: gpui::EntityId
             if let Some(error) = error { state.fail(error); }
             let video_tick = state.video.as_ref().is_some_and(|video| video.needs_tick(state.media_playing()));
             let sidebar = state.sidebar.borrow();
-            let workspace_tick = (state.status_animating || sidebar.session_orbit_tick || sidebar.session_hover_tick
+            let workspace_tick = (state.status_animating || sidebar.session_hover_tick
                 || state.dock_close_lights.animating()) && !state.closing && !state.panel.is_open()
                 && !state.preferences.reduced_motion && !state.preferences.forced_colors
                 && window.is_visible() && window.is_window_active();
@@ -1869,7 +1943,7 @@ fn ms(duration: std::time::Duration) -> f64 { duration.as_secs_f64() * 1000. }
 struct CloseGuard(Option<Box<dyn FnOnce()>>);
 impl Drop for CloseGuard { fn drop(&mut self) { if let Some(close) = self.0.take() { close(); } } }
 
-pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, background: Option<DecodedBackground>, video: Option<VideoConfig>, ui_preferences: Option<PathBuf>, backend: Option<backend_workspace::Startup>, on_close: impl FnOnce() + 'static) -> Result<(), String> {
+pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, background: Option<DecodedBackground>, video: Option<VideoConfig>, ui_preferences: Option<PathBuf>, backend: Option<backend_workspace::Startup>, background_dots: bool, on_close: impl FnOnce() + 'static) -> Result<(), String> {
     let _close = CloseGuard(Some(Box::new(on_close)));
     // The development launcher already allowlists PION_FRAME_PROFILE. Its `1`
     // setting remains the separate steady-frame profiler.
@@ -1888,13 +1962,18 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
     let sidebar_state = Rc::new(RefCell::new(SidebarShared::default()));
     let topbar_state = Rc::new(RefCell::new(TopbarShared::default()));
     let static_wallpaper = background.is_some();
+    let ui_store = Store::open(ui_preferences);
+    let (dot_settings, dot_settings_error) = match ui_store.dot_background() {
+        Ok(settings) => (settings, None),
+        Err(error) => (crate::dot_background::DotSettings::default(), Some(format!("点阵配置读取失败，原配置保留：{error}"))),
+    };
     let graphics = Rc::new(RefCell::new(GraphicsState {
         status_animating: false, static_wallpaper, underlay: AcceptedUnderlay::default(), layout_inputs: LayoutInputs::default(),
-        renderer: None, background, video, pending_video: None, video_has_frame: false, video_frame_reports: 0, tick_pending: false, gpu_errors: None, gpu_device: None, registration_error: None, error_generation: 0, error: None, format: None,
+        renderer: None, background, dot_settings, dot_active: background_dots, dot_mask: None, video, pending_video: None, video_has_frame: false, video_frame_reports: 0, tick_pending: false, gpu_errors: None, gpu_device: None, registration_error: None, error_generation: 0, error: None, format: None,
         bounds: bounds.clone(), chat_frame: chat_frame.clone(), divider_glass: Default::default(),
-        dock_close_lights: Default::default(), project_glass: OverlayGlass::default(), media_glass: OverlayGlass::default(), slash_glass: slash_glass.clone(), history_bottom_glass: Default::default(), composer_hidden: false, page_animating: false, attachment: attachment.clone(), picker: picker.clone(), sidebar: sidebar_state.clone(), topbar: topbar_state.clone(), logical_size: (1280, 800), scale: 1.0, active: true, paused: false,
+        dock_close_lights: Default::default(), project_glass: OverlayGlass::default(), media_glass: OverlayGlass::default(), slash_glass: slash_glass.clone(), history_bottom_glass: Default::default(), selected_session_glass: Default::default(), session_menu_glass: Default::default(), composer_hidden: false, page_animating: false, attachment: attachment.clone(), picker: picker.clone(), sidebar: sidebar_state.clone(), topbar: topbar_state.clone(), logical_size: (1280, 800), scale: 1.0, active: true, paused: false,
         closing: false, finished: false, reported_frame: false, startup_probe, started: Instant::now(), scroll_last: None, clock: MotionClock::default(), preferences, options,
-        panel: Panel::default(), ui_store: Store::open(ui_preferences), ui_store_ready: false, ui_save_error: None, drag_snapshot: None,
+        panel: Panel::default(), ui_store, ui_store_ready: false, ui_save_error: None, drag_snapshot: None,
     }));
     let state = graphics.clone();
     let registration = Rc::new(RefCell::new(None)); let app_registration = registration.clone();
@@ -1988,6 +2067,26 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
             }
             let content = cx.new(|cx| MainView::new(window, cx, bounds, attachment, picker, preferences.forced_colors, chat_frame)
                 .with_slash_glass(slash_glass.clone()));
+            let dot_settings = window_state.borrow().dot_settings.clone();
+            content.update(cx, |view, cx| {
+                view.set_dot_background(&dot_settings, window, cx);
+                view.set_dot_background_status(dot_settings_error.clone(), cx);
+            });
+            if background_dots {
+                let (mask, error) = match crate::dot_background::prepare_mask(&dot_settings, cx) {
+                    Ok(mask) => (mask, None),
+                    Err(error) => (crate::dot_background::DotMask { width: 1, height: 1, alpha: vec![0] }, Some(error)),
+                };
+                let mut state = window_state.borrow_mut();
+                state.static_wallpaper = dot_settings.animation == "static";
+                state.dot_mask = Some(mask);
+                drop(state);
+                let status = match (dot_settings_error.clone(), error) {
+                    (Some(saved), Some(mask)) => Some(format!("{saved}；{mask}")),
+                    (saved, mask) => saved.or(mask),
+                };
+                content.update(cx, |view, cx| view.set_dot_background_status(status, cx));
+            }
             let sidebar = cx.new(|cx| SidebarView::new(window, cx, sidebar_state.clone(), preferences.forced_colors));
             let interactions = backend.as_ref().map(|_| cx.new(|cx| {
                 let mut panel = InteractionPanel::new(window, cx);
@@ -2043,6 +2142,30 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
             }
             let root_graphics = window_state.clone();
             let root = cx.new(|cx| {
+                cx.subscribe_in(&content, window, |this: &mut RootView, owner, settings: &crate::dot_background::DotSettings, window, cx| {
+                    if owner != &this.content || !this.settings_open || !window.is_window_active()
+                        || this.graphics.borrow().closing || this.graphics.borrow().panel.is_open()
+                        || crate::sidebar::section_title(this.graphics.borrow().sidebar.borrow().section) != "外观" { return; }
+                    let appearance_only = {
+                        let state = this.graphics.borrow();
+                        state.dot_active && state.dot_settings != *settings
+                            && state.dot_settings.text == settings.text && state.dot_settings.svg_path == settings.svg_path
+                    };
+                    let result = if appearance_only {
+                        this.graphics.borrow_mut().apply_dot_background(settings, None)
+                    } else {
+                        crate::dot_background::prepare_mask(settings, cx).and_then(|mask| {
+                            this.graphics.borrow_mut().apply_dot_background(settings, Some(mask))
+                        })
+                    };
+                    let status = Some(match result {
+                        Ok(()) => "点阵背景已应用".to_owned(),
+                        Err(error) => error,
+                    });
+                    this.content.update(cx, |view, cx| view.set_dot_background_status(status, cx));
+                    cx.notify();
+                    window.refresh();
+                }).detach();
                 cx.on_focus_lost(window, |this: &mut RootView, window, cx| this.route_unfocused_workspace(window, cx)).detach();
                 cx.observe_window_activation(window, |this: &mut RootView, window, cx| {
                     if !window.is_window_active() {
@@ -2160,13 +2283,6 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                         }
                         cx.notify();
                     }).detach();
-                    cx.subscribe_in(view, window, |this: &mut RootView, view, event: &crate::chat_view::transcript_row_actions::Confirm, window, cx| {
-                        let exposed = this.workbench_input_allowed(window, cx) && !this.workbench_child_open(cx);
-                        if let Some(backend) = &mut this.backend && backend.workbench() == Some(&view) {
-                            backend.confirm_row_action(event, exposed, &this.content, window, cx);
-                            cx.notify();
-                        }
-                    }).detach();
                     view.update(cx, |view, cx| view.set_switch_available(true, cx));
                 }
                 if let Some(panel) = interactions {
@@ -2202,16 +2318,6 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                             backend.inline_reference_action(event, &this.content, window, cx);
                             cx.notify();
                         }
-                    }).detach();
-                    cx.subscribe_in(&content, window, |this: &mut RootView, owner, event: &crate::chat_view::transcript_row_actions::Request, window, cx| {
-                        if owner != &this.content || !this.inline_references_allowed(window, cx)
-                            || !this.content.read(cx).workspace_focus_available() { return; }
-                        if this.backend.as_mut().is_some_and(|backend| backend.capture_row_action(event, &owner, window, cx)) {
-                            let opened = this.set_context_page(Some(Destination::RowAction), window, cx);
-                            let presented = this.backend.as_mut().is_some_and(|backend| backend.present_row_action(opened, cx));
-                            if opened && !presented { this.set_context_page(None, window, cx); }
-                        }
-                        cx.notify();
                     }).detach();
                     cx.subscribe_in(&content, window, |this: &mut RootView, owner, event: &crate::chat_view::MarkdownLinkIntent, window, cx| {
                         if owner != &this.content || !this.inline_references_allowed(window, cx)
@@ -2359,8 +2465,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                                 let (keep, changed) = backend.poll(submitted, history_visible, history_input_allowed, tool_images_visible, media_visible, references_allowed, clipboard_visible, &this.content, window, cx);
                                 backend.sync_workbench(workbench_visible, cx);
                                 let destination_committed = backend.take_workbench_destination_committed();
-                                let rewind_completed = backend.take_rewind_completed();
-                                if (destination_committed || rewind_completed) && this.context_page.is_some() {
+                                if destination_committed && this.context_page.is_some() {
                                     this.context_page = None;
                                     this.context_scope = None;
                                     this.sync_workbench(window, cx);

@@ -84,15 +84,35 @@ test('UI preferences use explicit absolute paths and stay outside probe', () => 
   assert.throws(() => nativeWorkspaceArguments(['--ui-preferences', '/a', '--ui-preferences', '/b']))
 })
 
-test('background image is explicit local UI configuration and excluded from probe', () => {
+test('dots default ignores preserved local wallpaper; media mode opts in and probe excludes sources', () => {
   const config = { backgroundImage: '/local images/preview.png' }
-  assert.deepEqual(nativeWorkspaceArguments([], config).argv, ['--background-image', config.backgroundImage])
+  assert.deepEqual(nativeWorkspaceArguments([], config).argv, [])
+  assert.deepEqual(nativeWorkspaceArguments(['--background-mode', 'media'], config).argv,
+    ['--background-mode', 'media', '--background-image', config.backgroundImage])
+  assert.deepEqual(config, { backgroundImage: '/local images/preview.png' })
   assert.deepEqual(nativeWorkspaceArguments(['--background-image', '/override.png'], config).argv, ['--background-image', '/override.png'])
   assert.deepEqual(nativeWorkspaceArguments(['--probe-only'], config).argv, ['--probe-only'])
   assert.throws(() => nativeWorkspaceArguments(['--probe-only', '--background-image', '/image.png']), /excludes background/)
-  assert.throws(() => nativeWorkspaceArguments([], { backgroundImage: 'relative.png' }), /absolute/)
+  assert.throws(() => nativeWorkspaceArguments(['--background-mode', 'media'], { backgroundImage: 'relative.png' }), /absolute/)
   assert.throws(() => nativeWorkspaceArguments(['--background-image', '/a.png', '--background-image', '/b.png']), /duplicate/)
   assert.equal(nativeBuildRuntime('/unused', {}, config).env.backgroundImage, undefined)
+})
+
+test('background mode is exact, unique and conflicts with explicit sources outside media', () => {
+  const config = { backgroundVideo: '/old/video.mp4', ffmpegPath: '/ffmpeg', ffprobePath: '/ffprobe' }
+  assert.deepEqual(nativeWorkspaceArguments([], config).argv, [])
+  for (const mode of ['dots', 'scene']) {
+    assert.deepEqual(nativeWorkspaceArguments(['--background-mode', mode], config).argv, ['--background-mode', mode])
+    for (const flag of ['--background-image', '--background-video', '--ffmpeg', '--ffprobe']) {
+      assert.throws(() => nativeWorkspaceArguments(['--background-mode', mode, flag, '/local/path'], config), /require media mode/)
+    }
+  }
+  assert.deepEqual(nativeWorkspaceArguments(['--background-mode', 'media'], config).argv,
+    ['--background-mode', 'media', '--background-video', config.backgroundVideo, '--ffmpeg', config.ffmpegPath, '--ffprobe', config.ffprobePath])
+  assert.deepEqual(nativeWorkspaceArguments(['--probe-only', '--background-mode', 'dots'], config).argv, ['--probe-only'])
+  for (const args of [['--background-mode'], ['--background-mode', 'unknown'], ['--background-mode', 'dots', '--background-mode', 'scene']]) {
+    assert.throws(() => nativeWorkspaceArguments(args))
+  }
 })
 
 test('video selection uses explicit local helpers and media overrides', () => {

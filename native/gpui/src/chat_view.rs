@@ -17,8 +17,6 @@ mod native_markdown_blocks;
 mod native_markdown_reveal;
 #[path = "native_chat_selection.rs"]
 mod native_chat_selection;
-#[path = "transcript_row_actions.rs"]
-pub(crate) mod transcript_row_actions;
 #[path = "history_rail.rs"]
 pub(crate) mod history_rail;
 #[path = "history_image_strip.rs"]
@@ -407,12 +405,14 @@ pub(crate) struct ReadingRelay {
     scale: f32,
 }
 
-/// A one-shot receipt from a physical input handler; layout can only validate it.
+/// A one-shot receipt armed by physical input and completed by measured layout.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HistoryEdgeInput {
     pub selection: u64,
     pub edge: HistoryEdge,
-    pub anchor: (String, Pixels),
+    // Empty/tool-only physical windows still carry measured viewport input.
+    // No SDK row is invented when there is no stable transcript anchor.
+    pub anchor: Option<(String, Pixels)>,
     scope: u64,
     direction_generation: u64,
     viewport: Bounds<Pixels>,
@@ -430,15 +430,25 @@ struct EdgeLatch {
 
 impl EdgeLatch {
     fn enter(&mut self, edge: HistoryEdge, stroke: EdgeStroke) -> bool {
-        let previous = self.last.replace((edge, stroke));
-        match (stroke, previous) {
+        let previous = self.last;
+        let accepted = match (stroke, previous) {
             (EdgeStroke::Key { repeat }, _) => !repeat,
             (EdgeStroke::Touch, Some((same, EdgeStroke::Touch))) => same != edge,
             (EdgeStroke::Wheel(now), Some((same, EdgeStroke::Wheel(last)))) =>
                 same != edge || now.saturating_duration_since(last) >= Duration::from_millis(220),
             _ => true,
-        }
+        };
+        // Rejected wheel packets must not postpone the next physical stroke
+        // forever during continuous scrolling. Host ticks never enter here.
+        if accepted { self.last = Some((edge, stroke)); }
+        accepted
     }
+}
+
+fn history_edge_near(offset_y: Pixels, max_y: Pixels, edge: HistoryEdge) -> bool {
+    f32::from(offset_y).is_finite() && f32::from(max_y).is_finite() && max_y >= px(0.)
+        && match edge { HistoryEdge::Top => offset_y.abs() <= px(96.),
+            HistoryEdge::Bottom => (offset_y + max_y).abs() <= px(96.) }
 }
 
 fn history_edge_at(offset_y: Pixels, max_y: Pixels, edge: HistoryEdge) -> bool {
@@ -494,10 +504,18 @@ struct BackendChat {
     busy: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct BackendScroll {
     handle: ScrollHandle,
+    smooth: crate::controls::scroll::SmoothScrollHandle,
     showed_rows: Rc<Cell<bool>>,
+}
+impl Default for BackendScroll {
+    fn default() -> Self {
+        let handle = ScrollHandle::new();
+        Self { smooth: crate::controls::scroll::SmoothScrollHandle::new(handle.clone()),
+            handle, showed_rows: Rc::new(Cell::new(false)) }
+    }
 }
 
 type HistoryAnchor = (String, Pixels);
@@ -566,6 +584,9 @@ struct MergePlacement {
 }
 
 struct HistoryGeometry {
+    // Ready physical windows may contain zero transcript rows. This receipt
+    // permits physical edge input without manufacturing a reading anchor.
+    ready: bool,
     viewport: Bounds<Pixels>,
     offset: gpui::Point<Pixels>,
     top: Option<HistoryAnchor>,
@@ -589,6 +610,8 @@ struct HistoryViewport {
     selection: Option<u64>,
     edge_pending: bool,
     edge_input: Option<HistoryEdgeInput>,
+    edge_armed: bool,
+    edge_extent: Option<(Bounds<Pixels>, Pixels)>,
     edge_latch: EdgeLatch,
     direction: Option<HistoryEdge>,
     direction_generation: u64,
@@ -637,17 +660,18 @@ impl HistoryViewport {
         self.direction_generation = self.direction_generation.wrapping_add(1);
         self.direction = None;
         self.edge_input = None;
+        self.edge_armed = false;
         self.edge_latch = EdgeLatch::default();
     }
 
     fn edge_snapshot(&self, handle: &ScrollHandle, edge: HistoryEdge) -> Option<HistoryEdgeInput> {
         let selection = self.selection?;
         let measured = self.measured.as_ref()?;
-        if !self.input_enabled || measured.reading.is_none() || measured.viewport != handle.bounds()
+        if !self.input_enabled || !measured.ready || measured.viewport != handle.bounds()
             || measured.offset != handle.offset() || measured.max_y != handle.max_offset().y
-            || !history_edge_at(measured.offset.y, measured.max_y, edge) { return None; }
+            || !history_edge_near(measured.offset.y, measured.max_y, edge) { return None; }
         let anchor = match edge { HistoryEdge::Top => &measured.top, HistoryEdge::Bottom => &measured.bottom };
-        Some(HistoryEdgeInput { selection, edge, anchor: anchor.clone()?, scope: self.gesture.scope,
+        Some(HistoryEdgeInput { selection, edge, anchor: anchor.clone(), scope: self.gesture.scope,
             direction_generation: self.direction_generation, viewport: measured.viewport,
             offset: measured.offset, max_y: measured.max_y })
     }
@@ -657,13 +681,34 @@ impl HistoryViewport {
             self.direction_generation = self.direction_generation.wrapping_add(1);
             self.direction = Some(edge);
             self.edge_input = None;
+            self.edge_armed = false;
             self.edge_latch = EdgeLatch::default();
         }
-        if !history_edge_at(handle.offset().y, handle.max_offset().y, edge) {
+        if self.edge_latch.enter(edge, stroke) && !self.edge_pending && self.edge_input.is_none() {
+            self.edge_armed = true;
+            self.edge_extent = Some((handle.bounds(), handle.max_offset().y));
+        }
+        self.measure_edge_input(handle);
+    }
+
+    fn measure_edge_input(&mut self, handle: &ScrollHandle) {
+        if self.edge_pending { self.edge_input = None; self.edge_armed = false; return; }
+        if !self.edge_armed { return; }
+        if self.edge_extent != Some((handle.bounds(), handle.max_offset().y)) {
             self.retire_edge();
-        } else if self.edge_latch.enter(edge, stroke) && !self.edge_pending && self.edge_input.is_none() {
+            return;
+        }
+        if let Some(edge) = self.direction {
+            // A wheel/key write or a smooth host-clock tick can reach the edge
+            // after its handler. Only the armed physical stroke permits this.
             self.edge_input = self.edge_snapshot(handle, edge);
         }
+    }
+
+    fn take_edge_input(&mut self) -> Option<HistoryEdgeInput> {
+        let input = self.edge_input.take()?;
+        self.edge_armed = false;
+        Some(input)
     }
 }
 
@@ -894,11 +939,12 @@ impl ChatView {
         }) { return; }
         self.turn_cards.borrow_mut().clear();
         self.turn_card_anchor = None;
+        if let Some(scroll) = self.backend_scroll.get(&(self.bot_mode, self.route.clone())) { scroll.smooth.cancel(); }
         let mut viewport = self.history_viewport.borrow_mut();
         viewport.invalidate();
         viewport.jumped_to = None;
         if placement == HistoryPlacement::FollowBottom { viewport.retire_edge(); }
-        else { viewport.edge_input = None; }
+        else { viewport.edge_input = None; viewport.edge_armed = false; }
         viewport.placement = Some(placement);
         viewport.merge_placement = None;
         viewport.reading_placement = None;
@@ -915,13 +961,14 @@ impl ChatView {
             self.turn_card_anchor = None;
         }
         if state.selection != selection {
+            for scroll in self.backend_scroll.values() { scroll.smooth.cancel(); }
             self.reasoning_summaries.borrow_mut().clear();
             self.transcript_selection = None;
             state.retire();
             state.selection = selection;
         }
         state.edge_pending = pending;
-        if pending { state.edge_input = None; }
+        if pending { state.edge_input = None; state.edge_armed = false; }
     }
 
     pub(crate) fn set_history_rail(&mut self, rail: Option<history_rail::Projection>) -> bool {
@@ -938,13 +985,26 @@ impl ChatView {
     }
 
     pub(crate) fn take_history_edge(&self) -> Option<HistoryEdgeInput> {
-        self.history_viewport.borrow_mut().edge_input.take()
+        let mut state = self.history_viewport.borrow_mut();
+        let mut input = state.take_edge_input()?;
+        let scroll = &self.backend_scroll.get(&(self.bot_mode, self.route.clone()))?.handle;
+        // Keep a measured SDK row's current position if a host-clock scroll
+        // advanced after the frame that armed the receipt.
+        if let Some((_, relative_y)) = &mut input.anchor {
+            *relative_y += scroll.offset().y - input.offset.y;
+        }
+        input.offset = scroll.offset();
+        Some(input)
     }
 
     pub(crate) fn history_edge_current(&self, route: &str, input: &HistoryEdgeInput) -> bool {
         if self.route != route { return false; }
         let Some(scroll) = self.backend_scroll.get(&(self.bot_mode, self.route.clone())) else { return false; };
-        self.history_viewport.borrow().edge_snapshot(&scroll.handle, input.edge).as_ref() == Some(input)
+        let state = self.history_viewport.borrow();
+        state.input_enabled && state.selection == Some(input.selection)
+            && state.gesture.scope == input.scope && state.direction == Some(input.edge)
+            && state.direction_generation == input.direction_generation
+            && scroll.handle.bounds() == input.viewport && scroll.handle.max_offset().y == input.max_y
     }
 
     pub(crate) fn history_active_entry(&self, route: &str, latest: bool) -> Option<String> {
@@ -994,6 +1054,7 @@ impl ChatView {
         { return false; }
         let mut state = self.history_viewport.borrow_mut();
         state.invalidate();
+        state.retire_edge();
         state.placement = None;
         state.merge_placement = None;
         state.reading_placement = Some((token, ReadingPlacement::Pending(placement)));
@@ -1163,6 +1224,7 @@ impl ChatView {
     }
 
     pub fn suspend_status(&mut self) {
+        for scroll in self.backend_scroll.values() { scroll.smooth.set_animation_enabled(false); }
         self.session_feedback.clear();
         self.status_anchor.take();
         self.suspend_activity();
@@ -1182,6 +1244,20 @@ impl ChatView {
     /// Returns (status frame changed, keep the host present clock awake).
     pub fn advance_status(&mut self, now: f64, motion: bool, immediate: bool, picker: Option<PickerStatus>) -> (bool, bool) {
         if self.backend.is_some() {
+            let (scroll_changed, scroll_ticking) = self.backend_scroll.get(&(self.bot_mode, self.route.clone()))
+                .map_or((false, false), |scroll| {
+                    scroll.smooth.set_animation_enabled(motion && !immediate && now.is_finite());
+                    let state = self.history_viewport.borrow();
+                    scroll.smooth.advance_host(motion && !immediate && now.is_finite() && state.input_enabled
+                        && state.placement.is_none() && state.merge_placement.is_none() && state.reading_placement.is_none())
+                });
+            if scroll_changed {
+                let scroll = &self.backend_scroll[&(self.bot_mode, self.route.clone())].handle;
+                let mut state = self.history_viewport.borrow_mut();
+                state.measure_edge_input(scroll);
+                state.following = state.latest_layout && state.direction == Some(HistoryEdge::Bottom)
+                    && history_edge_at(scroll.offset().y, scroll.max_offset().y, HistoryEdge::Bottom);
+            }
             let mode_changed = self.status_immediate != immediate;
             self.status_immediate = immediate;
             let fold_immediate = immediate || !now.is_finite();
@@ -1220,7 +1296,7 @@ impl ChatView {
             let was_enabled = self.markdown_motion;
             if !motion || immediate || !now.is_finite() {
                 self.retire_markdown_motion();
-                return (mode_changed || fold_changed || was_enabled || card_changed || tool_changed, false);
+                return (scroll_changed || mode_changed || fold_changed || was_enabled || card_changed || tool_changed, false);
             }
             self.markdown_motion = true;
             let pending = self.markdown_receipts.pending();
@@ -1230,8 +1306,8 @@ impl ChatView {
             }
             self.markdown_anchor = pending.then_some(now);
             self.markdown_ticking = pending;
-            return (mode_changed || fold_changed || !was_enabled || pending || card_changed || tool_changed,
-                fold_ticking || pending || card_ticking || tool_ticking);
+            return (scroll_changed || mode_changed || fold_changed || !was_enabled || pending || card_changed || tool_changed,
+                scroll_ticking || fold_ticking || pending || card_ticking || tool_ticking);
         }
         let mode_changed = self.status_immediate != immediate;
         self.status_immediate = immediate;
@@ -1309,7 +1385,7 @@ impl ChatView {
             }
             let (generation, scope) = {
                 let mut viewport = self.history_viewport.borrow_mut();
-                if blocked || backend.rows.is_empty() {
+                if blocked {
                     viewport.placement = None;
                     viewport.merge_placement = None;
                     viewport.reading_placement = None;
@@ -1344,17 +1420,18 @@ impl ChatView {
                         for (_, image) in atlas.take() { let _ = window.drop_image(image); }
                     }, |_, _, _, _| {}).absolute().inset_0());
                 }
-                return transcript;
+                // Keep the real measured scroll/input region for Ready
+                // physical windows whose entries all live in status.
             }
             let rail = self.history_rail.as_ref().filter(|projection| {
-                !blocked && backend.history == BackendHistory::Ready
+                !blocked && backend.history == BackendHistory::Ready && projection.index.landmarks.len() >= 2
                     && self.history_viewport.borrow().selection == Some(projection.selection)
             }).map(|projection| {
                 let owner = link_owner.clone();
                 let viewport = self.history_viewport.clone();
                 let route = self.route.clone();
                 history_rail::Rail { projection: projection.clone(), state: self.history_rail_state.clone(), forced,
-                    gesture: Rc::new(move |window, cx| {
+                    frame: frame.clone(), gesture: Rc::new(move |window, cx| {
                         let state = viewport.borrow();
                         if state.generation != generation || !state.input_enabled || state.edge_pending { return None; }
                         let gesture = state.gesture;
@@ -1389,10 +1466,16 @@ impl ChatView {
                 links: self.markdown_links.clone(),
                 row_actions: !self.bot_mode,
                 selection: selection.clone(),
-                link_owner,
+                link_owner: link_owner.clone(),
             };
-            let input = HistoryScrollInput { handle: scroll.handle.clone(), viewport: self.history_viewport.clone(),
+            if blocked || forced || self.status_immediate { scroll.smooth.set_animation_enabled(false); }
+            let input = HistoryScrollInput { handle: scroll.handle.clone(), smooth: scroll.smooth.clone(),
+                owner: link_owner, viewport: self.history_viewport.clone(),
                 scope, focus: self.history_focus.clone(), focus_color: ink(forced, ACCENT), selection };
+            // The navigation gutter belongs to this pane, independent of index
+            // arrival/hover/pending state. Row layout and all reading receipts
+            // continue to use their actual bounds inside the narrower column.
+            let messages = history_rail::transcript_column(messages);
             return transcript.child(scroll_region_with_reading("backend-chat-history", &scroll.handle, blocked, messages, Some(input))
                 .flex_1().min_h(px(0.)).when_some(rail, |d, rail| d.child(rail)));
         }
@@ -1411,7 +1494,7 @@ impl ChatView {
                 messages = messages.child(message(user, text, frame, forced));
             }
         }
-        scroll_region("chat-history", &view.transcript, blocked, messages).flex_1().min_h(px(0.))
+        scroll_region("chat-history", &view.transcript, blocked, history_rail::transcript_column(messages)).flex_1().min_h(px(0.))
     }
 
     fn backend_activity_body(&self, enabled: bool, forced: bool, window: &Window, cx: &App) -> Div {
@@ -1698,13 +1781,25 @@ fn scroll_region_with_reading(id: &'static str, handle: &ScrollHandle, blocked: 
         .child(content);
     if !blocked {
         if let Some(input) = reading.clone() {
+            let measured = input.smooth.clone();
+            let pointer = input.smooth.clone();
+            viewport = viewport.child(canvas(move |_, window, cx| {
+                measured.measure_host(window, cx);
+            }, move |_, _, window, _| {
+                let pointer = pointer.clone();
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, _, _| {
+                    if phase == gpui::DispatchPhase::Capture { pointer.cancel(); }
+                });
+            }).absolute().size(px(0.)));
             if let Some(focus) = input.focus.clone() {
                 let keyboard = input.clone();
                 let focus_color = input.focus_color;
                 viewport = viewport.track_focus(&focus).border_1().border_color(gpui::transparent_black())
                     .focus_visible(move |d| d.border_color(focus_color))
                     .on_key_down(move |event, window, cx| {
-                        if !focus.is_focused(window) || !window.is_window_active() || event.prefer_character_input
+                        if !focus.is_focused(window) { return; }
+                        keyboard.smooth.cancel();
+                        if !window.is_window_active() || event.prefer_character_input
                             || event.keystroke.modifiers.modified() { return; }
                         let key = event.keystroke.key.as_str();
                         let (edge, distance) = match key {
@@ -1720,7 +1815,7 @@ fn scroll_region_with_reading(id: &'static str, handle: &ScrollHandle, blocked: 
                         state.directed_input(&keyboard.handle, edge, EdgeStroke::Key { repeat: event.is_held });
                         keyboard.scroll_by(if edge == HistoryEdge::Top { distance } else { -distance });
                         state.following = state.latest_layout && edge == HistoryEdge::Bottom
-                            && keyboard.handle.offset().y == -keyboard.handle.max_offset().y;
+                            && history_edge_at(keyboard.handle.offset().y, keyboard.handle.max_offset().y, HistoryEdge::Bottom);
                         window.refresh();
                         cx.stop_propagation();
                     });
@@ -1732,13 +1827,14 @@ fn scroll_region_with_reading(id: &'static str, handle: &ScrollHandle, blocked: 
             }
             viewport = viewport.on_scroll(move |event, window, cx| {
                 // Bubble/hitbox admission gives nested scroll controls priority.
+                let preedit = input.owner.update(cx, |view, cx| view.backend_draft_has_preedit(window, cx)).unwrap_or(true);
                 let mut state = input.viewport.borrow_mut();
                 if !window.is_window_active() || !state.input_enabled || state.gesture.scope != input.scope { return; }
                 let touch = event.source == gpui::ScrollSource::Touch;
                 if touch {
                     match event.touch_phase {
                         gpui::TouchPhase::Started => { state.touch_pan = true; state.edge_latch = EdgeLatch::default(); }
-                        gpui::TouchPhase::Cancelled => { state.touch_pan = false; state.retire_edge(); return; }
+                        gpui::TouchPhase::Cancelled => { input.smooth.cancel(); state.touch_pan = false; state.retire_edge(); return; }
                         gpui::TouchPhase::Ended => state.touch_pan = false,
                         _ => {},
                     }
@@ -1751,10 +1847,17 @@ fn scroll_region_with_reading(id: &'static str, handle: &ScrollHandle, blocked: 
                 if (!touch || state.touch_pan) && !event.modifiers.modified() {
                     let stroke = if touch { EdgeStroke::Touch } else { EdgeStroke::Wheel(Instant::now()) };
                     state.directed_input(&input.handle, edge, stroke);
+                } else if event.modifiers.modified() {
+                    state.retire_edge();
+                } else {
+                    state.edge_armed = false;
+                    state.edge_input = None;
                 }
-                input.scroll_by(delta.y);
+                if preedit || cx.reduce_motion() || !input.smooth.host_wheel(event, window) {
+                    input.scroll_by(delta.y);
+                }
                 state.following = state.latest_layout && edge == HistoryEdge::Bottom
-                    && input.handle.offset().y == -input.handle.max_offset().y;
+                    && history_edge_at(input.handle.offset().y, input.handle.max_offset().y, HistoryEdge::Bottom);
                 window.refresh();
                 cx.stop_propagation();
             });
@@ -1770,11 +1873,13 @@ fn scroll_region_with_reading(id: &'static str, handle: &ScrollHandle, blocked: 
         })
 }
 
-/// Only Base's existing scrollbar uses this adapter. Layout and placements
-/// write to the raw ScrollHandle, so they never produce input generations.
+/// Wheel/keyboard/scrollbar receipts wrap the original layout ScrollHandle.
+/// Smooth host writes and placements never manufacture input generations.
 #[derive(Clone)]
 struct HistoryScrollInput {
     handle: ScrollHandle,
+    smooth: crate::controls::scroll::SmoothScrollHandle,
+    owner: gpui::WeakEntity<crate::composer_view::MainView>,
     viewport: Rc<RefCell<HistoryViewport>>,
     scope: u64,
     focus: Option<gpui::FocusHandle>,
@@ -1784,12 +1889,14 @@ struct HistoryScrollInput {
 
 impl HistoryScrollInput {
     fn scroll_by(&self, dy: Pixels) {
+        self.smooth.cancel();
         let old = self.handle.offset();
         let max = self.handle.max_offset().y;
         self.handle.set_offset(gpui::point(old.x, (old.y + dy).clamp(-max, px(0.))));
     }
 
     fn record(&self) -> bool {
+        self.smooth.cancel();
         let mut state = self.viewport.borrow_mut();
         if !state.record_input(self.scope) { return false; }
         state.retire_edge();
@@ -1998,15 +2105,6 @@ impl Element for BackendHistoryRows {
                 if row.text.is_empty() { detail.into_any_element() }
                 else { div().min_w_0().flex().flex_col().gap(px(4.)).child(body).child(detail).into_any_element() }
             } else { body };
-            let body = if let Some(source) = self.row_action_source(row) {
-                let viewport = self.viewport.clone();
-                let generation = self.generation;
-                div().flex().flex_col().child(body).child(transcript_row_actions::controls(
-                    source, self.link_owner.clone(), self.forced, move || {
-                        let viewport = viewport.borrow();
-                        viewport.generation == generation && viewport.input_enabled
-                    })).into_any_element()
-            } else { body };
             let body = backend_row_metadata(body, row, self.forced);
             let Some(card) = row.turn_files.as_ref().filter(|_| self.row_actions && self.ready) else { return body; };
             let key = card.changes.user_key;
@@ -2132,10 +2230,6 @@ impl Element for BackendHistoryRows {
                     }
                 }
                 if offset != old_offset { handle.set_offset(offset); }
-                // This viewport follows synchronously in layout. A new fold
-                // may begin fading only after the real offset has been applied.
-                if self.ready {
-                }
             }
         }
         let gesture = state.gesture;
@@ -2147,13 +2241,18 @@ impl Element for BackendHistoryRows {
             if visible {
                 let MeasuredRows { top, bottom, anchor, any_visible, merge_rows } =
                     self.measure_rows(layouts, viewport, clip, self.ready && !following, window);
-                self.viewport.borrow_mut().measured = Some(HistoryGeometry {
+                let mut state = self.viewport.borrow_mut();
+                state.measured = Some(HistoryGeometry {
+                    ready: self.ready,
                     viewport, offset, top, bottom, max_y, merge_rows,
                     last_user: self.merge_index.last_sdk_user(&self.rows).cloned(),
                     reading: (self.ready && any_visible).then_some(HistoryReadingMeasurement {
                         anchor, at_bottom: offset.y == -max_y, following, clip, gesture,
                     }),
                 });
+                let had_edge = state.edge_input.is_some();
+                state.measure_edge_input(handle);
+                if !had_edge && state.edge_input.is_some() { window.refresh(); }
             }
             for row in elements { row.prepaint(window, cx); }
         });
@@ -2192,17 +2291,6 @@ impl Element for BackendHistoryRows {
 }
 
 impl BackendHistoryRows {
-    fn row_action_source(&self, row: &BackendRow) -> Option<transcript_row_actions::Source> {
-        if !self.row_actions || !self.ready || self.blocked || !row.user { return None; }
-        // The same exact selected/history scope already accompanies this live transcript.
-        let scope = self.links.as_ref()?;
-        let entry = row.sdk_id.as_deref()
-            .filter(|id| self.merge_index.unique_sdk(id).is_some() && transcript_row_actions::wire_id(id))?;
-        let leaf = scope.branch_leaf.as_deref().filter(|id| transcript_row_actions::wire_id(id))?;
-        Some(transcript_row_actions::Source { epoch: scope.epoch, selection: scope.selection.clone(),
-            history_revision: scope.history_revision.clone()?, leaf: leaf.into(), entry: entry.into() })
-    }
-
     fn measure_rows(&self, layouts: &[LayoutId], viewport: Bounds<Pixels>, clip: Bounds<Pixels>,
         collect_merge_rows: bool, window: &mut Window,
     ) -> MeasuredRows {
@@ -2420,7 +2508,9 @@ fn message_body(user: bool, body: impl IntoElement, frame: &ChatGlassFrame, forc
         .flex().items_center().justify_center().text_size(px(15.))
         .text_color(ink(forced, FOREGROUND)).child(if user { "你" } else { "AI" });
     let bubble = div().relative().min_w(px(0.)).max_w(px(600.)).rounded(px(BUBBLE_RADIUS))
-        .px(px(16.)).py(px(11.)).text_size(px(19.)).line_height(px(29.))
+        // Leave the glyph outline and fractional-DPI ink inside the glass
+        // content lane, including the first/last wrapped CJK line.
+        .px(px(18.)).py(px(13.)).text_size(px(19.)).line_height(px(31.))
         .text_color(ink(forced, FOREGROUND))
         .when(forced, |d| d.bg(rgb(0x000000)).border_1().border_color(rgb(0xffffff)))
         .child(frame.surface(bubble_corner)).child(body);
@@ -2446,16 +2536,16 @@ fn stage_track(labels: &[impl Clone + Into<gpui::SharedString>], active: usize, 
     lamps: Option<ChatFrameState>, hover: Hover, pointer: Option<status_hover::PointerListener>) -> Div {
     let centers = StageCenters::default();
     let height = header_height - 2. * CAP_CLEARANCE;
-    let (label_h, size) = if header_height == COMPACT_HEADER_HEIGHT { (15., 12.) } else { (19., 15.) };
+    let (label_h, size) = if header_height == COMPACT_HEADER_HEIGHT { (19., 12.) } else { (23., 15.) };
     let mut row = div().relative().flex_1().min_w(px(0.)).h(px(height)).flex().overflow_hidden()
-        .text_size(px(size)).line_height(px(label_h));
+        .text_size(px(size)).line_height(px(label_h - 4.));
     for (i, label) in labels.iter().enumerate() {
         // Equal-width stages, a fixed marker slot next to the copy, and no
         // active-phase font metric change that could shift the measured anchor.
         row = row.child(div().flex_1().min_w(px(0.)).h(px(label_h)).flex().justify_center()
             .items_center().gap(px(4.)).overflow_hidden()
             .child(centers.measure(i))
-            .child(div().min_w(px(0.)).truncate()
+            .child(div().min_w(px(0.)).px(px(2.)).py(px(2.)).truncate()
                 .text_color(ink(forced, if i == active { 0xffe8bd } else if i < active { FOREGROUND } else { MUTED }))
                 .child(label.clone().into())));
     }
@@ -2532,7 +2622,7 @@ impl ChatGlassFrame {
         if forced || blocked || receipt { None } else { self.frame.clone() }
     }
 
-    fn surface(&self, radius: fn(f32, f32) -> f32) -> impl IntoElement + use<> {
+    pub(crate) fn surface(&self, radius: fn(f32, f32) -> f32) -> impl IntoElement + use<> {
         let frame = self.frame.clone();
         canvas(move |bounds, window, _| {
             let Some(frame) = &frame else { return; };
@@ -2821,6 +2911,7 @@ mod tests {
         handle.set_offset(gpui::point(px(0.), px(-79.)));
         chat.backend_scroll.insert((false, "a".into()), scroll);
         chat.history_viewport.borrow_mut().measured = Some(HistoryGeometry {
+            ready: true,
             viewport: handle.bounds(), offset: handle.offset(),
             top: Some(("sdk-a".into(), px(-21.5))), bottom: None,
             max_y: handle.max_offset().y, reading: None, last_user: None, merge_rows: Vec::new(),
@@ -2892,6 +2983,7 @@ mod tests {
             let mut state = chat.history_viewport.borrow_mut();
             state.input_enabled = true;
             state.measured = Some(HistoryGeometry {
+                ready: true,
                 viewport: handle.bounds(), offset: handle.offset(), max_y: handle.max_offset().y,
                 top: None, bottom: None, last_user: None, merge_rows: vec![(MergeRowKey::Message(1), px(-12.)), (MergeRowKey::Message(2), px(40.))],
                 reading: Some(HistoryReadingMeasurement { anchor: None, at_bottom: false, following: false, clip: handle.bounds(), gesture }),
@@ -2918,6 +3010,7 @@ mod tests {
         let handle = ScrollHandle::new();
         let mut view = HistoryViewport { input_enabled: true, selection: Some(7), ..Default::default() };
         let ready_frame = || HistoryGeometry {
+            ready: true,
             viewport: handle.bounds(), offset: handle.offset(), max_y: handle.max_offset().y,
             top: Some(("sdk-top".into(), px(12.))), bottom: Some(("sdk-bottom".into(), px(20.))),
             reading: Some(HistoryReadingMeasurement { anchor: None, at_bottom: true, following: false,
@@ -2929,8 +3022,8 @@ mod tests {
         view.measured = Some(ready_frame());
         assert!(view.edge_input.is_none());
         view.directed_input(&handle, HistoryEdge::Top, EdgeStroke::Wheel(now));
-        let first = view.edge_input.take().unwrap();
-        assert_eq!(first.anchor.0, "sdk-top");
+        let first = view.take_edge_input().unwrap();
+        assert_eq!(first.anchor.as_ref().unwrap().0, "sdk-top");
         assert_eq!(view.edge_snapshot(&handle, HistoryEdge::Top), Some(first.clone()));
         view.directed_input(&handle, HistoryEdge::Top, EdgeStroke::Wheel(now + Duration::from_millis(120)));
         assert!(view.edge_input.is_none());
@@ -2946,11 +3039,96 @@ mod tests {
     }
 
     #[test]
+    fn history_edge_finishes_after_async_scroll_measurement_once() {
+        let handle = ScrollHandle::new();
+        let mut view = HistoryViewport { input_enabled: true, selection: Some(7), ..Default::default() };
+        // The handler precedes the ready frame, as with a smooth wheel tick.
+        view.directed_input(&handle, HistoryEdge::Bottom, EdgeStroke::Wheel(Instant::now()));
+        assert!(view.edge_armed);
+        assert!(view.edge_input.is_none());
+        view.measured = Some(HistoryGeometry {
+            ready: true,
+            viewport: handle.bounds(), offset: handle.offset(), max_y: handle.max_offset().y,
+            top: Some(("sdk-top".into(), px(12.))), bottom: Some(("sdk-bottom".into(), px(20.))),
+            reading: Some(HistoryReadingMeasurement { anchor: None, at_bottom: true, following: false,
+                clip: handle.bounds(), gesture: Default::default() }),
+            last_user: None, merge_rows: Vec::new(),
+        });
+        view.measure_edge_input(&handle);
+        assert_eq!(view.take_edge_input().unwrap().anchor.unwrap().0, "sdk-bottom");
+        view.measure_edge_input(&handle);
+        assert!(view.take_edge_input().is_none(), "layout alone never chains another page");
+        view.directed_input(&handle, HistoryEdge::Top, EdgeStroke::Touch);
+        view.edge_pending = true;
+        view.measure_edge_input(&handle);
+        view.edge_pending = false;
+        view.measure_edge_input(&handle);
+        assert!(view.take_edge_input().is_none(), "pending settlement never replays a stroke");
+    }
+
+    #[test]
+    fn history_unanchored_window_needs_new_physical_input_for_each_page() {
+        let handle = ScrollHandle::new();
+        let mut view = HistoryViewport { input_enabled: true, selection: Some(7), ..Default::default() };
+        view.measured = Some(HistoryGeometry {
+            ready: true,
+            viewport: handle.bounds(), offset: handle.offset(), max_y: handle.max_offset().y,
+            top: None, bottom: None, last_user: None, merge_rows: Vec::new(), reading: None,
+        });
+        let now = Instant::now();
+        view.directed_input(&handle, HistoryEdge::Top, EdgeStroke::Wheel(now));
+        let input = view.take_edge_input().unwrap();
+        assert!(input.anchor.is_none());
+        view.edge_pending = true;
+        view.directed_input(&handle, HistoryEdge::Top, EdgeStroke::Wheel(now + Duration::from_millis(250)));
+        assert_eq!(input.direction_generation, view.direction_generation,
+            "same-direction pending input preserves the original measured row receipt");
+        view.edge_pending = false;
+        view.measure_edge_input(&handle);
+        assert!(view.take_edge_input().is_none(), "response/layout never scans the next physical window");
+        view.directed_input(&handle, HistoryEdge::Top, EdgeStroke::Wheel(now + Duration::from_millis(500)));
+        assert!(view.take_edge_input().is_some());
+        view.measured.as_mut().unwrap().ready = false;
+        view.directed_input(&handle, HistoryEdge::Bottom, EdgeStroke::Wheel(now + Duration::from_millis(750)));
+        assert!(view.take_edge_input().is_none(), "unready frames carry no source input receipt");
+    }
+
+    #[test]
+    fn transcript_wheel_uses_retained_handle_and_host_clock_without_extra_input() {
+        let source = include_str!("chat_view.rs");
+        let adapter = source.split("impl Default for BackendScroll {").nth(1).unwrap().split("type HistoryAnchor").next().unwrap();
+        assert!(adapter.contains("SmoothScrollHandle::new(handle.clone())"));
+        let wheel = source.split("viewport = viewport.on_scroll(move |event, window, cx| {").nth(1).unwrap()
+            .split("/// Wheel/keyboard/scrollbar receipts").next().unwrap();
+        assert!(wheel.contains("state.record_input(input.scope)"));
+        assert!(wheel.contains("state.directed_input(&input.handle, edge, stroke)"));
+        assert!(wheel.contains("preedit || cx.reduce_motion() || !input.smooth.host_wheel(event, window)"));
+        let advance = source.split("pub fn advance_status(").nth(1).unwrap().split("pub fn replay_status").next().unwrap();
+        assert!(advance.contains("smooth.advance_host("));
+        assert!(advance.contains("state.measure_edge_input(scroll)"));
+        assert!(!advance.contains("record_input("));
+        assert!(!advance.contains("on_next_frame("));
+    }
+
+    #[test]
+    fn history_edge_prefetch_distance_keeps_true_bottom_separate() {
+        assert!(history_edge_near(px(-90.), px(400.), HistoryEdge::Top));
+        assert!(!history_edge_at(px(-90.), px(400.), HistoryEdge::Top));
+        assert!(history_edge_near(px(-310.), px(400.), HistoryEdge::Bottom));
+        assert!(!history_edge_at(px(-310.), px(400.), HistoryEdge::Bottom));
+        assert!(!history_edge_near(px(-200.), px(400.), HistoryEdge::Top));
+        assert!(!history_edge_near(px(-200.), px(400.), HistoryEdge::Bottom));
+        assert!(!history_edge_near(px(f32::NAN), px(400.), HistoryEdge::Top));
+    }
+
+    #[test]
     fn history_direction_latch_needs_fresh_input_after_wheel_burst_or_key_repeat() {
         let now = Instant::now();
         let mut latch = EdgeLatch::default();
         assert!(latch.enter(HistoryEdge::Bottom, EdgeStroke::Wheel(now)));
         assert!(!latch.enter(HistoryEdge::Bottom, EdgeStroke::Wheel(now + Duration::from_millis(120))));
+        assert!(latch.enter(HistoryEdge::Bottom, EdgeStroke::Wheel(now + Duration::from_millis(240))));
+        assert!(!latch.enter(HistoryEdge::Bottom, EdgeStroke::Wheel(now + Duration::from_millis(360))));
         assert!(latch.enter(HistoryEdge::Bottom, EdgeStroke::Wheel(now + Duration::from_millis(500))));
         assert!(!latch.enter(HistoryEdge::Top, EdgeStroke::Key { repeat: true }));
         assert!(latch.enter(HistoryEdge::Top, EdgeStroke::Key { repeat: false }));

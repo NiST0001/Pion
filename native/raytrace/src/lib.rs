@@ -15,6 +15,8 @@ mod cpu_timings;
 mod gpu_timings;
 mod background;
 mod image_background;
+pub mod dot_matrix;
+mod dot_bloom;
 mod panel_gpu;
 pub mod preferences;
 #[cfg(target_os = "linux")]

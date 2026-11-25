@@ -148,6 +148,7 @@ struct State {
     motion: Motion,
     enabled: bool,
     pending: bool,
+    host_focus: Option<Option<gpui::FocusHandle>>,
 }
 impl State {
     fn sync(&mut self, frame: Frame) {
@@ -175,6 +176,39 @@ impl SmoothScrollHandle {
     pub fn editor() -> Self {
         Self::with_target(Target::Editor(None))
     }
+    /// For input adapters that own reading/edge receipts and use the app's
+    /// existing frame pump. No listener or additional frame callback is installed.
+    pub fn host_wheel(&self, event: &ScrollEvent, window: &Window) -> bool {
+        let mut s = self.0.borrow_mut();
+        if !s.enabled || !window.is_window_active() || !window.is_visible() {
+            s.motion.cancel();
+            return false;
+        }
+        s.sync(Frame::read(window));
+        s.motion.wheel(event, window.line_height(), true, Instant::now())
+    }
+    pub fn measure_host(&self, window: &Window, cx: &App) {
+        let mut s = self.0.borrow_mut();
+        let focus = window.focused(cx);
+        if s.host_focus.as_ref().is_some_and(|old| old != &focus) { s.motion.cancel(); }
+        s.host_focus = Some(focus);
+        s.sync(Frame::read(window));
+    }
+    /// Called only by the retained owner's existing host advance. External
+    /// placements and changing extents retire the target before any write.
+    pub fn advance_host(&self, admitted: bool) -> (bool, bool) {
+        let mut s = self.0.borrow_mut();
+        if !admitted || !s.enabled {
+            s.motion.cancel();
+            return (false, false);
+        }
+        if let Some(geometry) = s.motion.geometry { s.sync(geometry.frame); }
+        let changed = if let Some(offset) = s.motion.tick(Instant::now()) {
+            s.target.write(offset);
+            true
+        } else { false };
+        (changed, s.motion.last_time.is_some())
+    }
     pub fn native(&self) -> ScrollHandle {
         match &self.0.borrow().target {
             Target::Div(handle) => handle.clone(),
@@ -187,6 +221,7 @@ impl SmoothScrollHandle {
             motion: Motion::default(),
             enabled: false,
             pending: false,
+            host_focus: None,
         })))
     }
     pub fn measure_editor(&self, context: EditorScrollbarContext, window: &Window) {
@@ -387,6 +422,27 @@ mod tests {
         assert!(writes > 3);
         assert_eq!(handle.offset(), point(px(-8.), px(-80.)));
         assert!(motion.last_time.is_none());
+    }
+
+    #[test]
+    fn host_admission_cancel_preserves_displayed_position_and_uses_no_private_pump() {
+        let native = ScrollHandle::new();
+        native.set_offset(point(px(0.), px(-25.)));
+        let smooth = SmoothScrollHandle::new(native.clone());
+        {
+            let mut state = smooth.0.borrow_mut();
+            state.enabled = true;
+            state.motion.sync(geometry(), native.offset());
+            assert!(state.motion.wheel(&lines(0., -3.), px(20.), true, Instant::now()));
+        }
+        assert_eq!(smooth.advance_host(false), (false, false));
+        assert_eq!(native.offset().y, px(-25.));
+        assert!(!smooth.0.borrow().pending);
+        assert!(smooth.0.borrow().motion.last_time.is_none());
+        let source = include_str!("scroll.rs");
+        let host = source.split("pub fn host_wheel(").nth(1).unwrap().split("pub fn native(").next().unwrap();
+        assert!(!host.contains("Self::schedule("));
+        assert!(!host.contains("on_next_frame("));
     }
 
     #[test]

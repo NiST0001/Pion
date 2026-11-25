@@ -2,8 +2,7 @@
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, Subscription, Window};
 use pion_native_dev::{agent_wire::{AgentMethod, Response}, p4_tasks::RustTasksPanel, p4_verification::{VerificationPanel, DOMAIN as VERIFICATION_DOMAIN}, theme::NativePalette};
-use crate::{chat_view::transcript_row_actions::{Confirm as RowConfirm, Source as RowSource},
-    p4_models::ModelsPanel, p4_capabilities::CapabilitiesPanel, p4_git::GitPanel,
+use crate::{p4_models::ModelsPanel, p4_capabilities::CapabilitiesPanel, p4_git::GitPanel,
     p4_sessions::{CloneChoice, RustSessionsPanel}, p4_usage::UsagePanel, p5_plugins::PluginsPanel};
 
 // Public Root event interface. Use the library's task entity/event pair (one Rust type identity).
@@ -14,13 +13,13 @@ pub(crate) use crate::p4_sessions::{RewindAction, RewindDisplay};
 
 const PLUGINS: usize = 7;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Destination { Models, Providers, Capabilities, TaskHistory, Verification, Organizer, RowAction, Clone, Usage, Plugins }
+pub(crate) enum Destination { Models, Providers, Capabilities, TaskHistory, Verification, Organizer, Clone, Usage, Plugins }
 
 impl Destination {
     fn pane(self) -> usize {
         match self {
             Self::Models | Self::Providers => 0, Self::Capabilities => 1, Self::TaskHistory => 2, Self::Verification => 4,
-            Self::Organizer | Self::RowAction | Self::Clone => 5, Self::Usage => 6, Self::Plugins => PLUGINS,
+            Self::Organizer | Self::Clone => 5, Self::Usage => 6, Self::Plugins => PLUGINS,
         }
     }
 }
@@ -177,7 +176,6 @@ impl EventEmitter<GitWorktreeSwitch> for BusinessWorkbench {}
 impl EventEmitter<SessionOpenIntent> for BusinessWorkbench {}
 impl EventEmitter<OrganizerProjection> for BusinessWorkbench {}
 impl EventEmitter<SessionOperationReceipt> for BusinessWorkbench {}
-impl EventEmitter<RowConfirm> for BusinessWorkbench {}
 impl EventEmitter<RewindAction> for BusinessWorkbench {}
 macro_rules! each {
     ($this:ident, $cx:ident, $view:ident, $inner:ident, $body:block) => {{
@@ -231,16 +229,13 @@ impl BusinessWorkbench {
                 if this.switch_subscribed && this.dock_git.is_some_and(|(review, _)| review) && this.scope.active { cx.emit(event.clone()); }
             }),
             cx.subscribe(&sessions, |this, _, event: &SessionOpenIntent, cx| {
-                if matches!(this.destination, Some(Destination::Organizer | Destination::RowAction)) && this.scope.active && event.scope == this.scope { cx.emit(event.clone()); }
+                if this.destination == Some(Destination::Organizer) && this.scope.active && event.scope == this.scope { cx.emit(event.clone()); }
             }),
             cx.subscribe(&sessions, |this, _, event: &OrganizerProjection, cx| {
-                if matches!(this.destination, Some(Destination::Organizer | Destination::RowAction)) && this.scope.active && event.epoch == this.scope.epoch
+                if this.destination == Some(Destination::Organizer) && this.scope.active && event.epoch == this.scope.epoch
                     && this.scope.target.as_ref().is_some_and(|target| target.cwd == event.cwd) {
                     cx.emit(event.clone());
                 }
-            }),
-            cx.subscribe(&sessions, |this, _, event: &RowConfirm, cx| {
-                if this.destination == Some(Destination::RowAction) && this.scope.active { cx.emit(event.clone()); }
             }),
             cx.subscribe(&sessions, |this, _, event: &RewindAction, cx| {
                 if this.rewind_page() && event.scope == this.scope { cx.emit(event.clone()); }
@@ -267,7 +262,7 @@ impl BusinessWorkbench {
     pub(crate) fn git(&self) -> Entity<GitPanel> { self.git.clone() }
     pub fn scope(&self) -> &BusinessScope { &self.scope }
     pub fn navigation_revision(&self) -> u64 { self.navigation_revision }
-    pub(crate) fn rewind_page(&self) -> bool { matches!(self.destination, Some(Destination::Organizer | Destination::RowAction)) && self.scope.active }
+    pub(crate) fn rewind_page(&self) -> bool { self.destination == Some(Destination::Organizer) && self.scope.active }
     pub(crate) fn set_rewind_display(&mut self, display: Option<RewindDisplay>, cx: &mut Context<Self>) {
         self.sessions.update(cx, |pane, cx| pane.set_rewind_display(display, cx));
     }
@@ -354,17 +349,6 @@ impl BusinessWorkbench {
     pub(crate) fn clone_open(&mut self, token: u64, cx: &mut Context<Self>) -> Option<SessionOperationReceipt> {
         if !self.scope.active || self.destination != Some(Destination::Clone) { return None; }
         self.sessions.update(cx, |pane, _| pane.clone_open(token))
-    }
-    pub(crate) fn prepare_row_confirmation(&mut self, confirm: RowConfirm, cx: &mut Context<Self>) -> Option<u64> {
-        if !self.scope.active || self.destination != Some(Destination::RowAction) { return None; }
-        self.sessions_scroll.set_offset(gpui::Point::default());
-        self.sessions.update(cx, |pane, cx| pane.prepare_row_confirmation(confirm, cx)).then_some(self.navigation_revision)
-    }
-    pub(crate) fn submit_row_fork(&mut self, source: &RowSource, generation: u64, cx: &mut Context<Self>) -> Option<BusinessRequest> {
-        if self.destination != Some(Destination::RowAction) || !self.scope.active || self.navigation_revision != generation { return None; }
-        let request = self.sessions.update(cx, |pane, cx| pane.submit_row_fork(source, cx))?;
-        self.pending.insert(request.ticket, (self.scope.epoch, 5));
-        Some(request)
     }
     pub fn open_not_admitted(&mut self, event: &SessionOperationReceipt, cx: &mut Context<Self>) {
         self.sessions.update(cx, |pane, cx| pane.open_not_admitted(event, cx));
@@ -518,7 +502,7 @@ impl Render for BusinessWorkbench {
             Destination::TaskHistory => return root,
             Destination::Verification => self.verification.clone().into_any_element(),
             Destination::Clone => return root,
-            Destination::Organizer | Destination::RowAction => div().id("business-sessions-scroll")
+            Destination::Organizer => div().id("business-sessions-scroll")
                 .size_full().overflow_y_scroll().track_scroll(&self.sessions_scroll)
                 .p_3().child(self.sessions.clone()).into_any_element(),
             Destination::Usage => self.usage.clone().into_any_element(),

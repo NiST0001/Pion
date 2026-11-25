@@ -113,6 +113,9 @@ impl SidebarView {
     }
 
     pub(crate) fn row_menu_overlay(&mut self, blocked: bool, glass: &OverlayGlass, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // Dedicated front-depth slot: retire even if the popup loses its owner
+        // before layout. The root submits this slab above structural glass.
+        glass.set(None);
         let menu = self.row_menu.as_ref()?;
         let size = window.viewport_size();
         let width = px(200.).min(size.width - px(2. * EDGE));

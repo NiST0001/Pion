@@ -960,6 +960,7 @@ pub struct MainView {
     progress: f32,
     section: Option<&'static str>,
     settings_body: Option<Entity<crate::business_workbench::BusinessWorkbench>>,
+    dot_editor: Entity<crate::dot_background::ui::DotEditor>,
     forced_colors: bool,
     settings: bool,
     panel_open: bool,
@@ -980,6 +981,7 @@ pub struct MainView {
     pane_height: Option<f32>,
 }
 
+impl gpui::EventEmitter<crate::dot_background::DotSettings> for MainView {}
 impl gpui::EventEmitter<BackendComposerEvent> for MainView {}
 impl gpui::EventEmitter<BackendPickedFiles> for MainView {}
 impl gpui::EventEmitter<crate::chat_view::MarkdownLinkIntent> for MainView {}
@@ -1047,18 +1049,29 @@ impl MainView {
                 if current { cx.emit(picked.clone()); }
             }
         });
+        let dot_editor = cx.new(|cx| crate::dot_background::ui::DotEditor::new(window, forced_colors, cx));
+        cx.subscribe(&dot_editor, |_, _, settings: &crate::dot_background::DotSettings, cx| cx.emit(settings.clone())).detach();
         Self {
             composer, bounds, editor_height: Rc::new(Cell::new(px(COMPOSER_MIN_HEIGHT))),
             _picker_activity: picker_activity, _backend_composer_event: backend_composer_event,
             _backend_picker_completion: backend_picker_completion,
             _slash_observer: slash_observer, slash_glass: None, slide: ScalarTransition::default(), clock: MotionClock::default(),
-            started: Instant::now(), progress: 0.0, section: None, settings_body: None, forced_colors,
+            started: Instant::now(), progress: 0.0, section: None, settings_body: None, dot_editor, forced_colors,
             settings: false, panel_open: false, panel_focus: None, restore_focus: false,
             chat: ChatView::default(), backend_panel: None, chat_frame, chat_scratch: ChatFrameState::default(),
             chat_tab: CHAT_TAB, chat_scope: 0, status_press: None, had_drawer_room: false, had_header: false,
             command_input: false, slash_menu_open: false,
             editor_rows: 6, pane_height: None,
         }
+    }
+
+    /// Adopt confirmed wallpaper settings; drafting alone has no renderer or I/O side effects.
+    pub(crate) fn set_dot_background(&mut self, settings: &crate::dot_background::DotSettings, window: &mut Window, cx: &mut Context<Self>) {
+        self.dot_editor.update(cx, |editor, cx| editor.set_settings(settings, window, cx));
+    }
+
+    pub(crate) fn set_dot_background_status(&mut self, status: Option<String>, cx: &mut Context<Self>) {
+        self.dot_editor.update(cx, |editor, cx| editor.set_status(status, cx));
     }
 
     pub(crate) fn set_backend_panel(&mut self, panel: Entity<crate::backend_interactions::InteractionPanel>, cx: &mut Context<Self>) {
@@ -1753,6 +1766,7 @@ impl MainView {
             window.blur(cx);
         }
         self.settings = settings;
+        self.dot_editor.update(cx, |editor, _| editor.set_active(settings && section == "外观" && !panel_open));
         if changed_page {
             self.dismiss_slash(window, cx);
             self.chat.retire_drawer_focus(true, window, cx);
@@ -1890,9 +1904,9 @@ impl MainView {
             .when_some(self.section.filter(|_| self.settings_body.is_none())
                 .or_else(|| (!self.settings && self.chat_tab != CHAT_TAB).then_some(self.chat_tab)), |d, section| d.child(div().absolute().left(px(24.)).top(px(24.))
                 .text_size(px(24.)).text_color(rgb(if self.forced_colors { 0xffffff } else { 0xe8f4f5 })).child(section)))
-            .when(self.settings && self.section == Some("外观"), |d| d.child(div().absolute().left(px(24.)).top(px(72.))
+            .when(self.settings && self.section == Some("外观"), |d| d.child(div().absolute().left(px(24.)).right(px(0.)).top(px(72.)).bottom(px(0.))
                 .text_size(px(16.)).text_color(rgb(if self.forced_colors { 0xffffff } else { 0xc4d5d8 }))
-                .child("主题（暂未开放）")));
+                .child(self.dot_editor.clone())));
         if !chat_visible || self.panel_open || self.composer_hidden() { self.chat.retire_history_placement(); }
         if self.composer_hidden() {
             return frame.finish(content, self.chat_frame.clone());

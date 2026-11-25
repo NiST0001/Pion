@@ -7,12 +7,27 @@ use pion_native_dev::history_index::HistoryIndex;
 use pion_ui::animation::ScalarTransition;
 
 use super::HistoryReadingGesture;
-use crate::controls::primary_activation;
+use crate::{chat_view::ChatGlassFrame, controls::primary_activation};
 
-const PITCH: f32 = 13.;
+const PITCH: f32 = 26.;
 const LIMIT: usize = 40;
 const GAP: f32 = 6.;
-const PREVIEW_HEIGHT: f32 = 84.;
+const PREVIEW_HEIGHT: f32 = 112.;
+const PREVIEW_WIDTH: f32 = 280.;
+// Shared by the transcript layout and its absolute navigation sibling. Keep
+// this column reserved while the index loads or the rail is temporarily inert.
+const GUTTER_WIDTH: f32 = 60.;
+const TRACK_WIDTH: f32 = 48.;
+const PREVIEW_LEFT: f32 = GAP + TRACK_WIDTH + GAP;
+
+pub(super) fn transcript_column(content: impl IntoElement) -> gpui::Div {
+    // The tracked scroll node measures this direct child's true content height.
+    // None of the width-only wrappers may shrink that height to the viewport.
+    div().w_full().flex_shrink_0().flex().flex_row().items_start()
+        .child(div().w(px(GUTTER_WIDTH)).flex_shrink_0())
+        .child(div().flex_1().min_w_0().flex().items_start().justify_start()
+            .child(div().w_full().max_w(px(840.)).min_w_0().flex_shrink_0().child(content)))
+}
 
 pub(crate) struct Jump {
     pub selection: u64,
@@ -79,12 +94,13 @@ pub(super) struct Rail {
     pub projection: Projection,
     pub state: Rc<RefCell<State>>,
     pub forced: bool,
+    pub frame: ChatGlassFrame,
     pub gesture: Rc<dyn Fn(&mut Window, &mut App) -> Option<HistoryReadingGesture>>,
 }
 
 impl RenderOnce for Rail {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { projection, state, forced, gesture } = self;
+        let Self { projection, state, forced, frame, gesture } = self;
         let mut model = state.borrow_mut();
         if model.owner != Some(projection.selection) {
             *model = State { owner: Some(projection.selection), ..State::default() };
@@ -93,7 +109,8 @@ impl RenderOnce for Rail {
         // Absolute sibling of the transcript scroller. Measurement is local to
         // the overlay and never contributes to the transcript's scroll extent.
         let measure = state.clone();
-        let mut overlay = div().absolute().inset_0()
+        let mut overlay = div().absolute().left(px(0.)).top(px(0.)).bottom(px(0.))
+            .w_full().overflow_hidden()
             .child(canvas(move |bounds, window, _| {
                 let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
                 let mut model = measure.borrow_mut();
@@ -104,7 +121,7 @@ impl RenderOnce for Rail {
             }, |_, _, _, _| {}).absolute().inset_0());
         let marks = &projection.index.landmarks;
         let limit = (((height - GAP * 2.) / PITCH).floor() as usize).min(LIMIT).min(marks.len());
-        if limit < 2 || width < 100. {
+        if limit < 2 || width < TRACK_WIDTH {
             model.hovered = None;
             model.wave.clear();
             model.indicator = None;
@@ -145,8 +162,11 @@ impl RenderOnce for Rail {
         let mut moving = false;
         let top = ((height - limit as f32 * PITCH) * 0.5).max(GAP);
         let scroll = state.clone();
-        let mut track = div().id("history-preview-rail").absolute().right(px(18.)).top(px(top))
-            .w(px(42.)).flex().flex_col().occlude().on_scroll(move |event, window, cx| {
+        let mut track = div().id("history-preview-rail").absolute().left(px(GAP)).top(px(top))
+            .w(px(TRACK_WIDTH)).rounded(px(TRACK_WIDTH * 0.5)).flex().flex_col().occlude()
+            .when(forced, |track| track.bg(rgb(0x000000)).border_1().border_color(rgb(0xffffff)))
+            .when(!forced, |track| track.child(frame.surface(|w, h| w.min(h) * 0.5)))
+            .on_scroll(move |event, window, cx| {
                 let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
                 if !window.is_window_active() || !dy.is_finite() || dy == 0. { return; }
                 cx.stop_propagation();
@@ -176,7 +196,7 @@ impl RenderOnce for Rail {
             let (selection, ticket) = (projection.selection, projection.ticket);
             let active = Some(start + slot) == active;
             let label = format!("跳到第 {} 条历史消息{}：{}", mark.ordinal, if active { "（当前）" } else { "" }, mark.snippet);
-            let bar = div().h(px(3.)).w(px(9. + gain * 23.)).rounded(px(1.5))
+            let bar = div().h(px(6.)).w(px(12. + gain * 20.)).rounded(px(3.))
                 .bg(if forced { rgb(0xffffff) } else { rgba(0xffffff70).blend(rgba(0xffffff00 | ((gain * 120.) as u32))) });
             track = track.child(div().id(SharedString::from(format!("history-hover-{selection}-{}", mark.entry_id)))
                 .on_hover(move |over, window, _| {
@@ -191,7 +211,7 @@ impl RenderOnce for Rail {
                 })
                 .child(Button::new(SharedString::from(format!("history-marker-{selection}-{}", mark.entry_id)))
                     .track_focus(&focus).tab_stop(!projection.busy).disabled(projection.busy)
-                    .accessibility_label(label).w_full().h(px(PITCH)).min_h(px(0.)).px(px(3.)).py(px(0.))
+                    .accessibility_label(label).w_full().h(px(PITCH)).min_h(px(0.)).px(px(6.)).py(px(0.))
                     .border_1().border_color(gpui::transparent_black()).focus_visible(|d| d.border_color(rgb(0xffffff)))
                     .child(bar).on_click(move |event, window, cx| {
                         if !primary_activation(event) || !window.is_window_active() || !window.is_visible()
@@ -209,20 +229,44 @@ impl RenderOnce for Rail {
             moving |= animated;
             // A separate visual layer has no hitbox. Slot moves snap when the
             // visible SDK ID window changes, including rail-only wheel browsing.
-            track = track.child(div().absolute().right(px(2.)).top(px(y + 5.))
-                .h(px(3.)).w(px(4.)).rounded(px(1.5)).bg(rgb(if forced { 0xffffff } else { 0x8dd8ff })));
+            track = track.child(div().absolute().right(px(4.)).top(px(y + 10.))
+                .h(px(6.)).w(px(8.)).rounded(px(3.)).bg(rgb(if forced { 0xffffff } else { 0x8dd8ff })));
         } else { model.indicator = None; }
-        if let Some(slot) = preview {
+        if let Some(slot) = preview.filter(|_| width > PREVIEW_LEFT + GAP) {
             let mark = &shown[slot];
             let y = (top + (slot as f32 + 0.5) * PITCH - PREVIEW_HEIGHT * 0.5).clamp(0., (height - PREVIEW_HEIGHT).max(0.));
-            overlay = overlay.child(div().absolute().top(px(y)).right(px(64.))
-                .w(px((width - 72.).min(270.))).max_h(px(PREVIEW_HEIGHT.min(height))).overflow_hidden()
+            // The hover card borrows body space only while visible. The
+            // transparent overlay carries no occlusion or wheel handler.
+            overlay = overlay.child(div().absolute().top(px(y)).left(px(PREVIEW_LEFT))
+                .w(px(PREVIEW_WIDTH.min(width - PREVIEW_LEFT - GAP)))
+                .min_w_0().max_h(px(PREVIEW_HEIGHT.min(height))).overflow_hidden()
                 .rounded(px(6.)).border_1().border_color(rgb(if forced { 0xffffff } else { 0x596c79 }))
-                .bg(rgb(if forced { 0x000000 } else { 0x23303a })).text_color(rgb(0xffffff)).p_2().text_size(px(13.))
+                .bg(rgb(if forced { 0x000000 } else { 0x23303a })).text_color(rgb(0xffffff)).p_3().text_size(px(16.)).line_height(px(24.))
                 .child(div().child(format!("第 {} / {} 条", mark.ordinal, marks.len())))
                 .child(div().child(mark.snippet.clone())));
         }
         if moving { window.on_next_frame(|window, _| window.refresh()); }
         overlay.child(track)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transcript_width_wrapper_retains_content_height_for_scrolling() {
+        let mut column = transcript_column(div());
+        assert_eq!(column.style().flex_shrink, Some(0.));
+    }
+
+    #[test]
+    fn doubled_track_keeps_a_compact_independent_preview_gutter() {
+        assert_eq!(PITCH, 26.);
+        assert_eq!(TRACK_WIDTH, 48.);
+        assert!((48. ..=64.).contains(&GUTTER_WIDTH));
+        assert_eq!(GAP + TRACK_WIDTH + GAP, GUTTER_WIDTH);
+        assert_eq!(PREVIEW_LEFT, GUTTER_WIDTH);
+        assert!(PREVIEW_WIDTH > GUTTER_WIDTH);
     }
 }

@@ -21,8 +21,7 @@ mod session_drag;
 pub mod takeover;
 use session_drag::{DragState, Landing, SessionDrag};
 
-use crate::{chat_view::transcript_row_actions::{Confirm as RowConfirm, Kind as RowKind, Source as RowSource},
-    controls::primary_activation, sidebar::organizer::{OrganizerFolder, OrganizerLayout, OrganizerPlacement}};
+use crate::{controls::primary_activation, sidebar::organizer::{OrganizerFolder, OrganizerLayout, OrganizerPlacement}};
 
 const SAFE: u64 = 9_007_199_254_740_991;
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -274,7 +273,6 @@ pub struct RustSessionsPanel {
     writable: bool, source_scope: Option<BusinessScope>, result: Option<SessionOperationReceipt>, result_scope: Option<BusinessScope>,
     open_pending: bool,
     slash_clone: Option<SlashClone>, clone_flight: Option<u64>,
-    row_confirmation: Option<(RowConfirm, BusinessScope)>,
     rewind: Option<RewindDisplay>,
     selected: Option<Item>, destination: Option<String>, migration_destination: Option<String>, confirmation: Option<Confirmation>,
     show_archived: bool, notice: Option<&'static str>, pending_ticket: Option<(u64, u64)>,
@@ -286,7 +284,6 @@ impl EventEmitter<BusinessRequest> for RustSessionsPanel {}
 impl EventEmitter<SessionOperationReceipt> for RustSessionsPanel {}
 impl EventEmitter<SessionOpenIntent> for RustSessionsPanel {}
 impl EventEmitter<OrganizerProjection> for RustSessionsPanel {}
-impl EventEmitter<RowConfirm> for RustSessionsPanel {}
 impl EventEmitter<RewindAction> for RustSessionsPanel {}
 impl RustSessionsPanel {
     pub fn can_dispatch(&self, request: &BusinessRequest) -> bool { self.state.can_dispatch(request) }
@@ -300,7 +297,7 @@ impl RustSessionsPanel {
         });
         Self { state: BusinessPanelState::new("sessions", tickets), palette: NativePalette::default(), snapshots: BTreeMap::new(), input,
             archive_query, archive_search: String::new(), _archive_subscription: subscription,
-            writable: false, source_scope: None, result: None, result_scope: None, open_pending: false, slash_clone: None, clone_flight: None, row_confirmation: None, rewind: None,
+            writable: false, source_scope: None, result: None, result_scope: None, open_pending: false, slash_clone: None, clone_flight: None, rewind: None,
             selected: None, destination: None, migration_destination: None, confirmation: None, show_archived: false, notice: None, pending_ticket: None,
             fork_points: None, selected_entry: None, mutation_unknown: false, drag: DragState::default(), organizer_selection: None }
     }
@@ -311,7 +308,6 @@ impl RustSessionsPanel {
             if !same_tree { self.selected = None; self.destination = None; self.writable = false; }
             self.organizer_selection = None;
             self.slash_clone = None;
-            self.row_confirmation = None;
             self.rewind = None;
             self.drag.retire(); self.migration_destination = None; self.confirmation = None;
             self.fork_points = None; self.selected_entry = None; self.result_scope = None; self.source_scope = None; self.open_pending = false;
@@ -385,50 +381,6 @@ impl RustSessionsPanel {
             self.result_scope = Some(self.state.scope().clone());
             self.notice = Some("新会话已保留。请先处理当前输入，再点击打开。"); cx.notify();
         }
-    }
-    pub(crate) fn prepare_row_confirmation(&mut self, confirm: RowConfirm, cx: &mut Context<Self>) -> bool {
-        if !self.state.scope().active || self.state.busy() || self.mutation_unknown { return false; }
-        self.confirmation = None;
-        self.row_confirmation = Some((confirm, self.state.scope().clone()));
-        self.notice = None;
-        cx.notify();
-        true
-    }
-    pub(crate) fn submit_row_fork(&mut self, source: &RowSource, cx: &mut Context<Self>) -> Option<BusinessRequest> {
-        let scope = self.state.scope();
-        if self.mutation_unknown || !scope.active || scope.epoch != source.epoch
-            || scope.selection != source.selection.revision || scope.target.as_ref() != Some(&source.selection.target) { return None; }
-        // The exact mutation validates the full active branch in the SDK/path
-        // owner. The organizer's forkPoints list is not an action authority.
-        let request = self.state.request("fork", json!({"selectionEpoch":source.epoch,
-            "selectionIntent":source.selection.revision,"confirmed":true,
-            "entryId":source.entry,"expectedLeafId":source.leaf}))?;
-        self.drag.retire();
-        self.pending_ticket = Some((request.ticket, source.epoch));
-        cx.notify();
-        Some(request)
-    }
-    fn row_confirmation_view(&self, confirm: RowConfirm, scope: BusinessScope, cx: &mut Context<Self>) -> impl IntoElement {
-        let revert = confirm.kind == RowKind::Revert;
-        let prompt = if revert {
-            "撤销将回到所选消息之前，并将该消息的文字和图片恢复到当前会话的空输入框。原分支及项目文件保持原状。"
-        } else { "从所选消息处分叉为新会话？原会话与项目文件保持原状。创建后可单独选择打开。" };
-        let cancel = (confirm.clone(), scope.clone());
-        let yes = button("sessions-row-confirm", if revert { "撤销并恢复到输入框" } else { "确认分叉" }, self.palette)
-            .disabled(self.state.busy() || self.mutation_unknown)
-            .on_click(cx.listener(move |this, click, _, cx| {
-                if !primary_activation(click) || this.state.busy() || this.mutation_unknown
-                    || this.state.scope() != &scope || this.row_confirmation.as_ref().is_none_or(|(token, owner)| token != &confirm || owner != &scope) { return; }
-                this.row_confirmation = None;
-                cx.emit(confirm.clone());
-                cx.notify();
-            }));
-        let no = button("sessions-row-cancel", "取消", self.palette).on_click(cx.listener(move |this, click, _, cx| {
-            if primary_activation(click) && this.row_confirmation.as_ref() == Some(&cancel) {
-                this.row_confirmation = None; cx.notify();
-            }
-        }));
-        confirmation_controls(prompt.to_owned(), yes, no, true)
     }
     pub(crate) fn set_rewind_display(&mut self, display: Option<RewindDisplay>, cx: &mut Context<Self>) {
         if self.rewind != display { self.rewind = display; cx.notify(); }
@@ -783,14 +735,9 @@ impl Render for RustSessionsPanel {
         let mut panel = div().w_full().flex().flex_col().gap_2().p_2().rounded(px(CARD_RADIUS)).border_1().border_color(rgb(c.border))
             .text_size(px(12.)).text_color(rgb(c.text)).bg(rgb(c.panel))
             .child(div().flex().justify_between().child("会话文件夹与归档")
-                .child(button("sessions-refresh", "刷新", self.palette).disabled(self.row_confirmation.is_some())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.row_confirmation.is_none() { this.refresh(cx); }
-                    }))));
+                .child(button("sessions-refresh", "刷新", self.palette)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))));
         if let Some(notice) = self.notice { panel = panel.child(div().text_color(rgb(c.warm)).child(notice)); }
-        if let Some((confirm, scope)) = self.row_confirmation.clone() {
-            return panel.child(self.row_confirmation_view(confirm, scope, cx));
-        }
         if let Some(target) = self.state.scope().target.as_ref().filter(|t| self.state.scope().active
             && t.session_path.is_some() && t.session_id.is_some()) {
             panel = panel.child(self.rewind_controls(target, cx));

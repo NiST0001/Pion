@@ -1,6 +1,8 @@
 mod sidecar;
 mod background_image;
 #[cfg(target_os = "linux")]
+mod dot_background;
+#[cfg(target_os = "linux")]
 mod background_video;
 #[cfg(target_os = "linux")]
 mod video_clock;
@@ -83,9 +85,12 @@ use pion_raytrace_lab::renderer::RenderOptions;
 use std::{cell::RefCell, rc::Rc};
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BackgroundMode { Dots, Media, Scene }
+
 struct DevArguments {
     node: PathBuf, entry: PathBuf, probe: bool, background_image: Option<PathBuf>,
-    background_video: Option<VideoPaths>, ui_preferences: Option<PathBuf>,
+    background_video: Option<VideoPaths>, background_mode: BackgroundMode, ui_preferences: Option<PathBuf>,
     read_only_paths: Option<ReadOnlyPaths>, read_only_cwd: Option<String>, interactive: bool,
 }
 struct VideoPaths { path: PathBuf, ffmpeg_path: PathBuf, ffprobe_path: PathBuf }
@@ -93,6 +98,7 @@ fn parse_arguments(mut args: impl Iterator<Item=String>) -> Result<DevArguments,
     let (mut node, mut entry, mut probe) = (None, None, false);
     let mut interactive = false;
     let mut background_image = None;
+    let mut background_mode = None;
     let mut ui_preferences = None;
     let (mut video, mut ffmpeg, mut ffprobe) = (None, None, None);
     let (mut catalog_coding_root,mut catalog_ai_root) = (None,None);
@@ -105,6 +111,12 @@ fn parse_arguments(mut args: impl Iterator<Item=String>) -> Result<DevArguments,
             "--node" if node.is_none() => node = Some(PathBuf::from(args.next().ok_or("missing Node value")?)),
             "--sidecar" if entry.is_none() => entry = Some(PathBuf::from(args.next().ok_or("missing diagnostic entry")?)),
             "--ui-preferences" if ui_preferences.is_none() => ui_preferences = Some(PathBuf::from(args.next().ok_or("missing UI preferences path")?)),
+            "--background-mode" if background_mode.is_none() => background_mode = Some(match args.next().as_deref() {
+                Some("dots") => BackgroundMode::Dots,
+                Some("media") => BackgroundMode::Media,
+                Some("scene") => BackgroundMode::Scene,
+                _ => return Err("background mode requires dots, media or scene".into()),
+            }),
             "--background-image" if background_image.is_none() => background_image = Some(PathBuf::from(args.next().ok_or("missing background image path")?)),
             "--background-video" if video.is_none() => video = Some(PathBuf::from(args.next().ok_or("missing background video path")?)),
             "--ffmpeg" if ffmpeg.is_none() => ffmpeg = Some(PathBuf::from(args.next().ok_or("missing ffmpeg path")?)),
@@ -135,6 +147,11 @@ fn parse_arguments(mut args: impl Iterator<Item=String>) -> Result<DevArguments,
     for path in [video.as_ref(), ffmpeg.as_ref(), ffprobe.as_ref()].into_iter().flatten() {
         if !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0) { return Err("explicit absolute video and helper paths required".into()); }
     }
+    let explicit_media = background_image.is_some() || video.is_some() || ffmpeg.is_some() || ffprobe.is_some();
+    let background_mode = background_mode.unwrap_or(if explicit_media { BackgroundMode::Media } else { BackgroundMode::Dots });
+    if explicit_media && background_mode != BackgroundMode::Media {
+        return Err("explicit background media and helpers require media mode".into());
+    }
     let background_video = match (video, ffmpeg, ffprobe) {
         (None, None, None) => None,
         (Some(path), Some(ffmpeg_path), Some(ffprobe_path)) => Some(VideoPaths { path, ffmpeg_path, ffprobe_path }),
@@ -162,7 +179,7 @@ fn parse_arguments(mut args: impl Iterator<Item=String>) -> Result<DevArguments,
         return Err("explicit absolute read-only cwd required".into());
     }
     if interactive && (probe || read_only_paths.is_none()) { return Err("interactive mode requires complete explicit business paths".into()); }
-    Ok(DevArguments { node, entry: entry.ok_or("missing --sidecar")?, probe, background_image, background_video, ui_preferences, read_only_paths, read_only_cwd: cwd, interactive })
+    Ok(DevArguments { node, entry: entry.ok_or("missing --sidecar")?, probe, background_image, background_video, background_mode, ui_preferences, read_only_paths, read_only_cwd: cwd, interactive })
 }
 fn arguments() -> Result<DevArguments, String> { parse_arguments(std::env::args().skip(1)) }
 
@@ -182,14 +199,16 @@ fn wayland_preflight() -> Result<(), String> {
 }
 
 fn run() -> Result<(), String> {
-    let DevArguments { node, entry, probe, background_image, background_video, ui_preferences, read_only_paths, read_only_cwd, interactive } = arguments()?;
+    let DevArguments { node, entry, probe, background_image, background_video, background_mode, ui_preferences, read_only_paths, read_only_cwd, interactive } = arguments()?;
     let preferences = if probe { Preferences::default() } else { Preferences::from_env()? };
     if !cfg!(target_os = "linux") { return Err("This initial development launcher currently supports Linux Wayland only".into()); }
     if !probe {
         #[cfg(target_os = "linux")]
         wayland_preflight()?;
     }
-    let background = background_image.as_deref().map(background_image::load).transpose()?;
+    let background = if !probe && background_mode == BackgroundMode::Media {
+        background_image.as_deref().map(background_image::load).transpose()?
+    } else { None };
     // Hold the owner until its actual blocking shutdown completes.
     let business_owner = Rc::new(RefCell::new(if interactive { ReadOnlyOwner::new_interactive(1) } else { ReadOnlyOwner::new(1) }));
     #[cfg(target_os = "linux")]
@@ -204,11 +223,11 @@ fn run() -> Result<(), String> {
         #[cfg(target_os = "linux")]
         { glass_window::run_with_preferences(RenderOptions::default(), preferences, background, background_video.map(|video| background_video::VideoConfig {
             path: video.path, ffmpeg_path: video.ffmpeg_path, ffprobe_path: video.ffprobe_path,
-        }), ui_preferences, backend, move || {
+        }), ui_preferences, backend, background_mode == BackgroundMode::Dots, move || {
             close_owner.borrow_mut().request_shutdown();
         }) }
         #[cfg(not(target_os = "linux"))]
-        { let _ = (close_owner, preferences, background, background_video, ui_preferences); Err("Linux Wayland required".into()) }
+        { let _ = (close_owner, preferences, background, background_video, background_mode, ui_preferences); Err("Linux Wayland required".into()) }
     };
     // Also request shutdown when startup fails before the close callback.
     business_owner.borrow_mut().request_shutdown();
@@ -266,10 +285,28 @@ mod arguments_tests {
         assert_eq!(paths.external_opener.unwrap().as_os_str(),"/private opener/./open");
     }
     #[test]
+    fn background_modes_default_to_dots_and_explicit_media_selects_media() {
+        let base = ["--node", "/private/node", "--sidecar", "/private/diagnostic.mjs"];
+        assert_eq!(parse(&base).unwrap().background_mode, BackgroundMode::Dots);
+        for (value, mode) in [("dots", BackgroundMode::Dots), ("media", BackgroundMode::Media), ("scene", BackgroundMode::Scene)] {
+            let mut args = base.to_vec(); args.extend(["--background-mode", value]);
+            assert_eq!(parse(&args).unwrap().background_mode, mode);
+            args.push("--probe-only"); assert!(parse(&args).is_ok()); args.pop();
+            if mode != BackgroundMode::Media {
+                args.extend(["--background-image", "/image.png"]); assert!(parse(&args).is_err());
+            }
+        }
+        for tail in [vec!["--background-mode"], vec!["--background-mode", "unknown"],
+            vec!["--background-mode", "dots", "--background-mode", "scene"]] {
+            let mut args = base.to_vec(); args.extend(tail); assert!(parse(&args).is_err());
+        }
+    }
+    #[test]
     fn background_path_is_explicit_and_independent() {
         let base = ["--node", "/private/node", "--sidecar", "/private/diagnostic.mjs"];
         let mut args = base.to_vec(); args.extend(["--background-image", "/local/image.jpg"]);
         let parsed = parse(&args).unwrap();
+        assert_eq!(parsed.background_mode, BackgroundMode::Media);
         assert_eq!(parsed.background_image.unwrap(), PathBuf::from("/local/image.jpg"));
         assert!(parsed.read_only_paths.is_none());
         args.push("--probe-only"); assert!(parse(&args).is_err()); args.pop();
@@ -283,6 +320,7 @@ mod arguments_tests {
         let mut args = base.to_vec();
         args.extend(["--background-video", "/video.mp4", "--ffmpeg", "/ffmpeg", "--ffprobe", "/ffprobe"]);
         let parsed = parse(&args).unwrap();
+        assert_eq!(parsed.background_mode, BackgroundMode::Media);
         assert_eq!(parsed.background_video.unwrap().path, PathBuf::from("/video.mp4"));
         assert!(parsed.read_only_paths.is_none());
         for tail in [vec!["--probe-only"], vec!["--background-image", "/image.png"], vec!["--ffmpeg", "/other"]] {

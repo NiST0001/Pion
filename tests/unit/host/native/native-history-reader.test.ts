@@ -8,6 +8,8 @@ import { NativeHistoryReader, NATIVE_HISTORY_LIMITS, NATIVE_HISTORY_RESPONSE_BYT
 import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
 import { NATIVE_FILE_CHANGE } from '../../../../src/shared/desktop-protocol/native-file-change'
 import { encodeNativePreviewPng } from '../../../../src/host/native/media/attachment-preview-codec'
+import * as turnProjection from '../../../../src/main/agent/wire'
+import * as toolProjection from '../../../../src/host/native/conversation/history-file-changes'
 
 // No SDK client/factory/runtime is loaded by this focused reader suite. Capture
 // the public inMemory boundary and emulate only getBranch's parent walk.
@@ -61,6 +63,26 @@ afterEach(async () => {
 })
 
 describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
+  it('reuses branch-wide timing and tool indexes across pages until the source changes', async () => {
+    const timings = vi.spyOn(turnProjection, 'sessionTurnTimings')
+    const tools = vi.spyOn(toolProjection, 'resolveHistoryTools')
+    try {
+      const f = await fixture([header, entry('u1', null), entry('u2', 'u1')])
+      const latest = await f.reader.page({ ...f.params, limit: 1 }, () => {})
+      const older = await f.reader.page({ ...f.params, before: 1, limit: 1, sourceRevision: latest.sourceRevision }, () => {})
+      expect(older.page.entries.map(value => value.id)).toEqual(['u1'])
+      expect(timings).toHaveBeenCalledTimes(1)
+      expect(tools).toHaveBeenCalledTimes(1)
+      await fs.appendFile(f.path, `\n${JSON.stringify(entry('u3', 'u2'))}`)
+      const updated = await f.reader.page({ ...f.params, limit: 1 }, () => {})
+      expect(updated.page.entries.map(value => value.id)).toEqual(['u3'])
+      expect(timings).toHaveBeenCalledTimes(2)
+      expect(tools).toHaveBeenCalledTimes(2)
+    } finally {
+      timings.mockRestore()
+      tools.mockRestore()
+    }
+  })
   it('constructs with metadata only; preserves bytes, IDs, floating-point JSON and real branch offsets', async () => {
     const f = await fixture([header, entry('u1', null), entry('discarded', 'u1'),
       { type: 'custom', id: 'hidden', parentId: 'u1', timestamp: header.timestamp, data: { private: 'widget' } },
@@ -85,6 +107,151 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     expect(indexed.index.landmarks).toEqual([{ entryId: 'u1', entryIndex: 0, ordinal: 1, snippet: 'u1', timestamp: header.timestamp.replace('00.000', '01.000'), messageTimestamp: 1767225601000.5 }])
     await fs.appendFile(f.path, '\n')
     await expect(f.reader.index({ target: f.target, sourceRevision: response.sourceRevision }, () => {})).rejects.toThrow()
+  })
+
+  it('reuses one private snapshot across pages/index while reopening and rechecking the actual source', async () => {
+    const f = await fixture([header, entry('u1', null), entry('u2', 'u1')])
+    const reads = vi.fn()
+    const stats = vi.fn()
+    const closes = vi.fn()
+    vi.mocked(fs.open).mockImplementation(async (...args) => {
+      const handle = await actualFs.open(...args)
+      if (!String(args[0]).endsWith('/history.jsonl')) return handle
+      return new Proxy(handle, { get(target, property) {
+        const value: unknown = Reflect.get(target, property, target)
+        if (typeof value !== 'function') return value
+        return (...values: unknown[]) => {
+          if (property === 'read') reads()
+          if (property === 'stat') stats()
+          if (property === 'close') closes()
+          return Reflect.apply(value, target, values)
+        }
+      } })
+    })
+    const first = await f.reader.page({ ...f.params, limit: 1 }, () => {})
+    const readCount = reads.mock.calls.length
+    const openCount = vi.mocked(fs.open).mock.calls.length
+    const statCount = stats.mock.calls.length
+    expect(readCount).toBeGreaterThan(0)
+    first.page.entries[0]!.message!.content = 'mutated response'
+    const index = await f.reader.index({ target: { ...f.target, selectionRevision: 2 }, sourceRevision: first.sourceRevision }, () => {})
+    const page = await f.reader.page({ ...f.params, before: 1, limit: 1, sourceRevision: first.sourceRevision }, () => {})
+    expect(index.index.landmarks.map(value => value.snippet)).toEqual(['u1', 'u2'])
+    expect(page.page.entries[0]!.id).toBe('u1')
+    expect(page.sourceRevision).toBe(first.sourceRevision)
+    expect(reads).toHaveBeenCalledTimes(readCount)
+    expect(memory).toHaveBeenCalledTimes(1)
+    expect(fs.open).toHaveBeenCalledTimes(openCount * 3)
+    expect(stats).toHaveBeenCalledTimes(statCount * 3)
+    expect(closes).toHaveBeenCalledTimes(3)
+    await expect(f.reader.index({ target: f.target, sourceRevision: `nh1:${'0'.repeat(64)}` }, () => {})).rejects.toThrow()
+    expect(reads).toHaveBeenCalledTimes(readCount)
+  })
+
+  it('invalidates append and branch replacements and rejects the old exact revision', async () => {
+    const f = await fixture([header, entry('u1', null), entry('old', 'u1')])
+    const first = await f.reader.page(f.params, () => {})
+    await fs.appendFile(f.path, `\n${JSON.stringify(entry('new', 'u1'))}`)
+    await expect(f.reader.index({ target: f.target, sourceRevision: first.sourceRevision }, () => {})).rejects.toThrow()
+    const appended = await f.reader.page(f.params, () => {})
+    expect(appended.page.entries.map(value => value.id)).toEqual(['u1', 'new'])
+    expect(memory).toHaveBeenCalledTimes(2)
+    const replacement = join(f.bucket, 'replacement.jsonl')
+    await fs.writeFile(replacement, [header, entry('other', null)].map(value => JSON.stringify(value)).join('\n'))
+    await fs.rename(replacement, f.path)
+    await expect(f.reader.page({ ...f.params, sourceRevision: appended.sourceRevision }, () => {})).rejects.toThrow()
+    const replaced = await f.reader.index({ target: f.target, sourceRevision: null }, () => {})
+    expect(replaced.index.landmarks.map(value => value.entryId)).toEqual(['other'])
+    expect(memory).toHaveBeenCalledTimes(3)
+  })
+
+  it('invalidates metadata-only changes, same-size writes, malformed files and mismatched target identities', async () => {
+    const f = await fixture()
+    const first = await f.reader.page(f.params, () => {})
+    const source = await fs.stat(f.path)
+    await fs.utimes(f.path, source.atime, new Date(source.mtimeMs + 2000))
+    const touched = await f.reader.page(f.params, () => {})
+    expect(touched.sourceRevision).toBe(first.sourceRevision)
+    expect(memory).toHaveBeenCalledTimes(2)
+    await expect(f.reader.index({ target: { ...f.target, sessionId: 'wrong-session' }, sourceRevision: null }, () => {})).rejects.toThrow()
+    await f.reader.page(f.params, () => {})
+    expect(memory).toHaveBeenCalledTimes(3)
+    await fs.writeFile(f.path, [header, entry('u2', null)].map(value => JSON.stringify(value)).join('\n'))
+    await expect(f.reader.page({ ...f.params, sourceRevision: first.sourceRevision }, () => {})).rejects.toThrow()
+    const changed = await f.reader.page(f.params, () => {})
+    expect(changed.page.entries[0]!.id).toBe('u2')
+    await fs.writeFile(f.path, '{broken')
+    await expect(f.reader.page(f.params, () => {})).rejects.toThrow()
+    await fs.writeFile(f.path, [header, entry('u1', null)].map(value => JSON.stringify(value)).join('\n'))
+    expect((await f.reader.page(f.params, () => {})).page.entries[0]!.id).toBe('u1')
+    expect(memory).toHaveBeenCalledTimes(5)
+  })
+
+  it('keeps exact session paths separate even when they name the same source inode', async () => {
+    const f = await fixture()
+    const first = await f.reader.page(f.params, () => {})
+    const alias = join(f.bucket, 'alias.jsonl')
+    await fs.link(f.path, alias)
+    // Establish the original snapshot after the link's source ctime change.
+    await f.reader.page(f.params, () => {})
+    const calls = memory.mock.calls.length
+    const target = { ...f.target, sessionPath: alias }
+    const indexed = await f.reader.index({ target, sourceRevision: first.sourceRevision }, () => {})
+    expect(indexed.target.sessionPath).toBe(alias)
+    expect(memory).toHaveBeenCalledTimes(calls + 1)
+    await f.reader.page(f.params, () => {})
+    expect(memory).toHaveBeenCalledTimes(calls + 2)
+    await expect(f.reader.index({ target: { ...f.target, cwd: '/other-workspace' }, sourceRevision: null }, () => {})).rejects.toThrow()
+  })
+
+  it('retains a failed actual close on a cache hit and blocks subsequent cached publications', async () => {
+    const f = await fixture()
+    await f.reader.page(f.params, () => {})
+    vi.mocked(fs.open).mockImplementation(async (...args) => {
+      const handle = await actualFs.open(...args)
+      if (!String(args[0]).endsWith('/history.jsonl')) return handle
+      leakedForCleanup.push(handle)
+      return new Proxy(handle, { get(target, property) {
+        if (property === 'close') return async () => { throw Error('unknown close') }
+        const value: unknown = Reflect.get(target, property, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      } })
+    })
+    await expect(f.reader.index({ target: f.target, sourceRevision: null }, () => {})).rejects.toMatchObject({ closeUnknown: true })
+    vi.mocked(fs.open).mockImplementation(actualFs.open)
+    const opens = vi.mocked(fs.open).mock.calls.length
+    await expect(f.reader.page(f.params, () => {})).rejects.toMatchObject({ closeUnknown: true })
+    await expect(f.reader.shutdown()).rejects.toMatchObject({ closeUnknown: true })
+    expect(fs.open).toHaveBeenCalledTimes(opens)
+    expect(memory).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps cached reads pending through actual close and scopes selection cancellation to that caller', async () => {
+    const f = await fixture()
+    await f.reader.page(f.params, () => {})
+    const entered = deferred()
+    const release = deferred()
+    vi.mocked(fs.open).mockImplementation(async (...args) => {
+      const handle = await actualFs.open(...args)
+      if (String(args[0]).endsWith('/history.jsonl')) {
+        const close = handle.close.bind(handle)
+        handle.close = async () => { entered.resolve(); await release.promise; return close() }
+      }
+      return handle
+    })
+    let current = true
+    const pending = f.reader.index({ target: f.target, sourceRevision: null }, () => { if (!current) throw Error('old selection') })
+    const rejected = expect(pending).rejects.toThrow()
+    await entered.promise
+    current = false
+    // Keep the existing single-admission contract; no caller-owned cancellation
+    // or shared promise can retire another selection's snapshot read.
+    await expect(f.reader.page(f.params, () => {})).rejects.toThrow()
+    release.resolve()
+    await rejected
+    vi.mocked(fs.open).mockImplementation(actualFs.open)
+    expect((await f.reader.page(f.params, () => {})).page.entries[0]!.id).toBe('u1')
+    expect(memory).toHaveBeenCalledTimes(1)
   })
 
   it('preserves a summary-only assistant slot on a verified page without replay metadata', async () => {

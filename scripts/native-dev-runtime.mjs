@@ -123,10 +123,13 @@ export function nativeDefaultWorkspace([entry, runtime], { userData, sdkAgentDir
 export function nativeWorkspaceArguments(args, config = {}, defaultWorkspace) {
   const mediaFlags = ['--background-image', '--background-video', '--ffmpeg', '--ffprobe']
   const values = new Map()
-  let interactive = false, probe = false, diagnostics = false, binary
+  let interactive = false, probe = false, diagnostics = false, binary, backgroundMode
   for (let index = 0; index < args.length; index++) {
     const flag = args[index]
-    if (flag === '--interactive' && !interactive) interactive = true
+    if (flag === '--background-mode' && backgroundMode === undefined) {
+      backgroundMode = args[++index]
+      if (!['dots', 'media', 'scene'].includes(backgroundMode)) throw new Error('--background-mode requires dots, media or scene')
+    } else if (flag === '--interactive' && !interactive) interactive = true
     else if (flag === '--probe-only' && !probe) probe = true
     else if (flag === '--diagnostics' && !diagnostics) diagnostics = true
     else if ((workspaceFlags.has(flag) || flag === '--binary' || flag === '--ui-preferences' || mediaFlags.includes(flag)) && !values.has(flag)) {
@@ -150,8 +153,12 @@ export function nativeWorkspaceArguments(args, config = {}, defaultWorkspace) {
   if (probe && values.has('--ui-preferences')) throw new Error('Diagnostic probe excludes UI preferences')
   if (config.backgroundImage !== undefined && config.backgroundVideo !== undefined) throw new Error('backgroundImage and backgroundVideo are mutually exclusive')
   if (values.has('--background-image') && values.has('--background-video')) throw new Error('background image and video are mutually exclusive')
+  const explicitMedia = mediaFlags.some(flag => values.has(flag))
+  const selectedBackground = backgroundMode ?? (explicitMedia ? 'media' : 'dots')
+  if (explicitMedia && selectedBackground !== 'media') throw new Error('Explicit background media and helpers require media mode')
   let media = []
-  if (!probe) {
+  // Existing local wallpaper paths remain untouched; only media mode consumes them.
+  if (!probe && selectedBackground === 'media') {
     const image = values.has('--background-video') ? undefined : values.get('--background-image') ?? config.backgroundImage
     const video = values.has('--background-image') ? undefined : values.get('--background-video') ?? config.backgroundVideo
     const ffmpeg = values.get('--ffmpeg') ?? config.ffmpegPath
@@ -178,6 +185,7 @@ export function nativeWorkspaceArguments(args, config = {}, defaultWorkspace) {
   return { binary, probe, mode, argv: [
     ...(interactive ? ['--interactive'] : []),
     ...workspace,
+    ...(backgroundMode === undefined || probe ? [] : ['--background-mode', backgroundMode]),
     ...media,
     ...(preferences === undefined ? [] : ['--ui-preferences', preferences]),
     ...system, ...(probe ? ['--probe-only'] : [])

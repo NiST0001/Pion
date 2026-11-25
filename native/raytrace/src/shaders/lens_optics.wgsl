@@ -182,11 +182,19 @@ fn lens_blocked(origin: vec3f, end: vec3f, skip: u32) -> bool {
         let p = lens_panel(indices[slot], slot);
         if (lens_registered(p, slot) && lens_segment_hits(origin, delta, p, start)) { return true; }
     }
-    // Even a ray from outside the projected disc can pass through its volume.
-    // No scan of the ordinary patch list; test only the single mounted tail.
-    let tail = chat_mounted_tail();
-    if (tail == 0u || skip == MOUNTED_SLOT) { return false; }
-    return chat_segment_hits(u.chat_patches[tail - 1u], origin, end, start);
+    // Foreground rectangles and the legacy disc use their actual clipped
+    // swept volume, including paths starting outside the projected face.
+    for (var id = 0u; id < min(u.viewport.z, CHAT_CAPACITY); id++) {
+        let pane = u.chat_patches[id];
+        if (!chat_foreground(pane)) { continue; }
+        if (skip == MOUNTED_SLOT && pane.half.w == 1.0) { continue; }
+        if (skip == CHAT_SLOT && pane.half.w == 0.0) {
+            let face = chat_face(pane, chat_shape(pane), origin.xy);
+            if (face.covered && abs(origin.z - pane.center.z - face.height) <= LENS_Z_EPS) { continue; }
+        }
+        if (chat_segment_hits(pane, origin, end, start)) { return true; }
+    }
+    return false;
 }
 
 fn lens_fresnel(cosine: f32) -> f32 {
@@ -469,9 +477,9 @@ fn lens_rear_hit(ctx: LensRearPixel, section: LensRearSlice, p: LensRearPoint) -
 }
 
 fn lens_rear_visible(ctx: LensRearPixel, pos: vec3f, donor: bool) -> bool {
-    let tail = chat_mounted_tail();
-    if (tail != 0u && ctx.slot != MOUNTED_SLOT) {
-        let pane = u.chat_patches[tail - 1u];
+    for (var id = 0u; id < min(u.viewport.z, CHAT_CAPACITY); id++) {
+        let pane = u.chat_patches[id];
+        if (!chat_foreground(pane) || (ctx.slot == MOUNTED_SLOT && pane.half.w == 1.0)) { continue; }
         if (pos.z < pane.center.z + pane.half.z &&
             all(abs(pos.xy - pane.center.xy) < pane.half.xy)) {
             let face = chat_face(pane, chat_shape(pane), pos.xy);
@@ -1437,7 +1445,7 @@ fn lens_transmit(xy: vec2f, px: vec2f, size: vec2f, indices: vec4u,
             primary_z = depth.z;
         }
     }
-    if (chat.face.covered && (keep == 0u || chat.surface.half.w == 1.0)) {
+    if (chat.face.covered && (keep == 0u || chat_foreground(chat.surface))) {
         keep |= 1u << CHAT_SLOT;
         let z = chat.surface.center.z + chat.face.height;
         if (!lens_t_flat(chat.face) && z > primary_z) { curved = CHAT_SLOT; }
@@ -1936,7 +1944,7 @@ fn lens_main(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) t
         }
         if (has_mounted) {
             var disc = mounted;
-            if (split || steep) { disc.face = chat_face(disc.surface, disc.shape, point); }
+            if (split || steep) { disc = chat_sample_hit(point, mounted.mask); }
             if (disc.face.covered) {
                 sample_chat = disc; // still transmit through the retained structural stack
                 if (seam_pixel) { coat_join = false; }

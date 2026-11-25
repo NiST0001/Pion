@@ -127,12 +127,16 @@ impl WorkspaceAction {
 
     pub fn is_resume(self) -> bool { matches!(self, Self::Resume(..)) }
 
+    fn is_status_recovery(self) -> bool { self.is_history() }
+
     fn is_command_drawer(self) -> bool {
-        self.is_resume() || self.is_slash_mode() || matches!(self, Self::Model(..) | Self::CloneSession(..))
+        self.is_status_recovery() || self.is_resume() || self.is_slash_mode()
+            || matches!(self, Self::Model(..) | Self::CloneSession(..))
     }
 
     fn is_external(self) -> bool {
-        !self.is_command_drawer() && !self.is_queue() && self != Self::SubmitAuthText
+        !self.is_command_drawer() && !self.is_queue()
+            && !matches!(self, Self::SubmitAuthText | Self::RefreshRuntime)
     }
 
     pub fn is_queue(self) -> bool {
@@ -189,6 +193,16 @@ mod keyboard_tests {
         assert_eq!(workspace_key_down(&event), None);
         event.keystroke = Keystroke::parse("space").unwrap();
         assert_eq!(workspace_key_down(&event), Some(KeyboardButton::Space));
+    }
+
+    #[test]
+    fn recovery_actions_stay_inside_status_drawer() {
+        for action in [WorkspaceAction::RetryHistory, WorkspaceAction::EarlierHistory, WorkspaceAction::LaterHistory] {
+            assert!(action.is_status_recovery() && action.is_command_drawer());
+            assert!(!action.is_external());
+        }
+        assert!(!WorkspaceAction::RefreshRuntime.is_external());
+        assert!(!WorkspaceAction::RefreshRuntime.is_command_drawer());
     }
 
     #[test]

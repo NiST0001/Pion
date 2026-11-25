@@ -9,6 +9,7 @@ const MAX_PREFERENCES_BYTES: usize = 1024 * 1024;
 const TOPBAR_ORDER_KEY: &str = "topbar_tab_order";
 const DOCK_LAYOUT_KEY: &str = "workspace_dock_layout";
 const PROFILE_DOCK_LAYOUT_KEY: &str = "profile_workspace_dock_layout";
+const DOT_BACKGROUND_KEY: &str = "dot_matrix_background";
 
 // Exact v1 transport keys owned by this store. Other extensions remain opaque.
 const RETIRED_TRANSPORT_KEYS: &[&str] = &[
@@ -71,6 +72,37 @@ impl Store {
     /// override the window can adopt the shared profile's existing geometry.
     pub(crate) fn profile_dock_layout(&self) -> Option<DockLayout> {
         DockLayout::from_json(self.document.get(PROFILE_DOCK_LAYOUT_KEY)?).filter(DockLayout::profile_tabs)
+    }
+    /// Startup only decodes configuration; SVG contents are read by the explicit
+    /// wallpaper owner, never by the preferences reader.
+    pub(crate) fn dot_background(&self) -> Result<crate::dot_background::DotSettings, String> {
+        if self.blocked { return Err(self.error.clone().unwrap_or_else(|| "UI preferences store is blocked".into())); }
+        let Some(value) = self.document.get(DOT_BACKGROUND_KEY) else {
+            return Ok(crate::dot_background::DotSettings::default());
+        };
+        parse_dot_background(value)
+    }
+    pub(crate) fn save_dot_background(&mut self, settings: &crate::dot_background::DotSettings) -> Result<(), String> {
+        settings.validate()?;
+        if self.disabled() { return Ok(()); }
+        self.require_writable()?;
+        let previous = self.document.get(DOT_BACKGROUND_KEY);
+        if let Some(value) = previous {
+            let saved = parse_dot_background(value)?;
+            if saved == *settings { return Ok(()); }
+        }
+        let mut value = previous.and_then(Value::as_object).cloned().unwrap_or_default();
+        value.insert("version".into(), json!(1));
+        value.insert("text".into(), json!(settings.text));
+        value.insert("svg_path".into(), json!(settings.svg_path.as_ref().and_then(|p| p.to_str())));
+        value.insert("animation".into(), json!(settings.animation));
+        value.insert("brightness".into(), json!(settings.brightness));
+        value.insert("bloom".into(), json!(settings.bloom));
+        value.insert("gradient_direction".into(), json!(settings.gradient_direction));
+        value.insert("gradient_animated".into(), json!(settings.gradient_animated));
+        let mut document = self.document.clone();
+        document[DOT_BACKGROUND_KEY] = Value::Object(value);
+        self.save_document(document)
     }
     pub fn finish(&mut self) -> Result<(), String> { if self.unknown.is_empty() { Ok(()) } else { Err("UI preferences close outcome unknown".into()) } }
     fn close(&mut self, file: File, owner: &'static str) -> Result<(), String> {
@@ -197,6 +229,39 @@ impl Store {
         result
     }
 }
+fn parse_dot_background(value: &Value) -> Result<crate::dot_background::DotSettings, String> {
+    let object = value.as_object().ok_or("invalid dot background preferences")?;
+    if object.get("version").and_then(Value::as_u64) != Some(1) {
+        return Err("unsupported dot background preferences version".into());
+    }
+    let text = object.get("text").and_then(Value::as_str).ok_or("invalid dot background text")?.to_owned();
+    let svg_path = match object.get("svg_path") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(path)) => Some(PathBuf::from(path)),
+        _ => return Err("invalid dot background SVG path".into()),
+    };
+    let animation = object.get("animation").and_then(Value::as_str).ok_or("invalid dot background animation")?.to_owned();
+    let defaults = crate::dot_background::DotSettings::default();
+    let percent_or_angle = |key: &str, default: u16| -> Result<u16, String> {
+        match object.get(key) {
+            None => Ok(default),
+            Some(value) => value.as_u64().and_then(|n| u16::try_from(n).ok())
+                .ok_or_else(|| format!("invalid dot background {key}")),
+        }
+    };
+    let settings = crate::dot_background::DotSettings {
+        text, svg_path, animation,
+        brightness: percent_or_angle("brightness", defaults.brightness)?,
+        bloom: percent_or_angle("bloom", defaults.bloom)?,
+        gradient_direction: percent_or_angle("gradient_direction", defaults.gradient_direction)?,
+        gradient_animated: match object.get("gradient_animated") {
+            None => defaults.gradient_animated,
+            Some(value) => value.as_bool().ok_or("invalid dot background gradient animation")?,
+        },
+    };
+    settings.validate()?;
+    Ok(settings)
+}
 fn publish_new(temp: &Path, path: &Path) -> Result<(), String> {
     fs::hard_link(temp, path).map_err(|e| format!("preferences initial publish: {e}"))
 }
@@ -315,6 +380,65 @@ mod tests {
         let cleared=SettingsSnapshot {globals:snapshot.globals,instances:vec![]};s.save(&cleared).unwrap();
         assert!(Store::open(Some(p.clone())).load().unwrap().instances.is_empty());
         fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn old_dot_preferences_default_new_fields_without_startup_writes() {
+        let p = path();
+        let original = json!({"version":1,"globals":{},"instances":{},"future":{"keep":7},
+            "dot_matrix_background":{"version":1,"text":"旧文字 Ω","svg_path":"/local/shape.svg",
+                "animation":"ripple","future":{"keep":[1,2]}}});
+        let bytes = serde_json::to_vec(&original).unwrap();
+        fs::write(&p, &bytes).unwrap();
+        let mut store = Store::open(Some(p.clone()));
+        let mut settings = store.dot_background().unwrap();
+        assert_eq!(settings.text, "旧文字 Ω");
+        assert_eq!(settings.svg_path, Some(PathBuf::from("/local/shape.svg")));
+        assert_eq!(settings.animation, "ripple");
+        assert_eq!((settings.brightness, settings.bloom, settings.gradient_direction, settings.gradient_animated), (220,100,0,true));
+        assert_eq!(fs::read(&p).unwrap(), bytes);
+        store.save_dot_background(&settings).unwrap();
+        assert_eq!(fs::read(&p).unwrap(), bytes);
+        settings.gradient_direction = 315;
+        settings.gradient_animated = false;
+        settings.brightness = 400;
+        settings.bloom = 300;
+        store.save_dot_background(&settings).unwrap();
+        store.finish().unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
+        assert_eq!(saved["dot_matrix_background"]["future"], original["dot_matrix_background"]["future"]);
+        assert_eq!(saved["future"], original["future"]);
+        assert_eq!(Store::open(Some(p.clone())).dot_background().unwrap(), settings);
+        fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn dot_preferences_report_invalid_saved_values_without_replacing_document() {
+        let mut store = Store::open(None);
+        let saved = json!({"version":1,"globals":{},"instances":{},
+            "dot_matrix_background":{"version":1,"text":"Keep","animation":"wave","brightness":401}});
+        store.document = saved.clone();
+        assert!(store.dot_background().is_err());
+        assert_eq!(store.document, saved);
+        store.blocked = true;
+        store.error = Some("source read failed".into());
+        assert_eq!(store.dot_background().unwrap_err(), "source read failed");
+        assert_eq!(store.document, saved);
+    }
+    #[test]
+    fn dot_preferences_validate_present_fields_and_default_each_missing_field() {
+        let old = json!({"version":1,"text":"Preserve","svg_path":null,"animation":"wave"});
+        for (key, valid, invalid) in [
+            ("brightness", json!(0), json!(401)),
+            ("bloom", json!(300), json!(301)),
+            ("gradient_direction", json!(359), json!(360)),
+            ("gradient_animated", json!(false), json!(0)),
+        ] {
+            let mut value = old.clone(); value[key] = valid;
+            assert!(parse_dot_background(&value).is_ok());
+            value[key] = invalid;
+            assert!(parse_dot_background(&value).is_err());
+            value[key] = Value::Null;
+            assert!(parse_dot_background(&value).is_err());
+        }
     }
     #[test]
     fn active_display_preferences_still_validate() {
