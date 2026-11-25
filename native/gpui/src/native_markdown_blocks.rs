@@ -183,7 +183,7 @@ fn parse(source: &str) -> Vec<Block> {
 pub(super) struct OwnedBlocks {
     source: Option<SharedString>,
     blocks: Vec<Block>,
-    leaves: HashMap<LeafKey, (SharedString, Leaf)>,
+    leaves: HashMap<LeafKey, (SharedString, Leaf, SharedString)>,
 }
 
 impl OwnedBlocks {
@@ -194,14 +194,17 @@ impl OwnedBlocks {
         self.blocks = parse(source);
         visit_text(&self.blocks, &mut |key, text| {
             let reveal = match previous.remove(&key) {
-                Some((old, state)) if old == *text || (append.is_some() && text.starts_with(old.as_ref())) => state,
+                Some((old, state, _)) if old == *text || (append.is_some() && text.starts_with(old.as_ref())) => state,
                 // Closing Markdown delimiters can reinterpret bytes that have
                 // already been displayed. Let that restyled leaf settle;
                 // subsequent appends resume reveal at the new byte boundary.
                 _ if append.is_some_and(|len| key.0 < len) => Rc::new(RefCell::new(Reveal::settled(text.len()))),
                 _ => Leaf::default(),
             };
-            self.leaves.insert(key, (text.clone(), reveal));
+            // Stable selection identity follows this exact reveal leaf. Build it
+            // with the parsed content, then share its bytes on animated frames.
+            let selection_id = format!("markdown-{}-{}-{:p}", key.0, key.1, Rc::as_ptr(&reveal)).into();
+            self.leaves.insert(key, (text.clone(), reveal, selection_id));
         });
         self.source = Some(source.to_owned().into());
     }
@@ -221,7 +224,7 @@ impl OwnedBlocks {
         let rule = rgb(if render.forced { 0xffffff } else { MUTED });
         match block {
             Block::Text(kind, key, inline) => {
-                let state = &self.leaves[key].1;
+                let (_, state, selection_id) = &self.leaves[key];
                 let mut styles = inline.styles.clone();
                 let text_ink = rgb(if render.forced { 0xffffff } else { FOREGROUND }).into();
                 for (_, style) in &mut styles {
@@ -240,7 +243,7 @@ impl OwnedBlocks {
                 let selection = render.selection.map(|owner| {
                     let order = render.order.get();
                     render.order.set(order + 1);
-                    SelectionLeaf::new(owner.clone(), format!("markdown-{}-{}-{:p}", key.0, key.1, Rc::as_ptr(state)).into(), order, render.forced)
+                    SelectionLeaf::new(owner.clone(), selection_id.clone(), order, render.forced)
                 });
                 let open = render.open.filter(|_| !inline.links.is_empty());
                 let leaf = if pending {
@@ -392,8 +395,11 @@ mod tests {
         row.update("**中**");
         let key = LeafKey(0, 0);
         let original = row.leaves[&key].1.clone();
+        let selection_id = row.leaves[&key].2.clone();
+        assert_eq!(selection_id.as_ref(), format!("markdown-0-0-{:p}", Rc::as_ptr(&original)));
         row.update("**中**");
         assert!(Rc::ptr_eq(&original, &row.leaves[&key].1));
+        assert_eq!(selection_id.as_ptr(), row.leaves[&key].2.as_ptr());
         row.update("**中**🌱");
         assert!(Rc::ptr_eq(&original, &row.leaves[&key].1));
         row.update("new");

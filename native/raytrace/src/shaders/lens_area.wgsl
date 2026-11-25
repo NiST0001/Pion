@@ -432,25 +432,25 @@ const LENS_GRADED_TAPS = array<vec2f,6>(
     vec2f(0.8535533906,0.0925600612116), vec2f(0.9829629131,0.0338793337793),
 );
 
-// Scan perpendicular to the graded capsule axis. Each retained chord has
-// constant emission, so only the axial direction needs profile quadrature.
-fn lens_graded_ggx(light: UiLight, shape: LensRegularArea, bounds: vec4f, a: f32,
-                   contact: vec3f, axis: vec2f, stretch: f32) -> f32 {
-    let span = length(shape.edge);
-    if (!(span > 0.0 && a > 0.0)) { return 0.0; }
-    let along = shape.edge/span;
+// Only source geometry is reusable between receiver quadrature nodes.
+struct LensGradedSource {
+    along: vec2f, side: vec2f, cuts: array<f32,12>,
+    span: f32, y0: f32, end: f32, count: u32,
+    inv_side: vec2f, clip_bound_x: vec2f, clip_bound_y: vec2f,
+    inv_span: f32, flags: u32,
+}
+
+fn lens_graded_source(light: UiLight, edge: vec2f, r: f32, bounds: vec4f, clipped: bool) -> LensGradedSource {
+    let span = length(edge);
+    var along = vec2f(0.0);
+    if (span > 0.0) { along = edge/span; }
     let side = lens_light_perp(along);
-    let r = shape.outer;
-    let d = vec2f(dot(shape.d,side),dot(shape.d,along));
     var cuts: array<f32,12>;
     cuts[0] = 0.0;
     cuts[1] = span;
-    cuts[2] = d.y;
-    cuts[3] = dot(contact.xy,along);
-    var count = 4u;
+    var count = 2u;
     var y0 = -r;
     var end = span+r;
-    let clipped = any(shape.clip < vec4f(1.0e30));
     if (clipped) {
         // Band endpoints include every crossing with a crop face and every
         // retained crop corner. A short visible tip gets its own integration
@@ -462,7 +462,7 @@ fn lens_graded_ggx(light: UiLight, shape: LensRegularArea, bounds: vec4f, a: f32
             if (!planes[face]) { continue; }
             let swap = face % 2u == 0u;
             let b = select(bounds,bounds.yxwz,swap);
-            let e = select(shape.edge,shape.edge.yx,swap);
+            let e = select(edge,edge.yx,swap);
             let v = select(along,along.yx,swap);
             let fixed = bounds[face];
             let chord = lens_clip_capsule_chord(e,r,fixed);
@@ -474,15 +474,65 @@ fn lens_graded_ggx(light: UiLight, shape: LensRegularArea, bounds: vec4f, a: f32
             count += 2u;
         }
     }
+    // Sort source-only endpoints with the same f32 ordering used by band scans.
+    for (var i = 1u; i < count; i++) {
+        let value = cuts[i];
+        var j = i;
+        while (j > 0u) {
+            if (!(cuts[j-1u] > value)) { break; }
+            cuts[j] = cuts[j-1u];
+            j--;
+        }
+        cuts[j] = value;
+    }
+    var unique = 1u;
+    for (var i = 1u; i < count; i++) {
+        if (cuts[i] > cuts[unique-1u]) {
+            cuts[unique] = cuts[i];
+            unique++;
+        }
+    }
+    let fast_side = abs(side) >= vec2f(1.0e-19);
+    let flags = select(0u,1u,clipped && side.x != 0.0) |
+        select(0u,2u,clipped && side.y != 0.0) |
+        select(0u,4u,fast_side.x) | select(0u,8u,fast_side.y);
+    return LensGradedSource(along,side,cuts,span,y0,end,unique,
+        1.0/select(vec2f(1.0),side,fast_side),
+        select(bounds.xz,bounds.zx,side.x < 0.0),
+        select(bounds.yw,bounds.wy,side.y < 0.0),1.0/span,flags);
+}
+
+// Scan perpendicular to the graded capsule axis. Each retained chord has
+// constant emission, so only the axial direction needs profile quadrature.
+fn lens_graded_ggx(light: UiLight, shape: LensRegularArea, bounds: vec4f, a: f32,
+                   contact: vec3f, axis: vec2f, stretch: f32) -> f32 {
+    let clipped = any(shape.clip < vec4f(1.0e30));
+    let src = lens_graded_source(light,shape.edge,shape.outer,bounds,clipped);
+    return lens_graded_ggx_source(light,shape,bounds,a,contact,axis,stretch,src,clipped);
+}
+
+fn lens_graded_ggx_source(light: UiLight, shape: LensRegularArea, bounds: vec4f, a: f32,
+                   contact: vec3f, axis: vec2f, stretch: f32, src: LensGradedSource, clipped: bool) -> f32 {
+    let span = src.span;
+    if (!(span > 0.0 && a > 0.0)) { return 0.0; }
+    let along = src.along;
+    let side = src.side;
+    let r = shape.outer;
+    let d = vec2f(dot(shape.d,side),dot(shape.d,along));
+    let contact_cut = dot(contact.xy,along);
+    let count = src.count;
+    var cursor = 0u;
+    var y0 = src.y0;
+    let end = src.end;
     // Clip rows in capsule coordinates. Keep the subtraction before
     // applying the reciprocal, so a nearly parallel crop keeps its sliver.
     // Exactly parallel faces already constrain y0/end above.
-    let clip_x = clipped && side.x != 0.0;
-    let clip_y = clipped && side.y != 0.0;
-    let fast_side = abs(side) >= vec2f(1.0e-19);
-    let inv_side = 1.0/select(vec2f(1.0),side,fast_side);
-    let clip_bound_x = select(bounds.xz,bounds.zx,side.x < 0.0);
-    let clip_bound_y = select(bounds.yw,bounds.wy,side.y < 0.0);
+    let clip_x = (src.flags & 1u) != 0u;
+    let clip_y = (src.flags & 2u) != 0u;
+    let fast_side = vec2<bool>((src.flags & 4u) != 0u,(src.flags & 8u) != 0u);
+    let inv_side = src.inv_side;
+    let clip_bound_x = src.clip_bound_x;
+    let clip_bound_y = src.clip_bound_y;
     let local_axis = vec2f(dot(axis,side),dot(axis,along));
     let k = stretch*stretch-1.0;
     let sx = sqrt(max(stretch*stretch,1.0+k*local_axis.x*local_axis.x));
@@ -493,14 +543,20 @@ fn lens_graded_ggx(light: UiLight, shape: LensRegularArea, bounds: vec4f, a: f32
     let a2 = a*a;
     let axial_scale = sy*a2/h;
     let sy2 = sy*sy;
-    let inv_span = 1.0/span;
+    let inv_span = src.inv_span;
     var sum = 0.0;
     // At most 13 bands × 6 positive taps; unclipped uses at most five bands.
-    for (var band = 0u; band <= count && y0 < end; band++) {
+    for (var band = 0u; band <= count+2u && y0 < end; band++) {
         var y1 = end;
-        for (var i = 0u; i < count; i++) {
-            if (cuts[i] > y0) { y1 = min(y1,cuts[i]); }
+        while (cursor < count) {
+            if (src.cuts[cursor] > y0) {
+                y1 = min(y1,src.cuts[cursor]);
+                break;
+            }
+            cursor++;
         }
+        if (d.y > y0) { y1 = min(y1,d.y); }
+        if (contact_cut > y0) { y1 = min(y1,contact_cut); }
         if (y0 >= span && light.shape.y == 2.0) { break; } // Zero-emission end cap.
         let dy0 = y0-d.y;
         let dy1 = y1-d.y;

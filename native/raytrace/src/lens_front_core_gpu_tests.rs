@@ -162,3 +162,181 @@ fn front_cores_resolve_over_glass() {
     assert!(off.bytes == zero.bytes, "powered-off entries left direct light or R");
     finish_hardware_fixture(&r, &errors);
 }
+
+#[test]
+#[ignore = "explicit headless readback on a hardware Vulkan GPU"]
+fn light_only_regions_match_full_optics() {
+    use crate::{appearance::UI_TARGETS, glass_surface::ChatGlassSurface};
+
+    // Meet the production damage size gate. Each raster pixel spans 6.25
+    // logical pixels; the draw scale is for the panel, not this mapping.
+    const RW: u32 = 256;
+    const RH: u32 = 128;
+    const VIEWPORT: [f32; 2] = [1600.0, 800.0];
+    let (adapter, mut r, errors) = lens_hardware_fixture(FORMAT);
+    eprintln!("LENS lamp damage: {:?}", adapter.get_info());
+    if let Err(error) = r.resize(RW, RH) {
+        finish_hardware_fixture(&r, &errors);
+        panic!("lamp damage fixture resize: {error}");
+    }
+    assert_eq!(r.frame.size, (RW, RH));
+    let probe = Probe::new(&r);
+    r.set_glass_surface(GlassSurface {
+        x: 37.5, y: 212.5, width: 1512.5, height: 537.5,
+        viewport_width: VIEWPORT[0], viewport_height: VIEWPORT[1], corner_radius: 37.5,
+    }).unwrap();
+    assert_eq!(r.set_chat_glass(&[ChatGlassSurface {
+        surface: GlassSurface { x: 412.5, y: 87.5, width: 200.0, height: 112.5,
+            viewport_width: VIEWPORT[0], viewport_height: VIEWPORT[1], corner_radius: 18.75 },
+        clip: [425.0, 87.5, 612.5, 200.0],
+    }]), Ok(true));
+    for (control, value) in [
+        (Control::Glass, 1.0), (Control::EdgeWidth, 0.025), (Control::Opacity, 0.25),
+        // A nonzero GGX tail is required to consume the shared source, not just build it.
+        (Control::ReflectionStrength, 0.20), (Control::ReflectionRoughness, 0.32),
+        (Control::BackgroundBlur, (5.0_f32 / 32.0).sqrt()), (Control::Exposure, 0.0),
+    ] { edit(&mut r, control, value); }
+    let backing = |blue| media(|x, y| [48 + (x % 16) as u8, 58 + (y % 19) as u8, blue, 255]);
+    assert_eq!(r.update_media_background(1, 1, W, H, &backing(76)), Ok(true));
+    // A powered legacy Cross forces full optics, so leave it disabled here.
+    let ring = UiLight {
+        id: 400, center: [131.25, 268.75], viewport: VIEWPORT,
+        color: [0.8, 0.1, 0.15], power: 0.75,
+        shape: UiLightShape::Ring { radius: 50.0, stroke: 28.0 },
+    };
+    let capsule = UiLight {
+        id: 200, center: [193.75, 343.75], color: [0.1, 0.8, 0.2], power: 0.75,
+        shape: UiLightShape::ClippedGradedSegment {
+            end: [268.75, 343.75], stroke: 32.0, end_ratio: 0.25,
+            clip: [187.5, 331.25, 250.0, 368.75],
+        }, ..ring
+    };
+    let fixed = UiLight { id: 101, center: [1168.75, 506.25], color: [0.1, 0.25, 0.75], ..ring };
+    let moved = UiLight { center: [531.25, 156.25], ..ring };
+    let off = UiLight { power: 0.0, ..capsule };
+    // Keep the same first three slots and stable, valid zero-power padding.
+    // Production optics enables the workgroup mask for 9..=128 entries.
+    let set_padded = |r: &mut Renderer, sources: [UiLight; 3]| {
+        let lights: [UiLight; 11] = std::array::from_fn(|i| {
+            if i < sources.len() { sources[i] }
+            else { UiLight { id: 10_000 + i as u64, ..off } }
+        });
+        assert_eq!(r.set_ui_lights(&lights), Ok(true));
+    };
+    let pixel = |x: u32, y: u32| (y * RW + x) as usize;
+    let (old_ring, old_capsule, new_ring) = (pixel(12, 42), pixel(31, 54), pixel(77, 24));
+    let (unpresented, fixed_ring, far) = (pixel(194, 24), pixel(179, 80), pixel(120, 112));
+    let draw = |r: &mut Renderer, label| probe.draw(r, label);
+    let assert_partial = |r: &Renderer, label: &str| {
+        assert_eq!(r.last_optical_passes, [false, false, true]);
+        let rects = r.last_lamp_damage.unwrap_or_else(|| panic!("{label}: expected lamp damage"));
+        // The tile at (120,112) is inside the composer but clear of chat
+        // and all three packed lamp rectangles (changed and stationary).
+        let (x, y) = (15, 14);
+        assert!(rects.into_iter().all(|[lo, hi]| !(lo & 65535 <= x && x < hi & 65535
+            && lo >> 16 <= y && y < hi >> 16)), "{label}: no retained witness tile: {rects:?}");
+        rects[0][0]
+    };
+    let draw_full = |r: &mut Renderer, label| {
+        r.frame.lens_valid = false;
+        let full = draw(r, label);
+        assert_eq!(r.last_optical_passes, [false, false, true]);
+        assert_eq!(r.last_lamp_damage, None, "{label}");
+        full
+    };
+    let compare_bytes = |got: &Frame, full: &Frame, label: &str| {
+        assert_eq!(got.bytes.len(), (RW * RH) as usize * 52);
+        assert_eq!(full.bytes.len(), got.bytes.len());
+        // Probe bytes are tightly packed RGBA followed by raw guide, HDR, R
+        // (16 bytes per texel each). Compare bits, including signed zero.
+        let mut start = 0;
+        for (plane, stride) in [("RGBA", 4), ("guide", 16), ("HDR", 16), ("reflection", 16)] {
+            let end = start + (RW * RH) as usize * stride;
+            if let Some(byte) = got.bytes[start..end].iter().zip(&full.bytes[start..end]).position(|(a, b)| a != b) {
+                let i = byte / stride;
+                panic!("{label}: {plane} differs from full at ({}, {}), byte {}: {} vs {}",
+                    i % RW as usize, i / RW as usize, byte % stride, got.bytes[start + byte], full.bytes[start + byte]);
+            }
+            start = end;
+        }
+    };
+
+    let compare_full = |r: &mut Renderer, got: &Frame, label: &str| {
+        compare_bytes(got, &draw_full(r, "forced full optics with identical inputs"), label);
+    };
+
+    set_padded(&mut r, [UiLight { power: 0.0, ..ring }, off, fixed]);
+    let stable = draw(&mut r, "first frame with backing, chat and distant ring");
+    assert_eq!(r.last_lamp_damage, None, "first frame");
+    assert_eq!(stable.guide[old_ring][3], 3000.0);
+    assert_eq!(stable.guide[new_ring][3], 3100.0, "moved ring lands on chat glass");
+    assert!(energy(stable.hdr[far]) > 0.01);
+    let sources = [ring, capsule, fixed];
+    set_padded(&mut r, sources);
+    let accepted = draw(&mut r, "accepted ring and clipped graded capsule");
+    assert_partial(&r, "power on");
+    assert!(accepted.reflected[old_ring][0] > 0.0);
+    let [red, green, _, _] = accepted.reflected[old_capsule];
+    let [base_red, base_green, _, _] = stable.reflected[old_capsule];
+    assert!(green > 0.0 && green - base_green > (red - base_red).max(0.0),
+        "expected green graded reflection near the start: {green} vs {base_green}");
+    assert!(accepted.rgba[4 * old_ring] > stable.rgba[4 * old_ring]);
+    assert!(accepted.rgba[4 * old_capsule + 1] > stable.rgba[4 * old_capsule + 1]);
+
+    // Strip only padding to force a three-entry scan and in-place source
+    // construction in the same shader. Check the effective source bits too,
+    // including clip, shape and profile, then re-accept the padded table.
+    assert_eq!(r.accepted_optical_lights.len(), 11);
+    let cached_sources = r.accepted_optical_lights[..sources.len()].to_vec();
+    assert_eq!(r.set_ui_lights(&sources), Ok(true));
+    let fallback = draw_full(&mut r, "three-source in-place fallback");
+    assert_eq!(r.accepted_optical_lights.len(), 3);
+    for ((cached_id, cached), (id, light)) in cached_sources.iter().zip(&r.accepted_optical_lights) {
+        assert_eq!(cached_id, id);
+        assert_eq!(bytemuck::bytes_of(cached), bytemuck::bytes_of(light));
+    }
+    compare_bytes(&accepted, &fallback, "shared graded source vs in-place fallback");
+    set_padded(&mut r, sources);
+    compare_bytes(&accepted, &draw_full(&mut r, "restored eleven-entry cache"), "restored shared source");
+    eprintln!("LENS graded source: 11-entry cache == 3-entry fallback ({} bytes), start green={green}", accepted.bytes.len());
+
+    // Overwrite a requested pose before rendering. The final update must
+    // erase the last accepted pose, not treat this distant pose as history.
+    let pending = UiLight { center: [1268.75, 156.25], ..ring };
+    set_padded(&mut r, [pending, capsule, fixed]);
+    set_padded(&mut r, [moved, off, fixed]);
+    let updated = draw(&mut r, "coalesced ring move and capsule retirement");
+    assert_partial(&r, "coalesced move and retirement");
+    for i in [old_ring, old_capsule, unpresented, fixed_ring, far] {
+        assert_eq!(updated.reflected[i], stable.reflected[i], "unexpected reflection at {i}");
+        assert_eq!(updated.rgba[4*i..4*i+4], stable.rgba[4*i..4*i+4], "unexpected display at {i}");
+    }
+    assert!(updated.rgba[4 * new_ring] > accepted.rgba[4 * new_ring]);
+    assert!(updated.reflected[new_ring][0] > accepted.reflected[new_ring][0]);
+    compare_full(&mut r, &updated, "coalesced move and retirement");
+
+    // Change the distant ring via its stable instance ID, without another
+    // layout setter. This lamp's dirty region has a nonzero X and Y origin.
+    let target = UI_TARGETS.iter().position(|&(id, _)| id == fixed.id).unwrap();
+    edit(&mut r, Control::Target, target as f32);
+    edit(&mut r, Control::UiBrightness, 0.25);
+    let dim = draw(&mut r, "same-ID effective ring dimmed");
+    let origin = assert_partial(&r, "instance gain");
+    assert!(origin & 65535 > 0 && origin >> 16 > 0, "expected an offset dirty rectangle");
+    assert!(dim.rgba[4 * fixed_ring + 2] < updated.rgba[4 * fixed_ring + 2]);
+    assert!(dim.reflected[fixed_ring][2] < updated.reflected[fixed_ring][2]);
+    compare_full(&mut r, &dim, "same-ID gain change");
+
+    // Media replacement and a light update in one frame still require full
+    // optics: retained texels far outside the changed lamp must also update.
+    edit(&mut r, Control::UiBrightness, 0.5);
+    assert_eq!(r.update_media_background(1, 2, W, H, &backing(155)), Ok(true));
+    let media_changed = draw(&mut r, "new media revision and ring gain");
+    assert_eq!(r.last_optical_passes, [false, true, true]);
+    assert_eq!(r.last_lamp_damage, None, "new media and lamp gain");
+    assert!(media_changed.hdr[far][2] > dim.hdr[far][2]);
+    assert!(media_changed.rgba[4 * far + 2] > dim.rgba[4 * far + 2]);
+    compare_full(&mut r, &media_changed, "media and light update");
+    finish_hardware_fixture(&r, &errors);
+    eprintln!("LENS lamp damage: GPU completion confirmed");
+}

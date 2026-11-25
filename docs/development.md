@@ -31,6 +31,8 @@ node --test tests/native/dev-sidecar.test.mjs
 
 启动器会读取当前工作树 Git 忽略的 `native/gpui/dev-runtime.local.json`，Rust 缓存路径 `CARGO_HOME`、`RUSTUP_HOME`、`CARGO_TARGET_DIR` 须为绝对路径，显式环境变量优先。媒体与外观路径也须为绝对路径：本地 `backgroundVideo`、`ffmpegPath`、`ffprobePath` 分别对应 `--background-video`、`--ffmpeg`、`--ffprobe`，视频与图片互斥；`uiPreferences` 对应 `--ui-preferences`。锁定依赖经授权恢复到持久隔离缓存 `$HOME/.cache/pion/gpui-migration/rust/`，本机配置已指向其 cargo-home/target，复用已装 Rust 工具链。构建保持离线并关闭 rustup 自动安装；缓存缺失或配置损坏会报错，需单独准备依赖，不自动联网补装。缓存被清理后须另行获准恢复并更新本机配置。
 
+GPUI 开发 profile 对应用、GPUI 核心、现成组件、前景编码与布局库定向使用 `opt-level=2`，原 UI/光追优化保留，开发断言与溢出检查沿 dev 默认开启。依赖版本、shader、渲染尺度、采样和帧时钟保持；首次会重编译受影响构件，后续复用同一离线增量缓存。同源码实窗 CPU 对照及验证边界见[开发热路径记录](native/history/gpui-dev-profile-optimization.md)。
+
 P2 历史验证使用的二进制位于 `/tmp/pion-gpui-p2.wdZF0c/target/debug/pion-native-dev`；该路径及构件本轮未核验，也未包含本次同步结果。临时目录清理后需另行获准重编译，旧隔离 Rust 缓存编译示例如下：
 
 ```bash

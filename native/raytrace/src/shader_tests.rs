@@ -81,6 +81,7 @@ fn active_shaders_parse_and_validate() {
     assert_struct_span(&module, "UiMaterial", size_of::<GpuUiMaterial>());
     assert_struct_span(&module, "UiLight", size_of::<GpuUiLight>());
     assert_struct_span(&module, "UiAppearance", 48);
+    assert_struct_span(&module, "LensGradedSource", 112);
     assert_struct_span(&module, "UiStyle", size_of::<GpuUiStyle>());
     // Optics appends the measured descriptors immediately after the shared header.
     let lens_bytes = size_of::<GpuUniforms>() + 64 * 48;
@@ -117,6 +118,85 @@ fn active_shaders_parse_and_validate() {
     }
     validate_shader("panel", include_str!("shaders/panel.wgsl"));
     validate_shader("lens frost", include_str!("shaders/lens_frost.wgsl"));
+}
+
+// CPU oracle for the original endpoint scan and the source-only ordered merge.
+// Keep strict > comparisons: coincident cuts (including signed zero) form one band.
+#[test]
+fn graded_source_cut_merge_preserves_boundary_bands() {
+    let bands = |source: &[f32], dynamic: [f32; 2], mut y: f32, end: f32, ordered: bool| {
+        let mut cuts = source.to_vec();
+        if ordered {
+            for i in 1..cuts.len() {
+                let value = cuts[i];
+                let mut j = i;
+                while j > 0 && cuts[j-1] > value { cuts[j] = cuts[j-1]; j -= 1; }
+                cuts[j] = value;
+            }
+            cuts.dedup_by(|a, b| !(*a > *b));
+        }
+        let mut cursor = 0;
+        let mut result = Vec::new();
+        for _ in 0..=source.len()+2 {
+            if y >= end { break; }
+            let mut next = end;
+            if ordered {
+                while cursor < cuts.len() {
+                    if cuts[cursor] > y { next = next.min(cuts[cursor]); break; }
+                    cursor += 1;
+                }
+                for cut in dynamic { if cut > y { next = next.min(cut); } }
+            } else {
+                for &cut in cuts[..2].iter().chain(dynamic.iter()).chain(cuts[2..].iter()) {
+                    if cut > y { next = next.min(cut); }
+                }
+            }
+            assert!(next > y);
+            result.push((y, next));
+            y = next;
+        }
+        assert!(y >= end);
+        result
+    };
+    let near = f32::from_bits(1.0f32.to_bits()-1);
+    for (source, dynamic, start, end) in [
+        (vec![0.0, 1.0, 0.5, 0.5, 1.0], [0.5, 1.0], -0.1, 1.1),
+        (vec![0.0, 1.0, -0.0, 0.5], [-0.0, 0.0], -0.1, 1.1),
+        (vec![-0.0, 0.0], [0.0, -0.0], -0.1, 0.1),
+        (vec![0.0, 1.0, near, near], [near, 1.0], near, 1.0),
+        (vec![0.0, 1.0, near], [1.0, near], 1.0, near), // Empty crop.
+    ] {
+        let old = bands(&source, dynamic, start, end, false);
+        let merged = bands(&source, dynamic, start, end, true);
+        assert_eq!(old, merged); // Signed zero has the same strict-order boundary.
+    }
+    let shader = include_str!("shaders/lens_area.wgsl");
+    assert!(shader.contains("if (!(span > 0.0 && a > 0.0)) { return 0.0; }"));
+    assert!(shader.contains("if (cuts[i] > cuts[unique-1u])"));
+    assert!(shader.contains("if (src.cuts[cursor] > y0)"));
+}
+
+#[test]
+fn graded_source_invariants_keep_near_parallel_clip_fallback() {
+    for side in [0.0f32, -0.0, 1.0e-20, -1.0e-20, 1.0e-19, -1.0e-19, 1.0, -1.0] {
+        let fast = side.abs() >= 1.0e-19;
+        let inv = 1.0 / if fast { side } else { 1.0 };
+        assert!(inv.is_finite()); // Zero-span/parallel preparations stay unused by the guard.
+        if side == 0.0 { continue; }
+        // A near-edge sliver retains subtraction before reciprocal/division.
+        let bounds = [1.0f32, f32::from_bits(1.0f32.to_bits()+1)];
+        let ordered = if side < 0.0 { [bounds[1], bounds[0]] } else { bounds };
+        let extent = ordered.map(|b| {
+            let delta = b - 1.0;
+            if fast { delta * inv } else { delta / side }
+        });
+        assert!(extent.iter().all(|v| v.is_finite()));
+        assert!(extent[0] <= extent[1]);
+        if !fast { assert_eq!(extent.map(f32::to_bits), ordered.map(|b| ((b-1.0)/side).to_bits())); }
+    }
+    let shader = include_str!("shaders/lens_area.wgsl");
+    assert!(shader.contains("if (!fast_side.x) { extent = b/side.x; }"));
+    assert!(shader.contains("if (!fast_side.y) { extent = b/side.y; }"));
 }
 
 fn luma(c: [f32; 3]) -> f32 { c[0]*0.2126 + c[1]*0.7152 + c[2]*0.0722 }

@@ -29,6 +29,50 @@ const CELL: f64 = 0.025;
 const SUPPORT: f64 = 0.105;
 const SOFTENING: f64 = 0.006;
 
+// At most 11 voxel centers span a 0.21-wide interval on the finest axis.
+const AXIS_SAMPLES: usize = 11;
+
+struct AxisSupport {
+    lo: usize,
+    len: usize,
+    squared: [f64; AXIS_SAMPLES],
+}
+
+impl AxisSupport {
+    fn new(axis: usize, key: i64) -> Self {
+        let center = key as f64 * CELL;
+        let min = MIN[axis] as f64;
+        let size = SIZE[axis] as f64;
+        let dim = DIMS[axis] as i64;
+        let step = size / dim as f64;
+        let lo = (((center - SUPPORT - min) / step - 0.5).ceil() as i64).clamp(0, dim) as usize;
+        let hi = (((center + SUPPORT - min) / step - 0.5).floor() as i64 + 1).clamp(0, dim) as usize;
+        let mut squared = [0.0; AXIS_SAMPLES];
+        for (v, d2) in (lo..hi).zip(&mut squared[..hi - lo]) {
+            // Keep the voxel-center operation order, including at the support edge.
+            let position = min + (v as f64 + 0.5) * size / dim as f64;
+            *d2 = (position - center).powi(2);
+        }
+        Self { lo, len: hi - lo, squared }
+    }
+
+    fn squared(&self) -> &[f64] {
+        &self.squared[..self.len]
+    }
+}
+
+fn source_grid() -> ([i64; 3], [usize; 3]) {
+    let min = std::array::from_fn(|i| ((MIN[i] as f64 - SUPPORT - CELL) / CELL).floor() as i64);
+    let max = std::array::from_fn::<_, 3, _>(|i| (((MIN[i] + SIZE[i]) as f64 + SUPPORT + CELL) / CELL).floor() as i64 + 1);
+    (min, std::array::from_fn(|i| (max[i] - min[i] + 1) as usize))
+}
+
+// One entry per source coordinate on each axis, shared by all fog volumes.
+static AXIS_SUPPORT: std::sync::LazyLock<[Box<[AxisSupport]>; 3]> = std::sync::LazyLock::new(|| {
+    let (min, dims) = source_grid();
+    std::array::from_fn(|axis| (0..dims[axis]).map(|i| AxisSupport::new(axis, min[axis] + i as i64)).collect())
+});
+
 struct LightScratch {
     min: [i64; 3],
     dims: [usize; 3],
@@ -39,9 +83,7 @@ struct LightScratch {
 
 impl LightScratch {
     fn new() -> Self {
-        let min = std::array::from_fn(|i| ((MIN[i] as f64 - SUPPORT - CELL) / CELL).floor() as i64);
-        let max = std::array::from_fn::<_, 3, _>(|i| (((MIN[i] + SIZE[i]) as f64 + SUPPORT + CELL) / CELL).floor() as i64 + 1);
-        let dims = std::array::from_fn(|i| (max[i] - min[i] + 1) as usize);
+        let (min, dims) = source_grid();
         let len = dims.iter().product();
         Self { min, dims, cells: vec![[0.0; 3]; len], occupied: vec![false; len], active: Vec::new() }
     }
@@ -51,12 +93,6 @@ impl LightScratch {
         let p = std::array::from_fn::<_, 3, _>(|i| (key[i] - self.min[i]) as usize);
         debug_assert!((0..3).all(|i| p[i] < self.dims[i]));
         (p[0] * self.dims[1] + p[1]) * self.dims[2] + p[2]
-    }
-
-    fn key(&self, index: usize) -> [i64; 3] {
-        [self.min[0] + (index / (self.dims[1] * self.dims[2])) as i64,
-         self.min[1] + (index / self.dims[2] % self.dims[1]) as i64,
-         self.min[2] + (index % self.dims[2]) as i64]
     }
 
     fn clear(&mut self) {
@@ -145,16 +181,18 @@ impl FogVolume {
                 let position = std::array::from_fn::<_, 3, _>(|i| start[i] + (end[i] - start[i]) * t);
                 // Out-of-support samples cannot affect the texture and need no cell.
                 if (0..3).any(|i| position[i] < MIN[i] as f64 - SUPPORT - CELL || position[i] > (MIN[i] + SIZE[i]) as f64 + SUPPORT + CELL) { continue; }
-                let base = position.map(|v| (v / CELL).floor() as i64);
-                let fraction = std::array::from_fn::<_, 3, _>(|i| position[i] / CELL - base[i] as f64);
-                for dz in 0..=1 {
-                    for dy in 0..=1 {
-                        for dx in 0..=1 {
-                            let corner = [dx, dy, dz];
-                            let weight: f64 = (0..3).map(|i| if corner[i] == 0 { 1.0 - fraction[i] } else { fraction[i] }).product();
+                let grid = position.map(|v| v / CELL);
+                let base = grid.map(|v| v.floor() as i64);
+                let [fx, fy, fz] = std::array::from_fn(|i| grid[i] - base[i] as f64);
+                let base_index = self.scratch.index(base);
+                let [_, ny, nz] = self.scratch.dims;
+                // The source-grid upper bound includes the base + 1 corner.
+                for (iz, wz) in [1.0 - fz, fz].into_iter().enumerate() {
+                    for (iy, wy) in [1.0 - fy, fy].into_iter().enumerate() {
+                        for (ix, wx) in [1.0 - fx, fx].into_iter().enumerate() {
+                            let weight = (wx * wy) * wz;
                             if weight == 0.0 { continue; }
-                            let key = std::array::from_fn(|i| base[i] + corner[i]);
-                            let index = self.scratch.index(key);
+                            let index = base_index + (ix * ny + iy) * nz + iz;
                             if !self.scratch.occupied[index] {
                                 self.scratch.occupied[index] = true;
                                 self.scratch.active.push(index);
@@ -166,35 +204,32 @@ impl FogVolume {
             }
         }
         self.scratch.active.sort_unstable();
-        let positions: [Vec<f64>; 3] = std::array::from_fn(|axis| {
-            (0..self.dimensions[axis]).map(|v| self.min[axis] as f64 + (v as f64 + 0.5) * self.size[axis] as f64 / self.dimensions[axis] as f64).collect()
-        });
+        debug_assert_eq!((self.min, self.size, self.dimensions), (MIN, SIZE, DIMS));
+        let [xs, ys, zs] = &*AXIS_SUPPORT;
+        let [_, ny, nz] = self.scratch.dims;
+        let [width, height, _] = DIMS.map(|d| d as usize);
         for &cell_index in &self.scratch.active {
             let power = self.scratch.cells[cell_index];
-            let center = self.scratch.key(cell_index).map(|v| v as f64 * CELL);
-            let mut lo = [0_u32; 3];
-            let mut hi = [0_u32; 3];
-            for axis in 0..3 {
-                let step = SIZE[axis] as f64 / DIMS[axis] as f64;
-                lo[axis] = (((center[axis] - SUPPORT - MIN[axis] as f64) / step - 0.5).ceil() as i64).clamp(0, DIMS[axis] as i64) as u32;
-                hi[axis] = (((center[axis] + SUPPORT - MIN[axis] as f64) / step - 0.5).floor() as i64 + 1).clamp(0, DIMS[axis] as i64) as u32;
-            }
-            let mut squared = [[0.0_f64; 80]; 3];
-            for axis in 0..3 {
-                for v in lo[axis]..hi[axis] {
-                    squared[axis][v as usize] = (positions[axis][v as usize] - center[axis]).powi(2);
-                }
-            }
-            for z in lo[2]..hi[2] {
-                for y in lo[1]..hi[1] {
-                    for x in lo[0]..hi[0] {
-                        let d2 = squared[0][x as usize] + squared[1][y as usize] + squared[2][z as usize];
-                        if d2 >= SUPPORT * SUPPORT { continue; }
+            let x = &xs[cell_index / (ny * nz)];
+            let y = &ys[cell_index / nz % ny];
+            let z = &zs[cell_index % nz];
+            let x2 = x.squared();
+            // Within a source cell the Y/Z loop swap still visits each voxel once.
+            // The outer source-cell order, and hence each voxel's sum order, is unchanged.
+            for (yi, &y2) in y.squared().iter().enumerate() {
+                let mut xy = [0.0; AXIS_SAMPLES];
+                let xy = &mut xy[..x2.len()];
+                for (d, &x2) in xy.iter_mut().zip(x2) { *d = x2 + y2; }
+                for (zi, &z2) in z.squared().iter().enumerate() {
+                    let (lo, hi) = supported_x_span(xy, z2);
+                    if lo == hi { continue; }
+                    let start = ((z.lo + zi) * height + y.lo + yi) * width + x.lo;
+                    for (&xy, texel) in xy[lo..hi].iter().zip(&mut self.texels[start + lo..start + hi]) {
+                        let d2 = xy + z2;
                         let falloff = (1.0 - d2 / (SUPPORT * SUPPORT)).powi(2);
                         let scale = falloff / (16.0 * std::f64::consts::PI * d2.max(SOFTENING * SOFTENING));
-                        let index = self.index(x, y, z);
                         for i in 0..3 {
-                            self.texels[index][i] += (power[i] * scale) as f32;
+                            texel[i] += (power[i] * scale) as f32;
                         }
                     }
                 }
@@ -222,6 +257,16 @@ impl FogVolume {
         }
         bytes
     }
+}
+
+#[inline]
+fn supported_x_span(xy: &[f64], z2: f64) -> (usize, usize) {
+    // Squared X distance falls then rises, giving one contiguous supported run.
+    // Test the original (x² + y²) + z², without rounding a residual radius.
+    let (mut lo, mut hi) = (0, xy.len());
+    while lo < hi && xy[lo] + z2 >= SUPPORT * SUPPORT { lo += 1; }
+    while lo < hi && xy[hi - 1] + z2 >= SUPPORT * SUPPORT { hi -= 1; }
+    (lo, hi)
 }
 
 // Round to nearest, ties to even. Invalid/negative inputs become zero; positive
@@ -364,6 +409,17 @@ mod tests {
             } } }
             for i in 0..3 { assert!((texel[i] - expected[i]).abs() <= 1e-6 * (1.0 + expected[i])); }
         } } }
+    }
+
+    #[test]
+    fn supported_span_keeps_strict_rounded_boundary() {
+        let limit = SUPPORT * SUPPORT;
+        let inside = f64::from_bits(limit.to_bits() - 1);
+        let outside = f64::from_bits(limit.to_bits() + 1);
+        assert_eq!(supported_x_span(&[outside, limit, inside, 0.0, inside, limit], 0.0), (2, 5));
+        assert_eq!(supported_x_span(&[inside; 3], limit - inside), (3, 3));
+        assert_eq!(supported_x_span(&[0.0, inside], 0.0), (0, 2));
+        assert_eq!(supported_x_span(&[], limit), (0, 0));
     }
 
     #[test]

@@ -304,7 +304,7 @@ fn lens_light_trapezoid(light: UiLight, delta_hit: bool, support: f32,
     return rgb*(support*lens_lamp_gain(origin,n,lobe.spot-contact.offset,slot,lobe,coverage));
 }
 
-fn lens_light_clipped(light: UiLight, shape: LensRegularArea, delta_hit: bool, support: f32,
+fn lens_light_clipped(i: u32, light: UiLight, shape: LensRegularArea, delta_hit: bool, support: f32,
                       lobe: LensLampLobe, aperture: f32, origin: vec3f, n: vec3f, slot: u32) -> vec3f {
     let bounds = light.params-light.position.xyxy;
     let rgb = lens_light_rgb(light);
@@ -359,7 +359,13 @@ fn lens_light_clipped(light: UiLight, shape: LensRegularArea, delta_hit: bool, s
         let delta = end-origin;
         let cosine = dot(n,delta);
         if (!(cosine > 0.0) || lens_blocked(origin,end,slot)) { return vec3f(0.0); }
-        coverage += rough_mix*tail*lens_graded_ggx(light,shape,bounds,lobe.width,contact,lobe.axis,lobe.stretch);
+        var src: LensGradedSource;
+        if (lens_lamp_masked && (lens_lamp_bits[i / 32u] & (1u << (i % 32u))) != 0u) {
+            src = lens_graded_sources[i];
+        } else {
+            src = lens_graded_source(light,shape.edge,r,bounds,true);
+        }
+        coverage += rough_mix*tail*lens_graded_ggx_source(light,shape,bounds,lobe.width,contact,lobe.axis,lobe.stretch,src,true);
         if (!(coverage > 0.0)) { return vec3f(0.0); }
         return rgb*(support*lens_lamp_visible_gain(delta,cosine,n,point,lobe,coverage));
     }
@@ -429,6 +435,8 @@ fn lens_light_film(light: UiLight, lobe: LensLampLobe, aperture: f32,
 
 // One bit per buffer slot, rebuilt in the current optical dispatch.
 const LENS_LAMP_MASK_CAPACITY: u32 = 128u;
+// 128 × 112 bytes, plus 24 bytes for the existing lamp/chat masks.
+var<workgroup> lens_graded_sources: array<LensGradedSource,128>;
 var<workgroup> lens_lamp_tile_bits: array<atomic<u32>, 4>;
 var<private> lens_lamp_bits: vec4u;
 var<private> lens_lamp_tile_lo: vec2f;
@@ -442,6 +450,10 @@ fn lens_lamp_tile_test(i: u32, lo: vec2f, hi: vec2f, half_pixel: f32) {
     let margin = LENS_LAMP_SUPPORT_PX * light.shape.w + half_pixel;
     if (lens_light_enabled(light) && all(hi >= light.params.xy - margin) &&
             all(lo <= light.params.zw + margin)) {
+        if (ui_is_graded_segment(light) && any(ui_light_clip_planes(light))) {
+            lens_graded_sources[i] = lens_graded_source(light,light.position.zw-light.position.xy,
+                0.5*light.shape.z,light.params-light.position.xyxy,true);
+        }
         atomicOr(&lens_lamp_tile_bits[i / 32u], 1u << (i % 32u));
     }
 }
@@ -535,7 +547,7 @@ fn lens_light_sum(shared_lobe: LensLampLobe, aperture: f32, origin: vec3f, n: ve
         let inner = shape.inner;
         if (!(outer > 0.0)) { continue; }
         if (any(shape.clip < vec4f(1.0e30))) {
-            sum += lens_light_clipped(light,shape,delta_hit,support,lobe,aperture,origin,n,slot);
+            sum += lens_light_clipped(i,light,shape,delta_hit,support,lobe,aperture,origin,n,slot);
             continue;
         }
         let r = shape.r;

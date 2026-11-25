@@ -1817,12 +1817,46 @@ type BackendRowEntities = Rc<RefCell<HashMap<u64, Entity<BackendRowView>>>>;
 type HistoryImageAtlas = Rc<RefCell<HashMap<gpui::ImageId, std::sync::Arc<gpui::RenderImage>>>>;
 type TurnCardStates = Rc<RefCell<HashMap<u64, (Rc<turn_file_card::Card>, Rc<RefCell<turn_file_card::State>>)>>>;
 
-struct BackendRowView {
+struct BackendRowContent {
     rows: Rc<[BackendRow]>,
     index: usize,
+    user_text: SharedString,
+    markdown: OwnedBlocks,
+}
+
+impl BackendRowContent {
+    fn new(rows: Rc<[BackendRow]>, index: usize) -> Self {
+        let mut content = Self { rows, index, user_text: SharedString::default(), markdown: OwnedBlocks::default() };
+        content.refresh();
+        content
+    }
+
+    fn refresh(&mut self) {
+        let row = &self.rows[self.index];
+        if row.user {
+            if self.user_text.as_ref() != row.text.as_str() { self.user_text = row.text.clone().into(); }
+            self.markdown = OwnedBlocks::default();
+        } else {
+            self.user_text = SharedString::default();
+            self.markdown.update(&row.text);
+        }
+    }
+
+    fn update(&mut self, rows: &Rc<[BackendRow]>, index: usize) -> bool {
+        // The accepted page is immutable. An unchanged allocation and slot prove
+        // exact content equality without inspecting text, including during reveal.
+        if Rc::ptr_eq(&self.rows, rows) && self.index == index { return false; }
+        self.rows = rows.clone();
+        self.index = index;
+        self.refresh();
+        true
+    }
+}
+
+struct BackendRowView {
+    content: BackendRowContent,
     frame: ChatGlassFrame,
     forced: bool,
-    markdown: OwnedBlocks,
     animate: bool,
     live: bool,
     now: f64,
@@ -1833,14 +1867,12 @@ struct BackendRowView {
 
 impl gpui::Render for BackendRowView {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        let row = &self.rows[self.index];
+        let row = &self.content.rows[self.content.index];
         if row.user {
-            self.markdown = OwnedBlocks::default();
-            return transcript_user(row, self.index, self.selection.as_ref(), &self.frame, self.forced);
+            return transcript_user(row, self.content.user_text.clone(), self.content.index, self.selection.as_ref(), &self.frame, self.forced);
         }
-        self.markdown.update(&row.text);
-        let render_text = || self.markdown.render(self.forced, self.animate, self.live, self.now, &self.receipts,
-            self.open_link.as_ref(), self.selection.as_ref(), self.index);
+        let render_text = || self.content.markdown.render(self.forced, self.animate, self.live, self.now, &self.receipts,
+            self.open_link.as_ref(), self.selection.as_ref(), self.content.index);
         message_body(false, render_text(), &self.frame, self.forced)
     }
 }
@@ -1935,20 +1967,27 @@ impl Element for BackendHistoryRows {
                         let _ = owner.update(cx, |view, cx| view.emit_markdown_link(intent, cx));
                     }) }
                 });
-            let mut projection = BackendRowView {
-                rows: self.rows.clone(), index, frame: self.frame.clone(), forced: self.forced, markdown: OwnedBlocks::default(),
-                animate, live: row.latest_page && row.sdk_id.is_none(), now: self.markdown_now,
-                receipts: self.markdown_receipts.clone(), open_link, selection: self.selection.clone(),
-            };
             let entity = if let Some(entity) = previous.remove(&key) {
-                // Keep the row-local parse/reveal cache while swapping frame inputs.
                 entity.update(cx, |view, _| {
-                    std::mem::swap(&mut view.markdown, &mut projection.markdown);
-                    *view = projection;
+                    view.content.update(&self.rows, index);
+                    // Frame owners/actions remain fresh even when immutable text
+                    // is reused. Geometry and reveal receipts still run each frame.
+                    view.frame = self.frame.clone();
+                    view.forced = self.forced;
+                    view.animate = animate;
+                    view.live = row.latest_page && row.sdk_id.is_none();
+                    view.now = self.markdown_now;
+                    view.receipts = self.markdown_receipts.clone();
+                    view.open_link = open_link;
+                    view.selection = self.selection.clone();
                 });
                 entity
             } else {
-                cx.new(|_| projection)
+                cx.new(|_| BackendRowView {
+                    content: BackendRowContent::new(self.rows.clone(), index), frame: self.frame.clone(), forced: self.forced,
+                    animate, live: row.latest_page && row.sdk_id.is_none(), now: self.markdown_now,
+                    receipts: self.markdown_receipts.clone(), open_link, selection: self.selection.clone(),
+                })
             };
             next.insert(key, entity.clone());
             entity.into_any_element()
@@ -2349,9 +2388,9 @@ fn backend_row_metadata(body: AnyElement, row: &BackendRow, forced: bool) -> Any
     block.into_any_element()
 }
 
-fn transcript_user(row: &BackendRow, index: usize, selection: Option<&TranscriptSelection>, frame: &ChatGlassFrame, forced: bool) -> Div {
+fn transcript_user(row: &BackendRow, text: SharedString, index: usize, selection: Option<&TranscriptSelection>, frame: &ChatGlassFrame, forced: bool) -> Div {
     let text_body = || {
-        let text: SharedString = row.text.clone().into();
+        let text = text.clone();
         if let Some(owner) = selection {
             let leaf = SelectionLeaf::new(owner.clone(), "transcript-user".into(), (index as u64) << 32, forced);
             SelectableLabel::new(text.clone(), gpui::StyledText::new(text), leaf).into_any_element()
@@ -2594,6 +2633,73 @@ mod status_fold_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn content_row(text: &str, user: bool) -> BackendRow {
+        BackendRow { render_key: Some(1), latest_page: true, sdk_id: None, user, text: text.into(),
+            message_time: None, turn_time: None, turn_files: None, user_images: None,
+            tool_group: None, reasoning_summary: None }
+    }
+
+    #[test]
+    fn row_content_reuses_exact_snapshot_but_adopts_replacement_and_reordered_slots() {
+        const TEXT: &str = "中🌱 immutable user text beyond inline storage";
+        let rows: Rc<[BackendRow]> = vec![content_row(TEXT, true), content_row("other", true)].into();
+        let mut content = BackendRowContent::new(rows.clone(), 0);
+        let shared = content.user_text.clone();
+        assert!(!content.update(&rows, 0));
+        assert_eq!(shared.as_ptr(), content.user_text.as_ptr());
+        let equal: Rc<[BackendRow]> = rows.to_vec().into();
+        assert!(content.update(&equal, 0));
+        assert_eq!(shared.as_ptr(), content.user_text.as_ptr());
+        assert!(content.update(&equal, 1));
+        assert_eq!(content.user_text.as_ref(), "other");
+        let replaced: Rc<[BackendRow]> = vec![content_row("", true)].into();
+        assert!(content.update(&replaced, 0));
+        assert!(content.user_text.is_empty());
+        let assistant: Rc<[BackendRow]> = vec![content_row("**reply**", false)].into();
+        assert!(content.update(&assistant, 0));
+        assert!(content.user_text.is_empty());
+        assert!(!content.update(&assistant, 0));
+        assert!(content.update(&rows, 0));
+        assert_eq!(content.user_text.as_ref(), TEXT);
+    }
+
+    #[test]
+    #[ignore = "explicit CPU-only text reuse benchmark; no window or backend"]
+    fn row_content_cpu_work_count_benchmark() {
+        use std::{hint::black_box, time::Instant};
+        const FRAMES: usize = 1000;
+        let text = "中🌱 cached text ".repeat(3072);
+        let rows: Rc<[BackendRow]> = vec![content_row(&text, true)].into();
+        let mut content = BackendRowContent::new(rows.clone(), 0);
+        let start = Instant::now();
+        for _ in 0..FRAMES {
+            let text: SharedString = black_box(&rows[0].text).clone().into();
+            black_box(text);
+        }
+        let old = start.elapsed();
+        let start = Instant::now();
+        let mut refreshes = 0;
+        for _ in 0..FRAMES {
+            refreshes += usize::from(content.update(black_box(&rows), 0));
+            black_box(content.user_text.clone());
+        }
+        let new = start.elapsed();
+        assert_eq!(refreshes, 0);
+        eprintln!("user content: frames={FRAMES}, legacy_text_copy_bytes={}, cached_text_copy_bytes=0, snapshot_refreshes={refreshes}, legacy_cpu={old:?}, cached_cpu={new:?}", text.len() * FRAMES);
+
+        let assistant: Rc<[BackendRow]> = vec![content_row(&text, false)].into();
+        let mut content = BackendRowContent::new(assistant.clone(), 0);
+        let start = Instant::now();
+        for _ in 0..FRAMES { content.markdown.update(black_box(&assistant[0].text)); }
+        let old = start.elapsed();
+        let start = Instant::now();
+        let mut refreshes = 0;
+        for _ in 0..FRAMES { refreshes += usize::from(content.update(black_box(&assistant), 0)); }
+        let new = start.elapsed();
+        assert_eq!(refreshes, 0);
+        eprintln!("assistant content: frames={FRAMES}, legacy_full_text_equalities={FRAMES}, cached_full_text_equalities={refreshes}, legacy_cpu={old:?}, cached_cpu={new:?}");
+    }
 
     #[test]
     fn session_control_requests_use_the_rendered_selection_and_capability() {

@@ -1613,6 +1613,27 @@ fn lens_next_cut(start: f32, end: f32, span: vec2f) -> f32 {
     return min(end, select(span.y, span.x, span.x > start));
 }
 
+fn lens_damage_contains(rect: vec2u, tile: vec2u) -> bool {
+    let lo = vec2u(rect.x & 65535u, rect.x >> 16u);
+    let hi = vec2u(rect.y & 65535u, rect.y >> 16u);
+    return all(tile >= lo) && all(tile < hi);
+}
+
+fn lens_damage_needs_chat(lo: vec2f, hi: vec2f) -> bool {
+    // Same candidate test as chat_tile_test. Keep the entire tile when any
+    // descriptor could feed a silhouette/mounted sample, even when its
+    // reconstructed receiver point could drift outside the pixel footprint.
+    for (var i = 0u; i < min(u.viewport.z, CHAT_CAPACITY); i++) {
+        let slab = u.chat_patches[i];
+        if (!all(abs(slab.center) <= vec4f(8.0)) || !all(abs(slab.half) <= vec4f(8.0)) ||
+                !all(abs(slab.clip) <= vec4f(8.0))) { return true; }
+        let a = max(lo, max(slab.clip.xy, slab.center.xy - slab.half.xy));
+        let b = min(hi, min(slab.clip.zw, slab.center.xy + slab.half.xy));
+        if (all(a < b)) { return true; }
+    }
+    return false;
+}
+
 @compute @workgroup_size(8,8,1)
 fn lens_main(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) tile: vec3u,
         @builtin(local_invocation_index) lane: u32) {
@@ -1622,29 +1643,37 @@ fn lens_main(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) t
     // Small sets and overflow retain the original ordered full-span scan.
     let lamp_span = ui_material.indices.w;
     let has_mask = lamp_span > 8u && lamp_span <= LENS_LAMP_MASK_CAPACITY;
+    let origin = vec2f(tile.xy * 8u);
+    let shift = vec2f(size.x, 0.0);
+    let offset = vec2f(0.8, 0.5);
+    // Slight outward padding covers the separate per-pixel center and
+    // half-pixel operations, including at a tile boundary.
+    let a = (origin - shift) / size.y * LENS_RASTER_Y + offset;
+    let b = (origin + 8.0 - shift) / size.y * LENS_RASTER_Y + offset;
+    let tile_lo = min(a, b) - 2.0e-6;
+    let tile_hi = max(a, b) + 2.0e-6;
+    // Uniform before either barrier. Off these rectangles no OLD or NEW
+    // light (including unchanged lights) can open the structural center
+    // gate, so neither transformed bevel taps nor the rail rule run. Flat
+    // reflection evaluates at the center and has the same outer AABB gate.
+    if (lens_input.w != 0u && any(lens_input.yz != vec2u(0u)) &&
+            !lens_damage_contains(lens_input.yz, tile.xy) &&
+            !lens_damage_contains(u.counts.yz, tile.xy) &&
+            !lens_damage_contains(u.reserved1.zw, tile.xy) && !lens_damage_needs_chat(tile_lo, tile_hi)) { return; }
     lens_lamp_masked = has_mask;
     if (has_chat || has_mask) {
-        let origin = vec2f(tile.xy * 8u);
-        let shift = vec2f(size.x, 0.0);
-        let offset = vec2f(0.8, 0.5);
-        // Slight outward padding covers the separate per-pixel center and
-        // half-pixel operations, including at a tile boundary.
-        let a = (origin - shift) / size.y * LENS_RASTER_Y + offset;
-        let b = (origin + 8.0 - shift) / size.y * LENS_RASTER_Y + offset;
-        let lo = min(a, b) - 2.0e-6;
-        let hi = max(a, b) + 2.0e-6;
         if (has_chat && lane < 2u) { atomicStore(&chat_tile_bits[lane], 0u); }
         if (has_mask && lane < 4u) { atomicStore(&lens_lamp_tile_bits[lane], 0u); }
         // Both masks share the same two barriers. Padded lanes participate.
         workgroupBarrier();
-        if (has_chat) { chat_tile_test(lane, lo, hi); }
+        if (has_chat) { chat_tile_test(lane, tile_lo, tile_hi); }
         if (has_mask) {
-            lens_lamp_tile_lo = lo;
-            lens_lamp_tile_hi = hi;
+            lens_lamp_tile_lo = tile_lo;
+            lens_lamp_tile_hi = tile_hi;
             let count = lens_light_count();
             let fringe = 0.5 / size.y;
-            if (lane < count) { lens_lamp_tile_test(lane, lo, hi, fringe); }
-            if (lane + 64u < count) { lens_lamp_tile_test(lane + 64u, lo, hi, fringe); }
+            if (lane < count) { lens_lamp_tile_test(lane, tile_lo, tile_hi, fringe); }
+            if (lane + 64u < count) { lens_lamp_tile_test(lane + 64u, tile_lo, tile_hi, fringe); }
         }
         workgroupBarrier();
         if (has_chat) { chat_candidates = vec2u(atomicLoad(&chat_tile_bits[0]), atomicLoad(&chat_tile_bits[1])); }

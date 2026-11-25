@@ -46,7 +46,18 @@ gpui-pre-linux = { path = "../gpui-linux" }
 [profile.dev]
 debug = 0
 
-# Keep scene and ray-tracing hot paths optimized in the development launcher.
+# Keep native UI, layout and rendering hot paths optimized in the dev launcher.
+# Retain the dev profile's debug assertions and overflow checks.
+[profile.dev.package.pion-native-dev]
+opt-level = 2
+[profile.dev.package.gpui-pre]
+opt-level = 2
+[profile.dev.package.gpui-base]
+opt-level = 2
+[profile.dev.package.gpui-pre-wgpu]
+opt-level = 2
+[profile.dev.package.taffy]
+opt-level = 2
 [profile.dev.package.pion-ui]
 opt-level = 3
 [profile.dev.package.pion-raytrace-lab]

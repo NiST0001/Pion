@@ -69,6 +69,27 @@ pub(crate) struct UiLightSpans {
     pub(crate) bounds: [[f32; 4]; 4],
 }
 
+impl GpuUiLight {
+    // Same enabled test and outer receiver gate as lens_light_sum /
+    // lens_lamp_near_pixel. Call only for enabled slots.
+    pub(crate) fn optical_receiver_bounds(self, changed: bool) -> Option<[f64; 4]> {
+        if changed && !matches!(self.shape[0], 1.0 | 2.0 | 5.0) { return None; }
+        let [lx, ly, hx, hy] = self.params;
+        if !self.params.into_iter().all(|v| v.abs() <= 8.0) || lx > hx || ly > hy
+            || !(1.0 / 8192.0..=1.0 / 128.0).contains(&self.shape[3]) {
+            return None;
+        }
+        let support = 256.0 * f64::from(self.shape[3]);
+        Some([f64::from(lx) - support, f64::from(ly) - support,
+              f64::from(hx) + support, f64::from(hy) + support])
+    }
+
+    pub(crate) fn optical_enabled(self) -> bool {
+        let [r, g, b, power] = self.color;
+        power > 0.0 && (r > 0.0 || g > 0.0 || b > 0.0)
+    }
+}
+
 impl UiLightSpans {
     // An inverted box denotes an empty span, even for very large apertures.
     const EMPTY: [f32; 4] = [f32::MAX, f32::MAX, -f32::MAX, -f32::MAX];
