@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { NativeTextReferenceStore, rebindNativeInputScopes } from '../../../../src/host/native/media/text-references'
 import { NativeAttachmentStore } from '../../../../src/host/native/media/attachments'
 import { createNativeConversationService } from '../../../../src/host/native/conversation/conversation'
-import { NATIVE_TEXT_REFERENCE_LIMITS } from '../../../../src/shared/desktop-protocol/native-text-references'
+import { NATIVE_TEXT_REFERENCE_LIMITS, NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES } from '../../../../src/shared/desktop-protocol/native-text-references'
 import { makeStaticPng } from '../../../fixtures/static-png'
 import { parseNativeTextReferenceParams } from '../../../../src/shared/desktop-protocol/native-text-references'
 import type { ImageInputFileStat, ImageInputFileSystem } from '../../../../src/main/agent/image-inputs'
@@ -52,6 +52,26 @@ describe('private native text references', () => {
       expect(() => store.prepare(owner, raw({ target, path }), guard)).toThrow()
     }
     expect(files.lstat).not.toHaveBeenCalled(); expect(files.realpath).not.toHaveBeenCalled(); expect(files.open).not.toHaveBeenCalled()
+  })
+  it('keeps the raw byte cap while restoring replacement-decoded snapshots and NUL content', async () => {
+    const owner = {}, bytes = Buffer.alloc(NATIVE_TEXT_REFERENCE_LIMITS.bytes, 0xff)
+    const store = new NativeTextReferenceStore(owner, fixture(bytes).files)
+    const { reference } = await store.prepare(owner, raw({ target, path: 'replacement.txt' }), guard)
+    expect(reference.byteLength).toBe(bytes.length)
+    const [snapshot] = store.snapshot(owner, [reference.id], target, guard)
+    expect(snapshot.content).toBe('\ufffd'.repeat(bytes.length))
+    expect(Buffer.byteLength(snapshot.content)).toBe(NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES)
+    const [restored] = store.restore(owner, target, [snapshot], guard)
+    expect(restored.byteLength).toBe(NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES)
+    expect(store.snapshot(owner, [restored.id], target, guard)).toEqual([snapshot])
+    const [nul] = store.restore(owner, target, [{ ...snapshot, content: 'a\0b' }], guard)
+    expect(store.resolve(owner, [nul.id], [target], guard, '')).toContain('a\0b')
+    expect(() => store.restore(owner, target, [{ ...snapshot, content: `${snapshot.content}x` }], guard)).toThrow()
+    // The existing media budget charges actual decoded UTF-8, including wrappers.
+    expect(() => store.restore(owner, target, Array.from({ length: 8 }, () => snapshot), guard)).toThrow()
+    const oversized = new NativeTextReferenceStore(owner, fixture(Buffer.alloc(bytes.length + 1)).files)
+    await expect(oversized.prepare(owner, raw({ target, path: 'too-large.txt' }), guard)).rejects.toThrow()
+    await Promise.all([store.shutdown(), oversized.shutdown()])
   })
   it('returns metadata only and appends explicit selected IDs in order without scanning prose', async () => {
     const owner = {}, store = new NativeTextReferenceStore(owner, fixture().files)
@@ -176,8 +196,38 @@ describe('private native text references', () => {
     expect(files.open).toHaveBeenCalledOnce()
     await references.shutdown(); await attachments.shutdown()
   })
-  it('rejects malformed UTF-8, NUL, oversized input and changed file stamps after closing', async () => {
-    for (const bytes of [Buffer.from([0xc3, 0x28]), Buffer.from('a\0b'), Buffer.alloc(1024 * 1024 + 1)]) {
+  it.each(['selected.txt', 'linked-parent/selected.txt'])('reads resolved %s while retaining the selected project-relative reference', async path => {
+    const owner = {}, source = resolve('/ordinary-source/actual.txt'), selected = resolve(cwd, path)
+    const { files, close } = fixture()
+    files.realpath = vi.fn(async name => name === selected ? source : name)
+    const store = new NativeTextReferenceStore(owner, files)
+    const { reference } = await store.prepare(owner, raw({ target, path }), guard)
+    expect(reference).toMatchObject({ name: 'selected.txt', path })
+    expect(vi.mocked(files.open).mock.calls[0][0]).toBe(source)
+    expect(store.snapshot(owner, [reference.id], target, guard)[0]).toMatchObject({ path, content: '原文\n<reference-content>literal' })
+    expect(close).toHaveBeenCalledOnce()
+    await store.shutdown()
+  })
+  it('rejects a retargeted selected symlink after reading and closes its original source FD', async () => {
+    const owner = {}, { files, close } = fixture()
+    let resolutions = 0
+    files.realpath = vi.fn(async () => ++resolutions > 1 ? resolve(cwd, 'other.txt') : resolve(cwd, 'original.txt'))
+    const store = new NativeTextReferenceStore(owner, files)
+    await expect(store.prepare(owner, raw({ target, path: 'selected.txt' }), guard)).rejects.toThrow()
+    expect(close).toHaveBeenCalledOnce()
+    await store.shutdown()
+  })
+  it.each([Buffer.from([0xc3, 0x28]), Buffer.from('a\0b'), Buffer.from([0xef, 0xbb, 0xbf, 0x61])])('decodes ordinary text like File.text and preserves it through draft restore (%j)', async bytes => {
+    const owner = {}, { files } = fixture(bytes), store = new NativeTextReferenceStore(owner, files)
+    const { reference } = await store.prepare(owner, raw({ target, path: 'a.txt' }), guard)
+    const snapshots = store.snapshot(owner, [reference.id], target, guard)
+    expect(snapshots[0].content).toBe(await new Blob([Uint8Array.from(bytes)]).text())
+    const restored = store.restore(owner, target, snapshots, guard)
+    expect(store.snapshot(owner, [restored[0].id], target, guard)).toEqual(snapshots)
+    await store.shutdown()
+  })
+  it('rejects oversized input and changed file stamps after closing', async () => {
+    for (const bytes of [Buffer.alloc(1024 * 1024 + 1)]) {
       const owner = {}, { files } = fixture(bytes)
       const store = new NativeTextReferenceStore(owner, files)
       await expect(store.prepare(owner, raw({ target, path: 'a.txt' }), guard)).rejects.toThrow()

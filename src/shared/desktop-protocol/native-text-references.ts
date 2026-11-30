@@ -3,6 +3,9 @@ import { isNativeReferencePath } from './native-references'
 import { parseNativeConversationParams, type NativeConversationTarget } from './native-conversation'
 
 export const NATIVE_TEXT_REFERENCE_LIMITS = Object.freeze({ count: 32, bytes: 1024 * 1024, messageBytes: 24 * 1024 * 1024, groups: 8 })
+// File.text-compatible replacement decoding can turn each source byte into
+// a three-byte U+FFFD. This bounds derived snapshots, retaining the raw input cap.
+export const NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES = 3 * NATIVE_TEXT_REFERENCE_LIMITS.bytes
 // Fits the ordinary G1 frame even with worst-case JSON escaping.
 export const NATIVE_TEXT_REFERENCE_PREVIEW_BYTES = 8 * 1024
 export interface NativeTextReferencePreview { id: string; text: string; truncated: boolean }

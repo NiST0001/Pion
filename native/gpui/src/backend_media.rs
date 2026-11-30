@@ -106,11 +106,7 @@ fn classify(path: &Path, cwd: &str) -> Result<Picked, MediaError> {
     let failed = MediaError::InvalidPath;
     let absolute = path.to_str().filter(|s| clean_absolute(s) && *s != "/"
         && s.encode_utf16().count() <= 4096 && !s.chars().any(char::is_control)).ok_or(failed)?;
-    let image = absolute.rsplit_once('.').and_then(|(_, ext)| {
-        if ext.eq_ignore_ascii_case("png") { Some("image/png") }
-        else if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") { Some("image/jpeg") }
-        else { None }
-    });
+    let image = pion_native_dev::image_attachment::image_attachment_mime(absolute);
     if let Some(mime) = image {
         return Ok(Picked { kind: MediaKind::Attachment, path: absolute.to_owned(), mime, clipboard: None });
     }
@@ -537,6 +533,22 @@ mod tests {
         for path in ["/worktree/test.txt", "/work/./test.txt", "/work/dir/../test.txt", "/work//test.txt", "/work/.git/config", "test.txt"] {
             assert!(classify(Path::new(path), "/work").is_err(), "{path}");
         }
+    }
+
+    #[test]
+    fn picker_and_copied_files_share_all_desktop_image_formats() {
+        let paths: Vec<PathBuf> = pion_native_dev::image_attachment::IMAGE_ATTACHMENT_TYPES.iter()
+            .map(|(ext, _)| PathBuf::from(format!("/outside/image.{}", ext.to_uppercase()))).collect();
+        for (path, (_, mime)) in paths.iter().zip(pion_native_dev::image_attachment::IMAGE_ATTACHMENT_TYPES) {
+            let picked = classify(path, "/work").unwrap();
+            assert_eq!(picked.kind, MediaKind::Attachment);
+            assert_eq!(picked.mime, *mime);
+        }
+        let mut media = BackendMedia::new(7);
+        media.prepare_pasted_files(context(), DraftMedia::default(), paths.clone()).unwrap();
+        let Some(Intent { op: Operation::Prepare(batch), .. }) = media.intent else { panic!() };
+        assert_eq!(batch.picks.len(), paths.len());
+        assert!(batch.picks.into_iter().all(|pick| matches!(pick, Ok(Picked { kind: MediaKind::Attachment, .. }))));
     }
 
     #[test]

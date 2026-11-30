@@ -104,7 +104,6 @@ pub fn selected_paths(paths: Vec<PathBuf>, purpose: FilePurpose) -> Option<Vec<P
     let path = &paths[0]; let value = path.to_str()?;
     if !path.is_absolute() || value.is_empty() || value.len() > 4096 || value.chars().any(|c|
         c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')) { return None; }
-    if purpose == FilePurpose::ImageAttachment && !path.extension().and_then(|e| e.to_str())
-        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg")) { return None; }
+    if purpose == FilePurpose::ImageAttachment && crate::image_attachment::image_attachment_mime(value).is_none() { return None; }
     Some(paths)
 }

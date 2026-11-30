@@ -7,7 +7,7 @@ use pion_native_dev::{agent_wire::AgentMode, history_browser::HistoryAction, his
     read_only_owner::{OwnerEvent, OwnerState, ReadOnlyOwner}};
 
 use crate::{backend_chat::BackendChat,
-    backend_reading::{BackendReading, ReadingOutcome, ReadingPosition, ReadingReference, ReadingScope, ReadingTarget},
+    backend_reading::{BackendReading, ReadGate, ReadingOutcome, ReadingPosition, ReadingReference, ReadingScope, ReadingTarget},
     chat_view::{HistoryEdge, HistoryPlacement, HistoryReadingGesture, HistoryReadingMeasurement,
         HistoryReadingPlacementResult, ReadingRelay, ReadingRestore, ReadingRestoreAnchor},
     composer_view::MainView};
@@ -76,11 +76,31 @@ impl Stage {
 }
 
 impl ViewScope {
-    fn owns(&self, chat: &BackendChat) -> bool {
+    fn owns_selection(&self, chat: &BackendChat) -> bool {
         chat.panel_active() && chat.selection().is_some_and(|s| s.route == self.route && s.revision == self.selection
             && s.target.cwd == self.id.0 && s.target.session_path.as_ref() == Some(&self.id.1)
             && s.target.session_id.as_ref() == Some(&self.id.2))
-            && Branch::current(chat).as_ref() == Some(&self.branch)
+    }
+
+    fn owns(&self, chat: &BackendChat) -> bool {
+        self.owns_selection(chat) && Branch::current(chat).as_ref() == Some(&self.branch)
+    }
+
+    fn refresh(&mut self, branch: Branch, receipt: ReadingScope, gate: ReadGate) {
+        self.finish(false);
+        self.branch = branch;
+        self.receipt = receipt;
+        self.touched = true;
+        self.edge = None;
+        self.attempted_index = false;
+        self.attempted_jump = false;
+        self.saved_or_captured = None;
+        self.save_at = None;
+        self.stage = match gate {
+            ReadGate::Unread => Stage::Unread,
+            ReadGate::Ready => Stage::Idle,
+            ReadGate::Failed => Stage::Failed,
+        };
     }
 
     fn finish(&mut self, failed: bool) {
@@ -169,9 +189,9 @@ impl ReadingSession {
         let Some(v) = self.view.as_ref().filter(|v| v.stage.history_ticket() == Some(ticket)) else { return; };
         let view = content.read(cx);
         let gesture = view.history_reading_gesture(&v.route);
-        if !visible || !v.owns(chat) || gesture.is_none_or(|g| g.scope != v.gesture.scope) {
+        if !visible || !v.owns_selection(chat) || gesture.is_none_or(|g| g.scope != v.gesture.scope) {
             self.retire_view(chat);
-        } else if gesture != Some(v.gesture)
+        } else if !v.owns(chat) || gesture != Some(v.gesture)
             || matches!(&v.stage, Stage::Page { viewport, .. } if *viewport != view.history_viewport(&v.route))
         {
             self.cancel_restore(chat);
@@ -235,11 +255,14 @@ impl ReadingSession {
         if self.view.as_ref().is_some_and(|v| v.branch != branch) {
             self.cancel_restore(chat);
             let v = self.view.as_mut().unwrap();
-            v.finish(true);
-            v.save_at = None;
-            // The old read may still settle, but its write gate goes away now.
-            let _ = self.rpc.set_scope(None);
-            return false;
+            let Ok(Some((receipt, gate))) = self.rpc.refresh_scope(v.receipt) else {
+                v.finish(true);
+                v.save_at = None;
+                return false;
+            };
+            // Keep the native viewport; the next successful measurement seeds
+            // the new snapshot. Only subsequent user movement admits a save.
+            v.refresh(branch, receipt, gate);
         }
         let changed_gesture = self.view.as_ref().is_some_and(|v| v.gesture != gesture);
         if changed_gesture { self.cancel_restore(chat); }
@@ -270,7 +293,15 @@ impl ReadingSession {
                     let present = browser.entries().iter().any(|entry| entry.role == Role::User
                         && matches!(&entry.id, EntryId::Sdk(entry_id) if entry_id == &id));
                     if !present && v.relay.is_none() {
-                        if browser.index().is_none() && !v.attempted_index {
+                        // The production browser publishes the whole branch
+                        // atomically. A missing user stays missing in that
+                        // snapshot; only legacy window mode probes remote pages.
+                        if browser.is_complete_mode() {
+                            self.visited.insert(v.id.clone());
+                            v.finish(false);
+                            return false;
+                        }
+                        if (browser.index().is_none() && !v.attempted_index) || browser.index_continuation() {
                             v.attempted_index = true;
                             match chat.read_history(HistoryAction::Index, None) {
                                 Ok(ticket) => v.stage = Stage::Index(ticket),
@@ -313,7 +344,7 @@ impl ReadingSession {
                     HistoryReadingPlacementResult::Pending => {},
                     HistoryReadingPlacementResult::Extend(edge, candidates) => {
                         if v.edge.is_none_or(|previous| previous == edge)
-                            && let Some(browser) = chat.history().filter(|b| !b.pending() && b.error().is_none())
+                            && let Some(browser) = chat.history().filter(|b| !b.is_complete_mode() && !b.pending() && b.error().is_none())
                             && let Some(from) = browser.cursor().cloned()
                         {
                             let action = match edge { HistoryEdge::Top => HistoryAction::ScrollOlder, HistoryEdge::Bottom => HistoryAction::ScrollNewer };
@@ -403,21 +434,58 @@ impl ReadingSession {
         true
     }
 
-    /// Called by the close gate after dispatching owner events. Checks the
-    /// joined outcome before flushing, even when no further tick is due.
-    pub fn close_pending(&mut self, chat: &BackendChat) -> bool {
-        if self.observe_owner_close() { return false; }
-        self.flush(chat);
-        self.rpc.write_pending()
-    }
-
-    /// An admitted write lost its reply path during unsuccessful shutdown.
-    pub fn write_unknown(&self) -> bool { self.rpc.write_unknown() }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_refresh_cancels_restore_and_resumes_measured_capture() {
+        let mut rpc = BackendReading::new(7);
+        let receipt = rpc.set_scope(Some(ReadingTarget {
+            cwd: "/work".into(), session_path: "/sdk/session".into(), selection_revision: 1,
+        })).unwrap().unwrap();
+        let position = ReadingPosition { entry_id: Some("sdk-user".into()), offset: -12., follow: false, reference: None };
+        let mut view = ViewScope {
+            route: "route".into(), id: ("/work".into(), "/sdk/session".into(), "session".into()), selection: 1,
+            branch: Branch { source: "old".into(), total: 10, leaf: Some("old-leaf".into()) }, receipt,
+            gesture: HistoryReadingGesture { scope: 1, generation: 2 }, restore_live: Rc::new(Cell::new(true)),
+            relay: None, edge: Some(HistoryEdge::Bottom), attempted_index: true, attempted_jump: true, touched: false,
+            stage: Stage::Paint(12), position: Some(position.clone()), last_sample: Some(position.clone()),
+            saved_or_captured: Some(position), pending_placement: None, save_at: Some(Instant::now()),
+        };
+        let restore_live = view.restore_live.clone();
+        let branch = Branch { source: "fresh".into(), total: 11, leaf: Some("new-sdk-leaf".into()) };
+        let (fresh, _) = rpc.refresh_scope(receipt).unwrap().unwrap();
+        view.refresh(branch.clone(), fresh, ReadGate::Ready);
+        assert!(!restore_live.get());
+        assert!(view.branch == branch);
+        assert_eq!(view.receipt, fresh);
+        assert!(matches!(view.stage, Stage::Idle));
+        assert!(view.touched);
+        assert!(view.position.is_none() && view.last_sample.is_none() && view.save_at.is_none());
+        assert!(view.saved_or_captured.is_none() && view.pending_placement.is_none());
+        assert_eq!(view.gesture, HistoryReadingGesture { scope: 1, generation: 2 });
+        view.refresh(branch.clone(), fresh, ReadGate::Failed);
+        assert!(matches!(view.stage, Stage::Failed));
+        view.refresh(branch, fresh, ReadGate::Unread);
+        assert!(matches!(view.stage, Stage::Unread));
+    }
+
+    #[test]
+    fn bottom_geometry_alone_keeps_user_reading_anchor() {
+        let sample = HistoryReadingMeasurement {
+            anchor: Some(("actual-sdk-user".into(), px(-14.))), at_bottom: true, following: false,
+            clip: Bounds::default(), gesture: HistoryReadingGesture::default(),
+        };
+        let position = sample_position(sample.clone(), true).unwrap();
+        assert_eq!(position.entry_id.as_deref(), Some("actual-sdk-user"));
+        assert_eq!(position.offset, -14.);
+        assert!(!position.follow);
+        assert!(!sample_position(HistoryReadingMeasurement { following: true, ..sample.clone() }, false).unwrap().follow);
+        assert!(sample_position(HistoryReadingMeasurement { following: true, ..sample }, true).unwrap().follow);
+    }
 
     #[test]
     fn relay_requires_monotonic_overlap_on_exact_branch() {
@@ -436,7 +504,9 @@ mod tests {
 }
 
 fn sample_position(sample: HistoryReadingMeasurement, latest: bool) -> Option<ReadingPosition> {
-    if latest && sample.at_bottom { return Some(ReadingPosition { entry_id: None, offset: 0., follow: true, reference: None }); }
+    if latest && sample.at_bottom && sample.following {
+        return Some(ReadingPosition { entry_id: None, offset: 0., follow: true, reference: None });
+    }
     let (entry_id, offset) = sample.anchor?;
     let offset = f64::from(f32::from(offset));
     Some(ReadingPosition { entry_id: Some(entry_id), offset: if offset == 0. { 0. } else { offset }, follow: false, reference: None })

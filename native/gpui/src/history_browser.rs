@@ -1,4 +1,5 @@
-//! Pure, window-replacing GUI history controller. No I/O, SDK client or execution.
+//! Pure GUI history controller: complete production snapshots and legacy probe windows.
+//! No I/O, SDK client or execution.
 //! `Response` must arrive from the owning, bounded agent_wire connection. JSON
 //! target equality supplies a display fence, not authentication of a producer.
 use std::collections::{BTreeMap, BTreeSet};
@@ -6,18 +7,23 @@ use serde_json::{json, Value};
 use crate::{
     agent_wire::{ReadMethod, Response},
     chat_state::{ChatScope, ChatState, Entry, EntryId, HistoryError, HistoryTicket, Role},
-    history_index::{project_index, HistoryIndex},
+    history_index::{IndexPager, HistoryIndex},
     history_projection::{project_history, HistoryCursor, ProjectedToolImages, ProjectedUserImages, ToolCallReceipt},
     live_projection::{LiveProjection, LiveError, LiveOutcome},
 };
 
+mod complete;
+#[cfg(test)]
+#[path = "history_browser/complete_tests.rs"]
+mod complete_tests;
+use complete::{CompleteCache, CompleteTransfer};
 const LIMIT: u64 = 80;
 const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryTarget { pub cwd: String, pub session_path: String, pub session_id: String }
 #[derive(Clone, Debug)]
-pub enum HistoryAction { Latest, Older, Newer, ScrollOlder, ScrollNewer, Index, Jump { entry_id: String } }
+pub enum HistoryAction { Continue, Latest, Older, Newer, ScrollOlder, ScrollNewer, Index, Jump { entry_id: String }, Refresh { entry_id: String } }
 #[derive(Clone, Debug)]
 pub struct HistoryRequest { pub ticket: u64, pub method: ReadMethod, pub params: Value }
 struct Pending {
@@ -29,6 +35,7 @@ pub struct HistoryBrowser {
     target: HistoryTarget, chat: ChatState, active: bool, closed: bool,
     pending: Option<Pending>, last_ticket: u64, cursor: Option<HistoryCursor>,
     revision: Option<String>, index: Option<HistoryIndex>, index_ticket: Option<u64>, skipped: usize,
+    index_pager: Option<IndexPager>,
     physical_positions: BTreeMap<String, u64>,
     tool_calls: Vec<ToolCallReceipt>,
     ambiguous_tool_calls: BTreeSet<String>,
@@ -37,6 +44,11 @@ pub struct HistoryBrowser {
     tool_images: BTreeMap<String, ProjectedToolImages>,
     image_page_ticket: Option<u64>,
     error: Option<&'static str>, live: Option<LiveProjection>,
+    source_refresh: bool,
+    complete: bool,
+    complete_cache: Option<CompleteCache>,
+    transfer: Option<CompleteTransfer>,
+    accepted_prefix: u64,
 }
 fn text(value: &str, limit: usize) -> bool {
     !value.is_empty() && !value.contains('\0') && value.encode_utf16().count() <= limit
@@ -55,11 +67,27 @@ impl HistoryBrowser {
         }
         let chat = ChatState::new(scope(&target, epoch, selection))?;
         Ok(Self { target, chat, active: true, closed: false, pending: None, last_ticket: 0,
-            cursor: None, revision: None, index: None, index_ticket: None, skipped: 0, physical_positions: BTreeMap::new(),
+            cursor: None, revision: None, index: None, index_ticket: None, skipped: 0, index_pager: None, physical_positions: BTreeMap::new(),
             tool_calls: Vec::new(), ambiguous_tool_calls: BTreeSet::new(),
             turn_file_changes: Vec::new(), user_images: BTreeMap::new(), tool_images: BTreeMap::new(), image_page_ticket: None,
-            error: None, live: None })
+            error: None, live: None, source_refresh: false, complete: false,
+            complete_cache: None, transfer: None, accepted_prefix: 0 })
     }
+    pub fn new_complete(target: HistoryTarget, epoch: u64, selection: u64) -> Result<Self, &'static str> {
+        let mut browser = Self::new(target, epoch, selection)?;
+        browser.complete = true;
+        Ok(browser)
+    }
+    pub fn is_complete_mode(&self) -> bool { self.complete }
+    pub fn load_continuation(&mut self, ticket: u64) -> Result<HistoryRequest, &'static str> {
+        self.begin(HistoryAction::Continue, ticket)
+    }
+    pub fn has_continuation(&self) -> bool { self.transfer.is_some() && self.pending.is_none() && self.active && !self.closed }
+    pub fn accepted_prefix(&self) -> u64 { self.accepted_prefix }
+    /// Accepted logical read identity. Complete transfers keep their first wire
+    /// ticket across all chunks; legacy pages keep their own page ticket.
+    pub fn completed_read_ticket(&self) -> Option<u64> { self.image_page_ticket }
+    pub fn physical_position(&self, entry_id: &str) -> Option<u64> { self.physical_positions.get(entry_id).copied() }
     /// Caller supplies a monotonically increasing selection even for A→B→A.
     /// Retiring a display intent retains its actual request slot until reply/Closed.
     pub fn activate(&mut self, epoch: u64, selection: u64) -> Result<(), &'static str> {
@@ -67,7 +95,15 @@ impl HistoryBrowser {
         let current = self.chat.scope();
         if epoch < current.connection || selection <= current.selection
             || (self.closed && epoch == current.connection) { return Err("stale history selection"); }
+        self.retire_idle_transfer();
         self.chat.rebind(scope(&self.target, epoch, selection))?;
+        if self.complete {
+            // A cached body remains readable; this selection needs its own
+            // fixed-source receipt before adopting the cached branch leaf.
+            self.source_refresh = true;
+            self.error = None;
+        }
+        self.index_pager = None;
         self.retire_page_images();
         if let Some(live) = self.live.as_mut() { live.retire(); }
         if let Some(pending) = &mut self.pending { pending.retired = true; }
@@ -77,6 +113,8 @@ impl HistoryBrowser {
     pub fn set_active(&mut self, active: bool) {
         self.active = active;
         if !active {
+            self.retire_idle_transfer();
+            self.index_pager = None;
             self.retire_page_images();
             if let Some(pending) = &mut self.pending { pending.retired = true; }
             // A hidden source stays permanently retired until activate advances
@@ -88,12 +126,16 @@ impl HistoryBrowser {
         if !self.active || self.closed { return Err("history view inactive"); }
         if self.pending.is_some() { return Err("history request still pending"); }
         if ticket == 0 || ticket <= self.last_ticket { return Err("stale history ticket"); }
+        if self.complete { return self.begin_complete(action, ticket); }
         let latest = matches!(&action, HistoryAction::Latest);
-        let requires_anchor = matches!(&action, HistoryAction::ScrollOlder | HistoryAction::ScrollNewer);
+        let refresh = matches!(&action, HistoryAction::Refresh { .. });
+        let requires_anchor = matches!(&action, HistoryAction::ScrollOlder | HistoryAction::ScrollNewer | HistoryAction::Refresh { .. });
+        if self.source_refresh && !latest && !refresh { return Err("history source refresh required"); }
         if !latest && !self.loaded() { return Err("history page required"); }
         let method = if matches!(&action, HistoryAction::Index) { ReadMethod::HistoryIndex } else { ReadMethod::HistoryPage };
         let before = match &action {
-            HistoryAction::Latest | HistoryAction::Index => None,
+            HistoryAction::Continue => return Err("no history continuation"),
+            HistoryAction::Latest | HistoryAction::Index | HistoryAction::Refresh { .. } => None,
             HistoryAction::Older => Some(self.cursor.as_ref().filter(|c| c.start > 0).ok_or("no older page")?.start),
             HistoryAction::Newer => {
                 let c = self.cursor.as_ref().filter(|c| c.end < c.total).ok_or("no newer page")?;
@@ -107,14 +149,20 @@ impl HistoryBrowser {
                 Some(index.total.min(landmark.entry_index.saturating_add(LIMIT)))
             }
         };
-        let revision = if latest { None } else { Some(self.revision.clone().ok_or("history source required")?) };
+        let revision = if latest || refresh { None } else { Some(self.revision.clone().ok_or("history source required")?) };
         let target = json!({"cwd":self.target.cwd,"sessionPath":self.target.session_path,
             "sessionId":self.target.session_id,"selectionRevision":self.chat.scope().selection});
-        let params = if method == ReadMethod::HistoryIndex { json!({"target":target,"sourceRevision":revision}) }
+        let mut params = if method == ReadMethod::HistoryIndex { json!({"target":target,"sourceRevision":revision,
+            "cursor":self.index_pager.as_ref().map_or(0, IndexPager::cursor),"limit":4096}) }
             else { json!({"target":target,"sourceRevision":revision,"before":before,"limit":LIMIT}) };
+        if let HistoryAction::Refresh { entry_id } = &action {
+            if !text(entry_id, 512) { return Err("invalid history anchor"); }
+            params["anchorEntryId"] = json!(entry_id);
+        }
         let request = HistoryRequest { ticket, method, params };
         let display = if method == ReadMethod::HistoryPage { Some(self.chat.begin_history()?) } else { None };
         self.last_ticket = ticket;
+        if latest || refresh { self.source_refresh = false; }
         let jump_entry = if let HistoryAction::Jump { entry_id } = action { Some(entry_id) } else { None };
         self.pending = Some(Pending { request: request.clone(), scope: self.chat.scope().clone(), before,
             revision, cursor: self.cursor.clone(), display, retired: false, requires_anchor, jump_entry });
@@ -151,6 +199,8 @@ impl HistoryBrowser {
         if let Some(p) = self.pending.as_mut().filter(|p| p.request.ticket == ticket) { p.retired = true; }
     }
     fn finish_failed(&mut self, pending: &Pending, error: &'static str) {
+        if self.complete { self.transfer = None; }
+        if pending.request.method == ReadMethod::HistoryIndex { self.index_pager = None; }
         if let Some(ticket) = &pending.display { let _ = self.chat.finish_history(ticket, Err(HistoryError::ReadFailed)); }
         if !pending.retired && self.active && pending.scope == *self.chat.scope() { self.error = Some(error); }
     }
@@ -175,21 +225,49 @@ impl HistoryBrowser {
             Ok(value) => value,
             Err(_) => { self.finish_failed(&pending, "history read failed"); return false; }
         };
+        // This DTO is emitted only after a complete host read and owner check.
+        // A changed source retires its coordinates, never the accepted display.
+        if value.as_object().is_some_and(|v| v.len() == 2)
+            && value["sourceInvalidated"] == true && value["target"] == pending.request.params["target"]
+        {
+            if let Some(ticket) = &pending.display { let _ = self.chat.finish_history(ticket, Err(HistoryError::ReadFailed)); }
+            self.transfer = None;
+            self.index = None;
+            self.index_ticket = None;
+            self.index_pager = None;
+            self.source_refresh = pending.revision.is_some();
+            self.error = pending.revision.is_none().then_some("history anchor unavailable");
+            return false;
+        }
+        if self.complete {
+            return match self.receive_complete(&pending, value) {
+                Ok(committed) => committed,
+                Err(error) => { self.finish_failed(&pending, error); false }
+            };
+        }
         if pending.request.method == ReadMethod::HistoryIndex {
-            let result = pending.revision.as_deref().zip(pending.cursor.as_ref()).and_then(|(revision, cursor)|
-                project_index(&pending.scope, &self.target.session_id, pending.scope.selection, revision, cursor, &value).ok());
+            let result = pending.revision.as_deref().zip(pending.cursor.as_ref()).map(|(revision, cursor)|
+                self.index_pager.get_or_insert_with(IndexPager::default).append(
+                    &pending.scope, &self.target.session_id, pending.scope.selection, revision, cursor, &value));
             match result {
-                Some(index) => {
-                    self.index = Some(index);
-                    self.index_ticket = Some(pending.request.ticket);
+                Some(Ok(index)) => {
+                    if let Some(index) = index {
+                        self.index = Some(index);
+                        self.index_ticket = Some(pending.request.ticket);
+                        self.index_pager = None;
+                    }
                     self.error = None;
                     true
                 }
-                None => { self.finish_failed(&pending, "invalid history index"); false }
+                _ => { self.finish_failed(&pending, "invalid history index"); false }
             }
         } else {
+            // An anchor refresh is located by the host in the new branch, so its
+            // physical end comes from that verified response, never the old page.
+            let refresh_anchor = pending.request.params["anchorEntryId"].as_str();
+            let before = if refresh_anchor.is_some() { value["page"]["end"].as_u64() } else { pending.before };
             let projected = match project_history(&pending.scope, &self.target.session_id, pending.scope.selection,
-                pending.revision.as_deref(), pending.before, LIMIT, &value) {
+                pending.revision.as_deref(), before, LIMIT, &value) {
                 Ok(page) => page,
                 Err(_) => {
                     self.retire_page_images();
@@ -207,6 +285,7 @@ impl HistoryBrowser {
             if source_changed { self.retire_page_images(); }
             let jump_entry = pending.jump_entry.as_deref();
             if (pending.requires_anchor && anchor.is_none())
+                || refresh_anchor.is_some_and(|entry| anchor != Some(entry))
                 || jump_entry.zip(anchor).is_some_and(|(entry, anchor)| entry != anchor)
                 || jump_entry.or(anchor).is_some_and(|id| !projected.window.entries.iter().any(|entry|
                     matches!(&entry.id, EntryId::Sdk(sdk_id) if sdk_id == id)
@@ -235,6 +314,7 @@ impl HistoryBrowser {
             self.chat.apply_history_summaries(projected.thinking_summaries, source_changed);
             self.chat.replace_history_errors(projected.assistant_errors);
             if source_changed {
+                self.index_pager = None;
                 self.index = None;
                 self.index_ticket = None;
             }
@@ -258,6 +338,8 @@ impl HistoryBrowser {
             self.finish_failed(&pending, "history connection closed");
         }
         if self.chat.scope().connection == epoch {
+            self.retire_idle_transfer();
+            self.index_pager = None;
             self.closed = true;
             self.retire_page_images();
             if let Some(live) = self.live.as_mut() { live.retire(); }
@@ -319,16 +401,31 @@ impl HistoryBrowser {
     }
     pub fn cursor(&self) -> Option<&HistoryCursor> { self.cursor.as_ref() }
     pub fn source_revision(&self) -> Option<&str> { self.revision.as_deref() }
+    /// Called only after an accepted runtime receipt, never on a timer/delta.
+    pub fn invalidate_source(&mut self) {
+        if self.active && !self.closed && self.error.is_none() {
+            self.source_refresh = true;
+            self.retire_idle_transfer();
+            self.index_pager = None;
+            self.index = None;
+            self.index_ticket = None;
+            // Keep the real request slot until its reply/Closed, while retiring
+            // both its publication and any late failure from the old source.
+            if self.loaded() && let Some(pending) = &mut self.pending { pending.retired = true; }
+        }
+    }
+    pub fn needs_source_refresh(&self) -> bool { self.source_refresh && self.error.is_none() }
     pub fn index(&self) -> Option<&HistoryIndex> { self.index.as_ref() }
     /// Incarnation of the accepted index, for rejecting stale rendered controls.
     /// A failed read leaves the previously accepted index/incarnation intact.
     pub fn index_ticket(&self) -> Option<u64> { self.index_ticket }
     pub fn loaded(&self) -> bool { self.chat.history_loaded() }
-    pub fn pending(&self) -> bool { self.pending.is_some() }
+    pub fn pending(&self) -> bool { self.pending.is_some() || self.transfer.is_some() }
     pub fn error(&self) -> Option<&'static str> { self.error }
     pub fn can_older(&self) -> bool { self.loaded() && self.cursor.as_ref().is_some_and(|c| c.start > 0) }
     pub fn can_newer(&self) -> bool { self.loaded() && self.cursor.as_ref().is_some_and(|c| c.end < c.total) }
-    pub fn needs_index(&self) -> bool { self.loaded() && self.index.is_none() }
+    pub fn index_continuation(&self) -> bool { self.index_pager.is_some() }
+    pub fn needs_index(&self) -> bool { !self.complete && self.loaded() && (self.index.is_none() || self.index_continuation()) }
     pub fn skipped(&self) -> usize { self.skipped }
 }
 
@@ -346,6 +443,173 @@ mod tests {
                 "page":{"entries":entries,"toolResults":[],"start":start,"end":end,"total":total,
                 "leafId":if total == 0 { Value::Null } else { json!("leaf") },"mode":"build"}})) }
     }
+    #[test]
+    fn changed_source_rebases_at_the_exact_row_and_new_physical_position() {
+        let mut b = browser();
+        let latest = b.begin(HistoryAction::Latest, 1).unwrap();
+        assert!(b.receive(page(&latest, 120, 200, 200, "old")));
+        let older = b.begin(HistoryAction::ScrollOlder, 2).unwrap();
+        let mut invalidation = page(&older, 80, 160, 200, "unused");
+        invalidation.result = Ok(json!({"target":older.params["target"],"sourceInvalidated":true}));
+        assert!(!b.receive_preserving(invalidation, Some("entry-130")));
+        assert!(b.needs_source_refresh());
+        assert!(b.error().is_none());
+        assert_eq!(b.cursor().unwrap().start, 120);
+        let refresh = b.begin(HistoryAction::Refresh { entry_id: "entry-130".into() }, 3).unwrap();
+        assert!(refresh.params["sourceRevision"].is_null());
+        assert_eq!(refresh.params["anchorEntryId"], "entry-130");
+        assert!(!b.needs_source_refresh());
+        let mut rebased = page(&refresh, 90, 170, 250, "new");
+        rebased.result.as_mut().unwrap()["sourceRevision"] = json!("source-b");
+        assert!(b.receive_preserving(rebased, Some("entry-130")));
+        assert_eq!(b.source_revision(), Some("source-b"));
+        assert_eq!(b.cursor().unwrap().start, 90);
+        assert_eq!(b.begin(HistoryAction::Older, 4).unwrap().params["sourceRevision"], "source-b");
+    }
+    #[test]
+    fn logical_invalidation_drains_pending_failure_without_latching_an_old_source_error() {
+        let mut b = browser();
+        let latest = b.begin(HistoryAction::Latest, 1).unwrap();
+        assert!(b.receive(page(&latest, 120, 200, 200, "old")));
+        let older = b.begin(HistoryAction::Older, 2).unwrap();
+        b.invalidate_source();
+        assert!(b.pending());
+        assert!(b.begin(HistoryAction::Refresh { entry_id: "entry-130".into() }, 3).is_err());
+        let mut failed = page(&older, 40, 120, 200, "unused");
+        failed.result = Err("old source read failed".into());
+        assert!(!b.receive(failed));
+        assert!(!b.pending());
+        assert!(b.error().is_none());
+        assert!(b.needs_source_refresh());
+        assert!(b.begin(HistoryAction::Index, 3).is_err());
+        assert!(b.begin(HistoryAction::Older, 3).is_err());
+        let refresh = b.begin(HistoryAction::Refresh { entry_id: "entry-130".into() }, 3).unwrap();
+        assert!(!b.needs_source_refresh());
+        assert!(b.begin(HistoryAction::Latest, 4).is_err());
+        let mut fresh = page(&refresh, 90, 170, 250, "fresh");
+        fresh.result.as_mut().unwrap()["sourceRevision"] = json!("source-b");
+        assert!(b.receive_preserving(fresh, Some("entry-130")));
+        assert!(!b.needs_source_refresh());
+        assert!(b.error().is_none());
+    }
+    #[test]
+    fn invalidation_retires_a_successful_old_source_response_too() {
+        let mut b = browser();
+        let latest = b.begin(HistoryAction::Latest, 1).unwrap();
+        assert!(b.receive(page(&latest, 120, 200, 200, "old")));
+        let older = b.begin(HistoryAction::Older, 2).unwrap();
+        b.invalidate_source();
+        assert!(!b.receive(page(&older, 40, 120, 200, "retired")));
+        assert_eq!(b.cursor().unwrap().start, 120);
+        assert_eq!(b.entries()[0].text, "old");
+        assert!(b.error().is_none());
+        assert!(b.needs_source_refresh());
+    }
+    #[test]
+    fn unanchored_source_refresh_uses_one_full_latest_and_releases_the_pending_slot() {
+        for status_only in [false, true] {
+            let mut b = browser();
+            let latest = b.begin(HistoryAction::Latest, 1).unwrap();
+            let total = if status_only { 4 } else { 0 };
+            let mut initial = page(&latest, 0, total, total, "unused");
+            if status_only {
+                for entry in initial.result.as_mut().unwrap()["page"]["entries"].as_array_mut().unwrap() {
+                    entry["type"] = json!("custom");
+                }
+            }
+            assert!(b.receive(initial));
+            b.invalidate_source();
+            let refresh = b.begin(HistoryAction::Latest, 2).unwrap();
+            assert!(refresh.params.get("anchorEntryId").is_none());
+            assert!(refresh.params["sourceRevision"].is_null());
+            assert!(!b.needs_source_refresh());
+            assert!(b.begin(HistoryAction::Latest, 3).is_err());
+            let mut fresh = page(&refresh, 0, 1, 1, "new");
+            fresh.result.as_mut().unwrap()["sourceRevision"] = json!("source-b");
+            assert!(b.receive(fresh));
+            assert!(!b.pending());
+            assert!(!b.needs_source_refresh());
+            assert!(b.error().is_none());
+        }
+    }
+    #[test]
+    fn initial_source_invalidation_preserves_the_only_initial_read() {
+        let mut b = browser();
+        let initial = b.begin(HistoryAction::Latest, 1).unwrap();
+        b.invalidate_source();
+        assert!(b.receive(page(&initial, 0, 1, 1, "initial")));
+        assert!(b.loaded());
+        assert!(!b.pending());
+        assert!(b.needs_source_refresh());
+    }
+    #[test]
+    fn refreshed_branch_missing_the_measured_sdk_row_preserves_the_old_window() {
+        let mut b = browser();
+        let latest = b.begin(HistoryAction::Latest, 1).unwrap();
+        assert!(b.receive(page(&latest, 120, 200, 200, "old")));
+        b.invalidate_source();
+        let refresh = b.begin(HistoryAction::Refresh { entry_id: "entry-130".into() }, 2).unwrap();
+        let mut changed = page(&refresh, 0, 80, 100, "different branch");
+        changed.result.as_mut().unwrap()["sourceRevision"] = json!("source-b");
+        assert!(!b.receive_preserving(changed, Some("entry-130")));
+        assert_eq!(b.source_revision(), Some("source-a"));
+        assert_eq!(b.entries()[0].text, "old");
+        assert_eq!(b.error(), Some("history anchor unavailable"));
+        assert!(!b.needs_source_refresh());
+    }
+    #[test]
+    fn source_refresh_failure_latches_and_owner_mismatch_does_not_invalidate() {
+        let mut b = browser();
+        let latest = b.begin(HistoryAction::Latest, 1).unwrap();
+        assert!(b.receive(page(&latest, 120, 200, 200, "old")));
+        let older = b.begin(HistoryAction::Older, 2).unwrap();
+        let mut wrong = page(&older, 40, 120, 200, "unused");
+        wrong.result = Ok(json!({"target":{},"sourceInvalidated":true}));
+        assert!(!b.receive(wrong));
+        assert!(!b.needs_source_refresh());
+        let refresh = b.begin(HistoryAction::Refresh { entry_id: "entry-130".into() }, 3).unwrap();
+        let mut failed = page(&refresh, 120, 200, 200, "unused");
+        failed.result = Err("read failed".into());
+        assert!(!b.receive_preserving(failed, Some("entry-130")));
+        b.invalidate_source();
+        assert!(!b.needs_source_refresh());
+        assert_eq!(b.error(), Some("history read failed"));
+        assert_eq!(b.entries()[0].text, "old");
+    }
+    #[test]
+    fn emitted_history_requests_match_the_guardian_schema() {
+        use crate::agent_wire::{validate_request, AgentMode};
+        let mut b = browser();
+        let latest = b.begin(HistoryAction::Latest, 1).unwrap();
+        assert!(b.receive(page(&latest, 0, 80, 80, "body")));
+        let index = b.begin(HistoryAction::Index, 2).unwrap();
+        for mode in [AgentMode::ReadOnly, AgentMode::Interactive] {
+            assert!(validate_request(mode, index.method, &index.params).is_ok());
+        }
+        b.admission_failed(index.ticket);
+        let mut refresh = b.begin(HistoryAction::Refresh { entry_id: "entry-20".into() }, 3).unwrap();
+        refresh.params["liveProbes"] = json!(["sdk:entry-20", "input:real-message"]);
+        for mode in [AgentMode::ReadOnly, AgentMode::Interactive] {
+            assert!(validate_request(mode, refresh.method, &refresh.params).is_ok());
+        }
+    }
+
+    #[test]
+    fn missing_fresh_anchor_keeps_the_page_without_reparsing_invalidation_as_a_page() {
+        let mut b = browser();
+        let latest = b.begin(HistoryAction::Latest, 1).unwrap();
+        assert!(b.receive(page(&latest, 0, 80, 80, "old")));
+        let refresh = b.begin(HistoryAction::Refresh { entry_id: "entry-20".into() }, 2).unwrap();
+        assert!(!b.receive_preserving(Response { connection_epoch: 1, ticket: refresh.ticket, id: 2,
+            method: ReadMethod::HistoryPage,
+            result: Ok(json!({"target": refresh.params["target"], "sourceInvalidated": true})) }, Some("entry-20")));
+        assert!(b.loaded());
+        assert!(!b.pending());
+        assert!(!b.needs_source_refresh());
+        assert_eq!(b.error(), Some("history anchor unavailable"));
+        assert_eq!(b.entries()[0].text, "old");
+    }
+
     #[test]
     fn history_clocks_commit_only_with_the_owning_window() {
         let mut b = browser();

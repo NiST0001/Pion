@@ -94,7 +94,9 @@ fn picker_returns_only_one_untrusted_absolute_candidate() {
     let path = PathBuf::from(format!("{root}demo.PNG"));
     assert!(selected_paths(vec![path.clone()], FilePurpose::ImageAttachment).is_some());
     assert!(selected_paths(vec![path.clone(), path], FilePurpose::ImageAttachment).is_none());
-    assert!(selected_paths(vec![PathBuf::from(format!("{root}demo.svg"))], FilePurpose::ImageAttachment).is_none());
+    for (extension, _) in crate::image_attachment::IMAGE_ATTACHMENT_TYPES {
+        assert!(selected_paths(vec![PathBuf::from(format!("{root}demo.{extension}"))], FilePurpose::ImageAttachment).is_some());
+    }
     assert!(selected_paths(vec![PathBuf::from(format!("{root}demo.txt"))], FilePurpose::TextReference).is_some());
     assert!(selected_paths(vec![PathBuf::from(format!("{root}bad\n.png"))], FilePurpose::ImageAttachment).is_none());
     assert!(selected_paths(vec![PathBuf::from(format!("{root}bad\u{202e}.png"))], FilePurpose::ImageAttachment).is_none());

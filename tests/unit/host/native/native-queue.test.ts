@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createNativeConversationService } from '../../../../src/host/native/conversation/conversation'
 import { createNativeQueueService, type NativeQueueDependencies } from '../../../../src/host/native/conversation/queue'
-import { parseNativeQueueParams, type NativeQueueParameters } from '../../../../src/shared/desktop-protocol/native-queue'
+import { parseNativeQueueParams, projectNativeQueueEdit, type NativeQueueParameters } from '../../../../src/shared/desktop-protocol/native-queue'
+import { NATIVE_ATTACHMENT_IMAGE_TYPES, type NativeAttachmentReceipt } from '../../../../src/shared/desktop-protocol/native-attachments'
 import { QueuedMessageTargetError } from '../../../../src/shared/types'
 
 const params = (runId = 'run-1'): NativeQueueParameters => ({
@@ -23,6 +24,55 @@ function harness() {
     captureSendSelection: target => () => assertCurrent(target) })
   return { service, invoke, assertCurrent, retainEdit }
 }
+
+describe('native queue attachment metadata', () => {
+  const receipt = (width = 0, height = 0): NativeAttachmentReceipt => ({
+    id: 'attachment-00000000-0000-4000-8000-000000000001', name: 'original.png',
+    mimeType: 'image/png', width, height, byteLength: 7
+  })
+
+  it.each([...new Set(Object.values(NATIVE_ATTACHMENT_IMAGE_TYPES))])(
+    'returns an undecoded %s receipt after the exact queue take without exposing bytes', async mimeType => {
+      const h = harness()
+      const image = { type: 'image', mimeType, data: 'PRIVATE_BASE64' }
+      h.invoke.mockResolvedValue({ runId: 'run-1', text: 'original', images: [image] })
+      const attachment = { ...receipt(), mimeType }
+      const retained = { text: 'original', attachments: [{ ...attachment, data: image.data }] }
+      h.retainEdit.mockResolvedValue(retained)
+      expect(await h.service.request('queue.edit', raw())).toEqual({
+        target: params().target, runId: 'run-1', phase: 'edited', publishable: true,
+        payload: { text: 'original', attachments: [attachment] }
+      })
+      expect(h.invoke).toHaveBeenCalledTimes(1)
+      expect(h.invoke).toHaveBeenCalledWith('queue.edit', {
+        cwd: '/project', sessionFile: '/project/session.jsonl', runId: 'run-1',
+        backendId: 'backend-1', queueRevision: 3
+      })
+      expect(h.service.operationPending).toBe(false)
+      expect(await h.service.request('queue.remove', raw('other'))).toMatchObject({ phase: 'removed' })
+    }
+  )
+
+  it.each([[4097, 8192], [Number.MAX_SAFE_INTEGER, 1]])(
+    'keeps decoded source dimensions %s×%s without applying preview limits', (width, height) => {
+      const attachment = { ...receipt(width, height), name: 'a'.repeat(512) }
+      expect(projectNativeQueueEdit({ text: '', attachments: [attachment] })).toEqual({ text: '', attachments: [attachment] })
+    }
+  )
+
+  it.each([[0, 1], [1, 0], [undefined, 1], [1, undefined], [-1, -1], [1.5, 1],
+    [Number.MAX_SAFE_INTEGER + 1, 1], [Infinity, 1]])(
+    'rejects malformed dimension metadata %s×%s', (width, height) => {
+      expect(() => projectNativeQueueEdit({ text: '', attachments: [{ ...receipt(), width, height }] })).toThrow()
+    }
+  )
+
+  it('retains legacy absent dimensions and rejects non-image MIME metadata', () => {
+    const { width: _width, height: _height, ...attachment } = receipt()
+    expect(projectNativeQueueEdit({ text: '', attachments: [attachment] })).toEqual({ text: '', attachments: [attachment] })
+    expect(() => projectNativeQueueEdit({ text: '', attachments: [{ ...receipt(), mimeType: 'text/plain' }] })).toThrow()
+  })
+})
 
 describe('native queue identity adapter', () => {
   it('requires raw strict fields, decoded unique keys, canonical safe integers and actual IDs', () => {

@@ -287,8 +287,8 @@ impl SidebarView {
         let marker = canvas(
             move |slot, window, cx| {
                 let viewport = window.viewport_size();
-                // Session titles are outside this button: its overflow mask
-                // measures only the marker action slot. Groups keep their row.
+                // The button's overflow mask measures the shared marker/title
+                // action span. The marker slot keeps its original center.
                 let row = window
                     .content_mask()
                     .bounds

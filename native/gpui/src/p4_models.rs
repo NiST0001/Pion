@@ -72,7 +72,7 @@ struct Snapshot {
     catalog: Option<Catalog>,
     catalog_availability: String,
     providers_availability: String, subagent_models_availability: String,
-    thinking_levels: Vec<String>, selected: Option<Model>, thinking: Option<String>, subagents: Subagents, subagent_models: Vec<Submodel>,
+    thinking_levels: Vec<String>, selected: Option<Model>, thinking: Option<String>, subagents: Option<Subagents>, subagent_models: Vec<Submodel>,
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -111,23 +111,24 @@ fn identity(value: &str, max: usize) -> bool {
 }
 fn valid_snapshot(s: &Snapshot) -> bool {
     let p = &s.pagination;
-    let row_count = |total: usize, offset: usize| total.saturating_sub(offset).min(2);
+    let row_count = |total: usize, offset: usize| total.saturating_sub(offset).min(p.page_size);
     let valid_model = |m: &Model| identity(&m.provider, 128) && identity(&m.id, 256) && identity(&m.transport, 64);
     let valid_submodel = |m: &Submodel| identity(&m.provider, 128) && identity(&m.id, 256);
-    p.page_size == 2 && identity(&p.snapshot_id, 256)
+    (1..=32).contains(&p.page_size) && identity(&p.snapshot_id, 256)
         && p.provider.as_deref().is_none_or(|id| identity(id, 128))
-        && p.provider_offset % 2 == 0 && p.model_offset % 2 == 0
         && (p.provider_offset == 0 || p.provider_offset < p.provider_total)
         && (p.model_offset == 0 || p.model_offset < p.model_total)
-        && p.provider_total <= 4096 && p.model_total <= 32768
+        && [p.provider_offset, p.provider_total, p.model_offset, p.model_total,
+            p.catalog_model_total, p.runtime_model_total, p.subagent_model_total, p.page_size]
+            .into_iter().all(|value| value as u128 <= 9_007_199_254_740_991)
         && p.model_total == p.runtime_model_total.max(p.catalog_model_total).max(p.subagent_model_total)
         && s.providers.len() == row_count(p.provider_total, p.provider_offset)
         && s.providers.iter().all(|p| identity(&p.id, 128) && (p.configured.is_boolean() || p.configured == "unknown"))
         && s.models.len() == row_count(p.runtime_model_total, p.model_offset)
         && s.models.iter().all(valid_model) && s.selected.as_ref().is_none_or(valid_model)
         && s.subagent_models.len() == row_count(p.subagent_model_total, p.model_offset)
-        && s.subagent_models.iter().all(valid_submodel) && s.subagents.default_model.as_ref().is_none_or(valid_submodel)
-        && s.subagents.valid()
+        && s.subagent_models.iter().all(valid_submodel)
+        && s.subagents.as_ref().is_none_or(Subagents::valid)
         && s.thinking_levels.len() <= 32 && s.thinking_levels.iter().all(|l| identity(l, 64))
         && s.thinking.as_deref().is_none_or(|l| identity(l, 64))
         && match (&*s.catalog_availability, &s.catalog) {
@@ -142,6 +143,16 @@ fn valid_snapshot(s: &Snapshot) -> bool {
             ("unavailable", None) => p.runtime_model_total == 0 && s.thinking_levels.is_empty() && s.selected.is_none() && s.thinking.is_none(),
             _ => false,
         }
+}
+fn continues_models(old: &Snapshot, next: &Snapshot) -> bool {
+    let (a, b) = (&old.pagination, &next.pagination);
+    a.snapshot_id == b.snapshot_id && a.provider == b.provider
+        && a.provider_offset == b.provider_offset
+        && a.model_offset.checked_add(a.page_size) == Some(b.model_offset)
+        && a.runtime_model_total == b.runtime_model_total
+        && a.catalog_model_total == b.catalog_model_total
+        && a.subagent_model_total == b.subagent_model_total
+        && old.backend_id == next.backend_id
 }
 fn confirms(request: &BusinessRequest, snapshot: &Snapshot) -> bool {
     let args = &request.params["args"];
@@ -161,11 +172,10 @@ fn confirms(request: &BusinessRequest, snapshot: &Snapshot) -> bool {
             args["provider"] == m.provider && args["id"] == m.id && args["transport"] == m.transport
         }),
         Some("setThinking") => same_backend(snapshot) && snapshot.thinking.as_deref().is_some_and(|l| args["level"] == l),
-        Some("setSubagentDefaults") => {
-            let settings = &snapshot.subagents;
+        Some("setSubagentDefaults") => snapshot.subagents.as_ref().is_some_and(|settings| {
             args["model"] == settings.default_model.as_ref().map_or(Value::Null, |m| json!({"provider":m.provider,"id":m.id}))
                 && args["thinking"] == json!(settings.default_thinking_level)
-        }
+        }),
         Some("setProviderVisible") => snapshot.pagination.provider.is_none() && snapshot.pagination.model_offset == 0
             && args["snapshotId"] != snapshot.pagination.snapshot_id
             && args["providerOffset"] == snapshot.pagination.provider_offset
@@ -228,17 +238,38 @@ impl ModelsPanel {
                         pending.as_ref().is_some_and(|p| confirms_limits(&p.params["args"], settings))
                     });
                     if let (Some(snapshot), Some(settings)) = (&mut self.snapshot, confirmed) {
-                        snapshot.subagents = settings;
+                        snapshot.subagents = Some(settings);
                         self.limits = None;
                         self.fresh = true;
                         self.message = "子代理数值已保存；下一批生效".into();
                     } else { self.message = "子代理数值保存未确认；请刷新".into(); }
                 }
-                else if let Some(snapshot) = serde_json::from_value::<Snapshot>(reply.payload).ok()
-                    .filter(|s| valid_snapshot(s) && pending.as_ref().is_some_and(|p| confirms(p, s))) {
+                else if let Some(mut snapshot) = serde_json::from_value::<Snapshot>(reply.payload).ok()
+                    .filter(|s| valid_snapshot(s) && pending.as_ref().is_some_and(|p| confirms(p, s))
+                        && (command || self.provider_settings || s.pagination.model_offset == 0
+                            || self.snapshot.as_ref().is_some_and(|old| continues_models(old, s)))) {
                     self.fresh = true;
                     if command { self.command_metadata = Some(snapshot.clone()); }
+                    if !command && !self.provider_settings && snapshot.pagination.model_offset > 0
+                        && let Some(old) = self.snapshot.take() {
+                        let mut models = old.models;
+                        models.append(&mut snapshot.models);
+                        snapshot.models = models;
+                        let mut submodels = old.subagent_models;
+                        submodels.append(&mut snapshot.subagent_models);
+                        snapshot.subagent_models = submodels;
+                        if let (Some(old), Some(catalog)) = (old.catalog, &mut snapshot.catalog) {
+                            let mut models = old.models;
+                            models.append(&mut catalog.models);
+                            catalog.models = models;
+                        }
+                    }
+                    let next = snapshot.pagination.model_offset + snapshot.pagination.page_size;
+                    let continue_models = !command && !self.provider_settings && next < snapshot.pagination.model_total;
+                    let mut args = command_cursor(&snapshot);
+                    args["modelOffset"] = json!(next);
                     self.snapshot = Some(snapshot);
+                    if continue_models { self.request("pageSnapshot", args, cx); }
                     self.message = if reply.operation == "snapshot" || reply.operation == "pageSnapshot" { "已读取所属元数据页" } else { "已保存并读取所属结果" }.into();
                 } else { self.message = "模型设置回执格式无效".into(); }
             }
@@ -289,7 +320,7 @@ impl ModelsPanel {
                 self.highlighted = hint_index(&snapshot, *picker, argument).unwrap_or(0);
             }
         }
-        self.message = "请选择并确认；命令参数仅用于定位当前页选项".into();
+        self.message = "选择后立即应用；命令参数仅用于定位选项".into();
         cx.notify();
     }
     fn request(&mut self, operation: &str, args: Value, cx: &mut Context<Self>) {
@@ -297,6 +328,8 @@ impl ModelsPanel {
         self.menu = None;
         self.staged = None;
         if operation != "snapshot" && !self.fresh { return; }
+        if matches!(operation, "setSubagentDefaults" | "setSubagentSettings")
+            && self.snapshot.as_ref().and_then(|s| s.subagents.as_ref()).is_none() { return; }
         if let Some(request) = self.state.request(operation, args) {
             self.stamp = Rc::new(()); self.pending = Some(request.clone());
             self.message = "正在等待实际操作收口…".into(); cx.emit(request); cx.notify();
@@ -321,26 +354,27 @@ impl ModelsPanel {
             },
             Picker::Model => {
                 let Some(backend) = &snapshot.backend_id else { return; };
+                let matches = |m: &Model| value["provider"] == m.provider && value["id"] == m.id && value["transport"] == m.transport;
+                if !snapshot.models.iter().any(matches) || snapshot.selected.as_ref().is_some_and(matches) { return; }
                 ("setModel", json!({"backendId":backend,"provider":value["provider"],"id":value["id"],"transport":value["transport"]}))
             }
             Picker::Thinking => {
                 let Some(backend) = &snapshot.backend_id else { return; };
+                if !snapshot.thinking_levels.iter().any(|level| value == *level)
+                    || snapshot.thinking.as_ref().is_some_and(|level| value == *level) { return; }
                 ("setThinking", json!({"backendId":backend,"level":value}))
             }
-            Picker::Submodel => ("setSubagentDefaults", json!({"model":value,"thinking":snapshot.subagents.default_thinking_level})),
+            Picker::Submodel => {
+                let Some(settings) = &snapshot.subagents else { return; };
+                ("setSubagentDefaults", json!({"model":value,"thinking":settings.default_thinking_level}))
+            },
             Picker::Subthinking => {
-                let model = snapshot.subagents.default_model.as_ref().map(|m| json!({"provider":m.provider,"id":m.id}));
+                let Some(settings) = &snapshot.subagents else { return; };
+                let model = settings.default_model.as_ref().map(|m| json!({"provider":m.provider,"id":m.id}));
                 ("setSubagentDefaults", json!({"model":model,"thinking":value}))
             }
         };
-        if matches!(picker, Picker::Model | Picker::Thinking) {
-            let label = if picker == Picker::Model {
-                format!("确认切换模型：{}/{} · {}", args["provider"].as_str().unwrap_or(""), args["id"].as_str().unwrap_or(""), args["transport"].as_str().unwrap_or(""))
-            } else { format!("确认思考等级：{}", args["level"].as_str().unwrap_or("")) };
-            self.staged = Some((operation, args, label));
-            self.menu = None;
-            cx.notify();
-        } else { self.request(operation, args, cx); }
+        self.request(operation, args, cx);
     }
     fn sync_limits(&mut self, values: [u32; 4], window: &mut Window, cx: &mut Context<Self>) {
         let new_editor = |index: usize, cx: &mut Context<Self>| {
@@ -372,7 +406,7 @@ impl ModelsPanel {
         for (i, (_, _, min, max)) in LIMIT_FIELDS.into_iter().enumerate() {
             values[i] = parse_limit(editors[i].input.read(cx).value().as_ref(), min, max)?;
         }
-        (values != self.snapshot.as_ref()?.subagents.limits()).then(|| limits_args(values))
+        (values != self.snapshot.as_ref()?.subagents.as_ref()?.limits()).then(|| limits_args(values))
     }
     fn open_picker(&mut self, kind: Picker, open: bool) {
         self.menu = open.then_some(kind);
@@ -459,14 +493,14 @@ impl Render for ModelsPanel {
                 let mut providers = vec![Choice { label: "所有提供商 · 按页浏览".into(), value: Value::Null }];
                 providers.extend(snapshot.providers.iter().map(|provider| Choice { label: format!("{} · {}", provider.name, provider.id), value: json!(provider.id) }));
                 body = body.child(self.picker(Picker::Provider, "p4-catalog-provider", format!("提供商筛选：{}", page.provider.as_deref().unwrap_or("全部")), providers, editable, cx));
-                body = body.child(format!("{provider_page} · 模型页 {}–{} / {}",
-                    page.model_offset, (page.model_offset + page.page_size).min(page.model_total), page.model_total));
+                body = body.child(format!("{provider_page} · 目录 {} 行 · 运行时 {} 行 · 子代理 {} 行",
+                    page.catalog_model_total, page.runtime_model_total, page.subagent_model_total));
             }
             for (id, title, provider_offset, model_offset, valid) in [
-                ("p4-provider-prev", "上一页提供商", page.provider_offset.saturating_sub(page.page_size), page.model_offset, page.provider_offset > 0),
-                ("p4-provider-next", "下一页提供商", page.provider_offset + page.page_size, page.model_offset, page.provider_offset + page.page_size < page.provider_total),
-                ("p4-model-prev", "上一页模型", page.provider_offset, page.model_offset.saturating_sub(page.page_size), page.model_offset > 0),
-                ("p4-model-next", "下一页模型", page.provider_offset, page.model_offset + page.page_size, page.model_offset + page.page_size < page.model_total),
+                ("p4-provider-prev", "上一页提供商", page.provider_offset.saturating_sub(page.page_size), 0, page.provider_offset > 0),
+                ("p4-provider-next", "下一页提供商", page.provider_offset + page.page_size, 0, page.provider_offset + page.page_size < page.provider_total),
+                ("p4-model-prev", "上一页模型", page.provider_offset, page.model_offset.saturating_sub(page.page_size), self.provider_settings && page.model_offset > 0),
+                ("p4-model-next", "下一页模型", page.provider_offset, page.model_offset + page.page_size, self.provider_settings && page.model_offset + page.page_size < page.model_total),
             ] {
                 if valid && (!self.provider_settings || id.starts_with("p4-provider-")) {
                     let args = json!({"snapshotId":page.snapshot_id,"provider":page.provider,"providerOffset":provider_offset,"modelOffset":model_offset});
@@ -530,6 +564,11 @@ impl Render for ModelsPanel {
             }
             if self.provider_settings { return body; }
             body = body.child(div().text_size(px(14.)).child("子代理默认 · 下一批生效，选择即保存"));
+            let Some(settings) = &snapshot.subagents else {
+                self.limits = None;
+                return body.child(div().text_size(px(12.)).text_color(rgb(c.muted))
+                    .child("子代理设置读取不可用 · 保留原配置，可显式刷新重读"));
+            };
             if snapshot.subagent_models_availability != "available" { body = body.child("子模型目录 unavailable · 已保存默认值保留"); }
             // Independent unfiltered catalog, including hidden providers.
             let mut submodels = vec![Choice { label: "明确继承父模型".into(), value: Value::Null }];
@@ -538,13 +577,13 @@ impl Render for ModelsPanel {
                     submodels.push(Choice { label: format!("{}/{}", model.provider, model.id), value: json!({"provider":model.provider,"id":model.id}) });
                 }
             }
-            let title = snapshot.subagents.default_model.as_ref().map(|m| format!("子模型：{}/{}", m.provider, m.id)).unwrap_or_else(|| "子模型：继承父模型".into());
+            let title = settings.default_model.as_ref().map(|m| format!("子模型：{}/{}", m.provider, m.id)).unwrap_or_else(|| "子模型：继承父模型".into());
             body = body.child(self.picker(Picker::Submodel, "p4-submodel", title, submodels, editable && snapshot.subagent_models_availability == "available", cx));
             let mut levels = vec![Choice { label: "明确继承父思考等级".into(), value: Value::Null }];
             for level in LEVELS { levels.push(Choice { label: level.into(), value: json!(level) }); }
-            body = body.child(self.picker(Picker::Subthinking, "p4-subthinking", format!("子代理思考：{}", snapshot.subagents.default_thinking_level.as_deref().unwrap_or("继承父级")), levels, editable, cx));
+            body = body.child(self.picker(Picker::Subthinking, "p4-subthinking", format!("子代理思考：{}", settings.default_thinking_level.as_deref().unwrap_or("继承父级")), levels, editable, cx));
             body = body.child("子代理数值 · 显式保存，下一批生效");
-            self.sync_limits(snapshot.subagents.limits(), window, cx);
+            self.sync_limits(settings.limits(), window, cx);
             if let Some(editors) = &self.limits {
                 for (editor, (_, label, min, max)) in editors.iter().zip(LIMIT_FIELDS) {
                     body = body.child(div().child(format!("{label}（{min}–{max}，已保存 {}）", editor.confirmed))

@@ -11,15 +11,32 @@ import type { NativeInputIds } from '../media/text-references'
 import { SdkHostPatchError } from '../../sdk-host-patch-error'
 import { NATIVE_DIAGNOSTICS_LIMIT, type NativeCommandDiagnostics, type NativeConversationDiagnostic } from '../../../shared/desktop-protocol/native-command-diagnostics'
 
+export interface NativeConversationSendLease {
+  /** A scoped observation of the already selected backend, with no startup. */
+  info: SessionInfo
+  mode: 'build' | 'plan'
+  /** Reuse AgentBridge.send/queue under the captured backend/client identity. */
+  dispatch(kind: 'send' | 'queue', message: string, images: ImageContent[], accepted: () => void, onInvoked?: () => void): Promise<void>
+  /** Private composition capability; legacy ports retain conservative unknown delivery. */
+  tracksSendInvocation?: boolean
+}
+
 export interface NativeConversationDependencies {
   /** Must invoke the existing IPC/AgentBridge handlers on this connection's owner.
+   * Forward onAccepted and onInvoked to Bridge send/queue. Invocation records
+   * the original RPC call, independently of provider-request completion.
    * Other callers must not mutate the active backend outside this service's lane. */
-  invoke(method: string, params: unknown): Promise<unknown>
+  invoke(method: string, params: unknown, onAccepted?: () => void, onInvoked?: () => void): Promise<unknown>
+  /** The actual Bridge prompt/steer call reports invocation; local queue acceptance also owns input. */
+  tracksSendInvocation?: boolean
   assertCurrent(): void
   executeCommand?(target: NativeConversationTarget, rawSlash: string, guard: () => void, clipboard?: NativeConversationParameters['conversation.send']['clipboard']): Promise<NativeP4CommandResult | null>
   /** Composition-only explicit Send preparation. Reuses Bridge's existing backend
    * startup/state synchronization; never expose as a general G1 method. */
   prepare(target: NativeConversationTarget, assertCurrent: () => void, expectedBackendId?: string): Promise<SessionInfo>
+  /** Established-session input uses the original Bridge send routing, including
+   * steering/compaction/transition queues, without startup or mode setters. */
+  captureSend?(target: NativeExistingConversationTarget, assertCurrent: () => void): Promise<NativeConversationSendLease>
   /** Prepare a fresh, unused backend without applying prompt-based mode control. */
   prepareNew?(target: NativeConversationTarget, mode: 'build' | 'plan', assertCurrent: () => void): Promise<{
     info: SessionInfo; discard(): Promise<void>
@@ -60,7 +77,7 @@ const idle = (info: SessionInfo): boolean => {
 /** One service per private connection. Selection is pure intent; every SDK mutation
  * is explicit and retains its lane until the original Promise settles.
  * Lexical absolute paths are correlation, not filesystem/sandbox authority. */
-export function createNativeConversationService({ invoke, assertCurrent, prepare, prepareNew, prepareResume, validateTarget, resolveAttachments, resolveReferences, rebindReferences, consumeReferences, preparedTarget, attachmentsAccepted, executeCommand }: NativeConversationDependencies) {
+export function createNativeConversationService({ invoke, tracksSendInvocation = false, assertCurrent, prepare, captureSend, prepareNew, prepareResume, validateTarget, resolveAttachments, resolveReferences, rebindReferences, consumeReferences, preparedTarget, attachmentsAccepted, executeCommand }: NativeConversationDependencies) {
   let selected: Selection | undefined
   let revision = 0
   let sending = false
@@ -295,7 +312,15 @@ export function createNativeConversationService({ invoke, assertCurrent, prepare
       let sendMessage = resolveMessage()
       resolveAttachments?.(ids, selection.intent, actualTarget, assertPreparedCurrent, Buffer.byteLength(sendMessage, 'utf8'))
       await trusted(selection, generation)
-      if (recovery) {
+      // An already adopted session has an active Bridge identity. Capture that
+      // original Send path directly; re-preparing it would impose idle-only
+      // mode/yolo setters and could restart a backend during ordinary input.
+      const sendLease = selection.bound && captureSend
+        ? await captureSend(selection.bound as NativeExistingConversationTarget, assertPreparedCurrent) : undefined
+      if (sendLease) {
+        current(selection, generation)
+        if (sendLease.mode !== p.mode) throw new Rejected('scope-unverified')
+      } else if (recovery) {
         // This draft may have no persisted history yet. Verify its existing
         // runtime before entering active-backend preparation; never reopen it.
         const recoveredInfo = verify(await call(selection, generation, 'session.state', { target: actualTarget }), actualTarget, recovery.backendId)
@@ -318,20 +343,22 @@ export function createNativeConversationService({ invoke, assertCurrent, prepare
       }
       // Explicit preparation checks the active backend; the scoped state read
       // above can also see background sessions and alone cannot admit dispatch.
-      const preparedInfo = recovery ? await prepare(actualTarget, assertPreparedCurrent, recovery.backendId)
-        : await prepare(actualTarget, assertPreparedCurrent)
+      const preparedInfo = sendLease?.info ?? (recovery ? await prepare(actualTarget, assertPreparedCurrent, recovery.backendId)
+        : await prepare(actualTarget, assertPreparedCurrent))
       const info = verify(preparedInfo, actualTarget, recovery?.backendId)
       assertPreparedCurrent()
       backendId = info.liveState!.backendId
       const prepared: NativeExistingConversationTarget = Object.freeze({ ...target, sessionId: info.sessionId, sessionPath: path(info.sessionFile!) })
       actualTarget = prepared
-      await call(selection, generation, 'agent.yolo.set', { enabled: yoloApprovedBackends.has(backendId) })
-      if (appliedModes.get(backendId) !== p.mode) {
-        await call(selection, generation, 'agent.mode.set', { mode: p.mode })
-        appliedModes.set(backendId, p.mode)
+      if (!sendLease) {
+        await call(selection, generation, 'agent.yolo.set', { enabled: yoloApprovedBackends.has(backendId) })
+        if (appliedModes.get(backendId) !== p.mode) {
+          await call(selection, generation, 'agent.mode.set', { mode: p.mode })
+          appliedModes.set(backendId, p.mode)
+        }
       }
       await trusted(selection, generation)
-      const liveInfo = verify(await call(selection, generation, 'session.state', { target: actualTarget }), actualTarget, backendId)
+      const liveInfo = verify(sendLease?.info ?? await call(selection, generation, 'session.state', { target: actualTarget }), actualTarget, backendId)
       current(selection, generation)
       if (recovery && !idle(liveInfo)) throw new Rejected('operation-pending')
       sendMessage = resolveMessage()
@@ -362,11 +389,23 @@ export function createNativeConversationService({ invoke, assertCurrent, prepare
         // but never discard it or bind the logical draft on an unknown result.
         delete recovery!.discard
       }
-      // Even synchronous throws after this boundary preserve unknown delivery.
-      invoked = true
+      // Instrumented composition distinguishes Bridge admission from its actual
+      // prompt/steer invocation. Legacy ports keep the conservative boundary.
+      invoked = !(sendLease ? sendLease.tracksSendInvocation : tracksSendInvocation)
       dispatching = true
-      await invoke(p.kind === 'queue' ? 'agent.queue' : 'agent.send', { message: sendMessage, ...(images.length ? { images } : {}),
-        ...(explicitPreparation ? { target: actualTarget, expectedBackendId: backendId } : {}) })
+      let accepted = false
+      const onInvoked = () => { invoked = true }
+      const onAccepted = () => { invoked = true; accepted = true }
+      try {
+        if (sendLease) await sendLease.dispatch(p.kind, sendMessage, images, onAccepted, onInvoked)
+        else await invoke(p.kind === 'queue' ? 'agent.queue' : 'agent.send', { message: sendMessage, ...(images.length ? { images } : {}),
+          ...(explicitPreparation ? { target: actualTarget, expectedBackendId: backendId } : {}) }, onAccepted, onInvoked)
+      } catch (error) {
+        // Original Bridge dispatch can succeed before metadata/sidebar sync
+        // fails. Its actual acceptance owns the draft and media outcome,
+        // including the first Send that has no captured lease yet.
+        if (!accepted) throw error
+      }
       if (explicitPreparation) {
         try { bindMedia() } catch { /* Keep private snapshots if the original selection retired. */ }
       }

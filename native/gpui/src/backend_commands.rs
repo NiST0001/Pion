@@ -136,7 +136,7 @@ impl Command {
         if retired_slash_command(raw) { return Err(RETIRED_SLASH_NOTICE); }
         let Some(body) = raw.trim_start_matches(slash_space).strip_prefix('/') else { return Ok(None); };
         let invalid = "命令用法无效，草稿已保留。";
-        if !within(raw, 12000) || raw.chars().any(|c| (c.is_control() && c != '\t') || matches!(c, '\u{2028}' | '\u{2029}')) {
+        if raw.chars().any(|c| (c.is_control() && c != '\t') || matches!(c, '\u{2028}' | '\u{2029}')) {
             return Err(invalid);
         }
         let body = body.trim_end_matches(slash_space);

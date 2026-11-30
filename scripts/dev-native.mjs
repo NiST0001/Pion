@@ -151,6 +151,7 @@ try {
   const runtimeConfig = nativeRuntimeConfig(root)
   const catalogArgs = nativeCatalogArguments(runtimeConfig)
   const launchConfig = { ...runtimeConfig,
+    // Optional overrides only: the interactive service owns ordinary PTY and PATH notification defaults.
     nodePtyRoot: process.env.PION_NATIVE_NODE_PTY_ROOT ?? runtimeConfig.nodePtyRoot,
     externalOpener: process.env.PION_NATIVE_EXTERNAL_OPENER,
     notificationExecutable: process.env.PION_NATIVE_NOTIFICATION_EXECUTABLE ?? runtimeConfig.notificationExecutable,
@@ -198,17 +199,15 @@ try {
     launch.argv.splice(1, 0, ...nativeDefaultWorkspace(outputs, directories))
   }
   console.error(`[pion-native] starting ${launch.mode === 'interactive' ? 'Pion development window' : launch.mode}`)
-  // Preserve platform/rendering settings and explicit UI accessibility preferences.
-  // No SDK/auth or NODE_OPTIONS.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => [
+  // Interactive workspaces inherit the ordinary desktop/agent environment, as main does.
+  // Diagnostics and read-only launches retain their minimal environment.
+  const env = launch.mode === 'interactive' ? { ...process.env } : Object.fromEntries(Object.entries(process.env).filter(([key]) => [
     'HOME', 'PATH', 'LANG', 'LC_ALL', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR',
-    ...(launch.argv.includes('--notification-executable') ? ['DBUS_SESSION_BUS_ADDRESS'] : []),
     'XDG_DATA_DIRS', 'XDG_CONFIG_DIRS', 'FONTCONFIG_PATH', 'FONTCONFIG_FILE',
     ...(usesDefaultWorkspace ? ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'TMPDIR', 'SHELL'] : []),
     'VK_ICD_FILENAMES', 'VK_DRIVER_FILES', 'DRI_PRIME', 'LIBGL_DRIVERS_PATH',
     'PION_NATIVE_REDUCED_MOTION', 'PION_NATIVE_FORCED_COLORS', 'PION_FRAME_PROFILE'
   ].includes(key)))
-  if (usesDefaultWorkspace) env.PION_NATIVE_NORMAL_HOST = '1'
   checkInterrupted()
   if (stamp && binaryStamp(executable) !== stamp) {
     throw new Error('Cargo: executable changed while preparing launch; use a separate CARGO_TARGET_DIR for each active worktree')

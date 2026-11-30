@@ -30,10 +30,8 @@ url = "=2.5.8"
 # Existing locked dependency; format proven SDK timestamps in the local timezone.
 chrono = "=0.4.45"
 
-# JPEG helper: exact packages already present in Cargo.lock. No default codecs.
-image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
-zune-jpeg = "=0.5.15"
-zune-core = "=0.5.3"
+# Bytes-only preview helper: existing locked raster codecs, no default codecs.
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "bmp", "gif", "ico", "tiff", "webp"] }
 libc = "=0.2.191"
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -132,10 +132,19 @@ pub fn valid_params(method: AgentMethod, p: &Value) -> bool {
         && (t["sessionPath"] != json!(key.session_path) || t["sessionId"] != json!(key.session_id))) { return false; }
     if !matches!(method, AgentMethod::DraftsLoad | AgentMethod::DraftsBind) && !p["expectedRevision"].as_u64().is_some_and(|n| n <= SAFE) { return false; }
     let ids = |k: &str, prefix: &str| p[k].as_array().is_some_and(|a| a.len() <= 32 && a.iter().all(|id| id.as_str().and_then(|s| s.strip_prefix(prefix)).is_some_and(uuid_v4)) && a.iter().enumerate().all(|(i,x)| !a[..i].contains(x)));
-    method != AgentMethod::DraftsSave || (p["text"].as_str().is_some_and(|s| !s.contains('\0') && s.encode_utf16().count() <= 12_000) && ids("attachmentIds", "attachment-") && ids("referenceIds", "reference-"))
+    method != AgentMethod::DraftsSave || (p["text"].as_str().is_some_and(|s| !s.contains('\0')) && ids("attachmentIds", "attachment-") && ids("referenceIds", "reference-"))
 }
 #[cfg(test)] mod tests {
     use super::*;
+    #[test] fn draft_text_has_no_independent_character_cap() {
+        let mut p = json!({"key":{"cwd":"/x","sessionPath":null,"sessionId":null,
+            "localDraftId":"d80d353f-08d4-44f4-9c17-06f376b33c45"},
+            "target":{"cwd":"/x","sessionPath":null,"sessionId":null,"selectionRevision":1},
+            "expectedRevision":0,"text":"界".repeat(17_000),"attachmentIds":[],"referenceIds":[]});
+        assert!(valid_params(AgentMethod::DraftsSave, &p));
+        p["text"] = json!("invalid\0text");
+        assert!(!valid_params(AgentMethod::DraftsSave, &p));
+    }
     #[test] fn list_pages_are_strict_transactional_and_reject_cursor_loops() {
         let cursor = "draft-list-d80d353f-08d4-44f4-9c17-06f376b33c45";
         assert!(valid_params(AgentMethod::DraftsList, &json!({"cursor":cursor})));

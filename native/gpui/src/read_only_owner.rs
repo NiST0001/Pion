@@ -56,6 +56,7 @@ impl ReadOnlyOwner {
         let limit=if method==AgentMethod::ClipboardAck {32} else {28};
         if ticket==0 || self.pending.contains_key(&ticket) || self.pending.len()>=limit {return Err("owner request admission");}
         validate_request(self.mode,method,&params)?;
+        crate::agent_client::text_transport::original_admission(method,&params)?;
         self.client.as_ref().ok_or("owner client unavailable")?.request(method,params,ticket)?;
         self.pending.insert(ticket,method);
         Ok(())
@@ -180,6 +181,28 @@ impl Drop for ReadOnlyOwner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shutdown_retires_immediately_with_draft_work_still_owned() {
+        let mut owner=ReadOnlyOwner::new_interactive(7);
+        owner.state=OwnerState::Ready;
+        let methods=[AgentMethod::DraftsLoad,AgentMethod::DraftsSave,AgentMethod::DraftsClear];
+        for (index,method) in methods.iter().enumerate() {owner.pending.insert(index as u64+1,*method);}
+        owner.request_shutdown();
+        assert!(owner.retired);
+        assert_eq!(owner.pending.len(),3);
+        assert!(!owner.close_observed());
+        // Late receipts drain the original work without reopening UI admission
+        // or asking the user to close again. No new save is started by shutdown.
+        for (index,method) in methods.iter().enumerate() {
+            let ticket=index as u64+1;
+            owner.receive(ClientEvent::Response(Response {connection_epoch:7,ticket,id:ticket,
+                method:*method,result:Ok(Value::Null)}));
+        }
+        assert!(owner.pending.is_empty());
+        assert!(owner.queued.is_empty());
+        assert!(owner.retired);
+        assert!(!owner.close_observed());
+    }
     #[test]
     fn retired_owner_keeps_only_original_clipboard_event_and_ack_receipt() {
         let mut owner=ReadOnlyOwner::new_interactive(7); owner.state=OwnerState::Ready;

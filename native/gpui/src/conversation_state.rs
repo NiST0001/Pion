@@ -50,6 +50,15 @@ impl ConversationMode {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DraftReceipt { pub revision: u64, pub text: String, pub attachment_ids: Vec<String>, pub reference_ids: Vec<String> }
+impl DraftReceipt {
+    /// Only the exact captured text is clearable. Accepted opaque media tokens
+    /// retire independently so edits made during Send never retain consumed IDs.
+    pub fn accepted_remainder(&self, sent: &Self) -> Self {
+        Self { revision: self.revision, text: if self == sent { String::new() } else { self.text.clone() },
+            attachment_ids: self.attachment_ids.iter().filter(|id| !sent.attachment_ids.contains(id)).cloned().collect(),
+            reference_ids: self.reference_ids.iter().filter(|id| !sent.reference_ids.contains(id)).cloned().collect() }
+    }
+}
 /// Transport identity and original draft/target survive UI selection retirement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SendReceipt {
@@ -162,6 +171,29 @@ mod tests {
     fn send_receipt(draft: DraftReceipt) -> SendReceipt {
         SendReceipt { ticket: 12, epoch: 4, selection: 2,
             target: ConversationTarget::new_session("/project".into()), draft }
+    }
+    #[test]
+    fn accepted_send_retires_only_captured_media_and_preserves_all_new_text() {
+        let sent = DraftReceipt { revision: 1, text: "sent".into(), attachment_ids: vec!["old-image".into()], reference_ids: vec!["old-reference".into()] };
+        let current = DraftReceipt { revision: 2, text: "edited while sending".into(), attachment_ids: vec!["old-image".into(), "new-image".into()], reference_ids: vec!["old-reference".into(), "new-reference".into()] };
+        let remainder = current.accepted_remainder(&sent);
+        assert_eq!(remainder.text, current.text);
+        assert_eq!(remainder.attachment_ids, ["new-image"]);
+        assert_eq!(remainder.reference_ids, ["new-reference"]);
+        let exact = sent.accepted_remainder(&sent);
+        assert!(exact.text.is_empty() && exact.attachment_ids.is_empty() && exact.reference_ids.is_empty());
+        let new_same_text = DraftReceipt { revision: 3, ..sent.clone() };
+        assert_eq!(new_same_text.accepted_remainder(&sent).text, "sent");
+    }
+    #[test]
+    fn long_draft_receipt_retains_full_text_until_exact_acceptance() {
+        let draft = DraftReceipt { revision: 1, text: "界".repeat(17_000), attachment_ids: vec![], reference_ids: vec![] };
+        let receipt = send_receipt(draft.clone());
+        let mut admission = Admission { selected: true, trusted: true, policy_ready: true, ..Default::default() };
+        assert!(admission.begin(receipt.clone()));
+        assert_eq!(admission.attempt.as_ref().unwrap().draft.text, draft.text);
+        let mut edited = draft.clone(); edited.text.push('!');
+        assert!(!admission.finish(&receipt, 4, &SendOutcome::Accepted(None), &edited));
     }
     #[test]
     fn unknown_attempt_remains_locked_and_preserves_draft() {

@@ -53,7 +53,8 @@ impl Workspace {
         if content.update(cx, |view, cx| view.navigation_blocked(window, cx, true)) { return; }
         self.retire_command_display();
         self.retire_inline_references(cx);
-        // Same typed navigation adopted by the real /model and /thinking receipts.
+        // The shared picker admits this explicit start/resume intent without
+        // submitting editor input; cold reads alone keep their existing lifecycle.
         self.command_notice = self.open_picker(navigation, &selection.route, content, cx).err().map(str::to_owned);
         self.dirty = true;
     }

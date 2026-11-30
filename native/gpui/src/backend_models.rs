@@ -3,6 +3,8 @@
 //! owns visibility and the owner pump, and keeps this lane in its close barrier.
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
+    hash::Hash,
     path::Path,
     rc::Rc,
 };
@@ -17,9 +19,7 @@ use serde_json::{Value, json};
 use crate::{backend_chat::Selection, backend_commands::CommandNavigation};
 
 const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
-const PAGE_SIZE: usize = 2;
-const MODEL_LIMIT: usize = 32_768;
-const PROVIDER_LIMIT: usize = 4096;
+const PAGE_SIZE: usize = 32;
 const PROVIDERS_READ_FAILED: &str = "提供商目录读取失败，请手动刷新。";
 const STALE: &str = "模型选择控件已失效。";
 const BUSY: &str = "正在等待上一次模型操作收口。";
@@ -42,7 +42,7 @@ pub enum ModelAction {
     Confirm,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Model {
     provider: String,
     id: String,
@@ -67,7 +67,7 @@ pub(crate) fn state_model_label(value: &Value) -> Option<String> {
     Model::parse(value).map(|model| model.label())
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 enum Choice {
     Model(Model),
     Thinking(String),
@@ -114,6 +114,7 @@ impl Provider {
     }
 }
 
+#[derive(Clone)]
 struct ProviderPage {
     available: bool,
     total: usize,
@@ -127,11 +128,12 @@ impl ProviderPage {
             "unavailable" if total == 0 => false,
             _ => return None,
         };
-        if total > PROVIDER_LIMIT || (offset != 0 && offset >= total) { return None; }
+        if offset != 0 && offset >= total { return None; }
         let rows = value["providers"].as_array()?;
-        if rows.len() != (total - offset).min(PAGE_SIZE) { return None; }
+        let stride = page_stride(value)?;
+        if rows.len() != (total - offset).min(stride) { return None; }
         let rows = rows.iter().map(Provider::parse).collect::<Option<Vec<_>>>()?;
-        if rows.len() == 2 && rows[0].id == rows[1].id { return None; }
+        if rows.iter().map(|row| &row.id).collect::<HashSet<_>>().len() != rows.len() { return None; }
         Some(Self { available, total, rows })
     }
 }
@@ -178,9 +180,11 @@ impl Apply {
     }
 }
 
+#[derive(Clone)]
 struct Page {
     id: String,
     offset: usize,
+    stride: usize,
     runtime_total: usize,
     catalog_total: usize,
     backend: Option<String>,
@@ -209,8 +213,9 @@ impl Page {
         let runtime_total = model_count(&p["runtimeModelTotal"])?;
         let catalog_total = model_count(&p["catalogModelTotal"])?;
         let subagent_total = model_count(&p["subagentModelTotal"])?;
-        if !p.get("provider")?.is_null() || p["pageSize"].as_u64()? != PAGE_SIZE as u64
-            || offset % PAGE_SIZE != 0 || (model_offset != 0 && model_offset >= total)
+        let stride = page_stride(value)?;
+        if !p.get("provider")?.is_null()
+            || (model_offset != 0 && model_offset >= total)
             || total != runtime_total.max(catalog_total).max(subagent_total)
         {
             return None;
@@ -221,14 +226,19 @@ impl Page {
             _ => return None,
         };
         if providers_view && backend.is_some() { return None; }
-        let models = rows(&value["models"], runtime_total, model_offset)?;
+        let models = rows(&value["models"], runtime_total, model_offset, stride)?;
         let catalog = match (value["catalogAvailability"].as_str()?, value.get("catalog")?) {
             ("available", c) if c["source"] == "fixed-sdk-builtin-and-models-json" => {
-                rows(&c["models"], catalog_total, model_offset)?
+                rows(&c["models"], catalog_total, model_offset, stride)?
             }
             ("unavailable", Value::Null) if catalog_total == 0 => Vec::new(),
             _ => return None,
         };
+        if let Some(submodels) = value.get("subagentModels") {
+            let rows = submodels.as_array()?;
+            if rows.len() != subagent_total.saturating_sub(model_offset).min(stride)
+                || rows.iter().any(|row| identity(&row["provider"], 128).is_none() || identity(&row["id"], 256).is_none()) { return None; }
+        } else if subagent_total != 0 { return None; }
         let levels = value["thinkingLevels"].as_array()?;
         if levels.len() > 32 { return None; }
         let levels = levels.iter().map(|v| identity(v, 64).map(str::to_owned)).collect::<Option<Vec<_>>>()?;
@@ -248,7 +258,7 @@ impl Page {
         let provider_labels = if providers_view { Vec::new() } else {
             ProviderPage::parse(value, 0).map_or_else(Vec::new, |page| page.rows)
         };
-        Some(Self { id, offset, runtime_total, catalog_total, backend, models, catalog, levels, selected, thinking, providers, provider_labels })
+        Some(Self { id, offset, stride, runtime_total, catalog_total, backend, models, catalog, levels, selected, thinking, providers, provider_labels })
     }
 
     fn page_args(&self, offset: usize) -> Value {
@@ -261,7 +271,7 @@ impl Page {
     }
 
     fn next_offset(&self) -> Option<usize> {
-        let offset = self.offset + PAGE_SIZE;
+        let offset = self.offset.checked_add(self.stride)?;
         (offset < self.browse_total()).then_some(offset)
     }
 
@@ -297,13 +307,18 @@ impl Page {
 }
 
 fn model_count(value: &Value) -> Option<usize> {
-    let n = usize::try_from(value.as_u64()?).ok()?;
-    (n <= MODEL_LIMIT).then_some(n)
+    let n = value.as_u64()?;
+    (n <= SAFE_INTEGER).then(|| usize::try_from(n).ok()).flatten()
 }
 
-fn rows(value: &Value, total: usize, offset: usize) -> Option<Vec<Model>> {
+fn page_stride(value: &Value) -> Option<usize> {
+    let stride = usize::try_from(value["pagination"]["pageSize"].as_u64()?).ok()?;
+    (1..=PAGE_SIZE).contains(&stride).then_some(stride)
+}
+
+fn rows(value: &Value, total: usize, offset: usize, stride: usize) -> Option<Vec<Model>> {
     let rows = value.as_array()?;
-    if rows.len() != total.saturating_sub(offset).min(PAGE_SIZE) { return None; }
+    if rows.len() != total.saturating_sub(offset).min(stride) { return None; }
     rows.iter().map(Model::parse).collect()
 }
 
@@ -313,17 +328,103 @@ fn identity(value: &Value, limit: usize) -> Option<&str> {
         && !text.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\u{feff}')).then_some(text)
 }
 
+enum ExactParameter {
+    Action(ModelAction),
+    Applying { backend: String, choice: Choice },
+    Applied,
+}
+
 struct Display {
     selection: Selection,
     navigation: CommandNavigation,
     page: Option<Page>,
+    // Keep display indices stable while a replacement runtime snapshot pages in.
+    loading: Option<Page>,
+    runtime: Option<Page>,
     confirm: Option<Apply>,
     notice: &'static str,
     refresh_prepared: bool,
     allow_recovery: bool,
+    exact_parameter_consumed: bool,
+    exact_parameter: Option<ExactParameter>,
 }
 
 impl Display {
+    fn paging(&self) -> Option<&Page> {
+        self.loading.as_ref().or(self.page.as_ref())
+    }
+
+    fn choice(&self, index: usize) -> Option<Apply> {
+        let page = self.page.as_ref()?;
+        if matches!(self.navigation, CommandNavigation::Providers) {
+            return page.choice(&self.navigation, index);
+        }
+        let runtime = self.runtime.as_ref()?;
+        let choice = match self.navigation {
+            CommandNavigation::Model { .. } => {
+                let model = page.models.get(index)?;
+                if !runtime.models.contains(model) || runtime.selected.as_ref() == Some(model) { return None; }
+                Choice::Model(model.clone())
+            }
+            CommandNavigation::Thinking { .. } => {
+                let level = page.levels.get(index)?;
+                if !runtime.levels.contains(level) || runtime.thinking.as_ref() == Some(level) { return None; }
+                Choice::Thinking(level.clone())
+            }
+            CommandNavigation::Providers => return None,
+        };
+        Some(Apply::Session { backend: runtime.backend.clone()?, choice })
+    }
+
+    /// Resolve only against the latest complete authoritative runtime rows.
+    /// Stable display rows may include retired models, so they only supply the
+    /// final action index after an exact runtime match has been established.
+    fn take_exact_parameter_action(&mut self, backend: &str) -> Option<ModelAction> {
+        if self.exact_parameter_consumed || self.refresh_prepared || self.confirm.is_some() {
+            return None;
+        }
+        let runtime = self.runtime.as_ref()?;
+        if runtime.backend.as_deref() != Some(backend) { return None; }
+        if matches!(self.navigation, CommandNavigation::Model { .. })
+            && (runtime.offset.checked_add(runtime.stride)? < runtime.runtime_total
+                || runtime.models.len() != runtime.runtime_total)
+        {
+            return None;
+        }
+        self.exact_parameter_consumed = true;
+        let page = self.page.as_ref()?;
+        let action = match &self.navigation {
+            CommandNavigation::Model { provider_id: Some(parameter) } => {
+                let (provider, id) = parameter.split_once('/')?;
+                let mut matches = runtime.models.iter().filter(|model| model.provider == provider && model.id == id);
+                let model = matches.next()?;
+                if matches.next().is_some() { return None; }
+                let index = page.models.iter().position(|row| row == model)?;
+                if runtime.selected.as_ref() == Some(model) { Some(ModelAction::Current(index)) }
+                else { self.choice(index).map(|_| ModelAction::Choose(index)) }
+            }
+            CommandNavigation::Thinking { level: Some(parameter) } => {
+                if runtime.levels.iter().filter(|level| *level == parameter).count() != 1 { return None; }
+                let index = page.levels.iter().position(|level| level == parameter)?;
+                if runtime.thinking.as_ref() == Some(parameter) { Some(ModelAction::Current(index)) }
+                else { self.choice(index).map(|_| ModelAction::Choose(index)) }
+            }
+            _ => None,
+        }?;
+        self.exact_parameter = Some(ExactParameter::Action(action));
+        Some(action)
+    }
+
+    fn accept_parameter_apply(&mut self, flight: &Flight) {
+        if let (Some(ExactParameter::Applying { backend, choice }), Flight::Apply(Apply::Session {
+            backend: accepted_backend, choice: accepted_choice,
+        })) = (&self.exact_parameter, flight)
+            && backend == accepted_backend && choice == accepted_choice
+        {
+            self.exact_parameter = Some(ExactParameter::Applied);
+        }
+    }
+
     fn accepts_backend(&self, page: &Page, prepared: Option<&Prepared>) -> bool {
         if let Some(prepared) = prepared { return page.backend.as_ref() == Some(&prepared.backend); }
         self.selection.target.session_path.is_some() || self.allow_recovery || page.backend.is_none()
@@ -365,7 +466,7 @@ impl Flight {
     fn request(&self, display: &Display) -> Option<(&'static str, Value)> {
         Some(match self {
             Self::Status | Self::Snapshot => ("snapshot", json!({})),
-            Self::Page(offset) => ("pageSnapshot", display.page.as_ref()?.page_args(*offset)),
+            Self::Page(offset) => ("pageSnapshot", display.paging()?.page_args(*offset)),
             Self::Apply(apply) => apply.request(),
         })
     }
@@ -373,8 +474,10 @@ impl Flight {
     fn accepts(&self, display: &Display, page: &Page) -> bool {
         match self {
             Self::Status | Self::Snapshot => page.offset == 0,
-            Self::Page(offset) => display.page.as_ref().is_some_and(|old| {
-                page.id == old.id && page.offset == *offset && page.backend == old.backend
+            Self::Page(offset) => display.paging().is_some_and(|old| {
+                page.id == old.id && page.offset == *offset
+                    && (old.providers.is_some() && *offset != old.offset || old.providers.is_none() && old.next_offset() == Some(*offset))
+                    && page.backend == old.backend
                     && page.runtime_total == old.runtime_total && page.catalog_total == old.catalog_total
                     && page.providers.as_ref().map(|p| (p.available, p.total))
                         == old.providers.as_ref().map(|p| (p.available, p.total))
@@ -421,14 +524,13 @@ impl BackendModels {
             selection: selection.clone(), backend: backend.to_owned(), sampled: false, status: None,
         });
         if let Some(display) = self.display.as_mut().filter(|d| !matches!(d.navigation, CommandNavigation::Providers)) {
-            display.page = None;
-            display.confirm = None;
-            display.notice = "";
+            display.loading = None;
+            display.runtime = None;
             display.refresh_prepared = self.prepared.is_some();
+            if !matches!(display.exact_parameter, Some(ExactParameter::Applied)) { display.exact_parameter = None; }
             let scope = self.wire.scope().clone();
             self.wire.set_scope(BusinessScope { active: false, ..scope.clone() });
             self.wire.set_scope(scope);
-            let _ = self.advance_token();
         } else if self.display.is_none() {
             let mut scope = self.wire.scope().clone();
             scope.active = false;
@@ -448,6 +550,17 @@ impl BackendModels {
             let _ = self.send(Flight::Status, "snapshot", json!({}));
         } else { return changed; }
         true
+    }
+
+    pub(crate) fn runtime_failed(&mut self, selection: &Selection, error: &'static str) -> bool {
+        let Some(display) = self.display.as_mut().filter(|display| &display.selection == selection
+            && !matches!(display.navigation, CommandNavigation::Providers)) else { return false; };
+        let changed = display.notice != error || display.refresh_prepared;
+        display.notice = error;
+        display.refresh_prepared = false;
+        display.runtime = None;
+        if !matches!(display.exact_parameter, Some(ExactParameter::Applied)) { display.exact_parameter = None; }
+        changed
     }
 
     pub fn retire_display(&mut self) {
@@ -480,8 +593,31 @@ impl BackendModels {
         self.advance_token()?;
         self.wire.set_scope(picker_scope(self.epoch, selection, &navigation));
         let notice = if wait_for_start { "正在等待 Agent 运行时启动…" } else { "" };
-        self.display = Some(Display { selection: selection.clone(), navigation, page: None, confirm: None, notice, refresh_prepared: wait_for_start, allow_recovery });
+        self.display = Some(Display { selection: selection.clone(), navigation, page: None, loading: None, runtime: None, confirm: None, notice, refresh_prepared: wait_for_start, allow_recovery, exact_parameter_consumed: false, exact_parameter: None });
         if wait_for_start { Ok(()) } else { self.dispatch(Flight::Snapshot) }
+    }
+
+    /// Workspace calls this after preparing the current backend and processing
+    /// model receipts, then forwards the returned pair to its normal activation
+    /// path. A match is consumed before activation, including a current-value
+    /// no-op; later pages, stream receipts and failed writes never replay it.
+    pub(crate) fn take_exact_parameter_action(&mut self, selection: &Selection, backend: &str) -> Option<(u64, ModelAction)> {
+        self.observe_selection(Some(selection));
+        if self.pending() { return None; }
+        self.ready().ok()?;
+        self.prepared.as_ref().filter(|prepared| &prepared.selection == selection && prepared.backend == backend)?;
+        let action = self.display.as_mut()?.take_exact_parameter_action(backend)?;
+        Some((self.token, action))
+    }
+
+    /// One positive receipt for the original automatic parameter action. The
+    /// display owns its selection and retires this receipt on close/replacement.
+    pub(crate) fn take_applied_parameter(&mut self, selection: &Selection) -> bool {
+        self.observe_selection(Some(selection));
+        let Some(display) = self.display.as_mut() else { return false; };
+        if !matches!(display.exact_parameter, Some(ExactParameter::Applied)) { return false; }
+        display.exact_parameter = None;
+        true
     }
 
     pub fn act(&mut self, selection: &Selection, token: u64, action: ModelAction) -> Result<(), &'static str> {
@@ -491,7 +627,14 @@ impl BackendModels {
             self.retire_display();
             return Ok(());
         }
-        if matches!(action, ModelAction::Current(_)) { return Ok(()); }
+        if matches!(action, ModelAction::Current(_)) {
+            let display = self.display.as_mut().ok_or(STALE)?;
+            display.exact_parameter_consumed = true;
+            if matches!(display.exact_parameter, Some(ExactParameter::Action(expected)) if expected == action) {
+                display.exact_parameter = Some(ExactParameter::Applied);
+            }
+            return Ok(());
+        }
         if self.pending() { return Err(BUSY); }
         self.ready()?;
         self.advance_token()?;
@@ -501,6 +644,10 @@ impl BackendModels {
 
     fn stage_action(&mut self, action: ModelAction) -> Result<Option<Flight>, &'static str> {
         let display = self.display.as_mut().ok_or(STALE)?;
+        let automatic = matches!(display.exact_parameter, Some(ExactParameter::Action(expected)) if expected == action);
+        if !matches!(display.exact_parameter, Some(ExactParameter::Applied)) {
+            display.exact_parameter = None;
+        }
         let flight = match action {
             ModelAction::Close | ModelAction::Current(_) => return Err(STALE),
             ModelAction::CancelChoice => {
@@ -511,15 +658,23 @@ impl BackendModels {
             _ if display.confirm.is_some() => return Err(STALE),
             ModelAction::Refresh => Flight::Snapshot,
             ModelAction::Choose(index) => {
-                let page = display.page.as_ref().ok_or(STALE)?;
-                display.confirm = Some(page.choice(&display.navigation, index).ok_or(STALE)?);
-                return Ok(None);
+                let apply = display.choice(index).ok_or(STALE)?;
+                display.exact_parameter_consumed = true;
+                if let Apply::Session { backend, choice } = &apply {
+                    if automatic {
+                        display.exact_parameter = Some(ExactParameter::Applying { backend: backend.clone(), choice: choice.clone() });
+                    }
+                    Flight::Apply(apply)
+                } else {
+                    display.confirm = Some(apply);
+                    return Ok(None);
+                }
             }
             ModelAction::PreviousPage | ModelAction::NextPage => {
                 if matches!(display.navigation, CommandNavigation::Thinking { .. }) { return Err(STALE); }
-                let page = display.page.as_ref().ok_or(STALE)?;
+                let page = display.paging().ok_or(STALE)?;
                 let offset = match action {
-                    ModelAction::PreviousPage => page.offset.checked_sub(PAGE_SIZE),
+                    ModelAction::PreviousPage => page.offset.checked_sub(page.stride).or((page.offset > 0).then_some(0)),
                     _ => page.next_offset(),
                 }.ok_or(STALE)?;
                 Flight::Page(offset)
@@ -538,8 +693,8 @@ impl BackendModels {
         let providers_view = matches!(display.navigation, CommandNavigation::Providers);
         let mut text = title.to_owned();
         if providers_view { text.push_str("\n适用于整个配置档，仅影响 Pion 模型列表的显示。"); }
-        // Hints only decorate exact matches. They never initiate a request or
-        // stand in for a provider/id/transport tuple captured from a runtime row.
+        // Search hints decorate rows; exact parameter activation separately
+        // requires a complete authoritative runtime candidate and captured owner.
         let hint = hint.filter(|s| s.encode_utf16().take(386).count() <= 385
             && !s.chars().any(|c| c.is_control() || c.is_whitespace()));
         if let Some(hint) = hint { text.push_str(&format!(" · 命令提示：{hint}")); }
@@ -563,22 +718,24 @@ impl BackendModels {
                 None => "正在等待请求收口…",
             };
             text.push_str(&format!("\n{progress}"));
-        } else if let Some(apply) = &display.confirm {
+        }
+        if !self.pending() && let Some(apply) = &display.confirm {
             text.push_str(&format!("\n确认应用：{}", apply.label()));
             add(ModelAction::Confirm, "确认应用".into());
             add(ModelAction::CancelChoice, "返回选择".into());
         } else {
             if !display.notice.is_empty() { text.push_str(&format!("\n{}", display.notice)); }
-            add(ModelAction::Refresh, "刷新".into());
+            if !self.pending() { add(ModelAction::Refresh, "刷新".into()); }
             if let Some(page) = &display.page {
                 if !providers_view && page.backend.is_none() { text.push_str("\n当前无可用的现存运行时；目录仅供浏览。"); }
                 match &display.navigation {
                     CommandNavigation::Model { .. } => {
-                        let total = page.browse_total();
+                        let total = page.browse_total().max(page.models.len()).max(page.catalog.len());
                         if total == 0 {
                             text.push_str("\n模型目录为空，可手动刷新。");
                         } else {
-                            text.push_str(&format!("\n模型 {}–{} / {total}", page.offset + 1, (page.offset + PAGE_SIZE).min(total)));
+                            text.push_str(&format!("\n已显示目录 {} 行（本快照 {} 行）· 已显示运行时 {} 行（本快照 {} 行）",
+                                page.catalog.len(), page.catalog_total, page.models.len(), page.runtime_total));
                             if page.models.is_empty() && page.backend.is_some() {
                                 text.push_str("\n此页没有可切换的会话模型。");
                             }
@@ -593,8 +750,10 @@ impl BackendModels {
                             let label = hint_label(page.model_label(model), matched);
                             if page.selected.as_ref() == Some(model) {
                                 add(ModelAction::Current(index), format!("✓ {label} · 当前"));
-                            } else {
+                            } else if !self.pending() && display.choice(index).is_some() {
                                 add(ModelAction::Choose(index), label);
+                            } else {
+                                text.push_str(&format!("\n目录 · 仅浏览：{label}"));
                             }
                         }
                     }
@@ -605,12 +764,12 @@ impl BackendModels {
                         } else {
                             let total = providers.total;
                             let start = if total == 0 { 0 } else { page.offset + 1 };
-                            text.push_str(&format!("\n提供商页 {start}–{} / {total}", (page.offset + PAGE_SIZE).min(total)));
+                            text.push_str(&format!("\n提供商页 {start}–{} / {total}", (page.offset + providers.rows.len()).min(total)));
                             for (index, provider) in providers.rows.iter().enumerate() {
                                 let visibility = if provider.visible { "已显示" } else { "已隐藏" };
                                 text.push_str(&format!("\n{} · {}（{}）· configured: {} · {visibility}",
                                     start + index, provider.id, provider.name, provider.configured_label()));
-                                add(ModelAction::Choose(index), format!("{}第 {} 项", provider.toggle_label(), start + index));
+                                if !self.pending() { add(ModelAction::Choose(index), format!("{}第 {} 项", provider.toggle_label(), start + index)); }
                             }
                         }
                     }
@@ -627,13 +786,13 @@ impl BackendModels {
                             let label = hint_label(level.clone(), hint == Some(level.as_str()));
                             if page.thinking.as_ref() == Some(level) {
                                 add(ModelAction::Current(index), format!("✓ {label} · 当前"));
-                            } else {
+                            } else if !self.pending() && display.choice(index).is_some() {
                                 add(ModelAction::Choose(index), label);
                             }
                         }
                     }
                 }
-                if !matches!(display.navigation, CommandNavigation::Thinking { .. }) {
+                if providers_view && !self.pending() {
                     if page.offset > 0 { add(ModelAction::PreviousPage, "上一页".into()); }
                     if page.next_offset().is_some() { add(ModelAction::NextPage, "下一页".into()); }
                 }
@@ -656,7 +815,10 @@ impl BackendModels {
             OwnerEvent::Rejected { ticket } if self.flight.as_ref().is_some_and(|(t, _)| t == ticket) => {
                 self.wire.rejected(*ticket);
                 self.flight = None;
-                if let Some(display) = &mut self.display { display.notice = NOT_SENT; }
+                if let Some(display) = &mut self.display {
+                    display.notice = NOT_SENT;
+                    if !matches!(display.exact_parameter, Some(ExactParameter::Applied)) { display.exact_parameter = None; }
+                }
             }
             OwnerEvent::Response(response) => {
                 let Some(reply) = self.wire.receive(response) else { return; };
@@ -682,17 +844,56 @@ impl BackendModels {
                             .map(PreparedModelStatus::from_page);
                     }
                 }
-                if let Some(page) = page {
-                    display.page = Some(page);
-                    display.notice = if matches!(flight, Flight::Apply(_)) { "已应用所选设置。" } else { "" };
-                } else if matches!(flight, Flight::Apply(_)) {
-                    display.page = None;
-                    display.notice = APPLY_UNKNOWN;
-                } else if providers_view {
-                    display.page = None;
-                    display.notice = PROVIDERS_READ_FAILED;
+                if let Some(mut page) = page {
+                    // The accepted first page already verifies backend and exact
+                    // selected/thinking identity. Continuation uses Flight::Page.
+                    display.accept_parameter_apply(&flight);
+                    if !providers_view && matches!(flight, Flight::Page(_))
+                        && let Some(old) = display.loading.take() {
+                        let mut models = old.models;
+                        models.append(&mut page.models);
+                        page.models = models;
+                        let mut catalog = old.catalog;
+                        catalog.append(&mut page.catalog);
+                        page.catalog = catalog;
+                    }
+                    let next = (!providers_view && matches!(display.navigation, CommandNavigation::Model { .. }))
+                        .then(|| page.next_offset()).flatten();
+                    if let Some(offset) = next {
+                        // Publish accepted rows immediately; continuation keeps its
+                        // wire cursor separate from the stable display indices.
+                        let mut visible = page.clone();
+                        if let Some(old) = display.page.take() {
+                            visible.models = stable_rows(old.models, visible.models);
+                            visible.catalog = stable_rows(old.catalog, visible.catalog);
+                            visible.levels = stable_rows(old.levels, visible.levels);
+                        }
+                        display.page = Some(visible);
+                        display.runtime = Some(page.clone());
+                        display.loading = Some(page);
+                        // One attempt per page. A dispatch/reply failure leaves a manual Refresh.
+                        let _ = self.dispatch(Flight::Page(offset));
+                    } else {
+                        if !providers_view {
+                            display.runtime = Some(page.clone());
+                            if let Some(old) = display.page.take() {
+                                page.models = stable_rows(old.models, page.models);
+                                page.catalog = stable_rows(old.catalog, page.catalog);
+                                page.levels = stable_rows(old.levels, page.levels);
+                            }
+                        }
+                        display.page = Some(page);
+                        display.loading = None;
+                        display.notice = if matches!(flight, Flight::Apply(_)) { "已应用所选设置。" } else { "" };
+                    }
                 } else {
-                    display.notice = READ_FAILED;
+                    display.loading = None;
+                    display.runtime = None;
+                    display.refresh_prepared = false;
+                    if providers_view { display.page = None; }
+                    if !matches!(display.exact_parameter, Some(ExactParameter::Applied)) { display.exact_parameter = None; }
+                    display.notice = if matches!(flight, Flight::Apply(_)) { APPLY_UNKNOWN }
+                        else if providers_view { PROVIDERS_READ_FAILED } else { READ_FAILED };
                 }
             }
             _ => {}
@@ -720,8 +921,10 @@ impl BackendModels {
         let display = self.display.as_mut().ok_or(STALE)?;
         let (operation, args) = flight.request(display).ok_or(STALE)?;
         if matches!(flight, Flight::Snapshot) {
-            display.page = None;
+            display.loading = None;
+            display.runtime = None;
             display.refresh_prepared = false;
+            if !matches!(display.exact_parameter, Some(ExactParameter::Applied)) { display.exact_parameter = None; }
         }
         let mutating_prepared = matches!(&flight, Flight::Apply(Apply::Session { backend, .. })
             if self.prepared.as_ref().is_some_and(|p| p.backend == *backend && p.selection == display.selection));
@@ -746,6 +949,12 @@ impl BackendModels {
     }
 }
 
+fn stable_rows<T: Clone + Eq + Hash>(mut previous: Vec<T>, latest: Vec<T>) -> Vec<T> {
+    let mut seen: HashSet<T> = previous.iter().cloned().collect();
+    previous.extend(latest.into_iter().filter(|row| seen.insert(row.clone())));
+    previous
+}
+
 fn hint_label(label: String, matched: bool) -> String {
     if matched { format!("{label} · 匹配命令提示") } else { label }
 }
@@ -759,7 +968,7 @@ mod tests {
         json!({"availability":"available", "backendId":"backend-a",
             "catalogAvailability":"unavailable", "catalog":null,
             "pagination":{"snapshotId":"snapshot-a", "provider":null, "providerOffset":0,
-                "modelOffset":0, "modelTotal":3, "runtimeModelTotal":3, "catalogModelTotal":0,
+                "modelOffset":0, "modelTotal":2, "runtimeModelTotal":2, "catalogModelTotal":0,
                 "subagentModelTotal":0, "pageSize":2},
             "models":[{"provider":"p", "id":"family/one", "transport":"api-a"},
                 {"provider":"q", "id":"two", "transport":"api-b"}],
@@ -771,7 +980,7 @@ mod tests {
         let selection = Selection { route: "route-a".into(), revision: 3,
             target: ConversationTarget { cwd: "/project".into(), session_path: Some("/project/a.jsonl".into()), session_id: Some("a".into()) } };
         picker.wire.set_scope(picker_scope(8, &selection, &navigation));
-        picker.display = Some(Display { selection: selection.clone(), navigation, page: None, confirm: None, notice: "", refresh_prepared: false, allow_recovery: false });
+        picker.display = Some(Display { selection: selection.clone(), navigation, page: None, loading: None, runtime: None, confirm: None, notice: "", refresh_prepared: false, allow_recovery: false, exact_parameter_consumed: false, exact_parameter: None });
         picker.advance_token().unwrap();
         (picker, selection)
     }
@@ -789,8 +998,223 @@ mod tests {
         Response { connection_epoch: 8, ticket: request.ticket, id: 1, method: request.method, result: Ok(result) }
     }
 
+    fn exact_display(navigation: CommandNavigation, value: Value) -> Display {
+        let (mut picker, _) = fixture(navigation);
+        let display = picker.display.as_mut().unwrap();
+        let page = Page::parse(&value, false).unwrap();
+        display.page = Some(page.clone());
+        display.runtime = Some(page);
+        picker.display.take().unwrap()
+    }
+
     #[test]
-    fn model_hint_only_decorates_then_confirm_uses_the_chosen_tuple() {
+    fn exact_model_parameter_consumes_once_and_uses_runtime_transport() {
+        let mut display = exact_display(CommandNavigation::Model { provider_id: Some("p/family/one".into()) }, runtime_page());
+        assert_eq!(display.take_exact_parameter_action("backend-a"), Some(ModelAction::Choose(0)));
+        let apply = display.choice(0).unwrap();
+        assert_eq!(apply.request(), ("setModel", json!({"backendId":"backend-a", "provider":"p", "id":"family/one", "transport":"api-a"})));
+        assert_eq!(display.take_exact_parameter_action("backend-a"), None);
+        display.runtime = Some(Page::parse(&runtime_page(), false).unwrap());
+        assert_eq!(display.take_exact_parameter_action("backend-a"), None);
+    }
+
+    #[test]
+    fn exact_parameter_waits_for_prepare_backend_and_complete_candidates() {
+        let mut display = exact_display(CommandNavigation::Model { provider_id: Some("p/family/one".into()) }, runtime_page());
+        display.refresh_prepared = true;
+        assert_eq!(display.take_exact_parameter_action("backend-a"), None);
+        display.refresh_prepared = false;
+        assert_eq!(display.take_exact_parameter_action("backend-b"), None);
+        display.runtime.as_mut().unwrap().runtime_total = 3;
+        assert_eq!(display.take_exact_parameter_action("backend-a"), None);
+        assert!(!display.exact_parameter_consumed);
+        display.runtime.as_mut().unwrap().runtime_total = 2;
+        assert_eq!(display.take_exact_parameter_action("backend-a"), Some(ModelAction::Choose(0)));
+    }
+
+    #[test]
+    fn unknown_and_ambiguous_parameters_leave_selector_and_never_retry() {
+        for parameter in ["p", "family/one", "p/family", "P/family/one", " p/family/one"] {
+            let mut display = exact_display(CommandNavigation::Model { provider_id: Some(parameter.into()) }, runtime_page());
+            assert_eq!(display.take_exact_parameter_action("backend-a"), None);
+            assert!(display.exact_parameter_consumed);
+            assert!(display.page.is_some());
+        }
+        let mut value = runtime_page();
+        value["models"][1] = json!({"provider":"p", "id":"family/one", "transport":"other-api"});
+        let mut display = exact_display(CommandNavigation::Model { provider_id: Some("p/family/one".into()) }, value);
+        assert_eq!(display.take_exact_parameter_action("backend-a"), None);
+        display.runtime.as_mut().unwrap().models[1].id = "different".into();
+        assert_eq!(display.take_exact_parameter_action("backend-a"), None);
+    }
+
+    #[test]
+    fn exact_thinking_and_current_values_are_once_only_actions() {
+        let mut display = exact_display(CommandNavigation::Thinking { level: Some("high".into()) }, runtime_page());
+        assert_eq!(display.take_exact_parameter_action("backend-a"), Some(ModelAction::Choose(1)));
+        assert_eq!(display.choice(1).unwrap().request(), ("setThinking", json!({"backendId":"backend-a", "level":"high"})));
+        assert_eq!(display.take_exact_parameter_action("backend-a"), None);
+        let mut display = exact_display(CommandNavigation::Thinking { level: Some("off".into()) }, runtime_page());
+        assert_eq!(display.take_exact_parameter_action("backend-a"), Some(ModelAction::Current(0)));
+        assert_eq!(display.take_exact_parameter_action("backend-a"), None);
+        let mut value = runtime_page();
+        value["selected"] = value["models"][0].clone();
+        let mut display = exact_display(CommandNavigation::Model { provider_id: Some("p/family/one".into()) }, value);
+        assert_eq!(display.take_exact_parameter_action("backend-a"), Some(ModelAction::Current(0)));
+    }
+
+    #[test]
+    fn exact_action_uses_stable_display_index_with_latest_runtime_authority() {
+        let mut display = exact_display(CommandNavigation::Model { provider_id: Some("q/two".into()) }, runtime_page());
+        display.page.as_mut().unwrap().models.insert(0, Model { provider: "retired".into(), id: "old".into(), transport: "api".into() });
+        assert_eq!(display.take_exact_parameter_action("backend-a"), Some(ModelAction::Choose(2)));
+        let mut display = exact_display(CommandNavigation::Model { provider_id: Some("q/two".into()) }, runtime_page());
+        display.runtime.as_mut().unwrap().models[1].id = "replacement".into();
+        assert_eq!(display.take_exact_parameter_action("backend-a"), None);
+    }
+
+    #[test]
+    fn exact_action_retires_on_captured_selection_revision_change() {
+        let (mut picker, mut selection) = fixture(CommandNavigation::Thinking { level: Some("high".into()) });
+        selection.revision += 1;
+        assert_eq!(picker.take_exact_parameter_action(&selection, "backend-a"), None);
+        assert!(picker.display.is_none());
+    }
+
+    #[test]
+    fn applied_current_parameter_requires_the_automatic_action_and_is_taken_once() {
+        for navigation in [
+            CommandNavigation::Model { provider_id: Some("p/family/one".into()) },
+            CommandNavigation::Thinking { level: Some("off".into()) },
+        ] {
+            let (mut picker, selection) = fixture(navigation);
+            assert_eq!(picker.act(&selection, picker.token, ModelAction::Current(0)), Ok(()));
+            assert!(!picker.take_applied_parameter(&selection));
+            let mut value = runtime_page();
+            value["selected"] = value["models"][0].clone();
+            let navigation = picker.display.take().unwrap().navigation;
+            picker.display = Some(exact_display(navigation, value));
+            let action = picker.display.as_mut().unwrap().take_exact_parameter_action("backend-a").unwrap();
+            assert!(!picker.take_applied_parameter(&selection));
+            assert_eq!(picker.act(&selection, picker.token, action), Ok(()));
+            assert!(picker.take_applied_parameter(&selection));
+            assert!(!picker.take_applied_parameter(&selection));
+        }
+    }
+
+    #[test]
+    fn exact_apply_parameter_receipt_requires_the_accepted_runtime_snapshot() {
+        for thinking in [false, true] {
+            let navigation = || if thinking { CommandNavigation::Thinking { level: Some("high".into()) } }
+                else { CommandNavigation::Model { provider_id: Some("p/family/one".into()) } };
+            for outcome in ["accepted", "wrong-value", "wrong-backend", "malformed", "error", "manual"] {
+                let (mut picker, selection) = fixture(navigation());
+                picker.display = Some(exact_display(navigation(), runtime_page()));
+                let action = if outcome == "manual" { ModelAction::Choose(if thinking { 1 } else { 0 }) }
+                    else { picker.display.as_mut().unwrap().take_exact_parameter_action("backend-a").unwrap() };
+                let apply = picker.stage_action(action).unwrap().unwrap();
+                assert!(!picker.take_applied_parameter(&selection));
+                let mut value = runtime_page();
+                value["selected"] = value["models"][0].clone();
+                value["thinking"] = json!("high");
+                match outcome {
+                    "wrong-value" if thinking => value["thinking"] = json!("off"),
+                    "wrong-value" => value["selected"] = value["models"][1].clone(),
+                    "wrong-backend" => value["backendId"] = json!("backend-b"),
+                    "malformed" => value = Value::Null,
+                    _ => {}
+                }
+                let mut reply = admit(&mut picker, apply, value);
+                if outcome == "error" { reply.result = Err("failed".into()); }
+                picker.owner_event(&OwnerEvent::Response(reply), Some(&selection));
+                assert!(!picker.pending());
+                assert_eq!(picker.take_applied_parameter(&selection), outcome == "accepted");
+                assert!(!picker.take_applied_parameter(&selection));
+                if outcome != "manual" {
+                    assert_eq!(picker.display.as_mut().unwrap().take_exact_parameter_action("backend-a"), None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exact_apply_parameter_is_recorded_before_automatic_continuation() {
+        let navigation = CommandNavigation::Model { provider_id: Some("p/family/one".into()) };
+        let (mut picker, selection) = fixture(navigation);
+        let navigation = picker.display.take().unwrap().navigation;
+        picker.display = Some(exact_display(navigation, runtime_page()));
+        let action = picker.display.as_mut().unwrap().take_exact_parameter_action("backend-a").unwrap();
+        let apply = picker.stage_action(action).unwrap().unwrap();
+        let mut value = runtime_page();
+        value["selected"] = value["models"][0].clone();
+        value["pagination"]["modelTotal"] = json!(3);
+        value["pagination"]["runtimeModelTotal"] = json!(3);
+        let reply = admit(&mut picker, apply, value);
+        picker.owner_event(&OwnerEvent::Response(reply), Some(&selection));
+        assert!(picker.display.as_ref().unwrap().loading.is_some());
+        assert!(picker.take_applied_parameter(&selection));
+        assert!(!picker.take_applied_parameter(&selection));
+    }
+
+    #[test]
+    fn automatic_parameter_receipt_retires_on_close_selection_or_different_manual_choice() {
+        for retire in ["close", "selection", "manual"] {
+            let navigation = CommandNavigation::Model { provider_id: Some("p/family/one".into()) };
+            let (mut picker, mut selection) = fixture(navigation);
+            let navigation = picker.display.take().unwrap().navigation;
+            picker.display = Some(exact_display(navigation, runtime_page()));
+            let action = picker.display.as_mut().unwrap().take_exact_parameter_action("backend-a").unwrap();
+            let apply = picker.stage_action(if retire == "manual" { ModelAction::Choose(1) } else { action }).unwrap().unwrap();
+            let mut value = runtime_page();
+            value["selected"] = value["models"][if retire == "manual" { 1 } else { 0 }].clone();
+            let reply = admit(&mut picker, apply, value);
+            if retire == "close" { picker.retire_display(); }
+            if retire == "selection" { selection.revision += 1; }
+            picker.owner_event(&OwnerEvent::Response(reply), Some(&selection));
+            assert!(!picker.take_applied_parameter(&selection));
+        }
+    }
+
+    #[test]
+    fn adaptive_pages_accept_real_stride_and_reject_nonprogress() {
+        let mut value = runtime_page();
+        value["pagination"]["pageSize"] = json!(32);
+        value["pagination"]["runtimeModelTotal"] = json!(33);
+        value["pagination"]["modelTotal"] = json!(33);
+        value["models"] = json!((0..32).map(|i| json!({"provider":"p", "id":format!("m-{i}"), "transport":"sse"})).collect::<Vec<_>>());
+        let page = Page::parse(&value, false).unwrap();
+        assert_eq!(page.next_offset(), Some(32));
+        value["pagination"]["pageSize"] = json!(0);
+        assert!(Page::parse(&value, false).is_none());
+        value["pagination"]["pageSize"] = json!(33);
+        assert!(Page::parse(&value, false).is_none());
+        value["pagination"]["pageSize"] = json!(31);
+        assert!(Page::parse(&value, false).is_none());
+    }
+
+    #[test]
+    fn first_rows_are_visible_while_the_rest_are_still_loading() {
+        let (mut picker, selection) = fixture(CommandNavigation::Model { provider_id: None });
+        let mut value = runtime_page();
+        value["pagination"]["modelTotal"] = json!(1609);
+        value["pagination"]["runtimeModelTotal"] = json!(1609);
+        let reply = admit(&mut picker, Flight::Snapshot, value);
+        picker.owner_event(&OwnerEvent::Response(reply), Some(&selection));
+        let display = picker.display.as_ref().unwrap();
+        assert_eq!(display.page.as_ref().unwrap().models.len(), 2);
+        assert_eq!(display.loading.as_ref().unwrap().next_offset(), Some(2));
+        assert!(picker.controls().unwrap().0.contains("运行时 2 行"));
+        let page = display.paging().unwrap().clone();
+        assert!(!Flight::Page(0).accepts(display, &page));
+        let mut skipped = page;
+        skipped.offset = 1;
+        assert!(!Flight::Page(1).accepts(display, &skipped));
+        skipped.offset = 3;
+        assert!(!Flight::Page(3).accepts(display, &skipped));
+    }
+
+    #[test]
+    fn model_hint_only_decorates_and_choice_applies_the_exact_tuple() {
         let (mut picker, selection) = fixture(CommandNavigation::Model { provider_id: Some("p/family/one".into()) });
         let read = admit(&mut picker, Flight::Snapshot, runtime_page());
         picker.owner_event(&OwnerEvent::Response(read), Some(&selection));
@@ -798,12 +1222,94 @@ mod tests {
         let (_, actions) = picker.controls().unwrap();
         assert!(actions.iter().any(|(_, a, label)| *a == ModelAction::Choose(0) && label.contains("匹配命令提示")));
         assert!(picker.stage_action(ModelAction::Confirm).is_err());
-        assert!(picker.stage_action(ModelAction::Choose(1)).unwrap().is_none());
+        let apply = picker.stage_action(ModelAction::Choose(1)).unwrap().unwrap();
         assert!(!picker.pending());
-        let apply = picker.stage_action(ModelAction::Confirm).unwrap().unwrap();
         assert_eq!(apply.request(picker.display.as_ref().unwrap()), Some(("setModel",
             json!({"backendId":"backend-a", "provider":"q", "id":"two", "transport":"api-b"}))));
         assert!(picker.stage_action(ModelAction::Confirm).is_err());
+    }
+
+    #[test]
+    fn accumulated_model_pages_keep_global_choice_indices_without_page_buttons() {
+        let (mut picker, selection) = fixture(CommandNavigation::Model { provider_id: None });
+        let mut first_page = runtime_page();
+        first_page["pagination"]["modelTotal"] = json!(3);
+        first_page["pagination"]["runtimeModelTotal"] = json!(3);
+        let first = admit(&mut picker, Flight::Snapshot, first_page.clone());
+        picker.owner_event(&OwnerEvent::Response(first), Some(&selection));
+        let mut last = first_page;
+        last["pagination"]["modelOffset"] = json!(2);
+        last["models"] = json!([{"provider":"r", "id":"three", "transport":"api-c"}]);
+        let reply = admit(&mut picker, Flight::Page(2), last);
+        picker.owner_event(&OwnerEvent::Response(reply), Some(&selection));
+        let (_, actions) = picker.controls().unwrap();
+        assert_eq!(actions.iter().filter(|(_, action, _)| matches!(action, ModelAction::Choose(_))).count(), 3);
+        assert!(!actions.iter().any(|(_, action, _)| matches!(action, ModelAction::NextPage | ModelAction::PreviousPage)));
+        let apply = picker.stage_action(ModelAction::Choose(2)).unwrap().unwrap();
+        assert_eq!(apply.request(picker.display.as_ref().unwrap()), Some(("setModel",
+            json!({"backendId":"backend-a", "provider":"r", "id":"three", "transport":"api-c"}))));
+    }
+
+    #[test]
+    fn prepared_arrival_preserves_display_indices_and_only_latest_runtime_can_apply() {
+        let (mut picker, selection) = fixture(CommandNavigation::Model { provider_id: Some("q/two".into()) });
+        let read = admit(&mut picker, Flight::Snapshot, runtime_page());
+        picker.owner_event(&OwnerEvent::Response(read), Some(&selection));
+        let token = picker.token;
+        let before = picker.display.as_ref().unwrap().page.as_ref().unwrap().models.clone();
+        picker.observe_prepared(Some(&selection), Some("backend-b"));
+        assert_eq!(picker.token, token);
+        assert_eq!(picker.display.as_ref().unwrap().page.as_ref().unwrap().models, before);
+        assert!(picker.stage_action(ModelAction::Choose(1)).is_err());
+
+        let mut latest = runtime_page();
+        latest["backendId"] = json!("backend-b");
+        latest["models"] = json!([
+            {"provider":"q", "id":"two", "transport":"api-new"},
+            {"provider":"p", "id":"family/one", "transport":"api-a"}
+        ]);
+        let read = admit(&mut picker, Flight::Snapshot, latest);
+        picker.owner_event(&OwnerEvent::Response(read), Some(&selection));
+        assert_eq!(picker.token, token);
+        assert!(picker.stage_action(ModelAction::Choose(1)).is_err());
+        let apply = picker.stage_action(ModelAction::Choose(2)).unwrap().unwrap();
+        assert_eq!(apply.request(picker.display.as_ref().unwrap()), Some(("setModel",
+            json!({"backendId":"backend-b", "provider":"q", "id":"two", "transport":"api-new"}))));
+        assert!(picker.display.as_ref().unwrap().confirm.is_none());
+    }
+
+    #[test]
+    fn runtime_failure_replaces_wait_notice_and_retires_automatic_refresh() {
+        let (mut picker, selection) = fixture(CommandNavigation::Model { provider_id: None });
+        let display = picker.display.as_mut().unwrap();
+        display.notice = "正在等待 Agent 运行时启动…";
+        display.refresh_prepared = true;
+        assert!(picker.runtime_failed(&selection, "运行时启动失败。"));
+        assert!(!picker.display.as_ref().unwrap().refresh_prepared);
+        assert!(picker.controls().unwrap().0.contains("运行时启动失败。"));
+        assert!(!picker.runtime_failed(&selection, "运行时启动失败。"));
+        assert!(!picker.pending());
+    }
+
+    #[test]
+    fn failed_replacement_page_keeps_catalog_and_retires_runtime_choices() {
+        let (mut picker, selection) = fixture(CommandNavigation::Model { provider_id: None });
+        let read = admit(&mut picker, Flight::Snapshot, runtime_page());
+        picker.owner_event(&OwnerEvent::Response(read), Some(&selection));
+        let before = picker.display.as_ref().unwrap().page.as_ref().unwrap().models.clone();
+        let mut replacement = runtime_page();
+        replacement["pagination"]["modelTotal"] = json!(3);
+        replacement["pagination"]["runtimeModelTotal"] = json!(3);
+        let read = admit(&mut picker, Flight::Snapshot, replacement);
+        picker.owner_event(&OwnerEvent::Response(read), Some(&selection));
+        let failed = admit(&mut picker, Flight::Page(2), Value::Null);
+        picker.owner_event(&OwnerEvent::Response(failed), Some(&selection));
+        let display = picker.display.as_ref().unwrap();
+        assert_eq!(display.page.as_ref().unwrap().models, before);
+        assert!(display.loading.is_none() && display.runtime.is_none() && !display.refresh_prepared);
+        assert_eq!(display.notice, READ_FAILED);
+        assert!(!picker.pending());
+        assert!(picker.stage_action(ModelAction::Choose(1)).is_err());
     }
 
     #[test]
@@ -823,13 +1329,12 @@ mod tests {
     }
 
     #[test]
-    fn thinking_confirmation_requires_the_exact_refreshed_backend_and_level() {
+    fn direct_thinking_choice_requires_the_exact_refreshed_backend_and_level() {
         let (mut picker, selection) = fixture(CommandNavigation::Thinking { level: Some("high".into()) });
         let read = admit(&mut picker, Flight::Snapshot, runtime_page());
         picker.owner_event(&OwnerEvent::Response(read), Some(&selection));
         assert!(picker.stage_action(ModelAction::NextPage).is_err());
-        assert!(picker.stage_action(ModelAction::Choose(1)).unwrap().is_none());
-        let apply = picker.stage_action(ModelAction::Confirm).unwrap().unwrap();
+        let apply = picker.stage_action(ModelAction::Choose(1)).unwrap().unwrap();
         assert_eq!(apply.request(picker.display.as_ref().unwrap()), Some(("setThinking", json!({"backendId":"backend-a", "level":"high"}))));
         let mut wrong = runtime_page();
         wrong["thinking"] = json!("high");
@@ -867,8 +1372,7 @@ mod tests {
             let status = picker.prepared_status(&selection, "backend-a").unwrap();
             assert!(status.can_choose_thinking());
             assert_eq!(status.model.as_deref(), Some("p/family/one · api-a"));
-            picker.stage_action(ModelAction::Choose(1)).unwrap();
-            let apply = picker.stage_action(ModelAction::Confirm).unwrap().unwrap();
+            let apply = picker.stage_action(ModelAction::Choose(1)).unwrap().unwrap();
             let wanted = if thinking {
                 page["thinking"] = json!("high");
                 ("setThinking", json!({"backendId":"backend-a", "level":"high"}))
@@ -894,6 +1398,7 @@ mod tests {
         cold["thinkingLevels"] = json!([]);
         cold["thinking"] = Value::Null;
         cold["pagination"]["runtimeModelTotal"] = json!(0);
+        cold["pagination"]["modelTotal"] = json!(3);
         cold["pagination"]["catalogModelTotal"] = json!(3);
         cold["catalogAvailability"] = json!("available");
         cold["catalog"] = json!({"source":"fixed-sdk-builtin-and-models-json", "models": runtime_page()["models"]});
@@ -969,6 +1474,7 @@ mod tests {
             picker.owner_event(&OwnerEvent::Response(reply), Some(&selection));
             let text = picker.controls().unwrap().0;
             assert!(!picker.pending());
+            assert!(!picker.take_applied_parameter(&selection));
             if accepted {
                 assert!(text.contains("提供商页 3–3 / 3") && text.contains("已隐藏"));
                 let prev = picker.stage_action(ModelAction::PreviousPage).unwrap().unwrap();

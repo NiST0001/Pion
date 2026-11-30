@@ -1,4 +1,7 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import { NATIVE_ATTACHMENT_IMAGE_TYPES } from '../../../../src/shared/desktop-protocol/native-attachments'
+import { NATIVE_ATTACHMENT_PREVIEW_MIME_TYPES } from '../../../../src/shared/desktop-protocol/native-attachment-preview'
+import { NATIVE_USER_IMAGES } from '../../../../src/shared/desktop-protocol/native-user-images'
 import type { FileEntry, SessionEntry } from '@earendil-works/pi-coding-agent'
 import type { NativeHistoryPageResponse } from '../../../../src/shared/desktop-protocol/native-history'
 import { NATIVE_TOOL_IMAGES } from '../../../../src/shared/desktop-protocol/native-tool-images'
@@ -50,3 +53,39 @@ it('projects independent pixels only on the exact selected result page, even wit
   selected = false
   expect(JSON.stringify(project())).not.toContain(NATIVE_TOOL_IMAGES)
 })
+
+it.each([...new Set(Object.values(NATIVE_ATTACHMENT_IMAGE_TYPES))].flatMap(mimeType =>
+  (['user', 'toolResult'] as const).map(role => ({ mimeType, role }))))(
+  'keeps $role $mimeType slots and derives supported pixels through the shared helper', async ({ mimeType, role }) => {
+    const original = Buffer.from('original private bytes including metadata')
+    const data = original.toString('base64')
+    const image = { type: 'image', mimeType, data }
+    const timestamp = '2026-01-01T00:00:00.000Z'
+    const assistant = { type: 'message', id: 'a', parentId: null, timestamp, message: { role: 'assistant',
+      content: [{ type: 'toolCall', id: 'read', name: 'read', arguments: {} }] } } as SessionEntry
+    const entry = { type: 'message', id: 'image', parentId: 'a', timestamp, message: { role, content: [image],
+      ...(role === 'toolResult' ? { toolName: 'read', toolCallId: 'read', isError: false } : {}) } } as SessionEntry
+    const branch = [assistant, entry]
+    const response: NativeHistoryPageResponse = {
+      target: { cwd: '/project', sessionId: 'session', sessionPath: '/sessions/session.jsonl', selectionRevision: 1 },
+      sourceRevision: 'nh1:fixture', page: { entries: [{ type: 'message', id: 'image', parentId: 'a', timestamp,
+        message: role === 'user' ? { role, content: [] } : { role, content: [], toolCallId: 'read', isError: false } }],
+        toolResults: [], start: 1, end: 2, total: 2, leafId: 'image', mode: 'build' }
+    }
+    const png = await encodeNativePreviewPng({ width: 1, height: 1, rgba: Uint8Array.of(1, 2, 3, 255) })
+    const helper = vi.fn(async (bytes: Uint8Array, check: () => void) => {
+      check()
+      expect(Buffer.from(bytes)).toEqual(original)
+      return png
+    })
+    await attachHistoryUserImages(response, [{ type: 'session' }, ...branch] as FileEntry[], branch, [entry], new Map(),
+      () => {}, helper, resolveHistoryTools(branch, [entry]))
+    const projected = JSON.parse(JSON.stringify(nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value: response }, 'session.history.page')))
+    const receipt = projected.value.page.entries[0].message[role === 'user' ? NATIVE_USER_IMAGES : NATIVE_TOOL_IMAGES]
+    const supported = (NATIVE_ATTACHMENT_PREVIEW_MIME_TYPES as readonly string[]).includes(mimeType)
+    expect(receipt.items).toEqual([{ partIndex: 0, thumbnail: supported
+      ? { mimeType: 'image/png', width: 1, height: 1, data: Buffer.from(png).toString('base64') } : null }])
+    expect(helper).toHaveBeenCalledTimes(supported ? 1 : 0)
+    expect(JSON.stringify(projected)).not.toContain(data)
+  }
+)

@@ -1,5 +1,5 @@
-//! Explicit return to the conversation tail. Reuse the ordinary page slot;
-//! a retired intent leaves the actual request in that slot until its receipt.
+//! Explicit return to the conversation tail. Complete caches place locally;
+//! legacy windows retain their actual page slot until its receipt.
 use super::{App, Entity, HistoryAction, HistoryPlacement, MainView, PageFlight, Workspace};
 use super::history::PageGuard;
 use crate::chat_view::HistoryReadingMeasurement;
@@ -39,9 +39,9 @@ impl Workspace {
         let Some(current) = self.history_bottom_offer(view) else { return; };
         if current.disabled || current != *offer { return; }
         let Some(viewport) = view.history_viewport(&offer.route) else { return; };
-        let older = self.chat.history().is_some_and(|b| b.can_newer());
+        let needs_latest = self.chat.history().is_some_and(|b| !b.is_complete_mode() && b.can_newer());
         self.reading.cancel_restore(&mut self.chat);
-        if !older {
+        if !needs_latest {
             content.update(cx, |view, cx| view.queue_history_placement(&offer.route, HistoryPlacement::FollowBottom, cx));
             return;
         }

@@ -1,3 +1,5 @@
+import type { ModelProviderAuthType } from '../types'
+
 /** Global public auth projection. Input replies and credentials never appear here. */
 export interface NativeP4AuthChallenge {
   requestId: string
@@ -27,7 +29,7 @@ export interface NativeP4AuthState {
   scope: 'global'
   operationId: string | null
   provider: string | null
-  authType: 'oauth' | null
+  authType: ModelProviderAuthType | null
   phase: 'idle' | 'waiting' | 'cancelling' | 'completed' | 'failed' | 'cancelled'
   actualPending: boolean
   message: string
@@ -37,7 +39,7 @@ export interface NativeP4AuthState {
   links: { id: string; label: string }[]
   openUrlAvailability: 'available' | 'unsupported'
   providersAvailability?: 'available' | 'unavailable'
-  providers?: { id: string; oauthInteractive: boolean }[]
+  providers?: { id: string; oauthInteractive: boolean; apiKeyInteractive?: boolean }[]
 }
 export const NATIVE_P4_AUTH_OPERATIONS = ['authState', 'prepareAuth', 'login', 'logout', 'cancelAuth', 'replyAuth', 'openAuthUrl'] as const
 export type NativeP4AuthOperation = typeof NATIVE_P4_AUTH_OPERATIONS[number]

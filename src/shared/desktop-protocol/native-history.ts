@@ -1,7 +1,7 @@
 import { parseDesktopJson } from './handshake'
 import type { SessionEntriesPage, SessionHistoryIndex } from '../types'
 
-/** Internal Agent pipe history schema; the explicit-root reader owns source validation. */
+/** Internal Agent pipe schema; the original Bridge/SDK or explicit read-only adapter owns the source. */
 export const NATIVE_HISTORY_METHODS = ['session.history.page', 'session.history.index'] as const
 export type NativeHistoryMethod = typeof NATIVE_HISTORY_METHODS[number]
 
@@ -19,11 +19,18 @@ export interface NativeHistoryPageParams {
   limit: number
   sourceRevision: string | null
   liveProbes?: string[]
+  /** Locate this exact selected-branch entry in a fresh source, without old coordinates. */
+  anchorEntryId?: string
+  /** Fixed Node-private snapshot, streamed through the existing page method. */
+  transfer?: { snapshotId: string | null; offset: number; baseRevision: string | null }
 }
 
 export interface NativeHistoryIndexParams {
   target: NativeHistoryTarget
   sourceRevision: string | null
+  /** Private landmark offset; continuation requires the accepted source revision. */
+  cursor?: number
+  limit?: number
 }
 
 export interface NativeHistoryParameters {
@@ -52,17 +59,31 @@ export interface NativeHistoryPageResponse {
    */
   page: SessionEntriesPage
   liveMatches?: Array<{ entryId: string; position: number | null; inputId?: string }>
+  transfer?: {
+    snapshotId: string; baseRevision: string | null; prefix: number
+    offset: number; next: number; total: number; done: boolean
+  }
 }
 
 export interface NativeHistoryIndexResponse {
   target: NativeHistoryTarget
   sourceRevision: string
   index: SessionHistoryIndex
+  /** Offsets into the complete ordered landmark list, independent of entryIndex. */
+  indexPage: { start: number; end: number; total: number }
+}
+
+/** A verified current source supersedes the requested revision, or a fresh
+ * anchor is absent from its selected branch. Keep the accepted display; an
+ * anchor request already uses a fresh source and must not refresh repeatedly. */
+export interface NativeHistorySourceInvalidated {
+  target: NativeHistoryTarget
+  sourceInvalidated: true
 }
 
 export interface NativeHistoryResponses {
-  'session.history.page': NativeHistoryPageResponse
-  'session.history.index': NativeHistoryIndexResponse
+  'session.history.page': NativeHistoryPageResponse | NativeHistorySourceInvalidated
+  'session.history.index': NativeHistoryIndexResponse | NativeHistorySourceInvalidated
 }
 
 const fields = (value: unknown, keys: readonly string[]): value is Record<string, unknown> =>
@@ -82,16 +103,37 @@ const sourceRevision = (value: unknown): value is string | null => value === nul
  * Shape validation conveys no ownership, filesystem access or snapshot authority.
  */
 export function parseNativeHistoryParams<M extends NativeHistoryMethod>(method: M, input: unknown): NativeHistoryParameters[M] {
-  const parsed = parseDesktopJson(input, 64 * 1024)
+  // G1 already bounds the complete UTF-8 frame. Keep legal escaped paths and
+  // live probes inside that same transport budget, without a second smaller cap.
+  const parsed = parseDesktopJson(input, 1024 * 1024)
   const p = parsed.ok ? parsed.value : undefined
   const page = method === 'session.history.page'
   if ((!page && method !== 'session.history.index')
-    || !fields(p, page ? (p && typeof p === 'object' && Object.hasOwn(p, 'liveProbes')
-      ? ['target', 'before', 'limit', 'sourceRevision', 'liveProbes']
-      : ['target', 'before', 'limit', 'sourceRevision']) : ['target', 'sourceRevision'])
+    || !fields(p, page ? ['target', 'before', 'limit', 'sourceRevision',
+      ...(['liveProbes', 'anchorEntryId', 'transfer'].filter(key => p && typeof p === 'object' && Object.hasOwn(p, key)))]
+      : ['target', 'sourceRevision',
+        ...(['cursor', 'limit'].filter(key => p && typeof p === 'object' && Object.hasOwn(p, key)))])
     || !target(p.target) || !sourceRevision(p.sourceRevision)
     || (page && !((p.before === null || unsigned(p.before)) && unsigned(p.limit) && p.limit >= 1 && p.limit <= 200))) {
     throw new Error('Invalid native history parameters')
+  }
+  if (!page && ((Object.hasOwn(p, 'cursor') && (!unsigned(p.cursor) || (p.cursor > 0 && p.sourceRevision === null)))
+    || (Object.hasOwn(p, 'limit') && (!unsigned(p.limit) || p.limit < 1 || p.limit > 4096)))) {
+    throw new Error('Invalid native history index cursor')
+  }
+  if (Object.hasOwn(p, 'anchorEntryId')
+    && !(text(p.anchorEntryId, 512) && p.sourceRevision === null && p.before === null)) {
+    throw new Error('Invalid native history anchor')
+  }
+  if (Object.hasOwn(p, 'transfer')) {
+    const t = p.transfer
+    if (!page || !fields(t, ['snapshotId', 'offset', 'baseRevision'])
+      || !(t.snapshotId === null || (text(t.snapshotId, 128) && /^history-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(t.snapshotId)))
+      || !unsigned(t.offset) || !sourceRevision(t.baseRevision) || p.before !== null
+      || Object.hasOwn(p, 'anchorEntryId')
+      || (t.snapshotId === null ? t.offset !== 0 || p.sourceRevision !== null : p.sourceRevision === null)) {
+      throw new Error('Invalid native history transfer')
+    }
   }
   if (Object.hasOwn(p, 'liveProbes')) {
     const probes = p.liveProbes

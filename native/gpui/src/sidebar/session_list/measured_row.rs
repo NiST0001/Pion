@@ -6,8 +6,8 @@ use gpui::{
 use gpui_base::Button;
 use super::super::{SidebarView, tree::Row};
 
-/// The scroll layout keeps the full occupied row. Session ink spans that row,
-/// while its button, menu, focus and optical slab share one marker-sized slot.
+/// The scroll layout keeps the full occupied row. The session marker and title
+/// share one measured button, menu, focus and optical span; guides stay inert.
 pub(super) struct MeasuredRow {
     pub button: Option<Button>,
     pub presentation: Option<Div>,
@@ -64,17 +64,19 @@ mod tests {
     }
 
     #[test]
-    fn session_actions_share_only_the_marker_slot_while_group_actions_keep_the_row() {
+    fn session_actions_include_marker_and_title_while_guides_and_right_inset_stay_inert() {
         let row = rect(0., 80., 416., 46.);
-        let marker = action_bounds(row, 46., [7., -10.], 77., Some(super::super::MARK_BOX));
-        assert_eq!(marker, rect(84., 70., super::super::MARK_BOX, 46.));
-        assert!(marker.contains(&point(px(85.), px(90.))));
-        // The title and indentation remain outside pointer/menu/focus geometry.
-        assert!(!marker.contains(&point(px(83.), px(90.))));
-        assert!(!marker.contains(&point(px(120.), px(90.))));
+        let (left, width) = super::super::session_span(416., 77.);
+        let action = action_bounds(row, 46., [7., -10.], left, Some(width));
+        assert_eq!(action, rect(82., 70., 331., 46.));
+        assert!(action.contains(&point(px(85.), px(90.))));
+        assert!(action.contains(&point(px(120.), px(90.)))); // Title.
+        assert!(action.contains(&point(px(412.), px(90.))));
+        assert!(!action.contains(&point(px(81.), px(90.)))); // Guides.
+        assert!(!action.contains(&point(px(414.), px(90.)))); // Right inset.
         assert_eq!(action_bounds(row, 46., [7., -10.], 0., None), rect(7., 70., 416., 46.));
         let aperture = rect(0., 80., 416., 12.);
-        assert_eq!(marker.intersect(&aperture), rect(84., 80., super::super::MARK_BOX, 12.));
+        assert_eq!(action.intersect(&aperture), rect(82., 80., 331., 12.));
     }
 
     #[test]

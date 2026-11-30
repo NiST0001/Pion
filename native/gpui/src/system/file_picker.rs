@@ -121,6 +121,8 @@ impl LocalFilePicker {
         }
     }
 
+    /// Retire UI admission without cancelling or dropping the original request.
+    /// App shutdown continues polling this same future through finish_blocking.
     pub fn begin_close(&mut self) {
         self.closing = true;
     }
@@ -173,6 +175,46 @@ mod tests {
         picker.begin_close();
         assert!(picker.poll(id, &mut cx, false).is_ready());
         assert!(picker.poll(id, &mut cx, true).is_pending());
+        assert!(picker.is_busy());
+        assert!(picker.start_with_future(Box::pin(async { PickerOutcome::Cancelled })).is_none());
+    }
+
+    #[test]
+    fn retired_ui_keeps_original_future_until_actual_completion() {
+        let outcome = Rc::new(RefCell::new(None));
+        let original = outcome.clone();
+        let mut picker = LocalFilePicker::default();
+        let id = picker.start_with_future(Box::pin(std::future::poll_fn(move |_| {
+            original.borrow_mut().take().map_or(Poll::Pending, Poll::Ready)
+        }))).unwrap();
+        let waker = Waker::from(Arc::new(Noop));
+        let mut cx = Context::from_waker(&waker);
+        picker.begin_close();
+        assert!(picker.closing());
+        assert_eq!(picker.phase(id), Some(PickerPhase::Waiting));
+        assert!(picker.poll(id, &mut cx, true).is_pending());
+        assert!(picker.start_with_future(Box::pin(async { PickerOutcome::Cancelled })).is_none());
+        *outcome.borrow_mut() = Some(PickerOutcome::Selected(vec![PathBuf::from("original.png")]));
+        // UI polling is retired, while the app-quit barrier retains the same request.
+        assert!(picker.poll(id, &mut cx, false).is_ready());
+        assert_eq!(picker.phase(id), Some(PickerPhase::Waiting));
+        assert!(picker.poll(id, &mut cx, true).is_ready());
+        assert_eq!(picker.outcome(id), Some(PickerOutcome::Selected(vec![PathBuf::from("original.png")])));
+        assert!(!picker.is_pending());
+        assert!(picker.start_with_future(Box::pin(async { PickerOutcome::Cancelled })).is_none());
+    }
+
+    #[test]
+    fn retired_unknown_keeps_original_request_and_never_repolls_it() {
+        let mut picker = LocalFilePicker::default();
+        let id = picker.start_with_future(Box::pin(async { PickerOutcome::Unknown("lost".into()) })).unwrap();
+        picker.begin_close();
+        let waker = Waker::from(Arc::new(Noop));
+        let mut cx = Context::from_waker(&waker);
+        assert!(picker.poll(id, &mut cx, true).is_ready());
+        assert!(picker.poll(id, &mut cx, true).is_ready());
+        assert_eq!(picker.request.as_ref().map(|request| request.id), Some(id));
+        assert_eq!(picker.phase(id), Some(PickerPhase::Unconfirmed));
         assert!(picker.is_busy());
         assert!(picker.start_with_future(Box::pin(async { PickerOutcome::Cancelled })).is_none());
     }

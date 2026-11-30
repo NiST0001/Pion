@@ -5,7 +5,6 @@ import { nativeDisplayPayload } from '../../../../src/host/native/conversation/d
 import type { NativeP4ModelsSnapshot } from '../../../../src/shared/desktop-protocol/native-p4-models'
 import { parseNativeP4ModelsArgs } from '../../../../src/shared/desktop-protocol/native-p4-models'
 import { DEFAULT_SUBAGENT_SETTINGS, validateSubagentSettings } from '../../../../src/shared/subagents'
-import { NATIVE_MODEL_CATALOG_LIMIT } from '../../../../src/host/native/business/model-catalog'
 
 function harness() {
   let current = true
@@ -31,6 +30,144 @@ function harness() {
   return { domain, ports, lease, ctx, identity, metadata, retireScope() { current = false }, run: (op: string, args: unknown = {}) => Promise.resolve(domain.execute(op, args, ctx)) }
 }
 describe('native P4 models explicit existing-service domain', () => {
+  it('keeps primary choices usable through optional catalog/provider/subagent read failures', async () => {
+    const h = harness()
+    h.ports.readCatalog = vi.fn().mockRejectedValue(new Error('catalog unavailable'))
+    vi.mocked(h.ports.readProviders).mockRejectedValue(new Error('visibility unavailable'))
+    vi.mocked(h.ports.subagents.get).mockRejectedValue(new Error('subagents unavailable'))
+    vi.mocked(h.ports.readSubagentModels).mockRejectedValue(new Error('subagent catalog unavailable'))
+    h.metadata.selected = { ...h.identity, id: 'retired' }
+    const snapshot = await h.run('snapshot') as NativeP4ModelsSnapshot
+    expect(snapshot).toMatchObject({ availability: 'available', models: h.metadata.models,
+      selected: h.metadata.selected, catalogAvailability: 'unavailable', providersAvailability: 'unavailable',
+      subagentModelsAvailability: 'unavailable', subagents: null })
+    vi.mocked(h.lease.setModel).mockImplementationOnce(async choice => { h.metadata.selected = choice })
+    const applied = await h.run('setModel', { backendId: h.lease.backendId, ...h.identity }) as NativeP4ModelsSnapshot
+    expect(applied.selected).toEqual(h.identity)
+    expect(h.lease.setModel).toHaveBeenCalledExactlyOnceWith(h.identity)
+    await expect(h.run('setModel', { backendId: h.lease.backendId, ...h.identity, id: 'retired' })).rejects.toThrow('unavailable')
+  })
+  it.each(['catalog', 'runtime'] as const)('saves exact defaults from the healthy source when %s metadata fails', async failed => {
+    const h = harness()
+    const model = { provider: 'provider-a', id: 'model-a' }
+    const catalogModel = { ...model, name: 'Model A', transport: 'sse', api: 'sse', reasoning: true,
+      contextWindow: 32000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
+    h.ports.readCatalog = vi.fn().mockResolvedValue({ source: 'fixed-sdk-builtin-and-models-json',
+      providers: [{ id: model.provider, name: 'Provider A', configured: 'unknown' }], models: [catalogModel] })
+    if (failed === 'catalog') vi.mocked(h.ports.readCatalog).mockRejectedValue(new Error('optional catalog failure'))
+    else vi.mocked(h.ports.readSubagentModels).mockRejectedValue(new Error('optional runtime failure'))
+    let settings = { ...DEFAULT_SUBAGENT_SETTINGS }
+    vi.mocked(h.ports.subagents.get).mockImplementation(async () => settings)
+    vi.mocked(h.ports.setSubagentSettings).mockImplementation(async (patch, guard) => {
+      guard(); settings = validateSubagentSettings({ ...settings, ...patch }); return settings
+    })
+    const before = await h.run('snapshot') as NativeP4ModelsSnapshot
+    expect(before.subagentModels).toContainEqual(model)
+    const result = await h.run('setSubagentDefaults', { model, thinking: 'high' }) as NativeP4ModelsSnapshot
+    expect(result.subagents).toEqual({ ...DEFAULT_SUBAGENT_SETTINGS, defaultModel: model, defaultThinkingLevel: 'high' })
+    expect(h.ports.setSubagentSettings).toHaveBeenCalledTimes(1)
+    await expect(h.run('setSubagentDefaults', { model: { ...model, provider: 'guessed' }, thinking: 'high' })).rejects.toThrow('unavailable')
+    expect(h.ports.setSubagentSettings).toHaveBeenCalledTimes(1)
+    expect(h.lease.setModel).not.toHaveBeenCalled()
+  })
+  it('retains a confirmed defaults receipt when optional refresh reads fail after saving', async () => {
+    const h = harness()
+    const model = { provider: h.identity.provider, id: h.identity.id }
+    const receipt = validateSubagentSettings({ ...DEFAULT_SUBAGENT_SETTINGS, defaultModel: model, defaultThinkingLevel: 'high' })
+    vi.mocked(h.ports.setSubagentSettings).mockImplementation(async (_patch, guard) => {
+      guard()
+      vi.mocked(h.ports.subagents.get).mockRejectedValue(new Error('refresh settings failed'))
+      vi.mocked(h.ports.readSubagentModels).mockRejectedValue(new Error('refresh runtime failed'))
+      return receipt
+    })
+    h.ports.readCatalog = vi.fn().mockRejectedValue(new Error('catalog failure'))
+    const result = await h.run('setSubagentDefaults', { model, thinking: 'high' }) as NativeP4ModelsSnapshot
+    expect(result.subagents).toEqual(receipt)
+    expect(result.subagentModelsAvailability).toBe('unavailable')
+    const page = await h.run('pageSnapshot', { snapshotId: result.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: 0 }) as NativeP4ModelsSnapshot
+    expect(page.subagents).toEqual(receipt)
+    expect(h.ports.setSubagentSettings).toHaveBeenCalledTimes(1)
+  })
+  it('rejects defaults with both optional sources unavailable and checks the primary store before metadata', async () => {
+    const h = harness()
+    h.ports.readCatalog = vi.fn().mockRejectedValue(new Error('catalog failure'))
+    vi.mocked(h.ports.readSubagentModels).mockRejectedValue(new Error('runtime failure'))
+    await expect(h.run('setSubagentDefaults', { model: { provider: h.identity.provider, id: h.identity.id }, thinking: null })).rejects.toThrow('unavailable')
+    vi.mocked(h.ports.readCatalog).mockClear()
+    vi.mocked(h.ports.readSubagentModels).mockClear()
+    vi.mocked(h.ports.subagents.get).mockRejectedValue(new Error('bad primary source'))
+    await expect(h.run('setSubagentDefaults', { model: { provider: h.identity.provider, id: h.identity.id }, thinking: null })).rejects.toThrow('bad primary source')
+    expect(h.ports.readCatalog).not.toHaveBeenCalled()
+    expect(h.ports.readSubagentModels).not.toHaveBeenCalled()
+    expect(h.ports.setSubagentSettings).not.toHaveBeenCalled()
+  })
+  it('saves visibility for a known provider despite optional catalog failure and rejects unknown identities', async () => {
+    const h = harness()
+    h.ports.readCatalog = vi.fn().mockRejectedValue(new Error('catalog failure'))
+    const providers = [{ id: 'provider-a', name: 'Provider A', visible: true, configured: true }]
+    vi.mocked(h.ports.readProviders).mockImplementation(async () => providers)
+    vi.mocked(h.ports.setProviderVisible).mockImplementation(async (provider, visible, guard) => {
+      guard(); expect(provider).toBe('provider-a'); providers[0].visible = visible
+      expect(h.ports.readCatalog).not.toHaveBeenCalled()
+    })
+    const result = await h.run('setProviderVisible', { provider: 'provider-a', visible: false }) as NativeP4ModelsSnapshot
+    expect(result.providers).toEqual([{ ...providers[0], visible: false }])
+    expect(result.catalogAvailability).toBe('unavailable')
+    expect(h.ports.setProviderVisible).toHaveBeenCalledTimes(1)
+    await expect(h.run('setProviderVisible', { provider: 'guessed', visible: false })).rejects.toThrow('unavailable')
+    expect(h.ports.setProviderVisible).toHaveBeenCalledTimes(1)
+  })
+  it('uses 32-row pages for ordinary 1609-model metadata', async () => {
+    const h = harness()
+    h.metadata.models = Array.from({ length: 1609 }, (_, index) => ({ ...h.identity, id: `model-${index}`, reasoning: true }))
+    let page = await h.run('snapshot') as NativeP4ModelsSnapshot
+    expect(page.models).toHaveLength(32)
+    let requests = 1
+    let offset = page.models.length
+    while (offset < page.pagination.runtimeModelTotal) {
+      page = await h.run('pageSnapshot', { snapshotId: page.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: offset }) as NativeP4ModelsSnapshot
+      expect(page.models.length).toBeGreaterThan(0)
+      offset += page.models.length
+      requests++
+    }
+    expect(offset).toBe(1609)
+    expect(requests).toBe(51)
+    expect(h.lease.read).toHaveBeenCalledTimes(1)
+  })
+
+  it('adapts the shared stride to real projection bytes and resumes all identity arrays without gaps', async () => {
+    const h = harness()
+    const provider = '界'.repeat(128)
+    const models = Array.from({ length: 67 }, (_, index) => ({
+      provider, id: `${index}-${'界'.repeat(250)}`, name: '界'.repeat(256), transport: 'sse', api: 'sse', reasoning: true,
+      contextWindow: 32000, maxTokens: 4096, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }
+    }))
+    h.ports.readCatalog = vi.fn().mockResolvedValue({ source: 'fixed-sdk-builtin-and-models-json',
+      providers: [{ id: provider, name: '界'.repeat(256), configured: 'unknown' }], models })
+    h.metadata.models = models
+    vi.mocked(h.ports.readSubagentModels).mockResolvedValue(models)
+    const received: string[][] = [[], [], []]
+    let page = await h.run('snapshot') as NativeP4ModelsSnapshot
+    expect(page.pagination.pageSize).toBeGreaterThan(2)
+    expect(page.pagination.pageSize).toBeLessThan(32)
+    let offset = 0
+    while (true) {
+      const frame = { kind: 'response', id: Number.MAX_SAFE_INTEGER, ok: true, value: {
+        domain: 'models', operation: 'pageSnapshot', target: h.ctx.target, intentRevision: 1, payload: page
+      } }
+      expect(nativeDisplayPayload(frame)).toEqual(frame)
+      const arrays = [page.catalog!.models, page.models, page.subagentModels]
+      arrays.forEach((rows, index) => received[index].push(...rows.map(row => row.id)))
+      const next = offset + Math.max(...arrays.map(rows => rows.length))
+      expect(next).toBeGreaterThan(offset)
+      if (next === models.length) break
+      expect(next).toBe(offset + page.pagination.pageSize)
+      offset = next
+      page = await h.run('pageSnapshot', { snapshotId: page.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: offset }) as NativeP4ModelsSnapshot
+    }
+    for (const ids of received) expect(ids).toEqual(models.map(row => row.id))
+  })
+
   it('pages 4096 cold models through the unchanged G1 projection without truncation or runtime access', async () => {
     const h = harness()
     vi.mocked(h.ports.captureExisting).mockReturnValue(null)
@@ -40,8 +177,10 @@ describe('native P4 models explicit existing-service domain', () => {
     h.ports.readCatalog = vi.fn().mockResolvedValue({ source: 'fixed-sdk-builtin-and-models-json', providers, models })
     const first = await h.run('snapshot') as NativeP4ModelsSnapshot
     const ids: string[] = []
-    for (let offset = 0; offset < models.length; offset += first.pagination.pageSize) {
+    let stride = first.pagination.pageSize
+    for (let offset = 0; offset < models.length; offset += stride) {
       const page = offset === 0 ? first : await h.run('pageSnapshot', { snapshotId: first.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: offset }) as NativeP4ModelsSnapshot
+      stride = page.pagination.pageSize
       const frame = { kind: 'response', id: 1, ok: true, value: { domain: 'models', operation: 'pageSnapshot', target: h.ctx.target, intentRevision: 1, payload: page } }
       if (offset === 0 || offset === 2048 || offset === models.length - first.pagination.pageSize) {
         expect(nativeDisplayPayload(frame)).toEqual(frame)
@@ -51,7 +190,7 @@ describe('native P4 models explicit existing-service domain', () => {
     }
     expect(ids).toEqual(models.map(model => model.id))
     const filtered = await h.run('pageSnapshot', { snapshotId: first.pagination.snapshotId, provider: 'provider-15', providerOffset: 8, modelOffset: 248 }) as NativeP4ModelsSnapshot
-    expect(filtered.providers).toHaveLength(first.pagination.pageSize)
+    expect(filtered.providers).toHaveLength(Math.min(8, filtered.pagination.pageSize))
     expect(filtered.catalog!.models.every(model => model.provider === 'provider-15')).toBe(true)
     expect(filtered.pagination.modelTotal).toBe(256)
     expect(h.ports.readCatalog).toHaveBeenCalledTimes(1)
@@ -61,7 +200,7 @@ describe('native P4 models explicit existing-service domain', () => {
     await expect(h.domain.execute('pageSnapshot', args, { ...h.ctx, target: { ...h.ctx.target!, selectionRevision: 3 } })).rejects.toThrow('owner retired')
     await h.run('snapshot')
     await expect(h.run('pageSnapshot', args)).rejects.toThrow('owner retired')
-    expect(() => parseNativeP4ModelsArgs('pageSnapshot', { ...args, modelOffset: 1 })).toThrow()
+    expect(parseNativeP4ModelsArgs('pageSnapshot', { ...args, modelOffset: 1 }).modelOffset).toBe(1)
   })
   it('unions the complete cold catalog with materialized runtime identities and keeps runtime-only defaults reachable', async () => {
     const h = harness()
@@ -88,8 +227,10 @@ describe('native P4 models explicit existing-service domain', () => {
     const first = await h.run('snapshot') as NativeP4ModelsSnapshot
     expect(first.pagination).toMatchObject({ catalogModelTotal: 1599, subagentModelTotal: 1603, modelTotal: 1603 })
     const identities: { provider: string; id: string }[] = []
-    for (let offset = 0; offset < first.pagination.modelTotal; offset += first.pagination.pageSize) {
+    let stride = first.pagination.pageSize
+    for (let offset = 0; offset < first.pagination.modelTotal; offset += stride) {
       const page = offset === 0 ? first : await h.run('pageSnapshot', { snapshotId: first.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: offset }) as NativeP4ModelsSnapshot
+      stride = page.pagination.pageSize
       identities.push(...page.subagentModels)
     }
     expect(identities).toEqual([...catalogModels.map(({ provider, id }) => ({ provider, id })), ...runtimeOnly, sharedId])
@@ -111,7 +252,7 @@ describe('native P4 models explicit existing-service domain', () => {
     await h.run('setModel', { backendId: 'backend-a', ...runtimeOnly[0], transport: 'runtime-sse' })
     expect(h.lease.setModel).toHaveBeenCalledExactlyOnceWith({ ...runtimeOnly[0], transport: 'runtime-sse' })
   })
-  it('rejects malformed or getter-backed runtime identities even alongside a valid catalog', async () => {
+  it('isolates malformed optional subagent metadata while rejecting its mutation', async () => {
     const h = harness()
     h.ports.readCatalog = vi.fn().mockResolvedValue({ source: 'fixed-sdk-builtin-and-models-json', providers: [], models: [] })
     const getter = vi.fn(() => 'provider-a')
@@ -120,28 +261,29 @@ describe('native P4 models explicit existing-service domain', () => {
     const accessorArray = Object.defineProperty([], '0', { get: rowGetter })
     for (const source of [[accessor], accessorArray, [null], [{ provider: 'provider-a', id: 3 }], { models: [] }, new Array(1)]) {
       vi.mocked(h.ports.readSubagentModels).mockResolvedValue(source as never)
-      await expect(h.run('snapshot')).rejects.toThrow()
+      expect((await h.run('snapshot') as NativeP4ModelsSnapshot).models).toEqual(h.metadata.models)
       await expect(h.run('setSubagentDefaults', { model: { provider: 'provider-a', id: 'model-a' }, thinking: null })).rejects.toThrow()
     }
     expect(getter).not.toHaveBeenCalled()
     expect(rowGetter).not.toHaveBeenCalled()
     expect(h.ports.setSubagentSettings).not.toHaveBeenCalled()
   })
-  it('rejects the actual union budget overflow without truncating either source', async () => {
+  it('keeps complete metadata beyond the former whole-catalog quota and pages the last identity', async () => {
     const h = harness()
     vi.mocked(h.ports.captureExisting).mockReturnValue(null)
-    const models = Array.from({ length: NATIVE_MODEL_CATALOG_LIMIT }, (_, index) => ({ provider: 'provider-a', id: `model-${index}`,
+    const models = Array.from({ length: 32768 }, (_, index) => ({ provider: 'provider-a', id: `model-${index}`,
       name: 'Model', transport: 'catalog-api', api: 'catalog-api', reasoning: false, contextWindow: 32000, maxTokens: 4096,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }))
     h.ports.readCatalog = vi.fn().mockResolvedValue({ source: 'fixed-sdk-builtin-and-models-json', providers: [], models })
     vi.mocked(h.ports.readSubagentModels).mockResolvedValue([models[0]])
-    expect((await h.run('snapshot') as NativeP4ModelsSnapshot).pagination.subagentModelTotal).toBe(NATIVE_MODEL_CATALOG_LIMIT)
+    expect((await h.run('snapshot') as NativeP4ModelsSnapshot).pagination.subagentModelTotal).toBe(models.length)
     vi.mocked(h.ports.readSubagentModels).mockResolvedValue([{ provider: 'runtime-only', id: 'last' }])
-    await expect(h.run('snapshot')).rejects.toThrow('exceeds budget')
-    await expect(h.run('setSubagentDefaults', { model: { provider: 'runtime-only', id: 'last' }, thinking: null })).rejects.toThrow('exceeds budget')
-    expect(h.ports.setSubagentSettings).not.toHaveBeenCalled()
-    vi.mocked(h.ports.readSubagentModels).mockResolvedValue(new Array(NATIVE_MODEL_CATALOG_LIMIT + 1))
-    await expect(h.run('snapshot')).rejects.toThrow('exceeds budget')
+    const full = await h.run('snapshot') as NativeP4ModelsSnapshot
+    expect(full.pagination.subagentModelTotal).toBe(models.length + 1)
+    const last = await h.run('pageSnapshot', { snapshotId: full.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: models.length }) as NativeP4ModelsSnapshot
+    expect(last.subagentModels).toEqual([{ provider: 'runtime-only', id: 'last' }])
+    await h.run('setSubagentDefaults', { model: { provider: 'runtime-only', id: 'last' }, thinking: null })
+    expect(h.ports.setSubagentSettings).toHaveBeenCalledTimes(1)
   })
   it('refreshes actual existing runtime metadata only for explicit command page intent, preserving cursor', async () => {
     const h = harness()
@@ -341,7 +483,7 @@ describe('native P4 models explicit existing-service domain', () => {
     for (const invalid of [
       { ...legacy, snapshotId: paged.snapshotId }, { ...legacy, providerOffset: 2 },
       { ...paged, snapshotId: null }, { ...paged, providerOffset: undefined },
-      { ...paged, providerOffset: -2 }, { ...paged, providerOffset: 1 }, { ...paged, providerOffset: '2' },
+      { ...paged, providerOffset: -2 }, { ...paged, providerOffset: 1.5 }, { ...paged, providerOffset: '2' },
       { ...paged, modelOffset: 0 }
     ]) expect(() => parse(invalid)).toThrow()
   })
@@ -349,7 +491,7 @@ describe('native P4 models explicit existing-service domain', () => {
     const h = harness()
     const context = { ...h.ctx, target: null }
     const run = (operation: string, args: unknown = {}) => h.domain.execute(operation, args, context)
-    const providers = ['provider-a', 'provider-b', 'provider-c'].map(id => ({ id, name: id, configured: 'unknown' as const }))
+    const providers = ['provider-a', 'provider-b', ...Array.from({ length: 30 }, (_, i) => `filler-${i}`), 'provider-c'].map(id => ({ id, name: id, configured: 'unknown' as const }))
     const hidden = new Set(['provider-c'])
     h.ports.readCatalog = vi.fn().mockResolvedValue({ source: 'fixed-sdk-builtin-and-models-json', providers, models: [] })
     vi.mocked(h.ports.readSubagentModels).mockResolvedValue(null)
@@ -366,7 +508,7 @@ describe('native P4 models explicit existing-service domain', () => {
     expect(later).toMatchObject({ providers: [{ id: 'provider-c', visible: false, configured: 'unknown' }] })
     const toggle = { ...cursor, provider: 'provider-c', visible: true }
     await expect(run('setProviderVisible', { ...toggle, providerOffset: 0 })).rejects.toThrow('unavailable on snapshot page')
-    await expect(run('setProviderVisible', { ...toggle, providerOffset: 4 })).rejects.toThrow('outside snapshot')
+    await expect(run('setProviderVisible', { ...toggle, providerOffset: providers.length })).rejects.toThrow('outside snapshot')
     await expect(h.run('setProviderVisible', toggle)).rejects.toThrow('Global provider visibility scope')
     await expect(h.domain.execute('setProviderVisible', toggle, { ...context, ownerId: 99 })).rejects.toThrow('owner retired')
     const newer = await run('snapshot') as NativeP4ModelsSnapshot

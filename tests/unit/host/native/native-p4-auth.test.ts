@@ -13,7 +13,7 @@ function fixture(withExternal = true) {
   const controller = createNativeP4AuthController({
     assertOwner() {},
     ...(withExternal ? { openExternal: async (_url: string, assertOwner: () => void) => { assertOwner() } } : {}),
-    readProviders: () => [{ id: 'exact-provider', authMethods: [{ type: 'oauth', interactive: true }] }],
+    readProviders: () => [{ id: 'exact-provider', authMethods: [{ type: 'oauth', interactive: true }, { type: 'api_key', interactive: true }] }],
     begin(_kind, provider, authType, operationId) {
       begins++
       snapshot = { receipt: {}, state: { operationId, providerId: provider, providerName: 'Display label', authType,
@@ -96,6 +96,33 @@ describe('native global provider authentication', () => {
     expect(() => f.controller.begin('login', 'exact-provider', 'oauth')).toThrow('asynchronous system URL port')
     expect(f.begins()).toBe(0)
   })
+  it('routes API-key prompts through the original global challenge without requiring a URL port', async () => {
+    const f = fixture(false)
+    expect(f.controller.read().providers?.[0]).toMatchObject({ oauthInteractive: true, apiKeyInteractive: true })
+    const state = f.controller.begin('login', 'exact-provider', 'api_key')
+    expect(state).toMatchObject({ authType: 'api_key', actualPending: true, scope: 'global' })
+    expect(state.challenge?.secret).toBe(true)
+    expect(state.links).toEqual([])
+    // Synthetic fixture input; no credential files or real authentication.
+    f.controller.reply(state.operationId!, 'original-request', 'fixture-only-response')
+    expect(f.replies()).toBe(1)
+    expect(JSON.stringify(f.controller.read())).not.toContain('fixture-only-response')
+    expect(f.controller.cancel(state.operationId!).actualPending).toBe(true)
+    let closed = false
+    const shutdown = f.controller.shutdown().then(() => { closed = true })
+    await Promise.resolve()
+    expect(closed).toBe(false)
+    f.resolve()
+    await shutdown
+    expect(closed).toBe(true)
+  })
+  it('rejects an API-key challenge whose original facade switched auth type', () => {
+    const f = fixture(false)
+    const state = f.controller.begin('login', 'exact-provider', 'api_key')
+    f.snapshot().state!.authType = 'oauth'
+    expect(() => f.controller.reply(state.operationId!, 'original-request', 'fixture-only-response')).toThrow('expired')
+    expect(f.replies()).toBe(0)
+  })
   it('retains the original source guard across cached reads and rejects replacement at eventual helper completion', async () => {
     let finish!: () => void
     const helper = new Promise<void>(resolve => { finish = resolve })
@@ -119,10 +146,11 @@ describe('native global provider authentication', () => {
     expect(() => guard()).toThrow('expired')
     finish(); await failed
   })
-  it('keeps exact OAuth type distinct from provider display labels', () => {
+  it('keeps exact auth types distinct from provider display labels', () => {
     const f = fixture()
     expect(() => f.controller.begin('login', 'Display label', 'oauth')).toThrow('unavailable')
-    expect(() => parseNativeP4ModelsArgs('login', { provider: 'exact-provider', authType: 'api_key' })).toThrow()
+    expect(parseNativeP4ModelsArgs('login', { provider: 'exact-provider', authType: 'api_key' })).toEqual({ provider: 'exact-provider', authType: 'api_key' })
+    expect(() => parseNativeP4ModelsArgs('login', { provider: 'exact-provider', authType: 'display-label' })).toThrow()
     expect(() => parseNativeP4ModelsArgs('cancelAuth', {})).toThrow()
     expect(() => parseNativeP4ModelsArgs('openAuthUrl', { operationId: 'a', linkId: 'b', url: 'https://example.invalid' })).toThrow()
   })

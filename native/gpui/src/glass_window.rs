@@ -610,7 +610,6 @@ pub(super) struct RootView {
     project_modal: Option<project_picker::ProjectModal>,
     history_bottom_hover: Option<((u64, u64), pion_ui::animation::ScalarTransition)>,
     backend: Option<backend_workspace::Workspace>,
-    system_close_notice: Option<&'static str>,
     #[cfg(target_os = "linux")]
     clipboard_read: Option<gpui::Task<()>>,
     media_dialog: Option<Entity<MediaDialog<Selection>>>,
@@ -1635,19 +1634,6 @@ impl Render for RootView {
         let surface = div().size_full().flex().child(self.sidebar.clone()).child(
             div().flex_1().min_w(px(0.)).h_full().child(main),
         );
-        // Close can be refused outside the conversation, where the normal
-        // draft controls are hidden. Keep that reason in the window itself.
-        let close_notice = self.system_close_notice.or_else(|| {
-            if backend_visible && !blocked { return None; }
-            self.backend.as_ref()?.close_notice()
-        });
-        let surface = if let Some(label) = close_notice {
-            let colors = palette.colors();
-            div().size_full().flex().flex_col().child(
-                div().w_full().flex_shrink_0().px_2().py_1().bg(rgb(colors.panel))
-                    .text_color(rgb(colors.text)).child(gpui::SharedString::from(label.to_owned())),
-            ).child(div().flex_1().min_h_0().child(surface))
-        } else { surface };
         let bottom_owner = cx.weak_entity();
         if self.backend.is_none() { self.graphics.borrow().history_bottom_glass.set(None); }
         let bottom = self.backend.is_some().then(|| canvas(move |_, window, cx| {
@@ -1984,7 +1970,8 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
         gpui_base::init(cx); init_workspace_keys(cx); cx.set_reduce_motion(preferences.reduced_motion);
         let quit_state = state.clone();
         cx.on_app_quit(move |cx| {
-            // Keep the App/window and the original Portal receiver before GPUI's timed shutdown.
+            // Graphics retains the original Portal receiver after window removal.
+            // Finish it before GPUI's timed shutdown; unknown completion retains the App.
             let picker = quit_state.borrow().picker.clone();
             if let Err(error) = file_picker::finish_blocking(&picker, cx.foreground_executor()) { retain_unknown(&error); }
             quit_state.borrow_mut().finish();
@@ -2007,34 +1994,21 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
             } else {
                 window.set_window_title("Pion — Glass UI · F12");
             }
-            // WM, window chrome and Composer /quit share one close gate.
+            // WM, window chrome and Composer /quit share one close entry.
             let should_close = Rc::new(move |window: &mut Window, cx: &mut App| {
                 if close_state.borrow().closing { return false; }
-                // Keep the original system owner alive; never poll or reissue
-                // a request from the close callback.
-                let system_blocker = {
-                    let graphics = close_state.borrow();
-                    let picker = graphics.picker.borrow();
-                    if picker.is_pending() {
-                        Some("请完成或取消原文件选择，再次关闭窗口。")
-                    } else if picker.is_busy() {
-                        Some("文件选择器的收尾结果未知。请保留当前窗口，勿重新发起选择。")
-                    } else { None }
-                };
-                let can_close = RootView::for_window(window, cx).map_or(system_blocker.is_none(), |root| root.update(cx, |root, cx| {
-                    root.system_close_notice = system_blocker;
+                // Retire the UI once. Graphics keeps the original receiver;
+                // the app-quit hook awaits it after the visible window closes.
+                close_state.borrow().picker.borrow_mut().begin_close();
+                if let Some(root) = RootView::for_window(window, cx) { root.update(cx, |root, cx| {
                     root.context_page = None;
                     root.context_scope = None;
                     if let Some(backend) = &mut root.backend {
                         backend.sync_workbench(false, cx);
                         backend.retire_auth_display(cx);
                     }
-                    let ready = system_blocker.is_none()
-                        && root.backend.as_mut().is_none_or(|backend| backend.confirm_close(&root.content, window, cx));
-                    if !ready { cx.notify(); }
-                    ready
-                }));
-                if !can_close { return false; }
+                    if let Some(backend) = &mut root.backend { backend.begin_close(cx); }
+                }); }
                 close_state.borrow_mut().finish(); true
             });
             let wm_should_close = should_close.clone();
@@ -2375,18 +2349,13 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                         let Some(backend) = &mut this.backend else { return; };
                         let close = backend.composer(event, &this.content, &this.sidebar, window, cx);
                         cx.notify();
-                        if let Some((selection, draft)) = close {
+                        if close.is_some() {
                             let root_id = cx.entity_id();
                             let should_close = should_close.clone();
                             // The WM gate updates RootView; release this subscription's borrow first.
                             window.defer(cx, move |window, cx| {
                                 let Some(root) = RootView::for_window(window, cx).filter(|root| root.entity_id() == root_id) else { return; };
-                                let current = root.update(cx, |root, cx| {
-                                    root.backend_input_allowed(window, cx) && !root.graphics.borrow().closing
-                                        && root.backend.as_ref().is_some_and(|backend| {
-                                            backend.composer_close_selection(&selection.route, &draft, &root.content, window, cx).as_ref() == Some(&selection)
-                                        })
-                                });
+                                let current = !root.read(cx).graphics.borrow().closing;
                                 if current && should_close(window, cx) { window.remove_window(); }
                             });
                         }
@@ -2481,7 +2450,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                 }
                 RootView { terminal, content, sidebar, topbar, dock, graphics: root_graphics, panel_focus: cx.focus_handle(),
                     divider_focus: BTreeMap::new(), divider_grab: None, close_press: None, settings_open: false, context_page: None, slash_auth_provider: None, context_scope: None,
-                    history_bottom_hover: None, backend, system_close_notice: None,
+                    history_bottom_hover: None, backend,
                     #[cfg(target_os = "linux")]
                     clipboard_read: None,
                     media_dialog, project_modal: None }
@@ -2508,6 +2477,24 @@ fn quit_on_first_turn(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visible_close_retires_picker_without_waiting_or_reclick() {
+        let source = include_str!("glass_window.rs");
+        let close = source.split("let should_close = Rc::new(move").nth(1).unwrap()
+            .split("let wm_should_close").next().unwrap();
+        assert!(close.contains("picker.borrow_mut().begin_close()"));
+        assert!(close.contains("backend.begin_close(cx)"));
+        assert!(close.contains("borrow_mut().finish(); true"));
+        assert!(!close.contains("is_pending()"));
+        assert!(!close.contains("is_busy()"));
+        assert!(!close.contains("finish_blocking"));
+        let quit = source.split("cx.on_app_quit(move |cx|").nth(1).unwrap()
+            .split("cx.on_window_closed").next().unwrap();
+        assert!(quit.contains("file_picker::finish_blocking(&picker, cx.foreground_executor())"));
+        assert!(quit.contains("retain_unknown(&error)"));
+        assert!(quit.contains("borrow_mut().finish()"));
+    }
 
     #[test]
     fn workspace_tab_keys_outrank_root_and_textarea_in_the_real_keymap() {

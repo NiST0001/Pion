@@ -34,8 +34,11 @@ it('defers filesystem checks to start, binds selected paths and forwards the pri
     const runtime = createNodeAgentRuntime(() => { selections++; return { nodeExecutable: process.execPath, cliPath: entry } })
     expect(selections).toBe(0)
     const onHostPipe = vi.fn()
-    const client = runtime.createClient({ cwd: dir, cliPath: '/ignored', onHostPipe })
-    expect(mock.options).toMatchObject({ nodeExecutable: process.execPath, cliPath: entry, onHostPipe })
+    const env = { PI_CODING_AGENT_DIR: '/fixture/sdk', CUSTOM_PROVIDER_TOKEN: 'fixture-only',
+      HTTPS_PROXY: 'http://fixture.invalid', WAYLAND_DISPLAY: 'wayland-fixture' }
+    const client = runtime.createClient({ cwd: dir, cliPath: '/ignored', onHostPipe, env })
+    expect(mock.options).toMatchObject({ nodeExecutable: process.execPath, cliPath: entry, onHostPipe, env })
+    expect((mock.options as { env: unknown }).env).toBe(env)
     await expect(client.start()).rejects.toThrow()
     expect(mock.starts).toBe(0)
     await writeFile(entry, '')

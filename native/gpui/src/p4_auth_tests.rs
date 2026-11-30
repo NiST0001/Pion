@@ -142,6 +142,26 @@ fn provider_snapshot_keeps_exact_catalogue_and_unknown_availability() {
     assert_eq!(snapshot.providers_availability, "available");
     assert_eq!(snapshot.providers[0].id, "Exact.Provider");
     assert!(snapshot.providers[0].oauth_interactive);
+    assert!(!snapshot.providers[0].api_key_interactive);
+}
+#[test]
+fn api_key_login_keeps_selected_type_and_original_reply_transport() {
+    let snapshot = Snapshot::decode(json!({
+        "availability":"available","scope":"global","operationId":"op","actualPending":true,
+        "authType":"api_key","phase":"waiting","message":"","challenge":{
+            "requestId":"request","method":"input","title":"Fixture prompt","secret":true
+        },"links":[],"openUrlAvailability":"unsupported",
+        "providers":[{"id":"exact","oauthInteractive":false,"apiKeyInteractive":true}]
+    })).unwrap();
+    assert!(snapshot.providers[0].api_key_interactive);
+    assert_eq!(snapshot.auth_type.as_deref(), Some("api_key"));
+    assert!(snapshot.challenge.unwrap().secret);
+    let mut state = transport();
+    let args = json!({"provider":"exact","authType":"api_key"});
+    let (ticket, _) = state.reserve("login", &args).unwrap();
+    assert!(state.can_dispatch(ticket, 9, &envelope("login", ticket, args)));
+    assert!(!state.can_dispatch(ticket, 9, &envelope("login", ticket,
+        json!({"provider":"exact","authType":"oauth"}))));
 }
 #[test]
 fn owner_snapshot_and_operation_hold_follow_real_receipts() {

@@ -76,16 +76,14 @@ export function createNativeP4SessionEffects(ports: NativeSessionEffectPorts) {
         context.assertCurrent()
         return ports.source.takeEffect(request, () => { context.assertCurrent(); ports.assertOwner(context.ownerId, request.viewEpoch) }, (effect, guard) => {
           guard()
-          // Reserve headroom inside the 1 MiB G1 frame, including JSON escaping.
-          // Reject over-budget originals; never silently clip a retained draft.
+          // Editable source text uses the connection-local segmented lane.
           const newDraft = effect.kind === 'new-draft'
           if (newDraft ? request.target.sessionPath !== null || request.target.sessionId !== null || effect.text !== '' || effect.images.length !== 0
             : !request.target.sessionPath || !request.target.sessionId) throw new Error('Actual effect target required')
-          if (typeof effect.text !== 'string' || effect.text.length > 12_000 || effect.text.includes('\0')
-            || Buffer.byteLength(JSON.stringify(effect.text), 'utf8') > 512 * 1024) throw new Error('Effect text exceeds native composer budget')
+          if (typeof effect.text !== 'string' || effect.text.includes('\0')) throw new Error('Invalid effect text')
           // Stage complete private bytes before changing NativeConvo selection.
-          const attachments = ports.attachments.importImages(ports.owner, request.target, request.effectId, effect.images, guard, Buffer.byteLength(effect.text, 'utf8'))
-          if (Buffer.byteLength(JSON.stringify({ target: request.target, text: effect.text, attachments }), 'utf8') > 512 * 1024) throw new Error('Effect payload exceeds native frame budget')
+          const attachments = ports.attachments.importImages(ports.owner, request.target, request.effectId, effect.images, guard, effect.images.length ? Buffer.byteLength(effect.text, 'utf8') : 0)
+          if (Buffer.byteLength(JSON.stringify({ target: request.target, attachments }), 'utf8') > 512 * 1024) throw new Error('Effect payload exceeds native frame budget')
           guard()
           const target = ports.conversation.adopt(request.target, guard, newDraft ? { allowNewDraft: true } : undefined)
           taken.set(request.effectId, { target, ownerId: context.ownerId, viewEpoch: request.viewEpoch, draftRevision: request.draftRevision })

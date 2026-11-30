@@ -4,7 +4,7 @@ import type { FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { sessionDiscoveryDirectory } from '../../../../src/main/agent/session-discovery'
-import { NativeHistoryReader, NATIVE_HISTORY_LIMITS, NATIVE_HISTORY_RESPONSE_BYTES } from '../../../../src/host/native/conversation/history-reader'
+import { NativeHistoryReader, NATIVE_HISTORY_RESPONSE_BYTES, type NativeHistorySourceSnapshot } from '../../../../src/host/native/conversation/history-reader'
 import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
 import { NATIVE_FILE_CHANGE } from '../../../../src/shared/desktop-protocol/native-file-change'
 import { encodeNativePreviewPng } from '../../../../src/host/native/media/attachment-preview-codec'
@@ -21,7 +21,12 @@ const memory = vi.hoisted(() => vi.fn((_cwd: string, _options: unknown, entries:
   while (node) { branch.unshift(node); node = byId.get(node.parentId) }
   return { getLeafId: () => tree.at(-1)?.id ?? null, getBranch: () => branch }
 }))
-vi.mock('@earendil-works/pi-coding-agent', () => ({ SessionManager: { inMemory: memory } }))
+vi.mock('@earendil-works/pi-coding-agent', () => ({
+  SessionManager: { inMemory: memory },
+  parseSessionEntries: (raw: string) => raw.split('\n').filter(line => line.trim()).flatMap(line => {
+    try { return [JSON.parse(line)] } catch { return [] }
+  })
+}))
 vi.mock('node:fs/promises', async importOriginal => {
   const original = await importOriginal<typeof import('node:fs/promises')>()
   return { ...original, open: vi.fn(original.open), lstat: vi.fn(original.lstat) }
@@ -62,7 +67,128 @@ afterEach(async () => {
   memory.mockClear()
 })
 
+describe('NativeHistoryReader ordinary Node source', () => {
+  const target = { cwd: '/workspace', sessionPath: '/ordinary-sdk-alias/v1.jsonl', sessionId: 'session-real', selectionRevision: 1 }
+  const snapshot = (): NativeHistorySourceSnapshot => ({
+    sessionId: 'session-real', sourceRevision: 'cached-manager-signature', leafId: 'sdk-assigned-v1-user',
+    // The SDK selected branch is authoritative; unrelated tree slots are local.
+    entries: [header, entry('unrelated-slot', 'absent-parent'), entry('sdk-assigned-v1-user', null)] as NativeHistorySourceSnapshot['entries'],
+    branch: [entry('sdk-assigned-v1-user', null)] as NativeHistorySourceSnapshot['branch']
+  })
+
+  it('uses SDK-assigned v1 IDs without native path, parser or all-tree admission', async () => {
+    const source = vi.fn(async () => snapshot())
+    const reader = new NativeHistoryReader('/unused-sdk-root', source)
+    readers.push(reader)
+    const opens = vi.mocked(fs.open).mock.calls.length
+    const stats = vi.mocked(fs.lstat).mock.calls.length
+    const response = await reader.page({ target, before: null, limit: 20, sourceRevision: null }, () => {})
+    if ('sourceInvalidated' in response) throw new Error('Unexpected invalidation')
+    expect(source).toHaveBeenCalledWith(target.sessionPath)
+    expect(response.page.entries.map(row => row.id)).toEqual(['sdk-assigned-v1-user'])
+    expect(response.sourceRevision).toBe('cached-manager-signature')
+    expect(JSON.stringify(response)).not.toContain('private')
+    expect(vi.mocked(fs.open).mock.calls.length).toBe(opens)
+    expect(vi.mocked(fs.lstat).mock.calls.length).toBe(stats)
+    expect(memory).not.toHaveBeenCalled()
+  })
+
+  it('shares the original backend for concurrent history and task reads without a native admission gate', async () => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const source = vi.fn(async () => { await gate; return snapshot() })
+    const reader = new NativeHistoryReader('unused-by-injected-backend', source)
+    readers.push(reader)
+    const opens = vi.mocked(fs.open).mock.calls.length
+    const page = reader.page({ target, before: null, limit: 80, sourceRevision: null }, () => {})
+    const tasks = reader.taskDisplay(target, () => {})
+    release()
+    const [history, display] = await Promise.all([page, tasks])
+    if (!('page' in history)) throw new Error('Expected history page')
+    expect(history.page.entries.map(item => item.id)).toEqual(['sdk-assigned-v1-user'])
+    expect(display.sourceRevision).toBe(history.sourceRevision)
+    expect(source).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(fs.open).mock.calls.length).toBe(opens)
+  })
+
+  it('rejects a different actual SDK session identity before projection', async () => {
+    const reader = new NativeHistoryReader('/unused-sdk-root', async () => ({ ...snapshot(), sessionId: 'other-session' }))
+    readers.push(reader)
+    await expect(reader.index({ target, sourceRevision: null }, () => {})).rejects.toThrow('Native history unavailable')
+  })
+})
+
 describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
+  it('pages a giant jump index by actual G1 budget without clipping IDs or total membership', async () => {
+    const count = 6000
+    const lines = Array.from({ length: count }, (_, index) => entry(`user-${index}`,
+      index === 0 ? null : `user-${index - 1}`, 'user', '😀'.repeat(80)))
+    const f = await fixture([header, ...lines])
+    let cursor = 0
+    let revision: string | null = null
+    const ids: string[] = []
+    do {
+      const response = await f.reader.index({ target: f.target, sourceRevision: revision, cursor, limit: 4096 }, () => {})
+      if ('sourceInvalidated' in response) throw new Error('unchanged source invalidated')
+      expect(response.indexPage.start).toBe(cursor)
+      expect(response.indexPage.total).toBe(count)
+      expect(response.indexPage.end).toBeGreaterThan(cursor)
+      expect(response.indexPage.end - cursor).toBeLessThan(4096)
+      expect(Buffer.byteLength(JSON.stringify(nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value: response })))).toBeLessThan(NATIVE_HISTORY_RESPONSE_BYTES)
+      for (const mark of response.index.landmarks) {
+        expect(mark.entryIndex).toBe(ids.length)
+        expect(mark.ordinal).toBe(ids.length + 1)
+        expect(mark.snippet).toBe('😀'.repeat(80))
+        ids.push(mark.entryId)
+      }
+      revision ??= response.sourceRevision
+      expect(response.sourceRevision).toBe(revision)
+      cursor = response.indexPage.end
+    } while (cursor < count)
+    expect(ids).toEqual(lines.map(line => line.id))
+    expect(memory).toHaveBeenCalledTimes(1)
+    await fs.appendFile(f.path, `\n${JSON.stringify(entry('appended', `user-${count - 1}`))}`)
+    expect(await f.reader.index({ target: f.target, sourceRevision: revision, cursor: 1 }, () => {}))
+      .toEqual({ target: f.target, sourceInvalidated: true })
+  })
+  it('reads v2 through the actual SDK without writes and keeps persisted IDs across explicit SDK open', async () => {
+    const sdk = await vi.importActual<typeof import('@earendil-works/pi-coding-agent')>('@earendil-works/pi-coding-agent')
+    memory.mockImplementationOnce((cwd, _options, entries) => sdk.SessionManager.inMemory(cwd, undefined,
+      entries as import('@earendil-works/pi-coding-agent').FileEntry[]))
+    const f = await fixture([{ ...header, version: 2 }, entry('u1', null), entry('abandoned', 'u1'),
+      entry('legacy-hook', 'u1', 'hookMessage', 'private hook'), entry('a1', 'legacy-hook', 'assistant', 'answer')])
+    const before = await fs.readFile(f.path)
+    const response = await f.reader.page(f.params, () => {})
+    expect(response.page.leafId).toBe('a1')
+    expect(response.page.entries.map(row => [row.id, row.parentId])).toEqual([
+      ['u1', null], ['legacy-hook', 'u1'], ['a1', 'legacy-hook']
+    ])
+    expect(response.page.entries[1]!.message).toBeUndefined()
+    expect(memory.mock.calls[0]![2][0].version).toBe(3)
+    expect(memory.mock.calls[0]![2][3].message.role).toBe('custom')
+    expect(await fs.readFile(f.path)).toEqual(before)
+    const index = await f.reader.index({ target: f.target, sourceRevision: response.sourceRevision }, () => {})
+    expect(index.index.leafId).toBe('a1')
+    expect(index.index.landmarks.map(mark => mark.entryId)).toEqual(['u1'])
+    expect(memory).toHaveBeenCalledTimes(1)
+    expect(await fs.readFile(f.path)).toEqual(before)
+
+    // Explicit session preparation already uses this SDK-owned open path. Its
+    // on-disk v2 migration must retain the IDs used by history and expectedLeafId.
+    const opened = sdk.SessionManager.open(f.path)
+    expect(opened.getLeafId()).toBe(response.page.leafId)
+    expect(opened.getBranch().map(row => [row.id, row.parentId])).toEqual(
+      response.page.entries.map(row => [row.id, row.parentId]))
+    const persisted = sdk.parseSessionEntries(await fs.readFile(f.path, 'utf8'))
+    expect(persisted[0]).toMatchObject({ version: 3 })
+    expect(persisted.slice(1).map(row => (row as { id: string }).id)).toEqual(['u1', 'abandoned', 'legacy-hook', 'a1'])
+    expect(await f.reader.page({ ...f.params, sourceRevision: response.sourceRevision }, () => {}))
+      .toEqual({ target: f.target, sourceInvalidated: true })
+    const refreshed = await f.reader.page({ ...f.params, anchorEntryId: 'u1' }, () => {})
+    expect(refreshed.page.leafId).toBe('a1')
+    expect(refreshed.page.entries[0]!.id).toBe('u1')
+  })
+
   it('reuses branch-wide timing and tool indexes across pages until the source changes', async () => {
     const timings = vi.spyOn(turnProjection, 'sessionTurnTimings')
     const tools = vi.spyOn(toolProjection, 'resolveHistoryTools')
@@ -106,7 +232,8 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     const indexed = await f.reader.index({ target: f.target, sourceRevision: response.sourceRevision }, () => {})
     expect(indexed.index.landmarks).toEqual([{ entryId: 'u1', entryIndex: 0, ordinal: 1, snippet: 'u1', timestamp: header.timestamp.replace('00.000', '01.000'), messageTimestamp: 1767225601000.5 }])
     await fs.appendFile(f.path, '\n')
-    await expect(f.reader.index({ target: f.target, sourceRevision: response.sourceRevision }, () => {})).rejects.toThrow()
+    await expect(f.reader.index({ target: f.target, sourceRevision: response.sourceRevision }, () => {}))
+      .resolves.toEqual({ target: f.target, sourceInvalidated: true })
   })
 
   it('reuses one private snapshot across pages/index while reopening and rechecking the actual source', async () => {
@@ -144,25 +271,59 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     expect(fs.open).toHaveBeenCalledTimes(openCount * 3)
     expect(stats).toHaveBeenCalledTimes(statCount * 3)
     expect(closes).toHaveBeenCalledTimes(3)
-    await expect(f.reader.index({ target: f.target, sourceRevision: `nh1:${'0'.repeat(64)}` }, () => {})).rejects.toThrow()
+    await expect(f.reader.index({ target: f.target, sourceRevision: `nh1:${'0'.repeat(64)}` }, () => {}))
+      .resolves.toEqual({ target: f.target, sourceInvalidated: true })
     expect(reads).toHaveBeenCalledTimes(readCount)
   })
 
-  it('invalidates append and branch replacements and rejects the old exact revision', async () => {
+  it('returns typed invalidation for verified appends and branch replacements while retaining the new cache', async () => {
     const f = await fixture([header, entry('u1', null), entry('old', 'u1')])
     const first = await f.reader.page(f.params, () => {})
     await fs.appendFile(f.path, `\n${JSON.stringify(entry('new', 'u1'))}`)
-    await expect(f.reader.index({ target: f.target, sourceRevision: first.sourceRevision }, () => {})).rejects.toThrow()
+    await expect(f.reader.index({ target: f.target, sourceRevision: first.sourceRevision }, () => {}))
+      .resolves.toEqual({ target: f.target, sourceInvalidated: true })
     const appended = await f.reader.page(f.params, () => {})
     expect(appended.page.entries.map(value => value.id)).toEqual(['u1', 'new'])
     expect(memory).toHaveBeenCalledTimes(2)
     const replacement = join(f.bucket, 'replacement.jsonl')
     await fs.writeFile(replacement, [header, entry('other', null)].map(value => JSON.stringify(value)).join('\n'))
     await fs.rename(replacement, f.path)
-    await expect(f.reader.page({ ...f.params, sourceRevision: appended.sourceRevision }, () => {})).rejects.toThrow()
+    await expect(f.reader.page({ ...f.params, sourceRevision: appended.sourceRevision }, () => {}))
+      .resolves.toEqual({ target: f.target, sourceInvalidated: true })
     const replaced = await f.reader.index({ target: f.target, sourceRevision: null }, () => {})
     expect(replaced.index.landmarks.map(value => value.entryId)).toEqual(['other'])
     expect(memory).toHaveBeenCalledTimes(3)
+  })
+
+  it('locates exact fresh-branch anchors with live probes and preserves missing-anchor displays through typed invalidation', async () => {
+    const f = await fixture([header, entry('u1', null), entry('abandoned', 'u1'),
+      entry('u2', 'u1'), entry('u3', 'u2'), entry('u4', 'u3')])
+    const anchored = await f.reader.page({ ...f.params, anchorEntryId: 'u2', limit: 2,
+      liveProbes: ['sdk:u2'] }, () => {})
+    expect(anchored.page).toMatchObject({ start: 1, end: 3, total: 4, leafId: 'u4' })
+    expect(anchored.page.entries.map(row => row.id)).toEqual(['u2', 'u3'])
+    expect(anchored.liveMatches).toEqual([{ entryId: 'u2', position: 1 }])
+    const tail = await f.reader.page({ ...f.params, anchorEntryId: 'u4', limit: 2 }, () => {})
+    expect(tail.page.entries.map(row => row.id)).toEqual(['u3', 'u4'])
+    for (const anchorEntryId of ['missing', 'abandoned']) {
+      await expect(f.reader.page({ ...f.params, anchorEntryId, limit: 2 }, () => {}))
+        .resolves.toEqual({ target: f.target, sourceInvalidated: true })
+    }
+    expect(memory).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns real malformed and I/O failures rather than stale receipts even with an outdated revision', async () => {
+    const f = await fixture()
+    const first = await f.reader.page(f.params, () => {})
+    const params = { ...f.params, sourceRevision: first.sourceRevision }
+    await fs.writeFile(f.path, '{broken')
+    await expect(f.reader.page(params, () => {})).rejects.toThrow('Native history unavailable')
+    await expect(f.reader.index({ target: f.target, sourceRevision: first.sourceRevision }, () => {}))
+      .rejects.toThrow('Native history unavailable')
+    await fs.unlink(f.path)
+    await expect(f.reader.page(params, () => {})).rejects.toThrow('Native history unavailable')
+    await expect(f.reader.index({ target: f.target, sourceRevision: first.sourceRevision }, () => {}))
+      .rejects.toThrow('Native history unavailable')
   })
 
   it('invalidates metadata-only changes, same-size writes, malformed files and mismatched target identities', async () => {
@@ -177,7 +338,8 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     await f.reader.page(f.params, () => {})
     expect(memory).toHaveBeenCalledTimes(3)
     await fs.writeFile(f.path, [header, entry('u2', null)].map(value => JSON.stringify(value)).join('\n'))
-    await expect(f.reader.page({ ...f.params, sourceRevision: first.sourceRevision }, () => {})).rejects.toThrow()
+    await expect(f.reader.page({ ...f.params, sourceRevision: first.sourceRevision }, () => {}))
+      .resolves.toEqual({ target: f.target, sourceInvalidated: true })
     const changed = await f.reader.page(f.params, () => {})
     expect(changed.page.entries[0]!.id).toBe('u2')
     await fs.writeFile(f.path, '{broken')
@@ -279,8 +441,8 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     }
     const f = await fixture([header, clean(entry('orphan', null, 'user', [image])),
       clean(entry('u1', null, 'user', [{ type: 'text', text: 'caption' }, image,
-        { ...image, data: 'file:///private.png' }, { ...image, mimeType: 'image/gif', data: 'R0lGODlh' },
-        { ...image, screenshot: true }])), clean(entry('a1', 'u1', 'assistant', [image])),
+        { ...image, data: 'file:///private.png' }, { ...image, mimeType: 'image/gif', data: 'R0lGODlh' }])),
+      clean(entry('a1', 'u1', 'assistant', [image])),
       clean(entry('u2', 'a1', 'user', [{ ...image, mimeType: 'image/webp' }]))])
     let selected = true
     const page = await f.reader.page(f.params, () => {}, { assertSelected: () => { if (!selected) throw Error('retired') } })
@@ -300,7 +462,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     expect(nativeDisplayPayload({ kind: 'event', value: { role: 'user', _pionUserImages: image } })).toEqual({ kind: 'event', value: { role: 'user' } })
     selected = false
     expect(projected()).toEqual(page.page)
-  }
+  })
 
   it('keeps exhausted preview slots and omits media from histories with off-branch screenshot provenance', async () => {
     const targetImage = { type: 'image', mimeType: 'image/png', data: 'AAAA' }
@@ -379,13 +541,13 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
       entry('late-call', 'repeat-outside', 'assistant', [call('duplicate', 'write')])])
     const value = await f.reader.page({ ...f.params, before: 9, limit: 7 }, () => {})
     const ids = ['missing', 'conflict', 'invalid', 'duplicate', 'repeated', 'orphan', 'safe']
-    const wire = nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value }) as { value: typeof value }
+    const wire = nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value }, 'session.history.page') as { value: typeof value }
     for (const page of [value.page, wire.value.page]) {
       expect(page.entries.map(row => row.id)).toEqual(ids)
       expect(page.entries.map(row => row.message)).toEqual(ids.map(toolCallId => ({
         role: 'toolResult', toolCallId, isError: false, timestamp: 1767225601000.5,
-        content: [], ...(page === wire.value.page && toolCallId === 'safe'
-          ? { toolName: 'read', _pionToolSummary: '输出已省略（1 段文本）' } : {})
+        // The fixture's private source marker also excludes the linked result summary.
+        content: []
       })))
       expect(JSON.stringify(page)).not.toMatch(/retained read output|raw-result|raw-details|raw-argument|_pionFileChange/)
     }
@@ -402,14 +564,13 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     Object.assign(write.message, { toolCallId: 'write-call', toolName: 'write', isError: false, [NATIVE_FILE_CHANGE]: { fake: true } })
     const f = await fixture([header, entry('u1', null), assistant, edit, write])
     const value = await f.reader.page({ ...f.params, limit: 2 }, () => {})
-    const wire = nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value }) as { value: typeof value }
+    const wire = nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value }, 'session.history.page') as { value: typeof value }
     expect(wire.value.page.entries.map(row => row.message?.[NATIVE_FILE_CHANGE])).toEqual([
       { version: 1, userEntryId: 'u1', path: 'src/example.ts', kind: 'edit', additions: 3, deletions: 1, diff: '-1 old\n+1 new', omittedLines: 2 },
       { version: 1, userEntryId: 'u1', path: 'README', kind: 'write', additions: 2, deletions: 0, diff: '+1 中文\n+2 ', omittedLines: 0 }
     ])
-    expect(wire.value.page.entries.map(row => row.message?._pionToolSummary)).toEqual([
-      '输出已省略（1 段文本）', '输出已省略（1 段文本）'
-    ])
+    // File-change receipts remain independent of the fixture's private output marker.
+    expect(wire.value.page.entries.map(row => row.message?._pionToolSummary)).toEqual([undefined, undefined])
     expect(JSON.stringify(wire)).not.toMatch(/private|fake|arguments|details|unused/)
     expect(JSON.stringify(value)).not.toMatch(/private|fake|arguments|details|unused|_pionFileChange/)
     expect(JSON.stringify(nativeDisplayPayload({ kind: 'event', value }))).not.toContain(NATIVE_FILE_CHANGE)
@@ -564,9 +725,12 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
   })
 
   it.each([
-    ['duplicate decoded keys', '{"type":"session","version":3,"id":"session-real","cwd":"/workspace","timestamp":"2026-01-01","nested":{"a":1,"\\u0061":2}}'],
     ['partial last line', `${JSON.stringify(header)}\n{"type":`],
-    ['old version', JSON.stringify({ ...header, version: 2 })],
+    ['v1 without persisted tree IDs', [ { ...header, version: 1 },
+      { type: 'message', timestamp: header.timestamp, message: { role: 'user', content: 'legacy' } }
+    ].map(value => JSON.stringify(value)).join('\n')],
+    ['unversioned v1 without persisted tree IDs', JSON.stringify({ ...header, version: undefined })],
+    ['unknown future version', JSON.stringify({ ...header, version: 4 })],
     ['wrong header owner', JSON.stringify({ ...header, cwd: '/other' })],
     ['oversized header identity', JSON.stringify({ ...header, id: 's'.repeat(513) })],
     ['NUL header identity', JSON.stringify({ ...header, id: 'session-real\0' })],
@@ -666,7 +830,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     await f.reader.shutdown()
   })
 
-  it.each(['replacement', 'unreadable'] as const)('permanently retires after final-pass ancestor %s even after restoration', async kind => {
+  it.each(['replacement', 'unreadable'] as const)('discards a final-pass ancestor %s failure and permits a fresh read after restoration', async kind => {
     const f = await fixture()
     const ancestor = join(f.root, 'ancestor')
     const root = join(ancestor, 'agent')
@@ -679,6 +843,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     const params = { ...f.params, target: { ...f.target, sessionPath: path } }
     await reader.page(params, () => {})
     memory.mockClear()
+    await fs.appendFile(path, '\n') // Invalidate the byte cache to enter the read hook below.
     const moved = `${ancestor}-held`
     let finalPass = false
     const opened = new Set<FileHandle>()
@@ -716,15 +881,14 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
       await fs.rename(moved, ancestor)
     }
     vi.mocked(fs.lstat).mockImplementation(actualFs.lstat)
-    const openCalls = vi.mocked(fs.open).mock.calls.length
-    await expect(reader.page(params, () => {})).rejects.toThrow()
-    await expect(reader.index({ target: params.target, sourceRevision: null }, () => {})).rejects.toThrow()
-    expect(vi.mocked(fs.open).mock.calls.length).toBe(openCalls)
-    expect(memory).not.toHaveBeenCalled()
+    const restored = await reader.page(params, () => {})
+    expect(restored.page.entries.map(row => row.id)).toEqual(['u1'])
+    await reader.index({ target: params.target, sourceRevision: restored.sourceRevision }, () => {})
+    expect(memory).toHaveBeenCalledTimes(1)
     await reader.shutdown()
   })
 
-  it('rejects symlinks in root ancestors before SDK intake', async () => {
+  it('reads configured SDK root ancestor aliases without changing logical session paths', async () => {
     const f = await fixture()
     const alias = `${f.root}-alias`
     roots.push(alias)
@@ -736,33 +900,87 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     await fs.writeFile(path, JSON.stringify(header))
     const reader = new NativeHistoryReader(root)
     readers.push(reader)
-    await expect(reader.page({ ...f.params, target: { ...f.target, sessionPath: path } }, () => {})).rejects.toThrow()
-    expect(memory).not.toHaveBeenCalled()
+    const before = await fs.readFile(path)
+    const result = await reader.page({ ...f.params, target: { ...f.target, sessionPath: path } }, () => {})
+    expect(result.target.sessionPath).toBe(path)
+    expect(result.page.total).toBe(0)
+    expect(memory).toHaveBeenCalledTimes(1)
+    expect(await fs.readFile(path)).toEqual(before)
+  })
+
+  it('retries a concurrent runtime metadata append without retiring the reader or writing the source', async () => {
+    const f = await fixture()
+    let appended = false
+    const metadata = { type: 'session_info', id: 'info1', parentId: 'u1', timestamp: header.timestamp, name: 'renamed' }
+    vi.mocked(fs.open).mockImplementation(async (...args) => {
+      const handle = await actualFs.open(...args)
+      if (!String(args[0]).endsWith('/history.jsonl')) return handle
+      return new Proxy(handle, { get(target, property) {
+        if (property === 'read') return async (...readArgs: unknown[]) => {
+          const result = await Reflect.apply(target.read, target, readArgs)
+          if (!appended) {
+            appended = true
+            await fs.appendFile(f.path, `\n${JSON.stringify(metadata)}`)
+            // An unrelated session changes the bucket stamp as well.
+            await fs.writeFile(join(f.bucket, 'other.jsonl'), JSON.stringify(header))
+          }
+          return result
+        }
+        const value = Reflect.get(target, property, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      } })
+    })
+    const result = await f.reader.page(f.params, () => {})
+    expect(appended).toBe(true)
+    expect(result.page.entries.map(row => row.id)).toEqual(['u1', 'info1'])
+    const before = await fs.readFile(f.path)
+    expect((await f.reader.index({ target: f.target, sourceRevision: result.sourceRevision }, () => {})).sourceRevision)
+      .toBe(result.sourceRevision)
+    expect(await fs.readFile(f.path)).toEqual(before)
+  })
+
+  it('invalidates a stale revision after metadata append while allowing a fresh read on the same owner', async () => {
+    const f = await fixture()
+    const first = await f.reader.page(f.params, () => {})
+    await fs.appendFile(f.path, `\n${JSON.stringify({ type: 'custom', customType: 'pion:runtime',
+      id: 'metadata', parentId: 'u1', timestamp: header.timestamp, data: {} })}`)
+    await expect(f.reader.index({ target: f.target, sourceRevision: first.sourceRevision }, () => {}))
+      .resolves.toEqual({ target: f.target, sourceInvalidated: true })
+    const refreshed = await f.reader.page(f.params, () => {})
+    expect(refreshed.sourceRevision).not.toBe(first.sourceRevision)
+    expect(refreshed.page.entries.map(row => row.id)).toEqual(['u1', 'metadata'])
+    expect((await f.reader.index({ target: f.target, sourceRevision: refreshed.sourceRevision }, () => {})).index.totalEntries).toBe(2)
   })
 
   it.each(['source bytes', 'line bytes', 'line nodes', 'total nodes', 'depth', 'entries'] as const)(
-    'rejects the %s intake budget without repair, truncation or SDK intake', async kind => {
+    'reads beyond the former %s intake cap without writing the source', async kind => {
       const f = await fixture()
-      if (kind === 'source bytes') await fs.truncate(f.path, NATIVE_HISTORY_LIMITS.sourceBytes + 1)
-      else {
-        let raw: string
-        const custom = (id: string, data?: unknown) => ({ type: 'custom', id, parentId: null, timestamp: header.timestamp,
-          ...(data === undefined ? {} : { data }) })
-        if (kind === 'line bytes') raw = JSON.stringify(custom('c', 'x'.repeat(NATIVE_HISTORY_LIMITS.lineBytes)))
-        else if (kind === 'line nodes') raw = JSON.stringify(custom('c', Array(NATIVE_HISTORY_LIMITS.lineNodes).fill(null)))
-        else if (kind === 'depth') raw = `${JSON.stringify(header)}\n${JSON.stringify(custom('c')).slice(0, -1)},"data":${'['.repeat(NATIVE_HISTORY_LIMITS.depth + 1)}0${']'.repeat(NATIVE_HISTORY_LIMITS.depth + 1)}}`
-        else if (kind === 'entries') raw = [JSON.stringify(header), ...Array.from({ length: NATIVE_HISTORY_LIMITS.entries + 1 }, (_, i) => JSON.stringify(custom(`c${i}`)))].join('\n')
-        else raw = [JSON.stringify(header), ...Array.from({ length: 20 }, (_, i) => JSON.stringify(custom(`c${i}`, Array(60_000).fill(null))))].join('\n')
-        if (kind === 'line bytes' || kind === 'line nodes') raw = `${JSON.stringify(header)}\n${raw}`
-        await fs.writeFile(f.path, raw)
-      }
+      const custom = (id: string, data?: unknown) => ({ type: 'custom', id, parentId: null, timestamp: header.timestamp,
+        ...(data === undefined ? {} : { data }) })
+      let raw: string
+      if (kind === 'source bytes' || kind === 'line bytes') {
+        raw = JSON.stringify(custom('c', 'x'.repeat((kind === 'source bytes' ? 64 : 8) * 1024 * 1024 + 1)))
+      } else if (kind === 'line nodes') raw = JSON.stringify(custom('c', Array(100_001).fill(null)))
+      else if (kind === 'depth') raw = `${JSON.stringify(custom('c')).slice(0, -1)},"data":${'['.repeat(256)}0${']'.repeat(256)}}`
+      else if (kind === 'entries') raw = Array.from({ length: 100_001 }, (_, i) => JSON.stringify(custom(`c${i}`))).join('\n')
+      else raw = Array.from({ length: 20 }, (_, i) => JSON.stringify(custom(`c${i}`, Array(60_000).fill(null)))).join('\n')
+      await fs.writeFile(f.path, `${JSON.stringify(header)}\n${raw}`)
       const before = await fs.stat(f.path, { bigint: true })
-      await expect(f.reader.page(f.params, () => {})).rejects.toThrow()
-      expect(memory).not.toHaveBeenCalled()
+      const result = await f.reader.page(f.params, () => {})
+      expect(result.page.entries.at(-1)?.type).toBe('custom')
+      expect(memory).toHaveBeenCalledTimes(1)
       const after = await fs.stat(f.path, { bigint: true })
       expect([after.ino, after.size, after.mtimeNs]).toEqual([before.ino, before.size, before.mtimeNs])
     }
   )
+
+  it('uses SDK JSON key semantics for opaque metadata', async () => {
+    const f = await fixture()
+    await fs.writeFile(f.path, `${JSON.stringify(header)}\n${JSON.stringify(entry('u1', null)).slice(0, -1)},"opaque":{"a":1,"\\u0061":2}}`)
+    const result = await f.reader.page(f.params, () => {})
+    expect(result.page.entries.map(row => row.id)).toEqual(['u1'])
+    expect(memory.mock.calls[0]![2][1].opaque).toEqual({ a: 2 })
+  })
 
   it('holds ancestor descriptor closes after owner retirement', async () => {
     const f = await fixture()
@@ -854,17 +1072,38 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     expect(memory).not.toHaveBeenCalled()
   })
 
-  it('refuses over-budget text without truncating or changing the source', async () => {
-    const body = 'x'.repeat(NATIVE_HISTORY_RESPONSE_BYTES)
+  it('charges the clipped G1 projection for large text, preserving the full source and private snapshot', async () => {
+    const body = 'x'.repeat(8 * 1024 * 1024 + 1)
     const f = await fixture([header, entry('u1', null, 'user', body)])
     const before = await fs.readFile(f.path)
-    await expect(f.reader.page(f.params, () => {})).rejects.toThrow()
+    const value = await f.reader.page(f.params, () => {})
+    const wire = nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value }, 'session.history.page') as { value: typeof value }
+    expect(Buffer.byteLength(JSON.stringify(wire))).toBeLessThan(NATIVE_HISTORY_RESPONSE_BYTES)
+    expect(wire.value.page.entries[0]!.message!.content).toMatchObject([{
+      _pionDisplayTruncation: { version: 1, displayOnly: true, truncated: true, fields: ['text'] }
+    }])
     expect(await fs.readFile(f.path)).toEqual(before)
     expect(memory.mock.calls[0]![2][1].message.content).toBe(body)
-    // A response budget failure occurs after verified source close; it leaves
-    // the reader available for a smaller physical page, without trimming text.
-    const empty = await f.reader.page({ ...f.params, before: 0 }, () => {})
-    expect(empty.page).toMatchObject({ entries: [], start: 0, end: 0, total: 1 })
+    const index = await f.reader.index({ target: f.target, sourceRevision: value.sourceRevision }, () => {})
+    expect(index.index.landmarks[0]!.snippet).toBe('x'.repeat(160))
+  })
+
+  it('keeps an oversized message metadata slot readable and bounds dense pages around their real cursor', async () => {
+    const calls = Array.from({ length: 20_000 }, (_, i) => ({ type: 'toolCall', id: `call-${i}`, name: 'read' }))
+    const f = await fixture([header, entry('a1', null, 'assistant', calls), entry('u1', 'a1')])
+    const oversized = await f.reader.page({ ...f.params, before: 1, limit: 1 }, () => {})
+    expect(oversized.page).toMatchObject({ start: 0, end: 1, total: 2, entries: [{ id: 'a1', type: '_pion_omitted' }] })
+    const next = await f.reader.page({ ...f.params, limit: 1, sourceRevision: oversized.sourceRevision }, () => {})
+    expect(next.page.entries.map(row => row.id)).toEqual(['u1'])
+    const dense = await fixture([header, ...Array.from({ length: 4 }, (_, i) => entry(`a${i}`, i ? `a${i - 1}` : null,
+      'assistant', calls.slice(0, 1800)))])
+    const tail = await dense.reader.page(dense.params, () => {})
+    expect(tail.page.end).toBe(4)
+    expect(tail.page.start).toBeGreaterThan(0)
+    expect(tail.page.entries.map(row => row.id)).toEqual(Array.from({ length: 4 - tail.page.start }, (_, i) => `a${tail.page.start + i}`))
+    const anchored = await dense.reader.page({ ...dense.params, anchorEntryId: 'a0' }, () => {})
+    expect(anchored.page.start).toBe(0)
+    expect(anchored.page.entries[0]!.id).toBe('a0')
   })
 
   it('fences stale selections before I/O and keeps the connection reader available for a current caller', async () => {

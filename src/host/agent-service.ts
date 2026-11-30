@@ -1,4 +1,7 @@
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { NativeTextTransport } from './native/conversation/text-transport'
+import { NATIVE_TEXT_METHODS, type NativeTextMethod } from '../shared/desktop-protocol/native-text-transport'
+import type { NativeDraftKey } from '../shared/desktop-protocol/native-drafts'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -138,10 +141,11 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
   const owner = new ConnectionOwner()
   const assertCurrent = () => owner.assertCurrent()
   const verifyConnection = async () => assertCurrent()
-  const externalOpener = paths.externalOpener ? new NativeSystemUrlOpener(paths.externalOpener, () => owner.assertCurrent()) : undefined
+  const hasSystemOpener = !readOnly && (paths.externalOpener !== undefined || process.platform === 'linux')
+  const externalOpener = hasSystemOpener ? new NativeSystemUrlOpener(paths.externalOpener, assertCurrent) : undefined
   const terminal = readOnly ? undefined : new TerminalService(paths.nodePtyRoot
     ? createNativePtyLoader({ addonRoot: paths.nodePtyRoot, nodeExecutable: paths.nodeExecutable })
-    : async () => { throw new Error('Native Node ABI PTY runtime unavailable') })
+    : undefined)
   terminal?.bindOwner(1, { isDestroyed: () => !owner.isCurrent, send: () => {} })
   const notifications = readOnly ? undefined : new NativeNotificationService({
     executable: paths.notificationExecutable, assertCurrent: () => owner.assertCurrent(),
@@ -166,6 +170,8 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
   }
   // Fixed connection root; no reader or SDK session is opened by status/initialization.
   let historyReader: NativeHistoryReader | undefined
+  const getHistoryReader = (): NativeHistoryReader => historyReader ??= new NativeHistoryReader(sdk.agentDir,
+    readOnly ? undefined : sessionPath => bridge.getSessionHistorySnapshot(sessionPath))
   const runStore = new RunStore(join(userData, 'pion-runs.json'))
   const settings = new AppSettings(join(userData, 'pion-settings.json'))
   const visibility = new ProviderVisibilityStore(join(userData, 'pion-provider-visibility.json'))
@@ -295,7 +301,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
   const textReferences = new NativeTextReferenceStore(owner)
   const jpegPreview = readOnly ? undefined : new NativeJpegPreviewWorker(owner, paths.previewExecutable)
   const remoteOperations = new Set<NativeRemoteResourceService>()
-  const ordinaryOpener = paths.externalOpener ? new NativeSystemUrlOpener(paths.externalOpener, () => owner.assertCurrent()) : undefined
+  const ordinaryOpener = hasSystemOpener ? new NativeSystemUrlOpener(paths.externalOpener, assertCurrent) : undefined
   const remoteOpen = new NativeRemoteResourceService(owner, { externalOpener: ordinaryOpener })
   const remoteResources = () => new NativeRemoteResourceService(owner, readOnly ? {} : {
     jpegEncoder: new NativeJpegPreviewWorker(owner, paths.previewExecutable)
@@ -316,7 +322,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
   let nativeConversationUsed = false
   const legacyMutations = new Set(['agent.start', 'agent.stop', 'agent.send', 'agent.queue', 'agent.abort',
     'agent.mode.set', 'agent.yolo.set', 'session.switch', 'session.new'])
-  const invokeConversation = async (method: string, params: unknown): Promise<unknown> => {
+  const invokeConversation = async (method: string, params: unknown, onAccepted?: () => void, onInvoked?: () => void): Promise<unknown> => {
     owner.assertCurrent()
     const p = params as Record<string, unknown>
     // Preserve the actual RPC acceptance receipt inside the conversation ledger.
@@ -327,9 +333,9 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
         if (method === 'agent.abort') return bridge.abortNativeConversation(p.target as NativeConversationTarget, p.expectedBackendId as string)
         if (typeof p.expectedBackendId === 'string') return bridge.dispatchNativePrepared(
           p.target as NativeConversationTarget, p.expectedBackendId, method === 'agent.send' ? 'send' : 'queue',
-          p.message as string, p.images as ImageContent[] | undefined)
-        return method === 'agent.send' ? bridge.send(p.message as string, p.images as ImageContent[] | undefined)
-          : bridge.queue(p.message as string, p.images as ImageContent[] | undefined)
+          p.message as string, p.images as ImageContent[] | undefined, onAccepted, onInvoked)
+        return method === 'agent.send' ? bridge.send(p.message as string, p.images as ImageContent[] | undefined, undefined, onAccepted, onInvoked)
+          : bridge.queue(p.message as string, p.images as ImageContent[] | undefined, undefined, onAccepted, onInvoked)
       })
     }
     if (method === 'session.state') {
@@ -353,8 +359,19 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
   }
   const conversation = createNativeConversationService({ invoke: invokeConversation,
     assertCurrent: () => owner.assertCurrent(),
+    tracksSendInvocation: true,
     prepare: (target, guard, expectedBackendId) => bridge.withSessionOperation(() =>
       bridge.prepareNativeConversation(target, guard, undefined, expectedBackendId)),
+    captureSend: async (target, guard) => {
+      const check = () => {
+        guard()
+        if (readOnly || nativeDocumentClosed) throw new Error('Conversation input retired')
+      }
+      check()
+      const lease = await bridge.captureNativeConversationSend(target, check)
+      return { ...lease, dispatch: (kind, message, images, accepted, onInvoked) =>
+        bridge.withSessionOperation(() => lease.dispatch(kind, message, images, accepted, onInvoked)) }
+    },
     prepareNew: (target, mode, guard) => bridge.withSessionOperation(() => bridge.prepareNativeNewConversation(target, mode, () => {
       guard()
       if (readOnly || nativeDocumentClosed) throw new Error('Draft startup unavailable')
@@ -389,15 +406,21 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
       clipboardRequests.add(request); clipboardRequestHighWater = intent.requestId
       return privateCopyInvocation.run(Object.freeze({ request, requestId: intent.requestId, assertCurrent: check }), execute)
     },
-    resolveReferences: (ids, logical, actual, guard, message) => textReferences.resolve(owner, ids, [logical, actual], guard, message),
+    resolveReferences: (ids, logical, actual, guard, message) => ids.length ? textReferences.resolve(owner, ids, [logical, actual], guard, message) : (guard(), message),
     consumeReferences: ids => textReferences.consume(owner, ids, () => owner.assertCurrent()),
     attachmentsAccepted: (ids, target) => { attachments.release(owner, JSON.stringify({ target, ids }), () => owner.assertCurrent()) },
     preparedTarget: (logical, actual, guard, ids) => rebindNativeInputScopes(attachments, textReferences, owner, logical, actual, guard, ids),
-    resolveAttachments: (ids, logical, actual, guard, length) => attachments.resolve(owner, ids, [logical, actual], guard, length),
+    resolveAttachments: (ids, logical, actual, guard, length) => {
+      if (!ids.length) { guard(); return [] }
+      const request = originalRequest.getStore()
+      const message = request?.method === 'conversation.send' ? (request.params as { message: string }).message : undefined
+      const mediaTextBytes = typeof message === 'string' ? Math.max(0, length - Buffer.byteLength(message, 'utf8')) : length
+      return attachments.resolve(owner, ids, [logical, actual], guard, mediaTextBytes)
+    },
     validateTarget: async (target, guard) => {
       guard()
       if (!target.sessionPath || !target.sessionId) throw new Error('Existing history identity required')
-      const reader = historyReader ??= new NativeHistoryReader(sdk.agentDir)
+      const reader = getHistoryReader()
       await reader.index({ target: { ...target, sessionPath: target.sessionPath, sessionId: target.sessionId },
         sourceRevision: null }, guard)
       guard()
@@ -429,7 +452,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
       // Keep the exact original even if its take completed after selection retirement.
       const source = retainedQueueEdits.get(key) ?? result
       retainedQueueEdits.set(key, source)
-      const receipts = attachments.importImages(owner, target, source.runId, source.images, () => owner.assertCurrent(), Buffer.byteLength(source.text, 'utf8'))
+      const receipts = attachments.importImages(owner, target, source.runId, source.images, () => owner.assertCurrent(), source.images.length ? Buffer.byteLength(source.text, 'utf8') : 0)
       retainedQueueEdits.delete(key)
       return { text: source.text, attachments: receipts }
     }
@@ -524,6 +547,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
     adopted: (target, epoch, ownerId) => {
       assertEffectOwner(ownerId, epoch)
       drafts.selected(target)
+      textTransport.retireStale()
       businessSelectionIncarnation++
       refreshNativeSelectionReceipt()
       if (JSON.stringify(nativeSelectionReceipt?.target) !== JSON.stringify(target)) throw new Error('Session effect selection registration failed')
@@ -645,7 +669,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
         readPersistedTaskDisplay: async context => {
           const target = context.target
           if (!target?.sessionPath || !target.sessionId) return undefined
-          const reader = historyReader ??= new NativeHistoryReader(sdk.agentDir)
+          const reader = getHistoryReader()
           return reader.taskDisplay({ ...target, sessionPath: target.sessionPath, sessionId: target.sessionId }, context.assertCurrent)
         },
         getRunTelemetry: query => bridge.getRunTelemetry(query),
@@ -676,7 +700,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
       usageDomain, commandDomain,
       ...(notifications ? [createNativeNotificationSettingsDomain(settings, notifications)] : []),
       ...(terminal ? [createNativeP6TerminalDomain({ service: terminal, ownerId: 1,
-        available: !!paths.nodePtyRoot, assertCurrent: () => owner.assertCurrent(),
+        assertCurrent: () => owner.assertCurrent(),
         assertCwd: cwd => destinations.capture(cwd, () => {
           owner.assertCurrent(); bridge.assertWorktreeMutationAvailable()
         })
@@ -707,7 +731,13 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
   const event = { sender: surface.webContents, senderFrame: frame } as unknown as IpcMainInvokeEvent
   let closing: Promise<void> | undefined
   const producers = new Set<Promise<unknown>>()
+  const textTransport = new NativeTextTransport(() => { owner.assertCurrent(); if (readOnly || nativeDocumentClosed) throw new Error('Text transport unavailable') },
+    (operation, params) => operation === 'drafts.save' || (operation === 'drafts.load' && Object.hasOwn(params, 'key'))
+      ? drafts.captureTextSource(params.target as NativeConversationTarget, params.key as NativeDraftKey, params.expectedRevision as number)
+      : operation === 'queue.edit' ? () => owner.assertCurrent()
+      : conversation.assertSelected(params.target as NativeConversationTarget))
   const retire = () => {
+    textTransport.retire()
     unsubscribeVerificationCompletion?.()
     toolSummaries.clear()
     conversation.retire()
@@ -766,6 +796,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
     shutdown,
     notifyNativeDocumentClosed() {
       nativeDocumentClosed = true
+      textTransport.retire()
       conversation.retire()
       toolSummaries.clear()
       clipboard?.ownerClosed(owner, nativeDocument)
@@ -783,7 +814,17 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
       }
       if (nativeConversationUsed && legacyMutations.has(request.method)) return Promise.reject(new Error('Native conversation owns session mutations'))
       if (request.method === 'conversation.select' || request.method === 'project.select') nativeConversationUsed = true
+      let preparedText: ReturnType<NativeTextTransport['resolve']>
       const operation = owner.run(async () => {
+        if (NATIVE_TEXT_METHODS.includes(request.method as NativeTextMethod)) {
+          parseAgentRequest(JSON.stringify(request))
+          return textTransport.request(request.method as NativeTextMethod, JSON.stringify(request.params))
+        }
+        if (request.method === 'conversation.send' || request.method === 'drafts.save') {
+          parseAgentRequest(JSON.stringify(request))
+          preparedText = textTransport.resolve(request.method, request.params)
+          if (preparedText) request = { ...request, params: preparedText.params }
+        }
         if (request.method === 'business.request') {
           const envelope = parseNativeBusinessRequest(JSON.stringify(request.params))
           if (envelope.domain === 'commands' && envelope.operation === NATIVE_DIAGNOSTICS_OPERATION) {
@@ -829,6 +870,10 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
               owner.assertCurrent()
               const value = publishNativeSessionEffectResponse({ ...envelope, domain: 'sessions' }, result)
               if (envelope.operation === 'effect.ack') sessionEffectContexts.delete(args.effectId)
+              const payload = value.payload as Record<string, unknown>
+              if (envelope.operation === 'effect.take' && typeof payload.text === 'string' && Buffer.byteLength(payload.text, 'utf8') > 16 * 1024) {
+                return { ...value, payload: { ...payload, text: textTransport.download({ target: payload.target }, payload.text) } }
+              }
               return value
             } finally { effectPending = false }
           }
@@ -872,7 +917,11 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
           return value
         }
         if (request.method.startsWith('drafts.')) {
-          return drafts.execute(request.method as NativeDraftMethod | 'drafts.list', JSON.stringify(request.params))
+          const value = await drafts.execute(request.method as NativeDraftMethod | 'drafts.list', JSON.stringify(request.params))
+          if (request.method === 'drafts.load' && 'text' in value && Buffer.byteLength(value.text, 'utf8') > 16 * 1024) {
+            return { ...value, text: textTransport.download({ ...(request.params as Record<string, unknown>), expectedRevision: value.revision }, value.text) }
+          }
+          return value
         }
         if (request.method === 'pending.target') {
           const { params } = parseAgentRequest(JSON.stringify(request))
@@ -901,7 +950,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
           const value = await (async () => {
             if (request.method !== 'session.history.page') {
               const params = parseNativeHistoryParams('session.history.index', rawParams)
-              return (historyReader ??= new NativeHistoryReader(sdk.agentDir)).index(params, assertCurrent)
+              return getHistoryReader().index(params, assertCurrent)
             }
             const params = parseNativeHistoryParams('session.history.page', rawParams)
             // The historical read-only and non-selected projections stay text-only.
@@ -916,7 +965,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
                 }
               } catch { /* no image authority */ }
             }
-            return (historyReader ??= new NativeHistoryReader(sdk.agentDir)).page(params, assertCurrent, assertSelected && {
+            return getHistoryReader().page(params, assertCurrent, assertSelected && {
               assertSelected, jpeg: jpegPreview && ((bytes, guard) => jpegPreview.encode(owner, bytes, guard))
             })
           })()
@@ -978,7 +1027,11 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
           return value
         }
         if (request.method === 'queue.remove' || request.method === 'queue.edit' || request.method === 'queue.send') {
-          return queue.request(request.method, JSON.stringify(request.params))
+          const value = await queue.request(request.method, JSON.stringify(request.params))
+          if (value.payload && Buffer.byteLength(value.payload.text, 'utf8') > 16 * 1024) {
+            return { ...value, payload: { ...value.payload, text: textTransport.download({ target: value.target }, value.payload.text, 'queue.edit') } }
+          }
+          return value
         }
         if (request.method === 'attachments.prepare' || request.method === 'attachments.importClipboard' || request.method === 'attachments.release') {
           const target = (request.params as { target: NativeConversationTarget }).target
@@ -1069,6 +1122,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
           owner.assertCurrent()
           if (selection && value.phase === 'accepted') {
             drafts.selected(selection.target)
+            textTransport.retireStale()
             if (nativeViewEpoch !== selection.viewEpoch || JSON.stringify(previousTarget) !== JSON.stringify(value.target)) businessSelectionIncarnation++
             nativeViewEpoch = selection.viewEpoch
           }
@@ -1134,6 +1188,9 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
         producers.add(operation)
         void operation.then(() => producers.delete(operation), () => producers.delete(operation))
       }
+      void operation.then(value => preparedText?.settle(request.method === 'drafts.save'
+        || (!!value && typeof value === 'object' && 'phase' in value && value.phase === 'accepted')),
+        () => preparedText?.settle(false))
       return operation
     }
   }

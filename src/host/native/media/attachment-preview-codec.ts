@@ -1,4 +1,4 @@
-import { Buffer } from 'node:buffer'
+import { Buffer, constants as bufferConstants } from 'node:buffer'
 import { deflate, inflate } from 'node:zlib'
 import { assertGeneratedPngData } from '../../../main/agent/png-validation'
 import { inspectRasterImage } from '../../../shared/tool-images'
@@ -19,11 +19,17 @@ function paeth(a: number, b: number, c: number): number {
 export async function decodeNativePreviewPng(input: Uint8Array, thumbnailOnly = false): Promise<NativePreviewRaster> {
   const bytes = Buffer.from(input)
   const dimensions = inspectRasterImage(bytes, 'image/png', {
-    maxDimension: thumbnailOnly ? L.dimension : L.sourceDimension,
-    maxPixels: thumbnailOnly ? L.dimension ** 2 : L.sourcePixels, allowCompressedPngMetadata: true
+    maxDimension: thumbnailOnly ? L.dimension : Number.MAX_SAFE_INTEGER,
+    maxPixels: thumbnailOnly ? L.dimension ** 2 : Number.MAX_SAFE_INTEGER, allowCompressedPngMetadata: true
   })
   if (!dimensions || bytes.length > (thumbnailOnly ? L.bytes : L.sourceBytes)) return invalid()
-  assertGeneratedPngData(bytes, dimensions)
+  // Source attachments use the runtime's actual allocation limits. Generated
+  // image validation keeps its original fixed policy through the default API.
+  assertGeneratedPngData(bytes, dimensions, thumbnailOnly ? undefined : {
+    maxDimension: Number.MAX_SAFE_INTEGER,
+    maxPixels: Math.floor(bufferConstants.MAX_LENGTH / 4),
+    maxInflatedBytes: bufferConstants.MAX_LENGTH,
+  })
   const depth = bytes[24], color = bytes[25]
   const channels = color === 0 || color === 3 ? 1 : color === 2 ? 3 : color === 4 ? 2 : 4
   const bpp = Math.max(1, Math.ceil(depth * channels / 8))

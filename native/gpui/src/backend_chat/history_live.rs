@@ -56,7 +56,11 @@ pub struct HistoryLive {
     active: bool,
     closed: bool,
     live: Option<(LiveProjection, ChatState)>,
+    source_backend: Option<String>,
     published: Vec<Entry>,
+    display_revision: u64,
+    /// Exact live render key -> admitted publication slot, rebuilt on structural publication.
+    published_live: BTreeMap<u64, usize>,
     thinking_summaries: BTreeMap<EntryId, ThinkingSummary>,
     assistant_errors: BTreeMap<EntryId, &'static str>,
     tool_groups: Vec<ToolActivityGroup>,
@@ -70,6 +74,7 @@ pub struct HistoryLive {
     /// Retain proven bindings across pages. Positions belong to one disk revision.
     bindings: BTreeMap<u64, String>,
     positions: BTreeMap<String, Option<u64>>,
+    transfer_evidence: Vec<PageEvidence>,
 }
 
 impl Deref for HistoryLive {
@@ -90,12 +95,15 @@ impl HistoryLive {
             session_path: target.session_path.clone(),
         };
         Ok(Self {
-            disk: HistoryBrowser::new(target, epoch, selection)?,
+            disk: HistoryBrowser::new_complete(target, epoch, selection)?,
             scope,
             active: true,
             closed: false,
             live: None,
+            source_backend: None,
             published: Vec::new(),
+            display_revision: 0,
+            published_live: BTreeMap::new(),
             thinking_summaries: BTreeMap::new(),
             assistant_errors: BTreeMap::new(),
             tool_groups: Vec::new(),
@@ -108,11 +116,18 @@ impl HistoryLive {
             serial: 0,
             bindings: BTreeMap::new(),
             positions: BTreeMap::new(),
+            transfer_evidence: Vec::new(),
         })
+    }
+    #[cfg(test)]
+    fn new_legacy(target: HistoryTarget, epoch: u64, selection: u64) -> Result<Self, &'static str> {
+        let mut history = Self::new(target.clone(), epoch, selection)?;
+        history.disk = HistoryBrowser::new(target, epoch, selection)?;
+        Ok(history)
     }
     pub fn activate(&mut self, epoch: u64, selection: u64) -> Result<(), &'static str> {
         self.disk.activate(epoch, selection)?;
-        self.clear_page_images();
+        self.retire_page_images();
         if let Some((projection, _)) = &mut self.live {
             projection.retire();
         }
@@ -125,6 +140,7 @@ impl HistoryLive {
         self.scope.branch = epoch;
         self.active = true;
         self.closed = false;
+        self.source_backend = None;
         // Retain page activity while awaiting the new selection's live state.
         let disk_ids: Vec<_> = self.disk.entries().iter().filter_map(|entry| match &entry.id {
             EntryId::Sdk(id) => Some(id.clone()),
@@ -138,7 +154,7 @@ impl HistoryLive {
         self.disk.set_active(active);
         self.active = active;
         if !active {
-            self.clear_page_images();
+            self.retire_page_images();
             if let Some((projection, _)) = &mut self.live { projection.retire(); }
         }
     }
@@ -157,7 +173,9 @@ impl HistoryLive {
         action: HistoryAction,
         ticket: u64,
     ) -> Result<HistoryRequest, &'static str> {
+        let continuing = matches!(&action, HistoryAction::Continue);
         let mut request = self.disk.begin(action, ticket)?;
+        if !continuing { self.transfer_evidence.clear(); }
         if request.method == ReadMethod::HistoryPage {
             let mut probes = Vec::new();
             let mut bytes = 0;
@@ -184,13 +202,31 @@ impl HistoryLive {
         }
         Ok(request)
     }
+    /// Pump after an accepted nonterminal chunk, using the parent's next ticket.
+    /// Goes through begin so each continuation carries current exact live probes.
+    pub fn load_continuation(&mut self, ticket: u64) -> Result<HistoryRequest, &'static str> {
+        self.begin(HistoryAction::Continue, ticket)
+    }
+    pub fn invalidate_source(&mut self) {
+        self.disk.invalidate_source();
+    }
     pub fn reject(&mut self, ticket: u64) {
         self.disk.reject(ticket);
     }
     pub fn admission_failed(&mut self, ticket: u64) {
         self.disk.admission_failed(ticket);
     }
+    fn retire_page_images(&mut self) {
+        if !self.disk.is_complete_mode() { self.clear_page_images(); return; }
+        // Keep derived pixels for a certified shared prefix. The disk retires
+        // its page ticket on hide/activate, so accessors expose none until the
+        // next logical root commits and retickets the retained prefix.
+        self.transfer_evidence.clear();
+        if !self.user_images.is_empty() || !self.tool_images.is_empty() { self.display_revision += 1; }
+    }
     fn clear_page_images(&mut self) {
+        if !self.user_images.is_empty() || !self.tool_images.is_empty() { self.display_revision += 1; }
+        self.transfer_evidence.clear();
         self.user_images.clear();
         self.tool_images.clear();
     }
@@ -200,30 +236,46 @@ impl HistoryLive {
             .then(|| response.result.as_ref().ok().map(PageEvidence::read))
             .flatten();
         let previous = self.disk.source_revision().map(str::to_owned);
+        let owned = self.disk.owns_response(&response);
         if !self.disk.receive_preserving(response, anchor) {
-            if self.disk.image_page_ticket().is_none() { self.clear_page_images(); }
+            if owned {
+                if self.disk.has_continuation() {
+                    if let Some(evidence) = evidence { self.transfer_evidence.push(evidence); }
+                } else { self.transfer_evidence.clear(); }
+            }
             return false;
         }
         if let Some(evidence) = evidence {
-            self.clear_page_images();
+            self.transfer_evidence.push(evidence);
+            let prefix = self.disk.accepted_prefix();
+            let previous_image_counts = (self.user_images.len(), self.tool_images.len());
+            self.user_images.retain(|id, _| matches!(id, EntryId::Sdk(id) if self.disk.physical_position(id).is_some_and(|p| p < prefix)));
+            self.tool_images.retain(|id, _| self.disk.physical_position(id).is_some_and(|p| p < prefix));
             if let Some(page_ticket) = self.disk.image_page_ticket() {
-                self.user_images = self.disk.take_history_user_images().into_iter().map(|(id, images)|
-                    (id, HistoryUserImages::from_page(page_ticket, images))).collect();
-                self.tool_images = self.disk.take_history_tool_images().into_iter().map(|(result, receipt)|
+                for images in self.user_images.values_mut() { images.page_ticket = page_ticket; }
+                for images in self.tool_images.values_mut() { images.slots.page_ticket = page_ticket; }
+                let user_images = self.disk.take_history_user_images();
+                let tool_images = self.disk.take_history_tool_images();
+                if !user_images.is_empty() || !tool_images.is_empty() { self.display_revision += 1; }
+                self.user_images.extend(user_images.into_iter().map(|(id, images)|
+                    (id, HistoryUserImages::from_page(page_ticket, images))));
+                self.tool_images.extend(tool_images.into_iter().map(|(result, receipt)|
                     (result, HistoryToolImages { assistant: EntryId::Sdk(receipt.assistant_entry_id),
                         call_id: receipt.call_id, tool_name: receipt.tool_name,
-                        slots: HistoryUserImages::from_page(page_ticket, receipt.images) })).collect();
+                        slots: HistoryUserImages::from_page(page_ticket, receipt.images) })));
             }
+            if previous_image_counts != (self.user_images.len(), self.tool_images.len()) { self.display_revision += 1; }
             if previous.as_deref() != self.disk.source_revision() {
                 self.positions.clear();
             }
-            self.admit_evidence(evidence);
+            for evidence in std::mem::take(&mut self.transfer_evidence) { self.admit_evidence(evidence); }
             self.publish(false);
         }
         true
     }
     pub fn assistant_error(&self, id: &EntryId) -> Option<&'static str> { self.assistant_errors.get(id).copied() }
     pub fn thinking_summary(&self, id: &EntryId) -> Option<&ThinkingSummary> { self.thinking_summaries.get(id) }
+    pub fn display_revision(&self) -> u64 { self.display_revision }
     pub fn entries(&self) -> &[Entry] {
         &self.published
     }
@@ -360,6 +412,12 @@ impl HistoryLive {
                 result
             }
         };
+        // A newly verified runtime may have appended model/session metadata
+        // while resuming this exact file. Rebase once, without polling its bytes.
+        if self.source_backend.as_deref() != Some(backend) {
+            self.source_backend = Some(backend.to_owned());
+            self.disk.invalidate_source();
+        }
         self.publish(self.disk.can_newer());
         Ok(outcome)
     }
@@ -374,6 +432,11 @@ impl HistoryLive {
         let mut event = event.clone();
         strict_identity(&mut event);
         let outcome = projection.accept_event(&self.scope, chat, &event)?;
+        // Token deltas stay entirely in the live projection. Only accepted
+        // append/final receipts can arm a single anchored disk rebase.
+        if matches!(event["type"].as_str(), Some("message_end" | "entry_appended")) {
+            self.disk.invalidate_source();
+        }
         // Freeze historical bodies and render keys while tokens accumulate
         // offscreen. Timing receipts and explicit retractions still update.
         let freeze_rows = self.disk.can_newer();
@@ -381,9 +444,41 @@ impl HistoryLive {
             && event["message"]["role"] == "user")
             || (event["type"] == "entry_appended" && event["entry"]["customType"] == "pion-turn-timing")
         {
-            self.publish(freeze_rows);
+            if !self.publish_text_delta(&event, freeze_rows) { self.publish(freeze_rows); }
         }
         Ok(outcome)
+    }
+
+    /// Update only an already admitted row, using the producer's real message
+    /// identity and its stable render key. Unknown/structural events use merge.
+    fn publish_text_delta(&mut self, event: &Value, freeze_rows: bool) -> bool {
+        if event["type"] != "message_update" || event["assistantMessageEvent"]["type"] != "text_delta" { return false; }
+        if freeze_rows { return true; }
+        let source = event.get("_pionLiveMessageId").or_else(|| event["message"].get("_pionLiveMessageId"))
+            .and_then(Value::as_str);
+        let Some((projection, chat)) = &self.live else { return false; };
+        let Some(source) = source else { return false; };
+        let mut identities = projection.identities().filter(|id| id.live_message_id.as_deref() == Some(source));
+        let Some(identity) = identities.next() else { return false; };
+        if identities.next().is_some() { return false; }
+        let Some(key) = chat.render_key(&identity.display_id) else { return false; };
+        let Some(&slot) = self.published_live.get(&key) else { return false; };
+        let Some(live) = chat.entries().iter().find(|row| row.id == identity.display_id) else { return false; };
+        let Some(published) = self.published.get_mut(slot) else { return false; };
+        if live.role != Role::Assistant || published.role != live.role { return false; }
+        // Reapply the same disk-vs-live body authority rule as structural merge.
+        let persisted = self.disk.entries().iter().find(|row| row.id == published.id);
+        let body = match persisted {
+            Some(disk) if !(live.final_body || !disk.final_body) || (live.truncated && !disk.truncated) => disk,
+            _ => live,
+        };
+        if published.text != body.text || published.final_body != body.final_body || published.truncated != body.truncated {
+            published.text.clone_from(&body.text);
+            published.final_body = body.final_body;
+            published.truncated = body.truncated;
+            self.display_revision += 1;
+        }
+        true
     }
 
     fn live_rows(&self) -> Vec<LiveRow> {
@@ -454,7 +549,7 @@ impl HistoryLive {
                     || self.bindings.values().any(|bound| bound == sdk)
             }) {
                 self.positions
-                    .insert(sdk, Some(cursor.start + offset as u64));
+                    .insert(sdk, Some(evidence.start + offset as u64));
             }
         }
     }
@@ -490,7 +585,7 @@ impl HistoryLive {
         let live_times: BTreeMap<_, _> = live.iter().filter_map(|row| {
             live_chat?.message_time(&row.entry.id).map(|time| (row.key, time))
         }).collect();
-        self.times = placed.iter().filter_map(|(entry, live_key)| {
+        let times = placed.iter().filter_map(|(entry, live_key)| {
             if entry.role != Role::User { return None; }
             let disk_time = match &entry.id {
                 EntryId::Sdk(id) if disk_index.contains_key(id.as_str()) => self.disk.message_time(&entry.id),
@@ -508,7 +603,12 @@ impl HistoryLive {
             };
             Some((entry.id.clone(), time))
         }).collect();
+        if self.times != times { self.times = times; self.display_revision += 1; }
         if freeze_rows { return; }
+        let old_keys = std::mem::take(&mut self.keys);
+        let old_summaries = std::mem::take(&mut self.thinking_summaries);
+        let old_errors = std::mem::take(&mut self.assistant_errors);
+        self.published_live.clear();
         let mut published = Vec::with_capacity(placed.len());
         let mut placed_live = BTreeMap::new();
         let live_ids_by_key: BTreeMap<_, _> = live.iter().map(|row| (row.key, &row.entry.id)).collect();
@@ -521,11 +621,14 @@ impl HistoryLive {
                     EntryId::Sdk(id) => disk_index.get(id.as_str()).is_some_and(|&index| disk[index].final_body),
                     _ => false,
                 };
-                let detail = if disk_final {
+                let live_id = live_key.and_then(|key| live_ids_by_key.get(&key)).copied();
+                let live_final = live_id.and_then(|id| live_chat?.entries().iter().find(|row| &row.id == id))
+                    .is_some_and(|row| row.final_body);
+                let detail = if live_final {
+                    live_id.and_then(|id| live_chat?.assistant_error(id))
+                } else if disk_final {
                     self.disk.assistant_error(&entry.id)
-                } else {
-                    live_key.and_then(|key| live_ids_by_key.get(&key)).and_then(|id| live_chat?.assistant_error(id))
-                };
+                } else { None };
                 if let Some(detail) = detail { self.assistant_errors.insert(entry.id.clone(), detail); }
                 // The placement supplies the admitted live row, including when
                 // the verified join renamed its ID or kept the disk reply body.
@@ -563,12 +666,15 @@ impl HistoryLive {
                 placed_live.insert(id.clone(), entry.id.clone());
             }
             self.keys.insert(entry.id.clone(), key);
+            if let Some(live_key) = live_key { self.published_live.insert(live_key, published.len()); }
             published.push(entry);
         }
         // Keep exact overlap and live keys only. The cache never grows with total history.
         let live_ids: BTreeSet<_> = live.iter().filter_map(|row| row.sdk.as_deref()).collect();
         self.disk_keys
             .retain(|id, _| disk_index.contains_key(id.as_str()) || live_ids.contains(id.as_str()));
+        if self.published != published || self.keys != old_keys || self.thinking_summaries != old_summaries
+            || self.assistant_errors != old_errors { self.display_revision += 1; }
         self.published = published;
         self.publish_tool_groups(&disk_index, &placed_live);
     }
@@ -627,6 +733,7 @@ impl HistoryLive {
                 summary: ToolActivitySummary::from_calls(&calls), calls,
             });
         }
+        if self.tool_groups != groups { self.display_revision += 1; }
         self.tool_groups = groups;
     }
 }
@@ -678,6 +785,7 @@ struct LiveRow {
 
 #[derive(Default)]
 struct PageEvidence {
+    start: u64,
     matches: BTreeMap<String, (Option<u64>, Option<String>)>,
     physical: Vec<Option<String>>,
 }
@@ -736,7 +844,7 @@ impl PageEvidence {
                 ))
             })
             .collect();
-        Self { matches, physical }
+        Self { start: value["page"]["start"].as_u64().unwrap_or(0), matches, physical }
     }
 }
 
@@ -824,3 +932,143 @@ fn merge(
 #[cfg(test)]
 #[path = "history_live/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod complete_image_tests {
+    use super::*;
+
+    fn chunk(request: &HistoryRequest, revision: &str, prefix: u64, offset: u64,
+        total: u64, entries: Vec<Value>) -> Response {
+        let next = offset + entries.len() as u64;
+        Response { connection_epoch: 1, ticket: request.ticket, id: request.ticket, method: request.method,
+            result: Ok(json!({"target":request.params["target"],"sourceRevision":revision,
+                "transfer":{"snapshotId":"history-11111111-1111-4111-8111-111111111111","baseRevision":request.params["transfer"]["baseRevision"],
+                    "prefix":prefix,"offset":offset,"next":next,"total":total,"done":next == total},
+                "page":{"entries":entries,"toolResults":[],"start":offset,"end":next,
+                    "total":total,"leafId":"leaf","mode":"build"}})) }
+    }
+    fn user(id: &str) -> Value {
+        json!({"type":"message","id":id,"message":{"role":"user","content":"text"}})
+    }
+    fn slots() -> HistoryUserImages {
+        HistoryUserImages { page_ticket: 10, items: vec![], omitted: 1 }
+    }
+
+    #[test]
+    fn text_delta_reuses_persisted_bodies_and_only_revises_changed_display() {
+        let mut h = HistoryLive::new_legacy(HistoryTarget { cwd: "/w".into(),
+            session_path: "/sdk/a.jsonl".into(), session_id: "a".into() }, 1, 1).unwrap();
+        h.domain_state(1, 1, &json!({"sessionId":"a","sessionFile":"/sdk/a.jsonl","liveState":{
+            "revision":0,"backendId":"live","cwd":"/w","sessionPath":"/sdk/a.jsonl","events":[]}})).unwrap();
+        let request = h.begin(HistoryAction::Latest, 1).unwrap();
+        let response = Response { connection_epoch: 1, ticket: 1, id: 1, method: request.method,
+            result: Ok(json!({"target":request.params["target"],"sourceRevision":"source",
+                "page":{"entries":[user("disk")],"toolResults":[],"start":0,"end":1,
+                    "total":1,"leafId":"leaf","mode":"build"}})) };
+        assert!(h.receive_preserving(response, None));
+        let event = |revision, mut value: Value| {
+            value["_pionLive"] = json!({"revision":revision,"backendId":"live","cwd":"/w","sessionPath":"/sdk/a.jsonl"});
+            value
+        };
+        h.domain_event(1, 1, &event(1, json!({"type":"message_start","message":{
+            "role":"assistant","content":[],"_pionLiveMessageId":"actual"}}))).unwrap();
+        let persisted = h.entries()[0].text.as_ptr();
+        let render_key = h.render_key(&h.entries()[1].id);
+        let before = h.display_revision();
+        h.domain_event(1, 1, &event(2, json!({"type":"message_update","_pionLiveMessageId":"actual",
+            "assistantMessageEvent":{"type":"text_delta","delta":"hello"}}))).unwrap();
+        assert_eq!(h.entries()[0].text.as_ptr(), persisted);
+        assert_eq!(h.entries()[1].text, "hello");
+        assert_eq!(h.render_key(&h.entries()[1].id), render_key);
+        assert!(h.display_revision() > before);
+        let before = h.display_revision();
+        h.domain_event(1, 1, &event(3, json!({"type":"message_update","_pionLiveMessageId":"actual",
+            "assistantMessageEvent":{"type":"text_delta","delta":""}}))).unwrap();
+        assert_eq!(h.display_revision(), before);
+        assert_eq!(h.entries()[0].text.as_ptr(), persisted);
+        // Unknown producer identity follows structural publication and preserves
+        // display revision when that publication has no visible change.
+        h.domain_event(1, 1, &event(4, json!({"type":"message_update","_pionLiveMessageId":"unknown",
+            "assistantMessageEvent":{"type":"text_delta","delta":"unowned"}}))).unwrap();
+        assert_eq!(h.display_revision(), before);
+        assert_eq!(h.entries()[1].text, "hello");
+    }
+
+    #[test]
+    fn transfer_middle_has_no_display_revision() {
+        let mut h = HistoryLive::new(HistoryTarget { cwd: "/w".into(),
+            session_path: "/sdk/a.jsonl".into(), session_id: "a".into() }, 1, 1).unwrap();
+        let request = h.begin(HistoryAction::Latest, 1).unwrap();
+        let before = h.display_revision();
+        assert!(!h.receive_preserving(chunk(&request, "source", 0, 0, 2, vec![user("one")]), None));
+        assert_eq!(h.display_revision(), before);
+    }
+
+    #[test]
+    fn zero_delta_reselection_retickets_latent_pixels_only_after_acceptance() {
+        let mut h = HistoryLive::new(HistoryTarget { cwd: "/w".into(),
+            session_path: "/sdk/a.jsonl".into(), session_id: "a".into() }, 1, 1).unwrap();
+        let request = h.begin(HistoryAction::Latest, 10).unwrap();
+        assert!(h.receive_preserving(chunk(&request, "r1", 0, 0, 1, vec![user("u0")]), None));
+        let id = EntryId::Sdk("u0".into());
+        h.user_images.insert(id.clone(), slots());
+        assert!(h.history_user_images(&id).is_some());
+        h.set_active(false);
+        assert!(h.history_user_images(&id).is_none());
+        h.set_active(true);
+        assert!(h.history_user_images(&id).is_none());
+        h.activate(1, 3).unwrap();
+        let request = h.begin(HistoryAction::Latest, 20).unwrap();
+        assert_eq!(request.params["transfer"]["baseRevision"], "r1");
+        assert!(h.history_user_images(&id).is_none());
+        assert!(h.receive_preserving(chunk(&request, "r1", 1, 1, 1, vec![]), None));
+        assert_eq!(h.history_user_images(&id).unwrap().page_ticket, 20);
+        h.closed(1);
+        assert!(h.user_images.is_empty());
+    }
+
+    #[test]
+    fn drained_prefix_images_survive_refresh_with_logical_origin_ticket() {
+        let mut h = HistoryLive::new(HistoryTarget { cwd: "/w".into(),
+            session_path: "/sdk/a.jsonl".into(), session_id: "a".into() }, 1, 1).unwrap();
+        let request = h.begin(HistoryAction::Latest, 10).unwrap();
+        let call = json!({"type":"message","id":"assistant","message":{"role":"assistant",
+            "stopReason":"toolUse","content":[{"type":"toolCall","id":"call","name":"read"}]}});
+        let result = json!({"type":"message","id":"result","message":{"role":"toolResult",
+            "toolCallId":"call","toolName":"read","isError":false,"content":[]}});
+        assert!(h.receive_preserving(chunk(&request, "r1", 0, 0, 4,
+            vec![user("u0"), call, result, user("replaced")]), None));
+        // Simulate the already-drained, atlas-owned slots. The browser's raw
+        // metadata cache holds no pixels and its image maps have been consumed.
+        h.user_images.insert(EntryId::Sdk("u0".into()), slots());
+        h.user_images.insert(EntryId::Sdk("replaced".into()), slots());
+        h.tool_images.insert("result".into(), HistoryToolImages { assistant: EntryId::Sdk("assistant".into()),
+            call_id: "call".into(), tool_name: Some("read".into()), slots: slots() });
+        assert!(h.tool_activity_groups().iter().any(|group| group.calls.iter()
+            .any(|call| h.history_tool_images(group, call).is_some())));
+        h.set_active(false);
+        assert!(h.tool_activity_groups().iter().all(|group| group.calls.iter()
+            .all(|call| h.history_tool_images(group, call).is_none())));
+        assert!(h.history_user_images(&EntryId::Sdk("u0".into())).is_none());
+        assert_eq!(h.user_images.len(), 2);
+        assert_eq!(h.tool_images.len(), 1);
+        h.activate(1, 3).unwrap();
+        assert!(h.history_user_images(&EntryId::Sdk("u0".into())).is_none());
+        assert_eq!(h.completed_read_ticket(), None);
+        assert!(h.tool_activity_groups().iter().all(|group| group.calls.iter()
+            .all(|call| h.history_tool_images(group, call).is_none())));
+        let request = h.begin(HistoryAction::Latest, 20).unwrap();
+        assert!(!h.receive_preserving(chunk(&request, "r2", 3, 3, 5, vec![user("u3")]), None));
+        assert!(h.history_user_images(&EntryId::Sdk("u0".into())).is_none());
+        assert_eq!(h.user_images[&EntryId::Sdk("u0".into())].page_ticket, 10);
+        let request = h.load_continuation(21).unwrap();
+        assert!(h.receive_preserving(chunk(&request, "r2", 3, 4, 5, vec![user("u4")]), None));
+        assert_eq!(h.completed_read_ticket(), Some(20));
+        assert_eq!(h.history_user_images(&EntryId::Sdk("u0".into())).unwrap().page_ticket, 20);
+        assert!(!h.user_images.contains_key(&EntryId::Sdk("replaced".into())));
+        assert_eq!(h.tool_images["result"].slots.page_ticket, 20);
+        assert_eq!(h.tool_images["result"].assistant, EntryId::Sdk("assistant".into()));
+        assert!(h.tool_activity_groups().iter().any(|group| group.calls.iter()
+            .any(|call| h.history_tool_images(group, call).is_some())));
+    }
+}

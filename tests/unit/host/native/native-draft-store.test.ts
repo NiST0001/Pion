@@ -3,11 +3,13 @@ import type { FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { NativeDraftStore, type NativeDraftFileSystem } from '../../../../src/host/native/conversation/draft-store'
+import { NativeDraftStore, validateNativeDraftSnapshot, type NativeDraftFileSystem } from '../../../../src/host/native/conversation/draft-store'
 import { NativeAttachmentStore } from '../../../../src/host/native/media/attachments'
 import { NativeTextReferenceStore } from '../../../../src/host/native/media/text-references'
 import { parseNativeDraftParams, type NativeDraftKey } from '../../../../src/shared/desktop-protocol/native-drafts'
 import { makeStaticPng } from '../../../fixtures/static-png'
+import { NATIVE_ATTACHMENT_IMAGE_TYPES } from '../../../../src/shared/desktop-protocol/native-attachments'
+import { NATIVE_TEXT_REFERENCE_LIMITS, NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES } from '../../../../src/shared/desktop-protocol/native-text-references'
 
 let root: string
 beforeEach(async () => { root = await fs.mkdtemp(join(tmpdir(), 'pion-drafts-')) })
@@ -28,6 +30,36 @@ function gated() {
 }
 
 describe('private native draft journal', () => {
+  it('journals every desktop image input MIME without preview decoding', async () => {
+    const owner = {}, scope = { cwd: key.cwd, sessionPath: null, sessionId: null, selectionRevision: 1 }
+    const originals = Object.entries(NATIVE_ATTACHMENT_IMAGE_TYPES).map(([extension, mimeType]) => ({
+      name: `original.${extension}`, mimeType, bytes: Uint8Array.from(Buffer.from(`private ${extension} bytes\0metadata`))
+    }))
+    const attachments = new NativeAttachmentStore(owner)
+    const receipts = attachments.restore(owner, scope, originals, guard)
+    const store = new NativeDraftStore(root)
+    await store.save(raw({ key, expectedRevision: 0, text: '', attachmentIds: receipts.map(r => r.id), referenceIds: [] }),
+      p => ({ attachments: attachments.snapshot(owner, p.attachmentIds, scope, guard), references: [] }), guard)
+    await store.shutdown()
+    const reopened = new NativeDraftStore(root)
+    expect((await reopened.load(key, guard)).snapshot?.attachments).toEqual(originals)
+    await Promise.all([reopened.shutdown(), attachments.shutdown()])
+  })
+  it('saves and reloads text beyond the retired 12000-character and 48000-byte limits', async () => {
+    const text = '界'.repeat(17_000)
+    const store = new NativeDraftStore(root)
+    await store.save(save(0, text), empty, guard)
+    await store.shutdown()
+    const next = new NativeDraftStore(root)
+    expect((await next.load(key, guard)).snapshot?.text).toBe(text)
+    await next.shutdown()
+  })
+
+  it('accepts reassembled draft text and retains NUL validation', () => {
+    expect(() => parseNativeDraftParams('drafts.save', save(0, 'x'.repeat(2 * 1024 * 1024)))).not.toThrow()
+    expect(() => parseNativeDraftParams('drafts.save', save(0, 'a\0b'))).toThrow()
+  })
+
   it('reads missing data without writes, restores stable UUIDs and keeps CAS tombstones across restart', async () => {
     const store = new NativeDraftStore(root)
     expect((await store.load(key, guard)).snapshot).toBeNull()
@@ -72,6 +104,57 @@ describe('private native draft journal', () => {
     await Promise.all([next.shutdown(), attachments.shutdown(), references.shutdown(), newAttachments.shutdown(), newRefs.shutdown()])
   })
 
+  it('preserves a leading BOM in an already decoded private reference snapshot', async () => {
+    const content = '\ufeffkept after File.text decoding'
+    const store = new NativeDraftStore(root)
+    await store.save(save(), () => ({ attachments: [], references: [{ name: 'source.txt', path: 'source.txt', content }] }), guard)
+    await store.shutdown()
+    const reopened = new NativeDraftStore(root)
+    expect((await reopened.load(key, guard)).snapshot?.references[0].content).toBe(content)
+    await reopened.shutdown()
+  })
+
+  it('round-trips replacement-decoded references with NUL through blobs, journal and fresh IDs', async () => {
+    const source = Buffer.alloc(NATIVE_TEXT_REFERENCE_LIMITS.bytes, 0xff)
+    source[0] = 0
+    await fs.writeFile(join(root, 'source.txt'), source)
+    const owner = {}, draftKey = { ...key, cwd: root }
+    const scope = { cwd: root, sessionPath: null, sessionId: null, selectionRevision: 1 }
+    const refs = new NativeTextReferenceStore(owner)
+    const { reference } = await refs.prepare(owner, raw({ target: scope, path: 'source.txt' }), guard)
+    const snapshots = refs.snapshot(owner, [reference.id], scope, guard)
+    const expected = `\0${'\ufffd'.repeat(source.length - 1)}`
+    expect(snapshots[0].content).toBe(expected)
+    expect(Buffer.byteLength(expected)).toBeGreaterThan(NATIVE_TEXT_REFERENCE_LIMITS.bytes)
+    const store = new NativeDraftStore(root)
+    await store.save(raw({ key: draftKey, expectedRevision: 0, text: '', attachmentIds: [], referenceIds: [reference.id] }),
+      () => ({ attachments: [], references: snapshots }), guard)
+    await Promise.all([store.shutdown(), refs.shutdown()])
+    const reopened = new NativeDraftStore(root)
+    const loaded = (await reopened.load(draftKey, guard)).snapshot!
+    expect(loaded.references).toEqual(snapshots)
+    const restored = new NativeTextReferenceStore(owner)
+    const [receipt] = restored.restore(owner, scope, loaded.references, guard)
+    expect(receipt.byteLength).toBe(Buffer.byteLength(expected))
+    expect(restored.resolve(owner, [receipt.id], [scope], guard, '')).toContain(expected)
+    expect(await fs.readFile(join(root, 'source.txt'))).toEqual(source)
+    await Promise.all([reopened.shutdown(), restored.shutdown()])
+  })
+
+  it('validates reference-derived bounds separately from user text, labels and the media budget', () => {
+    const reference = { name: 'source.txt', path: 'source.txt', content: '\ufffd'.repeat(NATIVE_TEXT_REFERENCE_LIMITS.bytes) }
+    const snapshot = { text: '', attachments: [], references: [reference] }
+    expect(Buffer.byteLength(reference.content)).toBe(NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES)
+    expect(() => validateNativeDraftSnapshot(snapshot)).not.toThrow()
+    expect(() => validateNativeDraftSnapshot({ ...snapshot, references: [{ ...reference, content: 'a\0b' }] })).not.toThrow()
+    expect(() => validateNativeDraftSnapshot({ ...snapshot, references: [{ ...reference, content: `${reference.content}x` }] })).toThrow()
+    expect(() => validateNativeDraftSnapshot({ ...snapshot, references: Array.from({ length: 8 }, () => reference) })).toThrow()
+    expect(() => validateNativeDraftSnapshot({ ...snapshot, text: 'a\0b' })).toThrow()
+    for (const field of ['name', 'path'] as const) {
+      expect(() => validateNativeDraftSnapshot({ ...snapshot, references: [{ ...reference, [field]: 'a\0.txt' }] })).toThrow()
+    }
+  })
+
   it('retains corrupt initial metadata and rejects subsequent overwrites', async () => {
     await fs.mkdir(join(root, 'native-drafts'))
     await fs.writeFile(metadata(), '{broken')
@@ -80,6 +163,55 @@ describe('private native draft journal', () => {
     await expect(store.save(save(), empty, guard)).rejects.toThrow()
     expect(await fs.readFile(metadata(), 'utf8')).toBe('{broken')
     await store.shutdown()
+  })
+
+  it('retries a settled journal read failure and recovers after corrupt metadata is repaired', async () => {
+    const seed = new NativeDraftStore(root)
+    await seed.save(save(), empty, guard)
+    await seed.shutdown()
+    const original = await fs.readFile(metadata())
+    let rejectRead = true
+    const files: NativeDraftFileSystem = { ...fs, open: (async (...args: Parameters<typeof fs.open>) => {
+      if (args[0] === metadata() && rejectRead) throw new Error('temporary read failure')
+      return fs.open(...args)
+    }) as typeof fs.open }
+    const reader = new NativeDraftStore(root, files)
+    await expect(reader.load(key, guard)).rejects.toThrow('temporary read failure')
+    rejectRead = false
+    await fs.writeFile(metadata(), '{broken')
+    await expect(reader.load(key, guard)).rejects.toThrow()
+    await expect(reader.save(save(1, 'overwrite'), empty, guard)).rejects.toThrow()
+    expect(await fs.readFile(metadata(), 'utf8')).toBe('{broken')
+    await fs.writeFile(metadata(), original)
+    expect((await reader.load(key, guard)).snapshot?.text).toBe('draft')
+    await reader.save(save(1, 'recovered'), empty, guard)
+    await reader.shutdown()
+  })
+
+  it('isolates a bad blob to its draft and protects it until a successful explicit read', async () => {
+    const owner = {}, scope = { cwd: key.cwd, sessionPath: null, sessionId: null, selectionRevision: 1 }
+    const attachments = new NativeAttachmentStore(owner)
+    const image = attachments.restore(owner, scope, [{ name: 'original.png', mimeType: 'image/png', bytes: makeStaticPng() }], guard)[0]
+    const store = new NativeDraftStore(root)
+    await store.save(raw({ key, expectedRevision: 0, text: 'with image', attachmentIds: [image.id], referenceIds: [] }),
+      p => ({ attachments: attachments.snapshot(owner, p.attachmentIds, scope, guard), references: [] }), guard)
+    const journal = await fs.readFile(metadata(), 'utf8')
+    const blob = JSON.parse(journal).records[0].snapshot.attachments[0].blob.file as string
+    const path = join(root, 'native-drafts', blob)
+    const original = await fs.readFile(path)
+    await fs.writeFile(path, 'damaged')
+    await expect(store.load(key, guard)).rejects.toThrow()
+    await expect(store.save(save(1, 'overwrite bad source'), empty, guard)).rejects.toThrow()
+    await expect(store.clear(raw({ key, expectedRevision: 1 }), guard)).rejects.toThrow()
+    expect(await fs.readFile(metadata(), 'utf8')).toBe(journal)
+    const other = { ...key, localDraftId: '22222222-2222-4222-8222-222222222222' }
+    await store.save(raw({ key: other, expectedRevision: 0, text: 'healthy', attachmentIds: [], referenceIds: [] }), empty, guard)
+    expect((await store.load(other, guard)).snapshot?.text).toBe('healthy')
+    expect(await fs.readFile(path, 'utf8')).toBe('damaged')
+    await fs.writeFile(path, original)
+    expect((await store.load(key, guard)).snapshot?.text).toBe('with image')
+    await store.save(save(1, 'explicit recovery'), empty, guard)
+    await Promise.all([store.shutdown(), attachments.shutdown()])
   })
 
   it('serializes concurrent CAS writes and refuses old selection/new-input load publication', async () => {

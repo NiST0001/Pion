@@ -56,7 +56,7 @@ impl Body {
         }
     }
 
-    pub(super) fn render(self, controls: &WorkspaceControls, clone_label: Option<&SharedString>, palette: NativePalette, interactive: bool) -> Div {
+    pub(super) fn render(self, controls: &WorkspaceControls, clone_label: Option<&SharedString>, palette: NativePalette, interactive: bool, model_search: Option<AnyElement>) -> Div {
         let Self { choices, model_actions, mode_actions, clone_actions, resume_rows, resume_cancel, history_recovery } = self;
         if choices.is_empty() && model_actions.is_empty() && mode_actions.is_empty() && clone_actions.is_empty()
             && resume_cancel.is_none() && history_recovery.is_empty() { return div(); }
@@ -80,7 +80,9 @@ impl Body {
                         else if line.starts_with("当前：") { c.text } else { c.muted };
                     div().min_w_0().text_color(rgb(ink)).child(line.to_owned())
                 }))
-                .children((!choices.is_empty()).then(|| row(choices)))
+                .children(model_search)
+                .children((!choices.is_empty()).then(|| div().id("backend-model-search-results")
+                    .min_w_0().max_h(px(144.)).overflow_y_scroll().flex().flex_col().gap_1().children(choices)))
                 .children((!model_actions.is_empty()).then(|| row(model_actions)));
             body = body.child(picker);
         }

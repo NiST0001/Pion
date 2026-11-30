@@ -136,7 +136,10 @@ impl ChatState {
             self.assistant_errors.insert(id.clone(), detail);
         }
     }
-    pub(crate) fn replace_history_errors(&mut self, errors: BTreeMap<EntryId, &'static str>) {
+    pub(crate) fn replace_history_errors(&mut self, mut errors: BTreeMap<EntryId, &'static str>) {
+        for (id, detail) in &self.assistant_errors {
+            if self.live_versions.contains_key(id) { errors.insert(id.clone(), *detail); }
+        }
         self.assistant_errors = errors;
     }
     pub fn thinking_summary(&self, id: &EntryId) -> Option<&ThinkingSummary> { self.thinking_summaries.get(id) }
@@ -164,8 +167,11 @@ impl ChatState {
     pub fn finish_history_with_times(&mut self, ticket: &HistoryTicket, window: HistoryWindow,
         times: BTreeMap<EntryId, MessageTime>) -> Result<bool, &'static str> {
         if !self.finish_history(ticket, Ok(window))? { return Ok(false); }
-        let scope = self.scope.clone();
-        for (id, time) in times { self.apply_time(&scope, &id, time); }
+        let users: BTreeSet<_> = self.entries.iter().filter(|entry| entry.role == Role::User)
+            .map(|entry| &entry.id).collect();
+        for (id, time) in times {
+            if users.contains(&id) { self.times.entry(id).or_default().merge(time); }
+        }
         Ok(true)
     }
     pub(crate) fn apply_history_summaries(&mut self, summaries: BTreeMap<EntryId, ThinkingSummary>, source_changed: bool) {
@@ -237,10 +243,9 @@ impl ChatState {
             Err(error) => { self.history_error = Some(error); return Ok(false); }
             Ok(window) => window,
         };
-        let mut ids = BTreeSet::new(); let mut bytes = 0usize;
+        let mut ids = BTreeSet::new();
         for entry in &window.entries {
-            bytes = bytes.saturating_add(entry.text.len());
-            if !entry.valid() || !ids.insert(entry.id.clone()) || bytes > 1024 * 1024 || window.entries.len() > 2048 {
+            if !entry.valid() || !ids.insert(entry.id.clone()) {
                 self.history_error = Some(HistoryError::InvalidSnapshot); return Err("invalid history window");
             }
         }
@@ -293,10 +298,6 @@ impl ChatState {
         }
         ordered.extend(retained.last_mut().unwrap().drain(..).rev());
         let merged = ordered;
-        let merged_bytes: usize = merged.iter().map(|entry| entry.text.len()).sum();
-        if merged.len() > 2048 || merged_bytes > 1024 * 1024 {
-            self.history_error = Some(HistoryError::InvalidSnapshot); return Err("display window budget");
-        }
         let mut serial = self.serial;
         let mut render_keys = BTreeMap::new();
         for entry in &merged {
@@ -332,11 +333,6 @@ impl ChatState {
             }
         }
         let existing = self.entries.iter().find(|old| old.id == entry.id);
-        let bytes: usize = self.entries.iter().map(|old| old.text.len()).sum();
-        if (existing.is_none() && self.entries.len() >= 2048)
-            || bytes - existing.map_or(0, |old| old.text.len()) + entry.text.len() > 1024 * 1024 {
-            return Err("display window budget");
-        }
         let local = self.live_revision.checked_add(1).ok_or("display revision exhausted")?;
         let render_key = if existing.is_none() { Some(self.serial.checked_add(1).ok_or("display serial exhausted")?) } else { None };
         if let Some(key) = render_key { self.serial = key; self.render_keys.insert(entry.id.clone(), key); }
@@ -437,6 +433,17 @@ mod tests {
         state.apply_time(&scope(1), &user.id, time);
         assert!(state.turn_time(&id).is_none());
         assert!(state.message_time(&id).is_none());
+    }
+    #[test]
+    fn full_history_and_live_growth_keep_all_rows_beyond_old_collection_caps() {
+        let mut state = ChatState::new(scope(1)).unwrap();
+        let ticket = state.begin_history().unwrap();
+        let body = "x".repeat(1024);
+        let rows = (0..2200).map(|n| entry(&format!("row-{n}"), &body, true)).collect();
+        assert_eq!(state.finish_history(&ticket, Ok(HistoryWindow { entries: rows, has_newer: false })), Ok(true));
+        assert!(state.apply_live(&scope(1), 1, entry("new-live", &body, true)).unwrap());
+        assert_eq!(state.entries().len(), 2201);
+        assert_eq!(state.entries()[0].text.len(), 1024);
     }
     #[test]
     fn old_history_preserves_live_and_empty_final_is_authoritative() {

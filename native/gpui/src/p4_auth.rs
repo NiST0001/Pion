@@ -68,7 +68,11 @@ fn unavailable() -> String { "unavailable".into() }
 /// Public catalogue projection from an owner-bound native auth snapshot.
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AuthProvider { pub id: String, pub oauth_interactive: bool }
+pub struct AuthProvider {
+    pub id: String,
+    pub oauth_interactive: bool,
+    #[serde(default)] pub api_key_interactive: bool,
+}
 struct Pending { epoch: u64, revision: u64, operation: String, operation_id: Option<String>, request_id: Option<String>, public_args: Option<Value> }
 /// No reply text/secret is retained in pending records or expected envelopes.
 fn lane(operation: &str) -> &'static str {

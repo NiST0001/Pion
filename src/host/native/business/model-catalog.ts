@@ -12,8 +12,6 @@ import { nativeModelText, type NativeCatalogModel, type NativeModelCatalogMetada
 import { checkSdkCatalog } from './sdk-catalog-pins.mjs'
 export type { NativeCatalogModel, NativeModelCatalogMetadata } from '../../../shared/desktop-protocol/native-p4-models'
 
-export const NATIVE_MODEL_CATALOG_LIMIT = 32768
-export const NATIVE_MODEL_CATALOG_BYTES = 4 * 1024 * 1024
 const FILE_LIMIT = 8 * 1024 * 1024
 interface Config {
   getProviderIds(): string[]
@@ -101,36 +99,14 @@ async function loadFixedSdk(fixedPaths?: NativeCatalogFixedPaths): Promise<Nativ
   const { all, config: configPath, composer: composerPath, json: jsonPath, text: textPath } = await checkSdkCatalog(roots, undefined, boundedFile)
   // Private credential-blind composition is pinned above; the public runtime
   // factory also loads AuthStorage and availability, so it stays outside here.
-  const [catalog, config, composer, json, text] = await Promise.all([all, configPath, composerPath, jsonPath, textPath]
+  const [catalog, config, composer] = await Promise.all([all, configPath, composerPath, jsonPath, textPath]
     .map(path => import(/* @vite-ignore */ pathToFileURL(path).href)))
-  const { Compile } = await import('typebox/compile')
   if (typeof catalog.builtinProviders !== 'function' || typeof catalog.radiusProvider !== 'function'
     || typeof config.ModelConfig?.load !== 'function' || typeof composer.composeModelProvider !== 'function') throw new Error('Model catalog exports unsupported')
-  const validator = Compile(config.ModelsConfigSchema)
   return { builtinProviders: catalog.builtinProviders, radiusProvider: catalog.radiusProvider,
-    async loadConfig(path) {
-      let bytes: Buffer
-      try { bytes = await boundedFile(path) }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return new config.ModelConfig(new Map())
-        throw new Error('Model configuration unavailable')
-      }
-      // The original parser + schema and immutable snapshot class are reused;
-      // bounded reads replace ModelConfig.load's unbounded readFile. Values stay
-      // private: no interpolation, command resolution, auth file or cached key.
-      const parsed: unknown = JSON.parse(json.stripJsonComments(text.stripBom(bytes.toString('utf8'))))
-      if (!validator.Check(parsed)) throw new Error('Model configuration invalid')
-      const providers = (parsed as { providers: Record<string, unknown> }).providers
-      if (Object.keys(providers).length > 4096) throw new Error('Model providers exceed budget')
-      const freeze = (value: unknown): unknown => {
-        if (value && typeof value === 'object' && !Object.isFrozen(value)) {
-          for (const child of Object.values(value)) freeze(child)
-          Object.freeze(value)
-        }
-        return value
-      }
-      return new config.ModelConfig(new Map(Object.entries(providers).map(([id, value]) => [id, freeze(value)])))
-    }, compose: composer.composeModelProvider }
+    // Reuse the SDK's ordinary metadata parser and error state. No credential
+    // lookup, runtime construction or extra whole-file quota on this path.
+    loadConfig: path => config.ModelConfig.load(path), compose: composer.composeModelProvider }
 }
 function field(value: unknown, key: string): unknown {
   if (!value || typeof value !== 'object') throw new Error('Invalid model catalog metadata')
@@ -172,7 +148,7 @@ export function createNativeModelCatalog(options: { agentDir: string; fixedPaths
     if (config.getError()) throw new Error('Model configuration invalid or unavailable')
     const bases = sdk.builtinProviders()
     const configured = config.getProviderIds()
-    if (!Array.isArray(bases) || !Array.isArray(configured) || bases.length > 4096 || configured.length > 4096) throw new Error('Model providers exceed budget')
+    if (!Array.isArray(bases) || !Array.isArray(configured)) throw new Error('Invalid model providers metadata')
     const byId = new Map(bases.map(base => [nativeModelText(field(base, 'id'), 128), base]))
     if (byId.size !== bases.length) throw new Error('Duplicate catalog provider')
     const providers: NativeModelCatalogMetadata['providers'] = []
@@ -188,7 +164,7 @@ export function createNativeModelCatalog(options: { agentDir: string; fixedPaths
       const getModels = field(provider, 'getModels')
       if (typeof getModels !== 'function') throw new Error('Model catalog reader unavailable')
       const entries: unknown = getModels.call(provider)
-      if (!Array.isArray(entries) || entries.length + models.length > NATIVE_MODEL_CATALOG_LIMIT) throw new Error('Model catalog exceeds budget')
+      if (!Array.isArray(entries)) throw new Error('Invalid model catalog metadata')
       const ids = new Set<string>()
       for (const entry of entries) {
         const model = projectNativeCatalogModel(entry, id)
@@ -198,7 +174,6 @@ export function createNativeModelCatalog(options: { agentDir: string; fixedPaths
     }
     assertOpen()
     const result: NativeModelCatalogMetadata = { source: 'fixed-sdk-builtin-and-models-json', providers, models }
-    if (Buffer.byteLength(JSON.stringify(result), 'utf8') > NATIVE_MODEL_CATALOG_BYTES) throw new Error('Model catalog metadata exceeds byte budget')
     return result
   }
   return {

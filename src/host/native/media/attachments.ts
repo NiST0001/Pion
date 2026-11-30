@@ -5,16 +5,15 @@ import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path'
 import type { ImageContent } from '../../../shared/types'
 import { decodeImageBase64 } from '../../../shared/tool-images'
 import {
-  NATIVE_ATTACHMENT_LIMITS as LIMITS, isNativeClipboardNonce, parseNativeAttachmentParams, validateNativeAttachmentIds,
-  type NativeAttachmentReceipt, type NativeClipboardImageTransfer
+  NATIVE_ATTACHMENT_LIMITS as LIMITS, isNativeClipboardNonce, isNativeAttachmentMimeType, nativeAttachmentMimeType,
+  parseNativeAttachmentParams, validateNativeAttachmentIds,
+  type NativeAttachmentReceipt, type NativeAttachmentMimeType, type NativeAttachmentSnapshot, type NativeClipboardImageTransfer
 } from '../../../shared/desktop-protocol/native-attachments'
 import { parseNativeConversationParams, type NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
-import { inspectReferenceImage } from '../../../main/agent/codex-image-transport'
 import type { ImageInputFileHandle, ImageInputFileStat, ImageInputFileSystem } from '../../../main/agent/image-inputs'
 
 export type NativeAttachmentGuard = () => void
-/** HOST ONLY: never serialize this payload through desktop/G1. */
-export interface NativeAttachmentSnapshot { name: string; mimeType: 'image/png' | 'image/jpeg'; bytes: Uint8Array }
+export type { NativeAttachmentSnapshot } from '../../../shared/desktop-protocol/native-attachments'
 interface Entry { scope: NativeConversationTarget; receipt: NativeAttachmentReceipt; bytes: Uint8Array; encoded: number }
 interface Imported { scope: NativeConversationTarget; receipts: NativeAttachmentReceipt[] }
 const localFiles: ImageInputFileSystem = {
@@ -78,9 +77,10 @@ export class NativeAttachmentStore {
       || this.entries.size + images.length > LIMITS.editGroups * LIMITS.count
       || [...this.entries.values(), ...images].reduce((n, e) => n + e.encoded, 0) > LIMITS.editGroups * LIMITS.encodedCharacters) fail()
   }
-  private entry(scope: NativeConversationTarget, name: string, mimeType: 'image/png' | 'image/jpeg', bytes: Uint8Array): Entry {
-    const dimensions = inspectReferenceImage(bytes, mimeType)
-    const receipt: NativeAttachmentReceipt = { id: `attachment-${randomUUID()}`, name, mimeType, ...dimensions, byteLength: bytes.byteLength }
+  private entry(scope: NativeConversationTarget, name: string, mimeType: NativeAttachmentMimeType, bytes: Uint8Array): Entry {
+    // Original delivery and journaling are byte-only. Decoding/resource checks
+    // belong to the separate bounded preview, including SVG and AVIF/HEIC.
+    const receipt: NativeAttachmentReceipt = { id: `attachment-${randomUUID()}`, name, mimeType, width: 0, height: 0, byteLength: bytes.byteLength }
     return { scope: { ...scope }, receipt, bytes, encoded: Math.ceil(bytes.length / 3) * 4 }
   }
   private async directories(path: string): Promise<string[]> {
@@ -110,13 +110,16 @@ export class NativeAttachmentStore {
       return fileStamp(stat)
     }
     if (!constants.O_NOFOLLOW || !constants.O_NONBLOCK) fail()
-    const parents = await this.directories(path)
-    const before = await this.files.lstat(path)
+    // User-selected files follow ordinary file/parent symlinks. Keep the
+    // private clipboard transfer's stricter path contract separate.
+    const source = transfer ? path : await this.files.realpath(path)
+    const parents = transfer ? await this.directories(path) : undefined
+    const before = await this.files.lstat(source)
     const stamp = stampChecked(before)
-    if (await this.files.realpath(path) !== path) fail()
+    if (await this.files.realpath(path) !== source) fail()
     let handle: ImageInputFileHandle | undefined
     try {
-      handle = await this.files.open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      handle = await this.files.open(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       if (stampChecked(await handle.stat()) !== stamp) fail()
       const bytes = new Uint8Array(Number(before.size))
       let position = 0
@@ -128,9 +131,9 @@ export class NativeAttachmentStore {
         position += bytesRead
       }
       if ((await handle.read(new Uint8Array(1), 0, 1, position)).bytesRead !== 0
-        || stampChecked(await handle.stat()) !== stamp || stampChecked(await this.files.lstat(path)) !== stamp
-        || await this.files.realpath(path) !== path
-        || JSON.stringify(await this.directories(path)) !== JSON.stringify(parents)
+        || stampChecked(await handle.stat()) !== stamp || stampChecked(await this.files.lstat(source)) !== stamp
+        || await this.files.realpath(path) !== source
+        || (transfer && JSON.stringify(await this.directories(path)) !== JSON.stringify(parents))
         || stampChecked(await handle.stat()) !== stamp) fail()
       return bytes
     } finally {
@@ -160,7 +163,8 @@ export class NativeAttachmentStore {
       try {
         const bytes = await this.read(params.path)
         this.check(owner, guard)
-        const mimeType = /\.png$/i.test(params.path) ? 'image/png' : 'image/jpeg'
+        const mimeType = nativeAttachmentMimeType(params.path)
+        if (!mimeType) fail()
         const entry = this.entry(scope, basename(params.path), mimeType, bytes)
         this.budget(scope, [entry])
         this.check(owner, guard)
@@ -250,7 +254,7 @@ export class NativeAttachmentStore {
     if (!Array.isArray(images) || images.length > LIMITS.count || this.imported.size >= LIMITS.editGroups) fail()
     if (!Number.isSafeInteger(messageLength) || messageLength < 0 || images.reduce((n, image) => n + (typeof image?.data === 'string' ? image.data.length : LIMITS.encodedCharacters + 1), messageLength) > LIMITS.encodedCharacters) fail()
     const entries = images.map((image, index) => {
-      if (!image || image.type !== 'image' || (image.mimeType !== 'image/png' && image.mimeType !== 'image/jpeg')) fail()
+      if (!image || image.type !== 'image' || !isNativeAttachmentMimeType(image.mimeType)) fail()
       const bytes = decodeImageBase64(image.data, LIMITS.bytes)
       if (!bytes) fail()
       return this.entry(scope, `Image ${index + 1}`, image.mimeType, bytes)
@@ -317,7 +321,7 @@ export class NativeAttachmentStore {
     const entries = snapshots.map(snapshot => {
       if (!snapshot || typeof snapshot.name !== 'string' || snapshot.name.length > 512 || snapshot.name.includes('\0')
         || !(snapshot.bytes instanceof Uint8Array) || snapshot.bytes.length < 1 || snapshot.bytes.length > LIMITS.bytes
-        || (snapshot.mimeType !== 'image/png' && snapshot.mimeType !== 'image/jpeg')) fail()
+        || !isNativeAttachmentMimeType(snapshot.mimeType)) fail()
       return this.entry(scope, snapshot.name, snapshot.mimeType, Uint8Array.from(snapshot.bytes))
     })
     this.budget(scope, entries)

@@ -48,15 +48,16 @@ interface Header {
 interface Pass { width: number; height: number; rowBytes: number }
 interface MetadataBudget { bytes: number; chunks: number }
 
-function assertDimensions(width: number, height: number): void {
+type RasterLimits = Pick<GeneratedPngValidationLimits, 'maxDimension' | 'maxPixels' | 'maxInflatedBytes'>
+function assertDimensions(width: number, height: number, limits: RasterLimits = GENERATED_PNG_VALIDATION_LIMITS): void {
   if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1
-    || width > MAX_DIMENSION || height > MAX_DIMENSION || width * height > MAX_PIXELS) invalid('dimensions exceed the original-image limits')
+    || width > limits.maxDimension || height > limits.maxDimension || width * height > limits.maxPixels) invalid('dimensions exceed the original-image limits')
 }
-function readHeader(data: Buffer, dimensions: { width: number; height: number }): Header {
+function readHeader(data: Buffer, dimensions: { width: number; height: number }, limits: RasterLimits): Header {
   if (data.length !== 13) invalid('IHDR must contain exactly 13 bytes')
   const width = data.readUInt32BE(0)
   const height = data.readUInt32BE(4)
-  assertDimensions(width, height)
+  assertDimensions(width, height, limits)
   if (width !== dimensions.width || height !== dimensions.height) invalid('IHDR dimensions do not match the inspected dimensions')
   const bitDepth = data[8]
   const colorType = data[9]
@@ -97,8 +98,8 @@ function scanlinePasses(header: Header): Pass[] {
 /** Default finishFlush is intentionally unchanged: truncated streams must fail.
  * Node's info result exposes consumed input, so a second stream/trailing junk
  * cannot be silently ignored. @types/node types this overload as Buffer only. */
-function inflateComplete(data: Buffer, maxOutputLength: number, label: string): Buffer {
-  if (!data.length || maxOutputLength < 1 || maxOutputLength > MAX_INFLATED_BYTES) invalid(`${label} has an invalid inflate budget`)
+function inflateComplete(data: Buffer, maxOutputLength: number, label: string, allocationLimit = MAX_INFLATED_BYTES): Buffer {
+  if (!data.length || maxOutputLength < 1 || maxOutputLength > allocationLimit) invalid(`${label} has an invalid inflate budget`)
   let result: { buffer: Buffer; engine: { bytesWritten: number } }
   try {
     result = inflateSync(data, { maxOutputLength, info: true }) as unknown as typeof result
@@ -209,8 +210,8 @@ function assertSampleValues(data: Buffer, maxValue: number): void {
  * This is NOT a complete color-rendering/ICC-profile semantic validation and
  * does not claim equivalence to a particular image decoder's rendered output.
  */
-export function assertGeneratedPngData(bytes: Uint8Array, dimensions: { width: number; height: number }): void {
-  assertDimensions(dimensions.width, dimensions.height)
+export function assertGeneratedPngData(bytes: Uint8Array, dimensions: { width: number; height: number }, limits: RasterLimits = GENERATED_PNG_VALIDATION_LIMITS): void {
+  assertDimensions(dimensions.width, dimensions.height, limits)
   if (bytes.byteLength < 57 || bytes.byteLength > MAX_PNG_BYTES) invalid('invalid original-image byte size')
   const png = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength) // Zero-copy, including nonzero byte offsets.
   if (!png.subarray(0, 8).equals(PNG_SIGNATURE)) invalid('incorrect PNG signature')
@@ -246,7 +247,7 @@ export function assertGeneratedPngData(bytes: Uint8Array, dimensions: { width: n
     const data = png.subarray(offset + 8, end - 4)
     if (offset === 8) {
       if (type !== 'IHDR') invalid('IHDR must be the first chunk')
-      header = readHeader(data, dimensions)
+      header = readHeader(data, dimensions, limits)
       offset = end
       continue
     }
@@ -332,7 +333,7 @@ export function assertGeneratedPngData(bytes: Uint8Array, dimensions: { width: n
   if (!ended || !header) invalid('missing IEND')
   const passes = scanlinePasses(header)
   const expectedBytes = passes.reduce((sum, pass) => sum + (pass.rowBytes + 1) * pass.height, 0)
-  if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 1 || expectedBytes > MAX_INFLATED_BYTES) invalid('raster exceeds the 128 MiB inflate budget')
+  if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 1 || expectedBytes > limits.maxInflatedBytes) invalid('raster exceeds the decode allocation budget')
   // No per-chunk array: a malicious file cannot create unbounded chunk records.
   // The only compressed-data allocation is <= the already-bounded input size.
   const compressed = Buffer.allocUnsafe(idatBytes)
@@ -343,7 +344,7 @@ export function assertGeneratedPngData(bytes: Uint8Array, dimensions: { width: n
     written += length
     position += length + 12
   }
-  const scanlines = inflateComplete(compressed, expectedBytes, 'IDAT')
+  const scanlines = inflateComplete(compressed, expectedBytes, 'IDAT', limits.maxInflatedBytes)
   if (scanlines.length !== expectedBytes) invalid('incorrect scanline byte count')
   assertScanlines(scanlines, passes, header, paletteEntries)
 }

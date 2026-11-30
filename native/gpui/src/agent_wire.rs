@@ -105,6 +105,7 @@ impl FrameDecoder {
 pub enum AgentMethod {
     Status, Sessions, State, Entries, Permissions, Questions, HistoryPage, HistoryIndex, DisplayRead, DisplayCollections, DisplayFavoriteSet, DisplayLayoutSet,
     PendingTarget, ClipboardAck, BusinessRequest, DraftsLoad, DraftsBind, DraftsSave, DraftsClear, DraftsList,
+    TextBegin, TextAppend, TextFinish, TextRead, TextRelease,
     Start, Stop, Send, Abort, SwitchSession, NewSession, TrustGet, TrustSet, PolicyGet, PolicySet,
     PermissionResolve, QuestionResolve, CapabilityGet, CapabilityUpdate,
     ProjectList, ProjectWorktrees, ProjectAdd, ProjectRemove, ProjectSelect, ConversationSelect, ConversationStart, ConversationResume, ConversationSend, ConversationAbort, ReadingGet, ReadingSet,
@@ -121,6 +122,7 @@ impl AgentMethod {
     }
     pub fn name(self) -> &'static str {
         match self {
+            Self::TextBegin=>"session.text.begin", Self::TextAppend=>"session.text.append", Self::TextFinish=>"session.text.finish", Self::TextRead=>"session.text.read", Self::TextRelease=>"session.text.release",
             Self::DraftsBind => "drafts.bind", Self::DraftsLoad => "drafts.load", Self::DraftsSave => "drafts.save", Self::DraftsClear => "drafts.clear", Self::DraftsList => "drafts.list",
             Self::PendingTarget => "pending.target",
             Self::BusinessRequest => "business.request", Self::ClipboardAck => "clipboard.ack",
@@ -168,13 +170,19 @@ pub struct Session {
 fn exact(value: &Value, keys: &[&str]) -> bool {
     value.as_object().is_some_and(|map| map.len() == keys.len() && keys.iter().all(|key| map.contains_key(*key)))
 }
+pub(crate) fn history_snapshot_id(value: &str) -> bool {
+    value.strip_prefix("history-").is_some_and(|id| id.len() == 36 && id.bytes().enumerate().all(|(i, byte)|
+        if matches!(i, 8 | 13 | 18 | 23) { byte == b'-' } else { byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte) }))
+}
 fn history_params(method: ReadMethod, params: &Value) -> bool {
     let page = method == ReadMethod::HistoryPage;
-    let keys: &[&str] = if page && params.get("liveProbes").is_some() {
-        &["target", "before", "limit", "sourceRevision", "liveProbes"]
-    } else if page { &["target", "before", "limit", "sourceRevision"] }
-    else { &["target", "sourceRevision"] };
-    if !exact(params, keys) { return false; }
+    let mut keys = if page { vec!["target", "before", "limit", "sourceRevision"] }
+        else { vec!["target", "sourceRevision"] };
+    let optional: &[&str] = if page { &["liveProbes", "anchorEntryId", "transfer"] } else { &["cursor", "limit"] };
+    for &key in optional {
+        if params.get(key).is_some() { keys.push(key); }
+    }
+    if !exact(params, &keys) { return false; }
     let text = |value: &Value, limit| value.as_str().is_some_and(|s| !s.is_empty()
         && !s.contains('\0') && s.encode_utf16().count() <= limit);
     if let Some(value) = params.get("liveProbes") {
@@ -185,6 +193,28 @@ fn history_params(method: ReadMethod, params: &Value) -> bool {
                 key.strip_prefix("sdk:").or_else(|| key.strip_prefix("input:")).is_some_and(|id|
                     !id.is_empty() && !id.contains('\0') && id.encode_utf16().count() <= 512 && seen.insert(key))
             })) { return false; }
+    }
+    if let Some(anchor) = params.get("anchorEntryId") {
+        if !text(anchor, 512) || !params["sourceRevision"].is_null() || !params["before"].is_null() { return false; }
+    }
+    if let Some(transfer) = params.get("transfer") {
+        let revision = |value: &Value| value.is_null() || text(value, 512);
+        let snapshot = &transfer["snapshotId"];
+        let snapshot_id = snapshot.is_null() || snapshot.as_str().is_some_and(history_snapshot_id);
+        if !page || !exact(transfer, &["snapshotId", "offset", "baseRevision"])
+            || !snapshot_id || !transfer["offset"].as_u64().is_some_and(|n| n <= SAFE_INTEGER)
+            || !revision(&transfer["baseRevision"]) || !params["before"].is_null()
+            || params.get("anchorEntryId").is_some()
+            || (if snapshot.is_null() { transfer["offset"] != 0 || !params["sourceRevision"].is_null() }
+                else { params["sourceRevision"].is_null() }) { return false; }
+    }
+    if !page {
+        if let Some(cursor) = params.get("cursor") {
+            if !cursor.as_u64().is_some_and(|n| n <= SAFE_INTEGER && (n == 0 || !params["sourceRevision"].is_null())) { return false; }
+        }
+        if let Some(limit) = params.get("limit") {
+            if !limit.as_u64().is_some_and(|n| (1..=4096).contains(&n)) { return false; }
+        }
     }
     let target = &params["target"];
     let valid = exact(target, &["cwd", "sessionPath", "sessionId", "selectionRevision"])
@@ -201,11 +231,15 @@ fn text(value: &Value, limit: usize) -> bool {
 /// Shared synchronous admission; wire encoding additionally enforces frame/depth/node budgets.
 pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> WireResult<()> {
     if !method.allowed(mode) { return Err("read-only method rejected"); }
+    if let Some(original)=crate::agent_client::text_transport::receipt_request(method,p) {
+        return validate_request(mode,method,&original);
+    }
     let cwd = || exact(p, &["cwd"]) && text(&p["cwd"], 4096);
     let snapshot_id = || p["snapshotId"].as_str().is_some_and(|id| id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'));
     let display_path = |value: &Value| text(value, 4096) && value.as_str().is_some_and(|s|
         std::path::Path::new(s).is_absolute() && !s.chars().any(|c| c < '\u{20}'));
     let valid = match method {
+        AgentMethod::TextBegin | AgentMethod::TextAppend | AgentMethod::TextFinish | AgentMethod::TextRead | AgentMethod::TextRelease => crate::agent_client::text_transport::valid_params(method,p),
         AgentMethod::Status => p.is_null() || (exact(p, &["startupProject"]) && p["startupProject"] == true),
         AgentMethod::State | AgentMethod::Entries | AgentMethod::Permissions
         | AgentMethod::Questions | AgentMethod::Stop | AgentMethod::Abort | AgentMethod::NewSession => p.is_null(),
@@ -234,7 +268,7 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
         AgentMethod::Sessions | AgentMethod::CapabilityGet => p.is_null() || cwd(),
         AgentMethod::HistoryPage | AgentMethod::HistoryIndex => history_params(method, p),
         AgentMethod::Start | AgentMethod::TrustGet | AgentMethod::PolicyGet => cwd(),
-        AgentMethod::Send => exact(p, &["message"]) && text(&p["message"], 12000)
+        AgentMethod::Send => exact(p, &["message"]) && p["message"].as_str().is_some_and(|s| !s.is_empty() && !s.contains('\0'))
             && p["message"].as_str().is_some_and(|s| !crate::conversation_state::retired_slash_command(s)),
         AgentMethod::SwitchSession => exact(p, &["sessionPath"]) && text(&p["sessionPath"], 4096),
         AgentMethod::TrustSet => exact(p, &["cwd", "trusted"]) && text(&p["cwd"], 4096)
@@ -287,7 +321,7 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
                 && text(&target["cwd"], 4096) && id(&target["selectionRevision"]).is_ok()
                 && ((target["sessionPath"].is_null() && target["sessionId"].is_null())
                     || (text(&target["sessionPath"], 4096) && text(&target["sessionId"], 512)))
-                && (!send || (p["message"].as_str().is_some_and(|s| !s.contains('\0') && s.encode_utf16().count() <= 12000
+                && (!send || (p["message"].as_str().is_some_and(|s| !s.contains('\0')
                     && !crate::conversation_state::retired_slash_command(s))
                     && matches!(p["kind"].as_str(), Some("send" | "queue")) && matches!(p["mode"].as_str(), Some("build" | "plan"))))
         },
@@ -1243,6 +1277,93 @@ for (;;) {
         let mut bad = p; bad["target"]["selectionRevision"] = json!(0);
         assert!(s.read(ReadMethod::HistoryPage, bad, 92).is_err());
         assert!(s.read(ReadMethod::HistoryIndex, Value::Null, 92).is_err());
+    }
+    #[test]
+    fn browser_history_index_and_anchor_refresh_fixtures_reach_wire_encoding() {
+        let target = json!({"cwd":"/fixture","sessionPath":"/private/session.jsonl",
+            "sessionId":"actual-id","selectionRevision":2});
+        // Match HistoryBrowser::begin Index first/continued and Refresh, including
+        // the live probes attached before admission. Keep the legacy index shape.
+        let fixtures = [
+            (ReadMethod::HistoryIndex, json!({"target":target,"sourceRevision":"snapshot","cursor":0,"limit":4096})),
+            (ReadMethod::HistoryIndex, json!({"target":target,"sourceRevision":"snapshot","cursor":4096,"limit":4096})),
+            (ReadMethod::HistoryIndex, json!({"target":target,"sourceRevision":null,"cursor":0,"limit":4096})),
+            (ReadMethod::HistoryIndex, json!({"target":target,"sourceRevision":null})),
+            (ReadMethod::HistoryIndex, json!({"target":target,"sourceRevision":"snapshot"})),
+            (ReadMethod::HistoryIndex, json!({"target":target,"sourceRevision":"snapshot","cursor":SAFE_INTEGER})),
+            (ReadMethod::HistoryIndex, json!({"target":target,"sourceRevision":null,"limit":1})),
+            (ReadMethod::HistoryPage, json!({"target":target,"sourceRevision":null,"before":null,"limit":80,
+                "anchorEntryId":"user-entry"})),
+            (ReadMethod::HistoryPage, json!({"target":target,"sourceRevision":null,"before":null,"limit":80,
+                "anchorEntryId":"user-entry","liveProbes":["sdk:user-entry","input:pending-input"]})),
+            (ReadMethod::HistoryPage, json!({"target":target,"sourceRevision":"snapshot","before":SAFE_INTEGER,"limit":200,
+                "liveProbes":[]})),
+        ];
+        for (method, params) in fixtures {
+            for mode in [AgentMode::ReadOnly, AgentMode::Interactive] {
+                assert!(validate_request(mode, method, &params).is_ok(), "{method:?}: {params}");
+            }
+            let mut session = ready();
+            let (_, frame) = session.read(method, params.clone(), 91).unwrap();
+            let request = parse_json(&frame[4..]).unwrap();
+            assert_eq!(request["params"], params);
+            assert_eq!(request["method"], method.name());
+        }
+    }
+    #[test]
+    fn history_optional_fields_follow_shared_schema_and_reject_illegal_combinations() {
+        let target = json!({"cwd":"/fixture","sessionPath":"/private/session.jsonl",
+            "sessionId":"actual-id","selectionRevision":2});
+        let index = json!({"target":target,"sourceRevision":null,"cursor":0,"limit":4096});
+        let refresh = json!({"target":target,"sourceRevision":null,"before":null,"limit":80,
+            "anchorEntryId":"user-entry","liveProbes":["sdk:user-entry","input:pending-input"]});
+        for (method, base, key, value) in [
+            (ReadMethod::HistoryIndex, &index, "cursor", json!(1)),
+            (ReadMethod::HistoryIndex, &index, "cursor", json!(-1)),
+            (ReadMethod::HistoryIndex, &index, "cursor", json!(0.5)),
+            (ReadMethod::HistoryIndex, &index, "cursor", json!(SAFE_INTEGER + 1)),
+            (ReadMethod::HistoryIndex, &index, "cursor", Value::Null),
+            (ReadMethod::HistoryIndex, &index, "limit", json!(0)),
+            (ReadMethod::HistoryIndex, &index, "limit", json!(4097)),
+            (ReadMethod::HistoryIndex, &index, "limit", Value::Null),
+            (ReadMethod::HistoryIndex, &index, "sourceRevision", json!("")),
+            (ReadMethod::HistoryIndex, &index, "unexpected", json!(true)),
+            (ReadMethod::HistoryIndex, &index, "before", Value::Null),
+            (ReadMethod::HistoryIndex, &index, "anchorEntryId", json!("user-entry")),
+            (ReadMethod::HistoryIndex, &index, "liveProbes", json!([])),
+            (ReadMethod::HistoryPage, &refresh, "cursor", json!(0)),
+            (ReadMethod::HistoryPage, &refresh, "limit", json!(0)),
+            (ReadMethod::HistoryPage, &refresh, "limit", json!(201)),
+            (ReadMethod::HistoryPage, &refresh, "unexpected", json!(true)),
+            (ReadMethod::HistoryPage, &refresh, "before", json!(1)),
+            (ReadMethod::HistoryPage, &refresh, "sourceRevision", json!("snapshot")),
+            (ReadMethod::HistoryPage, &refresh, "anchorEntryId", Value::Null),
+            (ReadMethod::HistoryPage, &refresh, "anchorEntryId", json!("")),
+            (ReadMethod::HistoryPage, &refresh, "anchorEntryId", json!("bad\0id")),
+            (ReadMethod::HistoryPage, &refresh, "anchorEntryId", json!("🙂".repeat(257))),
+            (ReadMethod::HistoryPage, &refresh, "liveProbes", json!(["sdk:same","sdk:same"])),
+            (ReadMethod::HistoryPage, &refresh, "liveProbes", json!(["sdk:"])),
+            (ReadMethod::HistoryPage, &refresh, "liveProbes", json!(["unknown:id"])),
+            (ReadMethod::HistoryPage, &refresh, "liveProbes", json!(["input:bad\0id"])),
+            (ReadMethod::HistoryPage, &refresh, "liveProbes", Value::Null),
+        ] {
+            let mut params = base.clone(); params[key] = value;
+            assert!(validate_request(AgentMode::Interactive, method, &params).is_err(), "{method:?}: {params}");
+        }
+        let mut max_anchor = refresh.clone(); max_anchor["anchorEntryId"] = json!("🙂".repeat(256));
+        assert!(validate_request(AgentMode::Interactive, ReadMethod::HistoryPage, &max_anchor).is_ok());
+        for probes in [
+            json!((0..257).map(|n| format!("sdk:{n}")).collect::<Vec<_>>()),
+            json!([format!("input:{}", "🙂".repeat(257))]),
+            json!((0..64).map(|n| format!("sdk:{n}{}", "x".repeat(500))).collect::<Vec<_>>()),
+        ] {
+            let mut params = refresh.clone(); params["liveProbes"] = probes;
+            assert!(validate_request(AgentMode::Interactive, ReadMethod::HistoryPage, &params).is_err());
+        }
+        for (method, mut params) in [(ReadMethod::HistoryIndex, index), (ReadMethod::HistoryPage, refresh)] {
+            params.as_object_mut().unwrap().remove("sourceRevision");
+            assert!(validate_request(AgentMode::Interactive, method, &params).is_err());
+        }
     }
     #[test]
     fn requests_capture_ticket_and_retirement_keeps_unknown_pending() {

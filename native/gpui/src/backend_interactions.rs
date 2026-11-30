@@ -3,7 +3,7 @@
 //! navigation indicators. All effects are emitted as intents; this entity has no transport.
 use std::{cell::Cell, collections::{BTreeMap, BTreeSet}, rc::Rc, time::Instant};
 use gpui::{div, prelude::*, px, rgb, AnyElement, App, Bounds, ClickEvent, Context, Element, ElementId, Entity, EntityInputHandler, EventEmitter, Focusable, GlobalElementId, InspectorElementId, KeyboardButton, Keystroke, LayoutId, MouseButton, Pixels, SharedString, Window};
-use gpui_base::{Button, input::{Input, InputBase, Textarea, TextareaState}};
+use gpui_base::{Button, input::{Input, InputBase, InputAccessibility, InputEvent, InputState, Textarea, TextareaState}};
 use pion_native_dev::{agent_wire::{validate_request, AgentMethod, AgentMode, Response}, theme::NativePalette};
 use pion_ui::animation::ScalarTransition;
 use serde_json::{json, Value};
@@ -111,7 +111,7 @@ pub enum QueueOperation { Remove, Send, Edit }
 pub enum ResumeAction { Choose(usize), Cancel }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WorkspaceAction { CloneSession(u64, crate::p4_sessions::CloneChoice), Resume(u64, ResumeAction), RetrySessions, RetryHistory, EarlierHistory, LaterHistory, RefreshRuntime, RefreshGates, RetryDraft, AllowDraftClose(u64), CancelDraftClose(u64), ApproveTrust, ConfirmSlashMode(u64), CancelSlashMode(u64), DraftMedia, OpenModels, Model(u64, ModelAction), OpenAuth, CloseAuth, Auth(u64, AuthAction), SubmitAuthText, QueuePrevious(usize), QueueNext(usize), OfferQueue(QueueOperation, u64), ConfirmQueue(QueueOperation, u64), CancelQueue(QueueOperation, u64), RecoverQueueEdit(u64) }
+pub enum WorkspaceAction { CloneSession(u64, crate::p4_sessions::CloneChoice), Resume(u64, ResumeAction), RetrySessions, RetryHistory, EarlierHistory, LaterHistory, RefreshRuntime, RefreshGates, RetryDraft, ApproveTrust, ConfirmSlashMode(u64), CancelSlashMode(u64), DraftMedia, OpenModels, Model(u64, ModelAction), OpenAuth, CloseAuth, Auth(u64, AuthAction), SubmitAuthText, QueuePrevious(usize), QueueNext(usize), QueueRow(QueueOperation, u64), RecoverQueueEdit(u64) }
 impl WorkspaceAction {
     pub fn is_history(self) -> bool {
         matches!(self, Self::RetryHistory | Self::EarlierHistory | Self::LaterHistory)
@@ -145,17 +145,13 @@ impl WorkspaceAction {
 
     pub fn queue_row_token(self) -> Option<u64> {
         match self {
-            Self::OfferQueue(_, token) | Self::ConfirmQueue(_, token) | Self::CancelQueue(_, token) => Some(token),
+            Self::QueueRow(_, token) => Some(token),
             _ => None,
         }
     }
 
-    fn is_draft_close(self) -> bool {
-        matches!(self, Self::AllowDraftClose(..) | Self::CancelDraftClose(..))
-    }
-
     fn checks_keyboard_press(self) -> bool {
-        self.is_auth() || self.is_draft_close() || self.is_queue() || self.is_command_drawer() || matches!(self, Self::ApproveTrust | Self::RefreshRuntime | Self::RefreshGates | Self::RetryDraft | Self::RetrySessions | Self::OpenModels)
+        self.is_auth() || self.is_queue() || self.is_command_drawer() || matches!(self, Self::ApproveTrust | Self::RefreshRuntime | Self::RefreshGates | Self::RetryDraft | Self::RetrySessions | Self::OpenModels)
     }
 }
 
@@ -209,7 +205,7 @@ mod keyboard_tests {
     fn auth_submit_uses_auth_revision_and_fresh_keyboard_press_rules() {
         let controls = WorkspaceControls {
             revision: 1, auth_revision: 2, history_pending: false,
-            close_label: None, model_label: None, resume_label: None, auth_label: None, auth_text: None,
+            model_label: None, resume_label: None, auth_label: None, auth_text: None,
             queue_detail: None, actions: Vec::new(),
         };
         let submit = WorkspaceAction::SubmitAuthText;
@@ -232,7 +228,6 @@ pub struct WorkspaceControls {
     pub revision: u64,
     pub auth_revision: u64,
     pub history_pending: bool,
-    pub close_label: Option<SharedString>,
     pub model_label: Option<SharedString>,
     pub resume_label: Option<SharedString>,
     pub auth_label: Option<SharedString>,
@@ -547,6 +542,7 @@ pub struct InteractionPanel {
     auth_text_over_limit: bool,
     clone_drawer_generation: u64,
     clone_label: Option<SharedString>,
+    model_search: Option<(Entity<InputState>, gpui::Subscription)>,
 }
 impl EventEmitter<InteractionRequest> for InteractionPanel {}
 impl EventEmitter<WorkspaceRequest> for InteractionPanel {}
@@ -566,9 +562,10 @@ impl InteractionPanel {
             started: Instant::now(), input_generation: 0, controls: None, inline_references: None, workspace_key_press: None,
             resume_pointer_press: None,
             auth_editor: None, auth_device_code: None, auth_input_generation: 0, auth_pointer_press: None, auth_submit: None, auth_text_over_limit: false,
-            clone_drawer_generation: 0, clone_label: None }
+            clone_drawer_generation: 0, clone_label: None, model_search: None }
     }
     fn retire_command_drawer(&mut self) {
+        self.model_search = None;
         self.command_generation = self.command_generation.saturating_add(1);
         self.command_hover.clear();
         self.resume_pointer_press = None;
@@ -811,7 +808,7 @@ impl InteractionPanel {
         self.model.cards.keys().any(|key| self.model.visible(key))
             || input_active && self.inline_references.as_ref().is_some_and(|r| r.status.is_some() || !r.actions.is_empty())
             || self.controls.as_ref().is_some_and(|controls| {
-                controls.close_label.is_some() || controls.auth_label.is_some()
+                controls.auth_label.is_some()
                     || controls.recovery_notice().is_some()
                     || input_active && controls.auth_revision != u64::MAX && self.auth_input_generation != u64::MAX && controls.auth_text.is_some()
                     || controls.actions.iter().any(|(action, _)| action.is_external())
@@ -843,6 +840,20 @@ impl InteractionPanel {
                 .and_then(|controls| controls.auth_text.clone()) {
             self.auth_editor = Some(AuthEditor::new(challenge, window, cx));
         }
+        if command_only && self.controls.as_ref().is_some_and(WorkspaceControls::picker_open)
+            && self.model_search.is_none() {
+            let input = cx.new(|cx| {
+                let mut input = InputState::new(window, cx);
+                input.set_accessibility(InputAccessibility::new(Some(gpui::Role::TextInput))
+                    .with_label(Some("搜索模型或思考等级".into())));
+                input
+            });
+            let subscription = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) { cx.notify(); }
+            });
+            self.model_search = Some((input, subscription));
+        }
+        let model_query = self.model_search.as_ref().map(|(input, _)| input.read(cx).value().to_lowercase()).unwrap_or_default();
         let auth_input_generation = self.auth_input_generation;
         let has_tickets = self.tickets.is_some();
         let hover = match surface {
@@ -858,10 +869,6 @@ impl InteractionPanel {
         let mut panel = div().w_full().flex().flex_col().gap_2();
         if let Some(controls) = &self.controls {
             let key = Key { epoch: 0, kind: InteractionKind::Permissions, id: "workspace".into() };
-            if external && let Some(label) = &controls.close_label {
-                panel = panel.child(div().text_size(px(12.)).text_color(rgb(c.text)).child(label.clone()));
-            }
-            let mut close_actions = div().id("backend-draft-close-controls").flex().flex_wrap().gap_2();
             let mut actions = div().id("backend-workspace-controls").flex().flex_wrap().gap_2();
             let mut has_actions = false;
             let mut commands = command_drawer::Body::default();
@@ -876,9 +883,11 @@ impl InteractionPanel {
                 Surface::Queue(_) => action.is_queue(),
                 Surface::Command(_) => action.is_command_drawer(),
             }).chain(auth_submit.iter()) {
+                if matches!(action, WorkspaceAction::Model(_, ModelAction::Choose(_) | ModelAction::Current(_)))
+                    && !label.to_lowercase().contains(&model_query) { continue; }
                 let auth = action.is_auth();
                 let submit_text = *action == WorkspaceAction::SubmitAuthText;
-                let check_ime = auth || action.is_draft_close() || action.is_queue() || action.is_command_drawer();
+                let check_ime = auth || action.is_queue() || action.is_command_drawer();
                 let request = WorkspaceRequest { revision: controls.revision_for(*action), action: *action };
                 let activation = Activation { scope_generation: if submit_text { auth_input_generation } else if auth { 0 } else { scope_generation },
                     incarnation: request.revision, input_generation };
@@ -888,8 +897,6 @@ impl InteractionPanel {
                     WorkspaceAction::RefreshRuntime => "backend-state",
                     WorkspaceAction::RefreshGates => "backend-gates",
                     WorkspaceAction::RetryDraft => "backend-draft-retry",
-                    WorkspaceAction::AllowDraftClose(..) => "backend-draft-close-allow",
-                    WorkspaceAction::CancelDraftClose(..) => "backend-draft-close-cancel",
                     WorkspaceAction::CloneSession(..) => "backend-slash-clone-action",
                     WorkspaceAction::ApproveTrust => "backend-trust",
                     WorkspaceAction::ConfirmSlashMode(..) => "backend-confirm-slash-mode",
@@ -905,14 +912,10 @@ impl InteractionPanel {
                     WorkspaceAction::SubmitAuthText => AUTH_SUBMIT_ID,
                     WorkspaceAction::QueuePrevious(..) => "backend-queue-previous",
                     WorkspaceAction::QueueNext(..) => "backend-queue-next",
-                    WorkspaceAction::OfferQueue(QueueOperation::Remove, _) => "backend-queue-remove",
-                    WorkspaceAction::OfferQueue(QueueOperation::Send, _) => "backend-queue-send",
-                    WorkspaceAction::OfferQueue(QueueOperation::Edit, _) => "backend-queue-edit",
+                    WorkspaceAction::QueueRow(QueueOperation::Remove, _) => "backend-queue-remove",
+                    WorkspaceAction::QueueRow(QueueOperation::Send, _) => "backend-queue-send",
+                    WorkspaceAction::QueueRow(QueueOperation::Edit, _) => "backend-queue-edit",
                     WorkspaceAction::RecoverQueueEdit(_) => "backend-queue-edit-recover",
-                    WorkspaceAction::ConfirmQueue(QueueOperation::Remove, _) => "backend-queue-remove-confirm",
-                    WorkspaceAction::ConfirmQueue(QueueOperation::Send, _) => "backend-queue-send-confirm",
-                    WorkspaceAction::ConfirmQueue(QueueOperation::Edit, _) => "backend-queue-edit-confirm",
-                    WorkspaceAction::CancelQueue(..) => "backend-queue-cancel",
                 };
                 let row_token = action.queue_row_token();
                 let button_key = Key { id: match *action {
@@ -920,8 +923,7 @@ impl InteractionPanel {
                     WorkspaceAction::CloneSession(token, action) => format!("{id}-{token}-{action:?}"),
                     WorkspaceAction::Model(token, action) => format!("{id}-{token}-{action:?}"),
                     WorkspaceAction::Auth(token, action) => format!("{id}-{token}-{action:?}"),
-                    WorkspaceAction::AllowDraftClose(token) | WorkspaceAction::CancelDraftClose(token)
-                    | WorkspaceAction::RecoverQueueEdit(token)
+                    WorkspaceAction::RecoverQueueEdit(token)
                     | WorkspaceAction::ConfirmSlashMode(token) | WorkspaceAction::CancelSlashMode(token) => format!("{id}-{token}"),
                     _ => row_token.map_or_else(|| id.to_owned(), |token| format!("{id}-{token}")),
                 }, ..key.clone() };
@@ -1034,8 +1036,7 @@ impl InteractionPanel {
                         has_queue = true;
                         queue_actions = queue_actions.child(button);
                     }
-                } else if action.is_draft_close() { close_actions = close_actions.child(child); }
-                else if submit_text { auth_submit_button = Some(child); }
+                } else if submit_text { auth_submit_button = Some(child); }
                 else {
                     has_actions = true;
                     actions = actions.child(child);
@@ -1043,14 +1044,12 @@ impl InteractionPanel {
             }
             if command_only {
                 if buttons.animating { window.request_animation_frame(); }
-                return commands.render(controls, self.clone_label.as_ref(), palette, interactive);
+                return commands.render(controls, self.clone_label.as_ref(), palette, interactive,
+                    self.model_search.as_ref().map(|(input, _)| Input::new(input).into_any_element()));
             }
             if queue_only {
                 if buttons.animating { window.request_animation_frame(); }
                 return queue_drawer::body(controls.queue_detail.as_ref(), has_queue.then_some(queue_actions), queue_row_buttons, palette);
-            }
-            if controls.actions.iter().any(|(action, _)| action.is_draft_close()) {
-                panel = panel.child(close_actions);
             }
             if let Some(label) = controls.recovery_notice() {
                 panel = panel.child(div().text_size(px(12.)).text_color(rgb(c.text)).child(label.clone()));

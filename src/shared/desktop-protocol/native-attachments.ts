@@ -1,12 +1,34 @@
 import { parseDesktopJson } from './handshake'
 import { parseNativeConversationParams, type NativeConversationTarget } from './native-conversation'
 
+/** Same extension/MIME pairs as the desktop composer's image file inputs. */
+export const NATIVE_ATTACHMENT_IMAGE_TYPES = Object.freeze({
+  avif: 'image/avif', bmp: 'image/bmp', gif: 'image/gif', heic: 'image/heic',
+  ico: 'image/x-icon', jpeg: 'image/jpeg', jpg: 'image/jpeg', png: 'image/png',
+  svg: 'image/svg+xml', tif: 'image/tiff', tiff: 'image/tiff', webp: 'image/webp'
+} as const)
+export type NativeAttachmentMimeType = typeof NATIVE_ATTACHMENT_IMAGE_TYPES[keyof typeof NATIVE_ATTACHMENT_IMAGE_TYPES]
+export function nativeAttachmentMimeType(path: string): NativeAttachmentMimeType | null {
+  const extension = path.slice(path.lastIndexOf('.') + 1).toLowerCase()
+  return Object.hasOwn(NATIVE_ATTACHMENT_IMAGE_TYPES, extension)
+    ? NATIVE_ATTACHMENT_IMAGE_TYPES[extension as keyof typeof NATIVE_ATTACHMENT_IMAGE_TYPES] : null
+}
+export function nativeAttachmentExtension(mime: NativeAttachmentMimeType): string {
+  return Object.entries(NATIVE_ATTACHMENT_IMAGE_TYPES).find(([, value]) => value === mime)![0]
+}
+export function isNativeAttachmentMimeType(value: unknown): value is NativeAttachmentMimeType {
+  return typeof value === 'string' && Object.values(NATIVE_ATTACHMENT_IMAGE_TYPES).some(mime => mime === value)
+}
+/** HOST ONLY: original encoded bytes, including metadata. Never serialize to G1. */
+export interface NativeAttachmentSnapshot { name: string; mimeType: NativeAttachmentMimeType; bytes: Uint8Array }
+
 /** Queue-edit admission uses base64 character count, including the original message. */
 export const NATIVE_ATTACHMENT_LIMITS = Object.freeze({ count: 32, bytes: 8 * 1024 * 1024, encodedCharacters: 24 * 1024 * 1024, editGroups: 8 })
 export interface NativeAttachmentReceipt {
   id: string
   name: string
-  mimeType: 'image/png' | 'image/jpeg'
+  mimeType: NativeAttachmentMimeType
+  /** Zero means dimensions have not been decoded. Preview admission is separate. */
   width: number
   height: number
   byteLength: number
@@ -47,7 +69,7 @@ export function parseNativeAttachmentParams<M extends NativeAttachmentMethod>(me
   const target = parseNativeConversationParams('conversation.select', JSON.stringify({ target: record.target })).target
   if (key === 'path') {
     if (typeof record.path !== 'string' || record.path.length < 1 || record.path.length > 4096
-      || /[\x00-\x1f\x7f]/.test(record.path) || !/\.(png|jpe?g)$/i.test(record.path)) throw new Error('Invalid native attachment path')
+      || /[\x00-\x1f\x7f]/.test(record.path) || !nativeAttachmentMimeType(record.path)) throw new Error('Invalid native attachment path')
   } else if (key === 'transfer') {
     const transfer = record.transfer as Partial<NativeClipboardImageTransfer> | null
     if (!transfer || typeof transfer !== 'object' || Array.isArray(transfer) || Object.keys(transfer).length !== 5

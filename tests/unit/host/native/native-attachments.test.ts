@@ -1,7 +1,7 @@
 import { join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { NativeAttachmentStore } from '../../../../src/host/native/media/attachments'
-import { NATIVE_ATTACHMENT_LIMITS, parseNativeAttachmentParams } from '../../../../src/shared/desktop-protocol/native-attachments'
+import { NATIVE_ATTACHMENT_IMAGE_TYPES, NATIVE_ATTACHMENT_LIMITS, parseNativeAttachmentParams } from '../../../../src/shared/desktop-protocol/native-attachments'
 import type { ImageInputFileStat, ImageInputFileSystem } from '../../../../src/main/agent/image-inputs'
 import { makeStaticPng } from '../../../fixtures/static-png'
 
@@ -15,7 +15,7 @@ const path = join(cwd, 'image.png')
 const raw = (value: unknown): string => JSON.stringify(value)
 const guard = (): void => undefined
 const png = makeStaticPng()
-function filesystem(options: { close?: () => Promise<void>; symlink?: boolean; bytes?: Buffer } = {}) {
+function filesystem(options: { close?: () => Promise<void>; symlink?: boolean; bytes?: Buffer; path?: string } = {}) {
   const content = options.bytes ?? png
   const stat = (file: boolean): ImageInputFileStat => ({
     dev: 1n, ino: file ? 2n : 3n, size: file ? BigInt(content.length) : 0n, mtimeNs: 1n, ctimeNs: 1n,
@@ -23,7 +23,7 @@ function filesystem(options: { close?: () => Promise<void>; symlink?: boolean; b
   })
   const close = vi.fn(options.close ?? (async () => undefined))
   const files: ImageInputFileSystem = {
-    lstat: vi.fn(async name => stat(name === path)), realpath: vi.fn(async name => name),
+    lstat: vi.fn(async name => stat(name === (options.path ?? path))), realpath: vi.fn(async name => name),
     open: vi.fn(async () => ({
       stat: async () => stat(true), close,
       read: async (bytes: Uint8Array, offset: number, length: number, position: number) => {
@@ -42,6 +42,25 @@ function deferred() {
 }
 
 describe('Node-private native attachment receipts', () => {
+  it.each(Object.entries(NATIVE_ATTACHMENT_IMAGE_TYPES))('preserves %s originals through selection, snapshot, restore and queue import', async (extension, mimeType) => {
+    // Byte transport fixture, deliberately independent of preview decoders.
+    const original = Buffer.from(extension === 'svg'
+      ? '<svg xmlns="http://www.w3.org/2000/svg"><image href="file:///private.png"/></svg>'
+      : `opaque ${extension} original with metadata\0`)
+    const selectedPath = join(cwd, `original.${extension.toUpperCase()}`)
+    const owner = {}
+    const store = new NativeAttachmentStore(owner, filesystem({ path: selectedPath, bytes: original }).files)
+    const prepared = await store.prepare(owner, raw({ target, path: selectedPath }), guard)
+    expect(prepared.attachment).toMatchObject({ mimeType, width: 0, height: 0 })
+    const snapshots = store.snapshot(owner, [prepared.attachment.id], target, guard)
+    expect(snapshots[0].bytes).toEqual(Uint8Array.from(original))
+    const restored = store.restore(owner, target, snapshots, guard)
+    const image = { type: 'image' as const, mimeType, data: original.toString('base64') }
+    expect(store.resolve(owner, restored.map(r => r.id), [target], guard)).toEqual([image])
+    const imported = store.importImages(owner, target, 'format-queue', [image], guard)
+    expect(store.resolve(owner, imported.map(r => r.id), [target], guard)).toEqual([image])
+    await store.shutdown()
+  })
   it('strictly parses raw schemas and rejects duplicate keys, extra fields, malformed IDs and NUL paths', () => {
     expect(() => parseNativeAttachmentParams('attachments.prepare', `{"target":${raw(target)},"path":"a.png","path":"b.png"}`)).toThrow()
     expect(() => parseNativeAttachmentParams('attachments.prepare', raw({ target, path, bytes: 'private' }))).toThrow()
@@ -141,13 +160,30 @@ describe('Node-private native attachment receipts', () => {
     expect(held.size).toBe(1)
     expect(close).toHaveBeenCalledOnce()
   })
-  it('rejects symlinks before opening and stale guard results after real I/O', async () => {
+  it.each(['selected.png', 'linked-parent/selected.png'])('reads a resolved source for %s and retains its logical name and original bytes', async selected => {
+    const owner = {}, source = join(cwd, 'actual-original.png'), selectedPath = join(cwd, selected)
+    const { files, close } = filesystem({ path: source })
+    files.realpath = vi.fn(async name => name === selectedPath ? source : name)
+    const store = new NativeAttachmentStore(owner, files)
+    const { attachment } = await store.prepare(owner, raw({ target, path: selectedPath }), guard)
+    expect(attachment.name).toBe('selected.png')
+    expect(attachment.mimeType).toBe('image/png')
+    expect(vi.mocked(files.open).mock.calls[0][0]).toBe(source)
+    expect(store.resolve(owner, [attachment.id], [target], guard)[0].data).toBe(png.toString('base64'))
+    expect(close).toHaveBeenCalledOnce()
+    await store.shutdown()
+  })
+  it('rejects retargeted selected symlinks after reading and closes the source FD', async () => {
+    const owner = {}, source = join(cwd, 'actual.png'), { files, close } = filesystem({ path: source })
+    let resolutions = 0
+    files.realpath = vi.fn(async () => ++resolutions > 2 ? join(cwd, 'other.png') : source)
+    const store = new NativeAttachmentStore(owner, files)
+    await expect(store.prepare(owner, raw({ target, path }), guard)).rejects.toThrow()
+    expect(close).toHaveBeenCalledOnce()
+    await store.shutdown()
+  })
+  it('rejects stale guard results after real I/O', async () => {
     const owner = {}
-    const linked = filesystem({ symlink: true })
-    const first = new NativeAttachmentStore(owner, linked.files)
-    await expect(first.prepare(owner, raw({ target, path }), guard)).rejects.toThrow()
-    expect(linked.files.open).not.toHaveBeenCalled()
-    await first.shutdown()
     let current = true
     const other = filesystem({ close: async () => { current = false } })
     const second = new NativeAttachmentStore(owner, other.files)

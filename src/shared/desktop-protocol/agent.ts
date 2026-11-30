@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
+import { NATIVE_TEXT_METHODS, parseNativeTextParams, receiptPayload, type NativeTextMethod } from './native-text-transport'
 import { parseDesktopJson, type DesktopJsonTokenRules } from './handshake'
 import { parseNativeClipboardAck, type NativeClipboardAck } from './native-clipboard'
 import { parseNativeBusinessRequest, type NativeBusinessRequest } from './native-business'
@@ -26,6 +27,7 @@ import { DOCK_PANELS, normalizeDockLayout } from '../native-layout-migration'
 export const AGENT_METHODS = ['display.read', 'display.collections', 'display.favorite.set', 'display.layout.set', 'clipboard.ack', 'business.request', 'control.status', 'agent.start', 'agent.stop', 'agent.send', 'agent.abort', 'agent.queue', 'agent.mode.set', 'agent.yolo.set',
   'resources.preview', 'resources.open', 'generated.list', 'generated.preview', 'generated.reference', 'references.list', 'references.prepare', 'references.release', 'references.preview', 'attachments.prepare', 'attachments.importClipboard', 'attachments.release', 'attachments.preview', 'queue.remove', 'queue.edit', 'queue.send',
   'project.list', 'project.worktrees', 'project.add', 'project.remove', 'project.select', 'conversation.select', 'conversation.start', 'conversation.resume', 'conversation.send', 'conversation.abort', 'reading.get', 'reading.set', 'drafts.load', 'drafts.bind', 'drafts.save', 'drafts.clear', 'drafts.list',
+  ...NATIVE_TEXT_METHODS,
   'session.state', 'session.list', 'session.switch', 'session.new', 'session.entries', 'session.history.page', 'session.history.index',
   'pending.target', 'permission.pending', 'permission.resolve', 'permission.policy.get', 'permission.policy.set', 'project.trust.get', 'project.trust.set',
   'question.pending', 'question.resolve', 'question.settings.get', 'question.settings.set', 'capability.get', 'capability.update',
@@ -150,7 +152,12 @@ export function parseAgentRequest(input: string): AgentRequest {
   const v = parsed.ok ? parsed.value : undefined
   if (!fields(v, ['kind', 'id', 'method', 'params']) || v.kind !== 'request' || typeof v.id !== 'number'
     || !Number.isSafeInteger(v.id) || v.id < 1 || !AGENT_METHODS.includes(v.method as AgentMethod)) throw new Error('Invalid agent request')
-  const p = v.params
+  if (NATIVE_TEXT_METHODS.includes(v.method as NativeTextMethod)) {
+    parseNativeTextParams(v.method as NativeTextMethod, JSON.stringify(v.params))
+    return v as unknown as AgentRequest
+  }
+  const receipt = receiptPayload(v.method as string, v.params)
+  const p = receipt?.original ?? v.params
   let valid = false
   switch (v.method) {
     case 'clipboard.ack': parseNativeClipboardAck(JSON.stringify(p)); valid = true; break
@@ -179,7 +186,7 @@ export function parseAgentRequest(input: string): AgentRequest {
       // The outer frame parser already rejected duplicate keys and invalid numeric tokens.
       parseNativeHistoryParams(v.method, JSON.stringify(p)); valid = true; break
     case 'session.switch': valid = fields(p, ['sessionPath']) && text(p.sessionPath); break
-    case 'agent.send': case 'agent.queue': valid = fields(p, ['message']) && text(p.message, 12000); break
+    case 'agent.send': case 'agent.queue': valid = fields(p, ['message']) && typeof p.message === 'string' && p.message.length > 0 && !p.message.includes('\0'); break
     case 'agent.mode.set': valid = fields(p, ['mode']) && (p.mode === 'build' || p.mode === 'plan'); break
     case 'agent.yolo.set': valid = fields(p, ['enabled']) && typeof p.enabled === 'boolean'; break
     case 'references.list': parseNativeReferenceParams(v.method, JSON.stringify(p)); valid = true; break

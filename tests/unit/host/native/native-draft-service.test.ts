@@ -125,6 +125,25 @@ describe('native draft owner-bound composition', () => {
     await expect(f.service.execute('drafts.save', save(fresh))).resolves.toMatchObject({ revision: 1 })
   })
 
+  it('recovers a failed initial local load using metadata only and keeps write authority ungranted until success', async () => {
+    const f = fixture({ text: 'disk draft', attachments: [], references: [] })
+    const local = { ...a, sessionPath: null, sessionId: null }
+    const localKey = key(local)
+    const request = raw({ target: local, key: localKey })
+    f.choose(local)
+    const images = vi.spyOn(f.attachments, 'restore'), refs = vi.spyOn(f.textReferences, 'restore')
+    await expect(f.service.execute('drafts.bind', request)).rejects.toThrow()
+    vi.mocked(f.store.load).mockRejectedValueOnce(new Error('settled load failure'))
+    await expect(f.service.execute('drafts.load', request)).rejects.toThrow('settled load failure')
+    await expect(f.service.execute('drafts.save', save(local, localKey))).rejects.toThrow()
+    const other = { ...localKey, localDraftId: '22222222-2222-4222-8222-222222222222' }
+    await expect(f.service.execute('drafts.bind', raw({ target: local, key: other }))).rejects.toThrow()
+    await expect(f.service.execute('drafts.bind', request)).resolves.toEqual({ key: localKey, revision: 0, present: true, target: local })
+    expect(images).not.toHaveBeenCalled()
+    expect(refs).not.toHaveBeenCalled()
+    await expect(f.service.execute('drafts.save', save(local, localKey))).resolves.toMatchObject({ present: true })
+  })
+
   it('binds fresh selection metadata without restoring IDs or replacing current memory', async () => {
     const f = fixture({ text: 'disk', attachments: [{ name: 'a.png', mimeType: 'image/png', bytes: makeStaticPng() }],
       references: [{ name: 'a.txt', path: 'a.txt', content: 'private' }] })
@@ -311,7 +330,15 @@ describe('native draft owner-bound composition', () => {
     expect(f.store.save).toHaveBeenCalledOnce()
   })
 
-  it('rolls back restored images on reference failure and rejects oversized text before either restore', async () => {
+  it('restores text beyond the retired character and byte limits without clipping', async () => {
+    for (const text of ['x'.repeat(12_001), '界'.repeat(17_000)]) {
+      const f = fixture({ text, attachments: [], references: [] })
+      f.choose(a)
+      await expect(f.service.execute('drafts.load', raw({ target: a, key: key() }))).resolves.toMatchObject({ text })
+    }
+  })
+
+  it('rolls back restored images on reference failure and keeps large editable text private', async () => {
     const snapshot: NativeDraftSnapshot = { text: 'ok', attachments: [{ name: 'a.png', mimeType: 'image/png', bytes: makeStaticPng() }], references: [] }
     const f = fixture(snapshot)
     f.choose(a)
@@ -321,11 +348,11 @@ describe('native draft owner-bound composition', () => {
     expect(release).toHaveBeenCalledOnce()
     const released = JSON.parse(release.mock.calls[0][1] as string).ids
     expect(() => f.attachments.snapshot(f.owner, released, a, () => {})).toThrow()
-    const large = fixture({ ...snapshot, text: 'x'.repeat(12_001) })
+    const large = fixture({ ...snapshot, text: 'x'.repeat(64 * 1024 + 1) })
     large.choose(a)
     const restore = vi.spyOn(large.attachments, 'restore')
-    await expect(large.service.execute('drafts.load', raw({ target: a, key: key() }))).rejects.toThrow()
-    expect(restore).not.toHaveBeenCalled()
+    await expect(large.service.execute('drafts.load', raw({ target: a, key: key() }))).resolves.toMatchObject({ text: 'x'.repeat(64 * 1024 + 1) })
+    expect(restore).toHaveBeenCalledOnce()
   })
 
   it('keeps actual pending through retirement and rejects stale asynchronous loads', async () => {

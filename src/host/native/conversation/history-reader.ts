@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { constants, type BigIntStats } from 'node:fs'
-import { lstat, open, type FileHandle } from 'node:fs/promises'
+import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { FileEntry, SessionEntry } from '@earendil-works/pi-coding-agent'
 import { sessionDiscoveryDirectory } from '../../../main/agent/session-discovery'
@@ -10,13 +10,15 @@ import type { TurnTiming } from '../../../shared/conversation-timing'
 import { stripComputerUseAgentImages } from '../../../shared/computer-use-agent'
 import { parseNativeHistoryParams } from '../../../shared/desktop-protocol/native-history'
 import { historyLiveEvidence } from './history-live-evidence'
+import { historyTransferFingerprints, historyTransferPrefix } from './history-transfer'
+import { nativeDisplayPayload } from './display-payload'
 import { assistantErrorKind, historyAssistantErrors } from './assistant-error'
 import { attachHistoryUserImages, type HistoryJpegEncoder } from './history-user-images'
 import { attachHistoryFileChanges, resolveHistoryTools } from './history-file-changes'
 import { attachHistoryToolSummaries, historyToolSummary } from './tool-summary'
 import type {
   NativeHistoryIndexParams, NativeHistoryIndexResponse, NativeHistoryPageParams,
-  NativeHistoryPageResponse, NativeHistoryTarget
+  NativeHistoryPageResponse, NativeHistoryResponses, NativeHistoryTarget
 } from '../../../shared/desktop-protocol/native-history'
 import type { HistoryLandmark, WireContentPart, WireEntry, WireMessage, WireTextPart } from '../../../shared/types'
 import { captureSnapshotThinkingSummary } from '../../../shared/responses-display-summary'
@@ -26,112 +28,50 @@ export type { NativeHistoryPageParams, NativeHistoryPageResponse, NativeHistoryI
 // Reserve envelope space within the existing 1 MiB Agent pipe frame. A smaller
 // negotiated transport must apply its own final envelope check as well.
 export const NATIVE_HISTORY_RESPONSE_BYTES = 1024 * 1024 - 16 * 1024
-// UI-history intake only; independent of the unbounded long-term usage ledger.
-// Exceeding any limit rejects the whole snapshot, preserving the source.
-export const NATIVE_HISTORY_LIMITS = Object.freeze({
-  sourceBytes: 64 * 1024 * 1024, lineBytes: 8 * 1024 * 1024,
-  entries: 100_000, lineNodes: 100_000, nodes: 1_000_000, depth: 128
-})
 export class NativeHistoryReadError extends Error {
   constructor(readonly closeUnknown = false) { super('Native history unavailable') }
 }
 const fail = (): never => { throw new NativeHistoryReadError() }
+// An ordinary append invalidates this attempt, not the connection's reader.
+class HistorySourceChanged extends NativeHistoryReadError {}
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && !v.includes('\0')
 const identity = (v: unknown): v is string => text(v) && v.length <= 512
 const clock = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Number.isFinite(new Date(v).getTime())
 const stamp = (s: BigIntStats): string => [s.dev, s.ino, s.mode, s.size, s.mtimeNs, s.ctimeNs].join(':')
 
-/** JSON grammar with duplicate decoded-key rejection, including nested opaque
- * SDK data. Ordinary JSON floating-point numbers are retained; the wire request
- * parser's integer-token restriction intentionally stays outside this parser. */
-function sdkJson(raw: string, total: { nodes: number }): unknown {
-  let pos = 0
-  let nodes = 0
-  const consume = (): void => {
-    if (++nodes > NATIVE_HISTORY_LIMITS.lineNodes || ++total.nodes > NATIVE_HISTORY_LIMITS.nodes) return fail()
-  }
-  const primitive = /(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/y
-  const whitespace = (): void => { while (/[\x20\t\r\n]/.test(raw[pos] ?? '') && pos < raw.length) pos++ }
-  const string = (): string => {
-    const start = pos++
-    while (pos < raw.length) {
-      const char = raw[pos++]!
-      if (char === '"') return JSON.parse(raw.slice(start, pos)) as string
-      if (char === '\\') pos++
-    }
-    return fail()
-  }
-  const value = (depth: number): unknown => {
-    if (depth > NATIVE_HISTORY_LIMITS.depth) return fail()
-    consume()
-    whitespace()
-    const char = raw[pos]
-    if (char === '"') return string()
-    if (char === '{' || char === '[') {
-      pos++
-      const object = char === '{'
-      const keys = new Set<string>()
-      const result: Record<string, unknown> = Object.create(null)
-      const array: unknown[] = []
-      whitespace()
-      if (raw[pos] === (object ? '}' : ']')) { pos++; return object ? result : array }
-      while (true) {
-        whitespace()
-        if (object) {
-          if (raw[pos] !== '"') return fail()
-          consume() // decoded object keys also allocate memory
-          const key = string()
-          if (keys.has(key)) return fail()
-          keys.add(key)
-          whitespace()
-          if (raw[pos++] !== ':') return fail()
-          result[key] = value(depth + 1)
-        } else array.push(value(depth + 1))
-        whitespace()
-        const delimiter = raw[pos++]
-        if (delimiter === (object ? '}' : ']')) return object ? result : array
-        if (delimiter !== ',') return fail()
-      }
-    }
-    primitive.lastIndex = pos
-    const token = primitive.exec(raw)?.[0]
-    if (!token) return fail()
-    pos += token.length
-    const parsed: unknown = JSON.parse(token)
-    if (typeof parsed === 'number' && !Number.isFinite(parsed)) return fail()
-    return parsed
-  }
-  const result = value(0)
-  whitespace()
-  if (pos !== raw.length) return fail()
-  return result
-}
-
-function verifiedEntries(bytes: Buffer, target: NativeHistoryTarget): FileEntry[] {
+function verifiedEntries(bytes: Buffer, target: NativeHistoryTarget,
+  parse: typeof import('@earendil-works/pi-coding-agent').parseSessionEntries): FileEntry[] {
   const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
   const entries: Record<string, unknown>[] = []
   const ids = new Set<string>()
-  const total = { nodes: 0 }
+  const parsed = parse(raw)
+  let lineCount = 0
   let offset = 0
   while (offset < raw.length) {
     const newline = raw.indexOf('\n', offset)
     const end = newline < 0 ? raw.length : newline
     const line = raw.slice(offset, end)
     offset = end + 1
-    if (Buffer.byteLength(line, 'utf8') > NATIVE_HISTORY_LIMITS.lineBytes) return fail()
     if (!line.trim()) continue
-    if (entries.length > NATIVE_HISTORY_LIMITS.entries) return fail()
-    const entry = sdkJson(line, total)
+    lineCount++
+  }
+  // The public SDK parser uses normal JSON.parse and skips malformed lines.
+  // Keep true JSON failures explicit without a second parser or intake budget.
+  if (parsed.length !== lineCount) return fail()
+  for (const entry of parsed) {
     if (!record(entry) || !text(entry.type)) return fail()
     if (!entries.length) {
-      if (entry.type !== 'session' || entry.version !== 3 || entry.cwd !== target.cwd || !identity(entry.id) || entry.id !== target.sessionId
+      // v2 already stores stable tree IDs. The SDK's v2→v3 migration only
+      // changes the header and hookMessage role, and inMemory keeps it read-only.
+      // v1 allocates fresh IDs on each SDK load, so it has no persisted anchors.
+      if (entry.type !== 'session' || (entry.version !== 2 && entry.version !== 3) || entry.cwd !== target.cwd || !identity(entry.id) || entry.id !== target.sessionId
         || !text(entry.timestamp) || !Number.isFinite(Date.parse(entry.timestamp))) return fail()
     } else {
       if (entry.type === 'session' || !identity(entry.id) || ids.has(entry.id)
         || !(entry.parentId === null || (identity(entry.parentId) && ids.has(entry.parentId)))
         || !text(entry.timestamp) || !Number.isFinite(Date.parse(entry.timestamp))) return fail()
-      // Parents must already exist in append-only v3. This also excludes cycles,
+      // Parents must already exist in append-only v2/v3. This also excludes cycles,
       // self references and forward/orphan references before SDK traversal.
       ids.add(entry.id)
       if (entry.type === 'message' && (!record(entry.message) || !text(entry.message.role))) return fail()
@@ -211,19 +151,40 @@ function budget<T>(response: T): T {
 interface Opened { path: string; handle: FileHandle; stamp: string; directory: boolean }
 interface Snapshot {
   entries: FileEntry[]; branch: SessionEntry[]; leafId: string | null; sourceRevision: string
+  landmarks?: HistoryLandmark[]
   timings?: ReturnType<typeof sessionTurnTimings>
   tools?: ReturnType<typeof resolveHistoryTools>
 }
+/** Node-private SDK payload; only the reader's bounded projections enter G1. */
+export interface NativeHistorySourceSnapshot {
+  sessionId: string
+  entries: FileEntry[]
+  branch: SessionEntry[]
+  leafId: string | null
+  sourceRevision: string
+}
+export type NativeHistorySource = (sessionPath: string) => Promise<NativeHistorySourceSnapshot>
+
+interface HistoryTransfer {
+  key: string; id: string; snapshot: Snapshot; fingerprints: string[]
+  baseRevision: string | null; prefix: number; next: number
+  assertCurrent: () => void
+}
+
 interface CachedSnapshot {
   cwd: string; sessionId: string; sessionPath: string; rootIdentity: string; sourceStamp: string; snapshot: Snapshot
 }
 
-/** Explicit-root read-only v3 history. No SDK client, filesystem repair, auth,
+/** Injected ordinary interactive history uses the original AgentBridge manager.
+ * Without injection, retain explicit-root read-only v2/v3 history below.
+ * No SDK client, filesystem repair, auth,
  * model, profile writer or environment-derived root. Linux procfs anchors each
  * child open to an already-held parent descriptor, starting at / and rejecting
- * symlinks in every root ancestor. The first opened root's dev/ino is pinned
- * across requests; a replacement or failed final source recheck permanently
- * retires this reader. Caller selection checks cancel only that read;
+ * symlinks below the resolved SDK root. Configured root aliases are resolved
+ * like ordinary SDK service paths. The first opened root's dev/ino is pinned
+ * across requests; a root replacement retires this reader. Concurrent source
+ * changes retry a bounded number of read-only attempts without owner retirement.
+ * Caller selection checks cancel only that read;
  * connection-owner retirement is explicit. All handles
  * close per request and shutdown waits for that actual work. Unsupported
  * hosts/flags/procfs fail closed, without fallback. This is a software boundary:
@@ -238,13 +199,20 @@ export class NativeHistoryReader {
   // One fully verified source; raw SDK entries stay private to projections.
   // Every request still opens/rechecks/closes the actual source.
   private cachedSnapshot: CachedSnapshot | undefined
+  private cachedSource: { key: string; snapshot: Snapshot } | undefined
+  private transfer: HistoryTransfer | undefined
+  private completedTransfer: HistoryTransfer | undefined
+  private transferRequest: object | undefined
 
-  constructor(sdkAgentDir: string) {
-    if (!text(sdkAgentDir) || !isAbsolute(sdkAgentDir) || resolve(sdkAgentDir) !== sdkAgentDir) throw new TypeError('Explicit SDK root required')
+  constructor(sdkAgentDir: string, private readonly source?: NativeHistorySource) {
+    if (!source && (!text(sdkAgentDir) || !isAbsolute(sdkAgentDir) || resolve(sdkAgentDir) !== sdkAgentDir)) throw new TypeError('Explicit SDK root required')
     this.root = sdkAgentDir
   }
 
-  retire(): void { this.retired = true; this.cachedSnapshot = undefined }
+  retire(): void {
+    this.retired = true; this.cachedSnapshot = undefined; this.cachedSource = undefined
+    this.transfer = undefined; this.completedTransfer = undefined; this.transferRequest = undefined
+  }
 
   async shutdown(): Promise<void> {
     this.retire()
@@ -253,26 +221,97 @@ export class NativeHistoryReader {
   }
 
   page(params: NativeHistoryPageParams, assertCurrent: () => void,
-    images?: { assertSelected: () => void; jpeg?: HistoryJpegEncoder }): Promise<NativeHistoryPageResponse> {
+    images?: { assertSelected: () => void; jpeg?: HistoryJpegEncoder }): Promise<NativeHistoryResponses['session.history.page']> {
     return this.run(async check => {
       const p = parseNativeHistoryParams('session.history.page', JSON.stringify(params))
-      const snapshot = await this.snapshot(p.target, p.sourceRevision, check)
+      if (p.transfer) return this.transferPage(p, check, assertCurrent, images)
+      const snapshot = await this.snapshot(p.target, check)
       check()
+      if (p.sourceRevision !== null && p.sourceRevision !== snapshot.sourceRevision) {
+        return { target: p.target, sourceInvalidated: true as const }
+      }
       const total = snapshot.branch.length
-      const end = p.before ?? total
+      const anchor = p.anchorEntryId === undefined ? undefined
+        : snapshot.branch.findIndex(entry => entry.id === p.anchorEntryId)
+      if (anchor === -1) return { target: p.target, sourceInvalidated: true as const }
+      const end = anchor === undefined ? p.before ?? total : Math.min(total, anchor + p.limit)
       if (end > total) return fail()
-      const start = Math.max(0, end - p.limit)
-      // Reuse the full selected-ancestry receipt validator, including version,
-      // unique entry/input identity and exact SDK user clock checks. Page bounds
-      // never truncate receipt lookup; abandoned branches remain excluded.
-      const timings = snapshot.timings ??= sessionTurnTimings(snapshot.branch, true)
+      return this.projectRange(snapshot, p, Math.max(0, end - p.limit), end, check, images, undefined, anchor)
+    }, assertCurrent)
+  }
+
+  private async transferPage(p: NativeHistoryPageParams, check: () => void, assertCurrent: () => void,
+    images?: { assertSelected: () => void; jpeg?: HistoryJpegEncoder }): Promise<NativeHistoryPageResponse> {
+    const request = p.transfer!
+    const key = JSON.stringify([p.target.cwd, p.target.sessionPath, p.target.sessionId, p.target.selectionRevision])
+    // Retired selections release only their private transfer state. No timer,
+    // row cap, disk rescan or current-source comparison touches a pinned stream.
+    for (const state of [this.transfer, this.completedTransfer]) {
+      if (!state) continue
+      try { state.assertCurrent(); if (state.key !== key) throw new NativeHistoryReadError() }
+      catch {
+        if (this.transfer === state) this.transfer = undefined
+        if (this.completedTransfer === state) this.completedTransfer = undefined
+      }
+    }
+    let state: HistoryTransfer
+    if (request.snapshotId === null) {
+      const admission = {}
+      this.transferRequest = admission
+      this.transfer = undefined
+      const original = await this.snapshot(p.target, check, true)
+      check()
+      if (this.transferRequest !== admission) return fail()
+      // Snapshotting SDK-owned arrays by reference would let live appends mutate
+      // the stream. Clone originals once, before any projection/cache is built.
+      const snapshot: Snapshot = JSON.parse(JSON.stringify({ entries: original.entries, branch: original.branch,
+        leafId: original.leafId, sourceRevision: original.sourceRevision })) as Snapshot
+      const timings = snapshot.timings = sessionTurnTimings(snapshot.branch, true)
+      const tools = snapshot.tools = resolveHistoryTools(snapshot.branch, snapshot.branch)
+      const fingerprints = historyTransferFingerprints(snapshot.entries, snapshot.branch, timings, tools)
+      const previous = this.completedTransfer
+      const prefix = previous?.key === key && request.baseRevision === previous.snapshot.sourceRevision
+        ? historyTransferPrefix(previous.fingerprints, fingerprints, snapshot.branch) : 0
+      state = { key, id: `history-${randomUUID()}`, snapshot, fingerprints, baseRevision: request.baseRevision,
+        prefix, next: prefix, assertCurrent: () => { assertCurrent(); images?.assertSelected() } }
+      this.transfer = state
+    } else {
+      const active = this.transfer
+      if (!active || active.key !== key || active.id !== request.snapshotId
+        || active.next !== request.offset || active.baseRevision !== request.baseRevision
+        || active.snapshot.sourceRevision !== p.sourceRevision) return fail()
+      state = active
+    }
+    const offset = state.next
+    const response = await this.projectRange(state.snapshot, p, offset,
+      Math.min(state.snapshot.branch.length, offset + p.limit), check, images, state)
+    check()
+    state.assertCurrent()
+    if (this.transfer !== state || state.next !== offset) return fail()
+    state.next = response.page.end
+    if (response.transfer!.done) {
+      this.completedTransfer = state
+      this.transfer = undefined
+    }
+    return response
+  }
+
+  /** Shared ordinary-page and fixed-snapshot projection. A forward transfer
+   * always retains its first physical slot while shrinking its end for G1. */
+  private async projectRange(snapshot: Snapshot, p: NativeHistoryPageParams, start: number, end: number,
+    check: () => void, images?: { assertSelected: () => void; jpeg?: HistoryJpegEncoder },
+    transfer?: HistoryTransfer, anchor?: number): Promise<NativeHistoryPageResponse> {
+    const total = snapshot.branch.length
+    const timings = snapshot.timings ??= sessionTurnTimings(snapshot.branch, true)
+    const tools = snapshot.tools ??= resolveHistoryTools(snapshot.branch, snapshot.branch)
+    let omitted = false
+    for (;;) {
+      check()
       const window = snapshot.branch.slice(start, end)
-      // Validate duplicate IDs and ancestry once for the exact immutable branch.
-      // Projection and optional previews below still consume only this page's IDs.
-      const tools = snapshot.tools ??= resolveHistoryTools(snapshot.branch, snapshot.branch)
       const summaries = new Map<object, NonNullable<ReturnType<typeof historyToolSummary>>>()
       const entries = window.map(entry => {
-        const row = visible(entry, timings.get(entry.id), true)
+        const row: WireEntry = omitted ? { type: '_pion_omitted', id: entry.id, parentId: entry.parentId, timestamp: entry.timestamp }
+          : visible(entry, timings.get(entry.id), true)
         const link = tools.get(entry.id)
         if (row.message?.role === 'toolResult' && link) {
           const summary = historyToolSummary(link, p.target.cwd)
@@ -280,33 +319,48 @@ export class NativeHistoryReader {
         }
         return row
       })
-      // mode is a compatibility display default, with no execution authority.
       const response: NativeHistoryPageResponse = { target: p.target, sourceRevision: snapshot.sourceRevision,
         page: { entries, toolResults: [], start, end, total, leafId: snapshot.leafId, mode: 'build' },
         ...(p.liveProbes === undefined ? {} : {
           liveMatches: historyLiveEvidence(snapshot.entries, snapshot.branch, p.target, start, end, p.liveProbes)
-        }) }
-      budget(response)
+        }),
+        ...(transfer ? { transfer: { snapshotId: transfer.id, baseRevision: transfer.baseRevision,
+          prefix: transfer.prefix, offset: start, next: end, total, done: end === total } } : {}) }
       attachHistoryFileChanges(response, p.target.cwd, tools, entries)
       attachHistoryToolSummaries(response, summaries)
-      if (images) {
+      if (images && !omitted) {
         try {
           await attachHistoryUserImages(response, snapshot.entries, snapshot.branch, window, timings,
             () => { check(); images.assertSelected() }, images.jpeg, tools)
-        } catch { check() } // Optional media, including retired selection, leaves the base page intact.
+        } catch { check() } // Optional media keeps the original base-page behavior.
       }
       check()
-      return response
-    }, assertCurrent)
+      try {
+        // Include transfer metadata, file/tool receipts and derived images in
+        // exactly the same clipped envelope that the pipe will serialize.
+        budget(nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value: response }, 'session.history.page'))
+        return response
+      } catch {
+        const length = end - start
+        if (!length || (length === 1 && omitted)) return fail()
+        if (length === 1) omitted = true
+        else if (transfer || (anchor !== undefined && anchor < start + Math.ceil(length / 2))) {
+          end = start + Math.ceil(length / 2)
+        } else start = end - Math.ceil(length / 2)
+      }
+    }
   }
 
-  index(params: NativeHistoryIndexParams, assertCurrent: () => void): Promise<NativeHistoryIndexResponse> {
+  index(params: NativeHistoryIndexParams, assertCurrent: () => void): Promise<NativeHistoryResponses['session.history.index']> {
     return this.run(async check => {
       const p = parseNativeHistoryParams('session.history.index', JSON.stringify(params))
-      const snapshot = await this.snapshot(p.target, p.sourceRevision, check)
+      const snapshot = await this.snapshot(p.target, check)
       check()
-      const landmarks: HistoryLandmark[] = []
-      snapshot.branch.forEach((entry, entryIndex) => {
+      if (p.sourceRevision !== null && p.sourceRevision !== snapshot.sourceRevision) {
+        return { target: p.target, sourceInvalidated: true as const }
+      }
+      const landmarks: HistoryLandmark[] = snapshot.landmarks ?? []
+      if (!snapshot.landmarks) snapshot.branch.forEach((entry, entryIndex) => {
         if (entry.type !== 'message' || entry.message.role !== 'user') return
         const projected = visible(entry)
         // Image-only user entries still have real landmarks, with no image data.
@@ -316,9 +370,27 @@ export class NativeHistoryReader {
           snippet: messageSnippet(projected), timestamp: entry.timestamp,
           ...(timestamp === undefined ? {} : { messageTimestamp: timestamp }) })
       })
-      check()
-      return budget({ target: p.target, sourceRevision: snapshot.sourceRevision,
-        index: { sessionPath: p.target.sessionPath, leafId: snapshot.leafId, totalEntries: snapshot.branch.length, landmarks } })
+      snapshot.landmarks = landmarks
+      const start = p.cursor ?? 0
+      if (start > landmarks.length) return fail()
+      let end = Math.min(landmarks.length, start + (p.limit ?? 4096))
+      // Each G1 frame is bounded; the complete private index has no count cap.
+      // Charge its actual display envelope too (snippets share G1 metadata budgets).
+      for (;;) {
+        const response = { target: p.target, sourceRevision: snapshot.sourceRevision,
+          index: { sessionPath: p.target.sessionPath, leafId: snapshot.leafId,
+            totalEntries: snapshot.branch.length, landmarks: landmarks.slice(start, end) },
+          indexPage: { start, end, total: landmarks.length } }
+        try {
+          budget(response)
+          budget(nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value: response }))
+          check()
+          return response
+        } catch {
+          if (end - start <= 1) return fail()
+          end = start + Math.floor((end - start) / 2)
+        }
+      }
     }, assertCurrent)
   }
 
@@ -327,7 +399,7 @@ export class NativeHistoryReader {
   taskDisplay(target: NativeHistoryTarget, assertCurrent: () => void): Promise<NativeP4PersistedTaskDisplay> {
     return this.run(async check => {
       const p = parseNativeHistoryParams('session.history.index', JSON.stringify({ target, sourceRevision: null }))
-      const snapshot = await this.snapshot(p.target, null, check)
+      const snapshot = await this.snapshot(p.target, check)
       check()
       const tasks = sessionTasks(snapshot.branch, snapshot.leafId)
       check()
@@ -343,7 +415,7 @@ export class NativeHistoryReader {
       // the connection; root-identity/owner retirement is explicit and sticky.
       assertCurrent()
     }
-    try { check(); if (this.pending.size) return Promise.reject(new NativeHistoryReadError()) } catch (error) { return Promise.reject(error) }
+    try { check(); if (!this.source && this.pending.size) return Promise.reject(new NativeHistoryReadError()) } catch (error) { return Promise.reject(error) }
     // Start after registration: retirement always sees the admitted real work.
     const promise = Promise.resolve().then(() => { check(); return operation(check) }).catch((error: unknown) => {
       // JSON/FS/SDK errors may embed transcript text or private local paths.
@@ -354,21 +426,43 @@ export class NativeHistoryReader {
     return promise
   }
 
-  private async snapshot(target: NativeHistoryTarget, expectedRevision: string | null, check: () => void): Promise<Snapshot> {
+  private async snapshot(target: NativeHistoryTarget, check: () => void, fresh = false): Promise<Snapshot> {
+    if (this.source) {
+      const snapshot = await this.source(target.sessionPath)
+      check()
+      if (snapshot.sessionId !== target.sessionId) return fail()
+      const key = JSON.stringify([target.cwd, target.sessionPath, target.sessionId])
+      if (!fresh && this.cachedSource?.key === key && this.cachedSource.snapshot.sourceRevision === snapshot.sourceRevision) return this.cachedSource.snapshot
+      this.cachedSource = { key, snapshot }
+      return snapshot
+    }
+    for (let attempt = 0; ; attempt++) {
+      try { return await this.readSnapshot(target, check) }
+      catch (error) {
+        check()
+        if (!(error instanceof HistorySourceChanged) || attempt >= 2) throw error
+      }
+    }
+  }
+
+  private async readSnapshot(target: NativeHistoryTarget, check: () => void): Promise<Snapshot> {
     if (process.platform !== 'linux' || !constants.O_NOFOLLOW || !constants.O_DIRECTORY) return fail()
     if (!isAbsolute(target.cwd) || resolve(target.cwd) !== target.cwd || !isAbsolute(target.sessionPath)
       || resolve(target.sessionPath) !== target.sessionPath) return fail()
     const bucket = sessionDiscoveryDirectory(target.cwd, this.root)
     if (dirname(target.sessionPath) !== bucket || !basename(target.sessionPath).endsWith('.jsonl')) return fail()
+    const root = await realpath(this.root)
+    check()
+    const resolvedBucket = sessionDiscoveryDirectory(target.cwd, root)
     const ancestors = ['/']
-    for (const segment of this.root.split('/').filter(Boolean)) ancestors.push(join(ancestors.at(-1)!, segment))
-    const paths = [...ancestors, join(this.root, 'sessions'), bucket, target.sessionPath]
-    // Unrelated siblings may change ancestor directory timestamps (e.g. /tmp).
-    // Their identity/type must stay fixed; source/root retain full stamps.
-    const sourceStamp = (path: string, stat: BigIntStats): string => path !== this.root && ancestors.includes(path)
+    for (const segment of root.split('/').filter(Boolean)) ancestors.push(join(ancestors.at(-1)!, segment))
+    const paths = [...ancestors, join(root, 'sessions'), resolvedBucket, join(resolvedBucket, basename(target.sessionPath))]
+    // Creating sessions or runtime metadata changes directory timestamps during
+    // normal reads. Pin directory identity/type; only source bytes need a stamp.
+    const sourceStamp = (_path: string, stat: BigIntStats): string => stat.isDirectory()
       ? `${stat.dev}:${stat.ino}:${stat.mode}` : stamp(stat)
     const verifyRoot = (path: string, stat: BigIntStats): void => {
-      if (path === this.root && this.rootIdentity !== undefined
+      if (path === root && this.rootIdentity !== undefined
         && (this.rootIdentity !== `${stat.dev}:${stat.ino}` || !stat.isDirectory())) {
         this.retire()
         return fail()
@@ -378,8 +472,6 @@ export class NativeHistoryReader {
     let bytes: Buffer | undefined
     let cached: CachedSnapshot | undefined
     let verifiedStamp: string | undefined
-    let rootVerified = false
-    let rootOpened = false
     try {
       for (const [index, path] of paths.entries()) {
         check()
@@ -393,19 +485,21 @@ export class NativeHistoryReader {
         const handle = await open(anchored, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | (directory ? constants.O_DIRECTORY : 0))
         const source: Opened = { path, handle, stamp: sourceStamp(path, named), directory }
         opened.push(source) // retain before any owner/stat failure
-        if (path === this.root) rootOpened = true
-        else check()
+        check()
         const actual = await handle.stat({ bigint: true })
         verifyRoot(path, actual)
-        if (path === this.root && actual.isDirectory()) this.rootIdentity ??= `${actual.dev}:${actual.ino}`
+        if (path === root && actual.isDirectory()) this.rootIdentity ??= `${actual.dev}:${actual.ino}`
         check()
-        if (sourceStamp(path, actual) !== source.stamp || (directory ? !actual.isDirectory() : !actual.isFile())) return fail()
-        if (path === this.root) rootVerified = true
+        if (directory ? !actual.isDirectory() : !actual.isFile()) return fail()
+        if (sourceStamp(path, actual) !== source.stamp) {
+          if (!directory) throw new HistorySourceChanged()
+          return fail()
+        }
       }
       const source = opened.at(-1)!
       const size = (await source.handle.stat({ bigint: true })).size
       check()
-      if (size <= 0n || size > BigInt(NATIVE_HISTORY_LIMITS.sourceBytes)) return fail()
+      if (size <= 0n) return fail()
       verifiedStamp = source.stamp
       cached = this.cachedSnapshot
       if (cached && (cached.cwd !== target.cwd || cached.sessionId !== target.sessionId
@@ -424,15 +518,15 @@ export class NativeHistoryReader {
           check()
           if (!bytesRead) break
           count += BigInt(bytesRead)
-          if (count > BigInt(NATIVE_HISTORY_LIMITS.sourceBytes) || count > size) return fail()
+          if (count > size) throw new HistorySourceChanged()
           chunks.push(chunk.subarray(0, bytesRead))
         }
-        if (count !== size || count === 0n || count > BigInt(Number.MAX_SAFE_INTEGER)) return fail()
+        if (count !== size) throw new HistorySourceChanged()
+        if (count === 0n || count > BigInt(Number.MAX_SAFE_INTEGER)) return fail()
         bytes = Buffer.concat(chunks)
       }
-      // Revoke verification for the entire final pass, including ancestors
-      // before the root. Any source failure here permanently isolates the reader.
-      rootVerified = false
+      // Recheck before publishing; source activity and a cancelled selection
+      // discard only this attempt. Root identity changes retire explicitly.
       for (const source of opened) {
         check()
         const actual = await source.handle.stat({ bigint: true })
@@ -440,15 +534,16 @@ export class NativeHistoryReader {
         verifyRoot(source.path, actual)
         verifyRoot(source.path, named)
         check()
+        if (!source.directory && (sourceStamp(source.path, actual) !== source.stamp || sourceStamp(source.path, named) !== source.stamp)) {
+          throw new HistorySourceChanged()
+        }
         if (sourceStamp(source.path, actual) !== source.stamp || sourceStamp(source.path, named) !== source.stamp
           || (source.directory ? !actual.isDirectory() || !named.isDirectory() : !actual.isFile() || !named.isFile())) return fail()
       }
-      rootVerified = true
+      if (await realpath(this.root) !== root) { this.retire(); return fail() }
+      check()
     } catch (error) {
       this.cachedSnapshot = undefined
-      // A pinned/opened root with incomplete verification stays isolated even
-      // after restoration, including any failure in the final whole-source pass.
-      if ((this.rootIdentity !== undefined || rootOpened) && !rootVerified) this.retire()
       throw error
     } finally {
       // Close all admitted handles even if an earlier close fails. Never retry an
@@ -462,17 +557,15 @@ export class NativeHistoryReader {
       }
     }
     check()
-    if (cached) {
-      if (expectedRevision !== null && cached.snapshot.sourceRevision !== expectedRevision) return fail()
-      return cached.snapshot
-    }
+    if (cached) return cached.snapshot
     if (!bytes || !verifiedStamp || !this.rootIdentity) return fail()
-    const entries = verifiedEntries(bytes, target)
-    const { SessionManager } = await import('@earendil-works/pi-coding-agent')
+    const { SessionManager, parseSessionEntries } = await import('@earendil-works/pi-coding-agent')
+    const entries = verifiedEntries(bytes, target, parseSessionEntries)
     check()
     // SDK session-manager: inMemory passes persist=false and these entries to
-    // _loadEntries; v3 migration is a no-op. _buildIndex retains each real id,
-    // chooses the last physical entry as leaf, and getBranch walks parentId.
+    // _loadEntries; v2 migration preserves persisted IDs/parents, and v3 is a
+    // no-op. _rewriteFile exits for persist=false. _buildIndex retains each real
+    // ID, chooses the last physical entry as leaf, and getBranch walks parentId.
     const manager = SessionManager.inMemory(target.cwd, undefined, entries)
     const leafId = manager.getLeafId()
     const branch = manager.getBranch()
@@ -481,7 +574,6 @@ export class NativeHistoryReader {
     const snapshot = { entries, branch, leafId, sourceRevision }
     this.cachedSnapshot = { cwd: target.cwd, sessionId: target.sessionId, sessionPath: target.sessionPath,
       rootIdentity: this.rootIdentity, sourceStamp: verifiedStamp, snapshot }
-    if (expectedRevision !== null && sourceRevision !== expectedRevision) return fail()
     return snapshot
   }
 }

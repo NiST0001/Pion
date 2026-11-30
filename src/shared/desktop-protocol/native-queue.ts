@@ -1,4 +1,5 @@
 import { parseDesktopJson } from './handshake'
+import { isNativeAttachmentMimeType, NATIVE_ATTACHMENT_LIMITS } from './native-attachments'
 
 export const NATIVE_QUEUE_METHODS = ['queue.remove', 'queue.edit', 'queue.send'] as const
 export type NativeQueueMethod = typeof NATIVE_QUEUE_METHODS[number]
@@ -70,18 +71,22 @@ export function parseNativeQueueParams(method: NativeQueueMethod, raw: unknown):
 
 /** Copy only whitelisted opaque metadata. Never spread a retention result into G1. */
 export function projectNativeQueueEdit(value: NativeQueueEditPayload): NativeQueueEditPayload {
-  if (!value || typeof value.text !== 'string' || value.text.length > 24 * 1024 * 1024
-    || !Array.isArray(value.attachments) || value.attachments.length > 32) {
+  if (!value || typeof value.text !== 'string'
+    || !Array.isArray(value.attachments) || value.attachments.length > NATIVE_ATTACHMENT_LIMITS.count) {
     throw new Error('Invalid retained queue edit')
   }
   const ids = new Set<string>()
   const attachments = value.attachments.map(item => {
-    if (!item || !text(item.id, 512) || !text(item.mimeType, 128) || !integer(item.byteLength, 0)
+    if (!item || !text(item.id, 512) || !isNativeAttachmentMimeType(item.mimeType) || !integer(item.byteLength, 0)
       || ids.has(item.id)) throw new Error('Invalid retained queue attachment')
     ids.add(item.id)
-    if ((item.name !== undefined && !text(item.name, 256))
-      || (item.width !== undefined && (!integer(item.width, 1) || item.width > 4096))
-      || (item.height !== undefined && (!integer(item.height, 1) || item.height > 4096))) throw new Error('Invalid retained queue attachment metadata')
+    // Source dimensions are display metadata, independent of preview admission.
+    // Keep an absent pair for older retainers and 0×0 for undecoded originals.
+    if ((item.name !== undefined && !text(item.name, 512))
+      || ((item.width !== undefined || item.height !== undefined)
+        && (!integer(item.width, 0) || !integer(item.height, 0) || (item.width === 0) !== (item.height === 0)))) {
+      throw new Error('Invalid retained queue attachment metadata')
+    }
     return { id: item.id, mimeType: item.mimeType, byteLength: item.byteLength,
       ...(item.name === undefined ? {} : { name: item.name }), ...(item.width === undefined ? {} : { width: item.width }),
       ...(item.height === undefined ? {} : { height: item.height }) }

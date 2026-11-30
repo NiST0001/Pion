@@ -1,5 +1,5 @@
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { link, mkdir, open, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises'
 import { constants as fsConstants } from 'node:fs'
 import type { AgentHostServices, AgentHostWindow } from '../../host/agent-host'
@@ -646,7 +646,8 @@ export class AgentBridge {
   /** Acceptance is not completion. Only an event-free handled dispatch owns the busy reservation. */
   private async dispatchPrompt(
     backend: BackendRecord, runId: string, message: string, images?: ImageContent[],
-    lease = this.reserveDispatch(backend), onInvoke?: () => void, beforeInvoke?: () => void
+    lease = this.reserveDispatch(backend), onInvoke?: () => void, beforeInvoke?: () => void,
+    onAccepted?: () => void
   ): Promise<void> {
     this.assertDispatchLease(lease)
     if (capabilityNeedsApplication(backend)) throw new Error('能力开关尚未应用，输入保持未发送')
@@ -676,6 +677,7 @@ export class AgentBridge {
       if (backend.capability) backend.capability.runPending = true
       try { void client.prompt(message, images).then(accept, reject) } catch (error) { reject(error) }
       const disposition = await pending
+      onAccepted?.()
       if (!this.backendStillOwned(backend) || backend.client !== client) return
       this.runStore.update(runId, (run) => {
         run.dispatchedAt ??= Date.now()
@@ -727,7 +729,8 @@ export class AgentBridge {
   }
 
   private async dispatchSteering(
-    backend: BackendRecord, message: string, images: ImageContent[], marker: symbol, runId?: string
+    backend: BackendRecord, message: string, images: ImageContent[], marker: symbol, runId?: string,
+    onAccepted?: () => void, onInvoked?: () => void
   ): Promise<void> {
     if (backend.capability?.applyPromise || backend.capability?.quarantined) throw new Error('能力开关应用中或收尾未知，未插入消息')
     const client = backend.client
@@ -739,8 +742,10 @@ export class AgentBridge {
     backend.steeringDispatchPromises.add(receipt)
     try {
       // Register before invoking RPC, including synchronously emitted settlement.
+      onInvoked?.()
       try { void client.steer(message, images).then(accept, reject) } catch (error) { reject(error) }
       const disposition = await receipt
+      onAccepted?.()
       if (disposition !== 'handled' || !this.backendStillOwned(backend) || backend.client !== client) return
       if (runId) {
         backend.companionRunIds = backend.companionRunIds?.filter((id) => id !== runId)
@@ -3931,16 +3936,13 @@ export class AgentBridge {
     request: import('../../shared/types').QueuedMessageEditRequest, ownerId: number
   ): import('../../shared/types').QueuedMessageEditResult {
     const { backend, items, index, run, retainedEdit } = this.queuedMessageTarget(request, ownerId, true)
-    // Reject before removing: native text must fit its bounded G1 editor envelope.
+    // Reject unsupported media before removing the original queue item.
     if (request.backendId !== undefined && run.prompt.images.some(image => image.mimeType !== 'image/png' && image.mimeType !== 'image/jpeg')) {
       throw new QueuedMessageTargetError('原生附件编辑暂支持 PNG/JPEG；原排队消息保持不变')
     }
-    if (request.backendId !== undefined && run.prompt.message.length > 12000) {
-      throw new QueuedMessageTargetError('正文超出原生编辑预算；原排队消息保持不变')
-    }
     // Reject before removing: retained editor drafts have a bounded footprint.
     if (run.prompt.images.length > 32
-      || run.prompt.images.reduce((bytes, image) => bytes + image.data.length, run.prompt.message.length) > 24 * 1024 * 1024) {
+      || run.prompt.images.reduce((bytes, image) => bytes + image.data.length, 0) > 24 * 1024 * 1024) {
       throw new QueuedMessageTargetError('图片附件过大，暂不支持取回编辑；原排队消息保持不变')
     }
     // The root payload is authoritative; never reconstruct attachments from a
@@ -4906,20 +4908,24 @@ export class AgentBridge {
   }
 
   /** Prompt when idle, steer when mid-run. Starts only this session's backend. */
-  async send(message: string, images: ImageContent[] = [], assertPrepared?: () => void): Promise<void> {
-    const backend = await this.ensureActiveBackend(assertPrepared)
+  async send(message: string, images: ImageContent[] = [], assertPrepared?: () => void,
+    onAccepted?: () => void, onInvoked?: () => void): Promise<void> {
     assertPrepared?.()
+    const backend = assertPrepared ? this.getActiveBackend() : await this.ensureActiveBackend()
+    assertPrepared?.()
+    if (!backend) throw new Error('Native prepared backend unavailable')
     if (capabilityNeedsApplication(backend)) {
-      this.enqueueCapturedBackend(backend, null, message, images)
+      this.enqueueCapturedBackend(backend, null, message, images, onAccepted)
       this.retryKnownCapabilityApplication(backend)
       return
     }
     const lease = this.reserveDispatch(backend)
     const state = await backend.client.getState().catch(() => null)
+    assertPrepared?.()
     this.assertDispatchLease(lease)
     this.assertHistoryAvailable()
     if (capabilityNeedsApplication(backend)) {
-      this.enqueueCapturedBackend(backend, state, message, images)
+      this.enqueueCapturedBackend(backend, state, message, images, onAccepted)
       this.retryKnownCapabilityApplication(backend)
       return
     }
@@ -4930,7 +4936,7 @@ export class AgentBridge {
       const client = backend.client
       const activeRunId = backend.activeRunId
       try {
-        await this.dispatchSteering(backend, message, images, marker)
+        await this.dispatchSteering(backend, message, images, marker, undefined, onAccepted, onInvoked)
       } catch (error) {
         // A missing steering receipt does not prove it was never inserted.
         // Keep it hidden as a direct input; do not expose it as a queued retry.
@@ -4952,7 +4958,7 @@ export class AgentBridge {
       // Protect the dispatch/compaction transition instead of racing a prompt
       // or trying to steer during compaction. Existing local follow-ups do not
       // force Enter into this branch; an idle backend sends Enter immediately.
-      this.enqueueCapturedBackend(backend, state, message, images)
+      this.enqueueCapturedBackend(backend, state, message, images, onAccepted)
     } else {
       // Reserve the backend before checkpoint/mode preparation. Both calls are
       // asynchronous, and RpcClient.prompt itself returns before agent_start.
@@ -4962,8 +4968,9 @@ export class AgentBridge {
         this.resetRunCheckpoint(backend)
         await this.applyDesiredMode(backend, lease)
         this.assertDispatchLease(lease)
+        assertPrepared?.()
         run = this.createRun(backend, state, message, images, 'prompt', 'dispatching')
-        await this.dispatchPrompt(backend, run.id, message, images, lease)
+        await this.dispatchPrompt(backend, run.id, message, images, lease, onInvoked, assertPrepared, onAccepted)
       } catch (error) {
         this.recoverPromptFailure(backend, lease, run, error)
         throw error
@@ -4976,7 +4983,7 @@ export class AgentBridge {
   }
 
   private enqueueCapturedBackend(backend: BackendRecord, state: Awaited<ReturnType<BackendRecord['client']['getState']>> | null,
-    message: string, images: ImageContent[]): RunOperation {
+    message: string, images: ImageContent[], onAccepted?: () => void): RunOperation {
     if (!this.backendStillOwned(backend)) throw new Error('Agent 会话已关闭')
     if (backend.capability?.quarantined) throw new Error('能力应用收尾未知，输入未发送')
     const idle = capabilityNeedsApplication(backend) && capabilityBackendIdle(backend)
@@ -4985,6 +4992,7 @@ export class AgentBridge {
     backend.localFollowUps ??= []
     backend.localFollowUps.push({ runId: run.id, text: message, images })
     if (idle) backend.capability!.idleInputRunId = run.id
+    onAccepted?.()
     this.pushQueueSnapshot(backend)
     this.dispatchNextLocalFollowUp(backend)
     return run
@@ -4997,12 +5005,15 @@ export class AgentBridge {
   }
 
   /** Tab appends immediately during a reply; idle Tab starts one new reply. */
-  async queue(message: string, images: ImageContent[] = [], assertPrepared?: () => void): Promise<void> {
-    const backend = await this.ensureActiveBackend(assertPrepared)
+  async queue(message: string, images: ImageContent[] = [], assertPrepared?: () => void,
+    onAccepted?: () => void, onInvoked?: () => void): Promise<void> {
     assertPrepared?.()
+    const backend = assertPrepared ? this.getActiveBackend() : await this.ensureActiveBackend()
+    assertPrepared?.()
+    if (!backend) throw new Error('Native prepared backend unavailable')
     this.assertHistoryAvailable()
     if (capabilityNeedsApplication(backend)) {
-      this.enqueueCapturedBackend(backend, null, message, images)
+      this.enqueueCapturedBackend(backend, null, message, images, onAccepted)
       this.retryKnownCapabilityApplication(backend)
       return
     }
@@ -5010,15 +5021,16 @@ export class AgentBridge {
       // Pure enqueue does not need an SDK state receipt or a dispatch lease.
       // A normal start/settle during an RPC read must not reject a Tab draft,
       // and an occupied RPC must not delay taking its text and image payload.
-      this.enqueueCapturedBackend(backend, null, message, images)
+      this.enqueueCapturedBackend(backend, null, message, images, onAccepted)
       return
     }
     const client = backend.client
     const state = await client.getState().catch(() => null)
+    assertPrepared?.()
     if (!this.backendStillOwned(backend) || backend.client !== client) throw new Error('Agent 会话已关闭')
     this.assertHistoryAvailable()
     if (state?.isStreaming || state?.isCompacting || this.hasFollowUpWork(backend)) {
-      this.enqueueCapturedBackend(backend, state, message, images)
+      this.enqueueCapturedBackend(backend, state, message, images, onAccepted)
       return
     }
     // Only actual idle execution reserves a fresh lease, after the state read.
@@ -5031,8 +5043,9 @@ export class AgentBridge {
       this.resetRunCheckpoint(backend)
       await this.applyDesiredMode(backend, lease)
       this.assertDispatchLease(lease)
+      assertPrepared?.()
       run = this.createRun(backend, state, message, images, 'follow-up', 'dispatching')
-      await this.dispatchPrompt(backend, run.id, message, images, lease)
+      await this.dispatchPrompt(backend, run.id, message, images, lease, onInvoked, assertPrepared, onAccepted)
     } catch (error) {
       this.recoverPromptFailure(backend, lease, run, error)
       throw error
@@ -6179,6 +6192,22 @@ export class AgentBridge {
     return { cancelled: false }
   }
 
+  /** Private Node history seam: the ordinary cached SDK manager owns parsing,
+   * migration and branch selection. No runtime/client is started by this read. */
+  async getSessionHistorySnapshot(sessionPath: string) {
+    const target = await this.resolveListedSession(sessionPath)
+    const manager = await this.openCurrentSessionManager(target)
+    const header = manager.getHeader()
+    const signature = this.sessionManagerSignatures.get(target)
+    if (!header || signature === undefined) throw new Error('会话不存在')
+    // Copy membership synchronously so a later SDK append leaves this read stable.
+    const entries = [header, ...manager.getEntries()]
+    const branch = [...manager.getBranch()]
+    const leafId = manager.getLeafId()
+    return { sessionId: header.id, entries, branch, leafId,
+      sourceRevision: `nh1:${createHash('sha256').update(signature).update('\0').update(JSON.stringify(leafId)).digest('hex')}` }
+  }
+
   /**
    * Resolve a session path without restricting it to the currently selected
    * project. The backend pool is global, so a session from another project or
@@ -7064,7 +7093,6 @@ export class AgentBridge {
       }
       const models = catalogue.map(model => ({ ...identity(model), reasoning: model.reasoning === true }))
       const selected = after.model ? identity(after.model) : null
-      if (selected && !models.some(model => same(model, selected))) throw new Error('Selected model unavailable')
       this.nativeExistingModelSnapshot = { assertCurrent: assertLease, models: models.map(({ provider, id }) => ({ provider, id })) }
       return { models, selected, thinkingLevels: thinkingLevels.map(level => nativeModelText(level, 64)), thinking: after.thinkingLevel ?? null }
     }
@@ -7116,10 +7144,19 @@ export class AgentBridge {
           throw new Error('Native model control receipt mismatch')
         }
         if (typeof choice !== 'string' && this.sessionModelPreferences) {
-          await this.sessionModelPreferences.setSessionModel(path!, { provider: choice.provider, modelId: choice.id })
+          try { await this.sessionModelPreferences.setSessionModel(path!, { provider: choice.provider, modelId: choice.id }) }
+          catch (error) {
+            console.warn('[pion] model applied; session model preference save failed:', error)
+            this.setCapabilityPreferenceError(backend, '模型已应用；会话模型偏好保存失败，可重新选择当前模型重试。')
+          }
           assertActive()
         }
-        await this.refresh(); assertActive()
+        try { await this.refresh() }
+        catch (error) {
+          console.warn('[pion] model control applied; optional status refresh failed:', error)
+          this.setCapabilityPreferenceError(backend, '模型设置已应用；状态刷新失败，请刷新核对。')
+        }
+        assertActive()
       })
       controls.add(pending)
       const release = () => {
@@ -8075,9 +8112,49 @@ export class AgentBridge {
     }
   }
 
+  /** Observe an already bound session; dispatch stays on the original send/queue paths. */
+  async captureNativeConversationSend(
+    target: import('../../shared/desktop-protocol/native-conversation').NativeExistingConversationTarget,
+    assertCurrent: () => void
+  ): Promise<import('../../host/native/conversation/conversation').NativeConversationSendLease> {
+    assertCurrent()
+    const backend = this.getActiveBackend()
+    const backendId = backend?.liveState?.backendId
+    if (!backend || !backendId) throw new Error('Native conversation backend unavailable')
+    const client = backend.client
+    const scope = this.captureSessionInfoScope(backend)
+    const selection = this.sessionSelectionGeneration
+    const revision = this.historyRevision
+    const sdkRoot = this.sdkRoot
+    const assertCaptured = () => {
+      assertCurrent()
+      this.assertHistoryAvailable()
+      if (this.requireNativeActiveBackend(target, backendId) !== backend
+        || !this.sessionInfoScopeOwned(backend, scope) || backend.client !== client
+        || this.sessionSelectionGeneration !== selection || this.historyRevision !== revision
+        || this.activeCwd !== target.cwd || this.sdkRoot !== sdkRoot || this.providerMutationInFlight) {
+        throw new Error('Native conversation send retired')
+      }
+    }
+    assertCaptured()
+    const info = await this.querySessionInfo(backend)
+    assertCaptured()
+    const mode = backend.modePrimed
+    if (!info || info.sessionFile !== target.sessionPath || info.sessionId !== target.sessionId
+      || (mode !== 'build' && mode !== 'plan')) throw new Error('Native conversation send identity unverified')
+    return {
+      info, mode, tracksSendInvocation: true,
+      dispatch: (kind, message, images, accepted, onInvoked) => {
+        assertCaptured()
+        return kind === 'send' ? this.send(message, images, assertCaptured, accepted, onInvoked)
+          : this.queue(message, images, assertCaptured, accepted, onInvoked)
+      }
+    }
+  }
+
   /** First Send must never replace its prepared backend or enqueue a capability reload. */
   dispatchNativePrepared(target: NativeConversationTarget, backendId: string, kind: 'send' | 'queue',
-    message: string, images?: ImageContent[]): Promise<void> {
+    message: string, images?: ImageContent[], onAccepted?: () => void, onInvoked?: () => void): Promise<void> {
     const backend = this.requireNativeActiveBackend(target, backendId)
     const client = backend.client
     const assertPrepared = () => {
@@ -8086,7 +8163,8 @@ export class AgentBridge {
       }
     }
     this.nativePreparedKeys.delete(backend.key)
-    return kind === 'send' ? this.send(message, images, assertPrepared) : this.queue(message, images, assertPrepared)
+    return kind === 'send' ? this.send(message, images, assertPrepared, onAccepted, onInvoked)
+      : this.queue(message, images, assertPrepared, onAccepted, onInvoked)
   }
 
   private requireNativeActiveBackend(target: NativeConversationTarget, backendId: string): BackendRecord {

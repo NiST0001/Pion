@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { ModelProviderAuthType } from '../../../shared/types'
 import type { ProviderAuthService } from '../../../main/provider-auth'
 import type { ProviderAuthUi } from '../../../main/agent/provider-auth-ui'
 import { isNativeP4UserCode, type NativeP4AuthState, type NativeP4DeviceCodeReveal } from '../../../shared/desktop-protocol/native-p4-auth'
@@ -44,7 +45,7 @@ export interface NativeP4AuthPorts {
    * only this controller's explicit openUrl intent may dispatch a system port.
    * Return a source before admitting side effects; synchronous throw proves no
    * service call was admitted. Calling this port requires explicit auth intent. */
-  begin(operation: 'login' | 'logout', provider: string, authType: 'oauth', operationId: string): NativeP4AuthSource
+  begin(operation: 'login' | 'logout', provider: string, authType: ModelProviderAuthType, operationId: string): NativeP4AuthSource
   /** Optional real async host operation. Promise spans actual system request.
    * Assert owner immediately at dispatch and completion; no fire-and-forget ACK. */
   openExternal?: (url: string, assertOwner: () => void) => Promise<void>
@@ -71,7 +72,7 @@ function activeDeviceCode(snapshot: NativeP4AuthSourceSnapshot, id: string, prov
 export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
   let retired = false
   let revision = 0
-  let current: { id: string; provider: string; operation: 'login' | 'logout'; source: NativeP4AuthSource; cancelling: boolean; settled: boolean; failed: boolean } | null = null
+  let current: { id: string; provider: string; authType: ModelProviderAuthType; operation: 'login' | 'logout'; source: NativeP4AuthSource; cancelling: boolean; settled: boolean; failed: boolean } | null = null
   let actual: Promise<void> | null = null
   let opening: Promise<void> | null = null
   const consumedChallenges = new WeakSet<object>()
@@ -86,14 +87,15 @@ export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
     // Both the event sink and the RPC handlers sample here, before transport scheduling.
     if (revision === Number.MAX_SAFE_INTEGER) throw new Error('Auth snapshot revisions exhausted')
     const base: NativeP4AuthState = { revision: ++revision, availability: 'available', scope: 'global', operationId: current?.id ?? null,
-      provider: current?.provider ?? null, authType: current?.operation === 'login' ? 'oauth' : null,
+      provider: current?.provider ?? null, authType: current?.operation === 'login' ? current.authType : null,
       phase: 'idle', actualPending: actual !== null || opening !== null, message: '', challenge: null,
       links: [], openUrlAvailability: ports.openExternal ? 'available' : 'unsupported' }
     const catalogue = ports.readProviders(); assertOwner()
     if (catalogue && (catalogue.length > 4096 || catalogue.some(provider => !/^[a-z0-9][a-z0-9._-]{0,127}$/.test(provider.id)))) throw new Error('Auth catalogue invalid')
     base.providersAvailability = catalogue === null ? 'unavailable' : 'available'
     base.providers = (catalogue ?? []).map(provider => ({ id: provider.id,
-      oauthInteractive: provider.authMethods.some(method => method.type === 'oauth' && method.interactive) }))
+      oauthInteractive: provider.authMethods.some(method => method.type === 'oauth' && method.interactive),
+      apiKeyInteractive: provider.authMethods.some(method => method.type === 'api_key' && method.interactive) }))
     if (!current) return base
     const cancelling = current.cancelling && (!current.settled || opening !== null)
     base.phase = cancelling ? 'cancelling' : !current.settled ? 'waiting'
@@ -105,7 +107,7 @@ export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
     if (current.settled || current.cancelling || current.operation === 'logout') { clearRequests(); return base }
     const snapshot = current.source.read(); assertOwner()
     // The facade state must belong to the exact service operation, never a session UI.
-    if (snapshot.state?.operationId !== current.id || snapshot.state.providerId !== current.provider || snapshot.state.authType !== 'oauth') { clearRequests(); return base }
+    if (snapshot.state?.operationId !== current.id || snapshot.state.providerId !== current.provider || snapshot.state.authType !== current.authType) { clearRequests(); return base }
     const device = activeDeviceCode(snapshot, current.id, current.provider)
     publishedDevice = device ? (publishedDevice?.receipt === device.receipt ? publishedDevice
       : { id: randomUUID(), receipt: device.receipt }) : null
@@ -120,7 +122,7 @@ export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
     }
     // Only URLs accepted by the real ProviderAuthUi whitelist are receipted here;
     // the UI receives opaque link ids, never arbitrary navigable auth URLs.
-    const links = snapshot.state.links ?? []
+    const links = current.authType === 'oauth' ? snapshot.state.links ?? [] : []
     const previousLinks = publishedLinks
     publishedLinks = links.slice(0, 8).flatMap(link => {
       const url = safeUrl(link.url)
@@ -158,11 +160,11 @@ export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
       finally { if (actual === work) actual = null; changed() }
       return read()
     },
-    begin(operation: 'login' | 'logout', provider: string, authType: 'oauth'): NativeP4AuthState {
+    begin(operation: 'login' | 'logout', provider: string, authType: ModelProviderAuthType): NativeP4AuthState {
       assertOwner()
       if (actual || opening) throw new Error('Auth operation pending')
-      if (operation === 'login' && !ports.openExternal) throw new Error('Native OAuth requires an owned asynchronous system URL port')
-      if (authType !== 'oauth' || !['login', 'logout'].includes(operation)) throw new Error('Native OAuth operation required')
+      if (operation === 'login' && authType === 'oauth' && !ports.openExternal) throw new Error('Native OAuth requires an owned asynchronous system URL port')
+      if ((authType !== 'oauth' && authType !== 'api_key') || !['login', 'logout'].includes(operation)) throw new Error('Invalid provider auth operation')
       const metadata = ports.readProviders(); assertOwner()
       const found = metadata?.find(item => item.id === provider)
       if (!found || (operation === 'login' && !found.authMethods.some(method => method.type === authType && method.interactive))) throw new Error('Exact provider auth unavailable')
@@ -173,7 +175,7 @@ export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
       actual = reservation
       try {
         const source = ports.begin(operation, provider, authType, id)
-        const entry = { id, provider, operation, source, cancelling: false, settled: false, failed: false }
+        const entry = { id, provider, authType, operation, source, cancelling: false, settled: false, failed: false }
         current = entry; clearRequests()
         const finish = (failed: boolean) => {
           entry.failed = failed; entry.settled = true
@@ -203,7 +205,7 @@ export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
       const entry = match(operationId)
       const receipt = publishedChallenge
       const latest = entry.source.read(); assertOwner()
-      if (!receipt || receipt.requestId !== requestId || latest.challenge?.receipt !== receipt.receipt || latest.challenge.requestId !== requestId || latest.state?.operationId !== entry.id || latest.state.providerId !== entry.provider || latest.state.authType !== 'oauth') throw new Error('Auth challenge expired')
+      if (!receipt || receipt.requestId !== requestId || latest.challenge?.receipt !== receipt.receipt || latest.challenge.requestId !== requestId || latest.state?.operationId !== entry.id || latest.state.providerId !== entry.provider || latest.state.authType !== entry.authType) throw new Error('Auth challenge expired')
       if (value.length > 16000 || (latest.challenge.method === 'select' && !latest.challenge.options?.includes(value))) throw new Error('Invalid auth reply')
       publishedChallenge = null
       consumedChallenges.add(receipt.receipt)

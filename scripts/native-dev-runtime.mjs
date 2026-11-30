@@ -42,7 +42,7 @@ export function nativeCatalogArguments(config) {
   return ['--catalog-coding-root', values[0], '--catalog-ai-root', values[1]]
 }
 
-/** Pure optional system-helper argv; no probe, addon require or ABI preparation. */
+/** Pure override argv. Missing keys preserve service defaults; no probe, addon require or ABI preparation. */
 export function nativeSystemArguments(config) {
   return systemKeys.flatMap((key, index) => {
     const value = config[key]

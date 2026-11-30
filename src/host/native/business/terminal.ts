@@ -64,7 +64,7 @@ export function createNativeP6TerminalDomain(ports: NativeP6TerminalPorts): Nati
     if (operation === 'snapshot') {
       return { kind: 'snapshot', available: ports.available !== false, terminals: ports.service.snapshots(ports.ownerId).map(summary) }
     }
-    if (operation !== 'read' && ports.available === false) throw new Error('terminal.unavailable: PTY loader 未配置')
+    if (operation !== 'read' && ports.available === false) throw new Error('terminal.unavailable: PTY runtime unavailable')
     if (operation === 'open') {
       const v = args as NativeTerminalOperations['open']
       let capturedCwd: (() => void) | undefined

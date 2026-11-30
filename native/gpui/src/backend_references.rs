@@ -289,7 +289,7 @@ fn parse_prepare(value: &Value, context: &Context, path: &str) -> Option<DraftMe
 }
 
 fn text_fits(text: &str) -> bool {
-    !text.contains('\0') && text.encode_utf16().count() <= 12_000
+    !text.contains('\0')
 }
 
 #[cfg(test)]
@@ -410,7 +410,7 @@ mod tests {
         assert!(parse_prepare(&value, &context, PATH).is_none());
         context.draft.reference_ids.clear();
         assert!(parse_prepare(&value, &context, "notes.md").is_none());
-        for (key, invalid) in [("content", json!("source bytes")), ("byteLength", json!(1024 * 1024 + 1))] {
+        for (key, invalid) in [("content", json!("source bytes")), ("byteLength", json!(3 * 1024 * 1024 + 1))] {
             let mut bad = value.clone();
             bad["reference"][key] = invalid;
             assert!(parse_prepare(&bad, &context, PATH).is_none());
@@ -418,8 +418,8 @@ mod tests {
         context.draft.reference_ids.resize(MAX_ITEMS, ID.into());
         assert!(PreparedPath::new(PATH.into(), &context.draft, &context.trigger).is_none());
         context.draft.reference_ids.clear();
-        context.draft.text.push_str(&" ".repeat(12_000 - 9));
-        assert!(PreparedPath::new(PATH.into(), &context.draft, &context.trigger).is_none());
+        context.draft.text.push_str(&" ".repeat(120_000));
+        assert!(PreparedPath::new(PATH.into(), &context.draft, &context.trigger).is_some());
     }
 
     #[test]

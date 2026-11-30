@@ -4,8 +4,14 @@ import { parseNativeConversationParams, type NativeConversationTarget } from './
 
 export const NATIVE_ATTACHMENT_PREVIEW_LIMITS = Object.freeze({
   requestCharacters: 32 * 1024, bytes: 96 * 1024, dimension: 512,
-  sourceBytes: 8 * 1024 * 1024, sourceDimension: 4096, sourcePixels: 16_000_000
+  sourceBytes: 8 * 1024 * 1024
 })
+/** Ordinary raster formats decoded by the native bytes-only helper. Sources
+ * retain their original MIME; only the derived RGBA8 PNG crosses the UI wire. */
+export const NATIVE_ATTACHMENT_PREVIEW_MIME_TYPES = Object.freeze([
+  'image/png', 'image/jpeg', 'image/bmp', 'image/gif', 'image/x-icon',
+  'image/vnd.microsoft.icon', 'image/tiff', 'image/webp', 'image/svg+xml'
+] as const)
 export interface NativeAttachmentPreviewParams { target: NativeConversationTarget; id: string }
 export interface NativeAttachmentPreviewResponse extends NativeAttachmentPreviewParams {
   thumbnail: { mimeType: 'image/png'; width: number; height: number; data: string }

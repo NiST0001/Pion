@@ -41,9 +41,11 @@ const text = (v: unknown, max: number): v is string =>
   typeof v === 'string' && v.length > 0 && v.length <= max && !v.includes('\0')
 
 /** Raw JSON only: retain duplicate-key/numeric-token rejection without evaluating accessors.
- * Path normalization and connection/selection authority belong to the host service. */
+ * The serialized-parameter budget (96 * 1024 UTF-16 units) is a transport
+ * boundary; message text has no independent character limit.
+ * Path normalization and selection authority belong to the host. */
 export function parseNativeConversationParams<M extends NativeConversationMethod>(method: M, raw: unknown): NativeConversationParameters[M] {
-  const parsed = parseDesktopJson(raw, 96 * 1024)
+  const parsed = parseDesktopJson(raw, method === 'conversation.send' && typeof raw === 'string' ? Math.max(96 * 1024, raw.length) : 96 * 1024)
   const p = parsed.ok ? parsed.value : undefined
   const send = method === 'conversation.send'
   const start = method === 'conversation.start'
@@ -69,7 +71,7 @@ export function parseNativeConversationParams<M extends NativeConversationMethod
     || typeof p.target.selectionRevision !== 'number' || !Number.isSafeInteger(p.target.selectionRevision)
     || p.target.selectionRevision <= 0
     || ((start || send) && p.mode !== 'build' && p.mode !== 'plan')
-    || (send && (typeof p.message !== 'string' || p.message.length > 12000 || p.message.includes('\0')
+    || (send && (typeof p.message !== 'string' || p.message.includes('\0')
       || (p.kind !== 'send' && p.kind !== 'queue')))) {
     throw new Error('Invalid native conversation parameters')
   }

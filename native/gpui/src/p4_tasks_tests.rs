@@ -82,7 +82,7 @@ fn history_snapshot_never_replaces_live_tasks_or_enables_live_details() {
             .as_deref(),
         Some("recorded detail")
     );
-    assert!(Read::Run("r".into()).args(state.scope.as_ref()).is_none());
+    assert!(Read::Run("r".into()).args(state.scope.as_ref(), scope.selection).is_none());
     let next = json!({"scope":source, "runs":[], "runsState":"unavailable", "taskState":"available", "tasks":[]});
     assert!(state.snapshot(&scope, &next));
     assert!(state.tasks.as_ref().unwrap().is_empty());
@@ -111,7 +111,7 @@ fn child_detail_requires_exact_read_only_source_and_nonrenewed_deadline() {
     assert!(state.child_list(&scope, &list, start + Duration::from_millis(500)));
     let requested = state.children[0].clone();
     assert_eq!(
-        Read::Child(requested.clone()).args(state.scope.as_ref()),
+        Read::Child(requested.clone()).args(state.scope.as_ref(), scope.selection),
         Some(json!({"id":"c", "backendId":"b", "revision":1}))
     );
     let mut detail = json!({"scope":source, "readOnly":true, "session":summary});

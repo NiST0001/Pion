@@ -229,7 +229,7 @@ impl Workspace {
                         if retired || !self.drafts.can_stage_destination(&next)
                             || self.chat.workbench_session_route(&next.target).as_deref() != Some(&next.route) { return None; }
                         let payload = take.taken(response?)?;
-                        let text = payload["text"].as_str().filter(|s| !s.contains('\0') && s.encode_utf16().count() <= 12_000)?;
+                        let text = payload["text"].as_str().filter(|s| !s.contains('\0'))?;
                         let media = DraftMedia::parse(&payload["attachments"], &json!([]))?;
                         let ack_ticket = self.workbench_ticket()?;
                         let current = self.workbench_draft(&guard.source, next.revision, exposed, content, window, cx);
@@ -285,7 +285,6 @@ impl Workspace {
         self.workbench_navigation.finish_commit(self.chat.commit_workbench_selection(source, next))?;
         self.retire_inline_references(cx);
         self.retire_queue_actions();
-        self.retire_close_offer();
         self.reading.retire(&mut self.chat);
         self.reset_history_navigation();
         self.placement = None;

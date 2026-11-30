@@ -7,7 +7,7 @@ use gpui::{
     ElementId, Entity, EntityInputHandler, ExternalPaths, FocusHandle, Focusable, GlobalElementId, InspectorElementId,
     LayoutId, Pixels, Subscription, Window,
 };
-use pion_native_dev::conversation_state::{DraftReceipt, desktop_command};
+use pion_native_dev::conversation_state::{DraftReceipt, desktop_command, desktop_command_name};
 use pion_ui::{animation::ScalarTransition, effects::motion::MotionClock};
 use gpui_base::{Button, Scrollbar, input::{InputEditorStyle, InputEvent, Textarea, TextareaState}};
 use crate::{controls::{ButtonGeometry, ControlIcon, GlassButtonState, SmoothScrollHandle, control_icon, paint_icon, primary_activation}, draft_media::DraftMedia, system::file_picker::{Picker, PickerOutcome, PickerPhase}};
@@ -87,6 +87,8 @@ pub enum BackendComposerAdmission {
     Waiting,
     Ready,
     Stop,
+    /// The explicit button stops; Enter still submits through Bridge.send.
+    StopAndSend,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,17 +117,23 @@ fn backend_sendable(text: &str, has_media: bool) -> bool {
 
 fn classify_sender(admission: BackendComposerAdmission, command_admitted: bool, revision: u64, text: &str, has_media: bool) -> Option<SenderAction> {
     match admission {
-        BackendComposerAdmission::Stop => Some(SenderAction::Stop),
+        BackendComposerAdmission::Stop | BackendComposerAdmission::StopAndSend => Some(SenderAction::Stop),
+        _ if desktop_command_name(text) == Some("quit") => Some(SenderAction::Command(revision)),
         _ if command_admitted && desktop_command(text) => Some(SenderAction::Command(revision)),
         BackendComposerAdmission::Ready if backend_sendable(text, has_media) => Some(SenderAction::Send),
         _ => None,
     }
 }
 
-fn editor_submit_action(action: Option<SenderAction>) -> Option<SenderAction> {
-    // Enter in the editor submits the draft; Stop requires explicit activation
-    // of its own button even when the draft is an exact desktop command.
-    action.filter(|action| matches!(action, SenderAction::Send | SenderAction::Command(_)))
+fn classify_editor_submit(admission: BackendComposerAdmission, command_admitted: bool, revision: u64, text: &str, has_media: bool) -> Option<SenderAction> {
+    // The button and Enter have independent intents during an active turn.
+    // Stop-only covers an unresolved Send/abort and keeps that lane exclusive.
+    let admission = match admission {
+        BackendComposerAdmission::StopAndSend => BackendComposerAdmission::Ready,
+        BackendComposerAdmission::Stop => return None,
+        admission => admission,
+    };
+    classify_sender(admission, command_admitted, revision, text, has_media)
 }
 
 fn media_summary(media: &DraftMedia, forced: bool) -> gpui::Div {
@@ -591,7 +599,9 @@ impl ComposerView {
         if stroke.key != "enter" || event.is_held || event.prefer_character_input
             || stroke.modifiers.modified() || stroke.modifiers.shift || stroke.modifiers.function
             || !self.editor.input.read(cx).focus_handle(cx).is_focused(window) { return; }
-        let action = editor_submit_action(self.sender_action(cx));
+        let action = self.active_backend_route().and_then(|_| self.backend).and_then(|admission|
+            classify_editor_submit(admission, self.backend_command_admitted && !self.draft_frozen,
+                self.editor.revision.get(), &self.editor.input.read(cx).value(), !self.editor.media.is_empty()));
         let exact = self.active_backend_route().is_some() && desktop_command(&self.editor.input.read(cx).value());
         if (action.is_some() || exact) && self.can_activate_sender(window, cx) {
             if let Some(action) = action { self.emit_backend_action(action, cx); }
@@ -784,18 +794,33 @@ mod tests {
     }
 
     #[test]
-    fn streaming_stop_takes_priority_but_editor_enter_preserves_the_command_draft() {
-        use BackendComposerAdmission::{Ready, Stop};
+    fn quit_is_independent_of_draft_and_command_admission() {
+        use BackendComposerAdmission::{Ready, Waiting, Unavailable};
+        for admission in [Ready, Waiting, Unavailable] {
+            assert_eq!(classify_editor_submit(admission, false, 5, "/quit", false),
+                Some(SenderAction::Command(5)));
+        }
+    }
+
+    #[test]
+    fn streaming_button_stops_and_enter_submits_only_when_send_is_admitted() {
+        use BackendComposerAdmission::{Ready, Stop, StopAndSend};
         for text in ["/plan", " /MODEL provider/id\nextra", "/my-resource"] {
             for command_admitted in [false, true] {
                 let button = classify_sender(Stop, command_admitted, 5, text, true);
                 assert_eq!(button, Some(SenderAction::Stop));
-                assert_eq!(editor_submit_action(button), None);
+                assert_eq!(classify_editor_submit(Stop, command_admitted, 5, text, true), None);
             }
         }
-        assert_eq!(editor_submit_action(classify_sender(Ready, true, 5, "/plan", false)), Some(SenderAction::Command(5)));
-        assert_eq!(editor_submit_action(classify_sender(Ready, false, 5, "/plan", true)), None);
-        assert_eq!(editor_submit_action(classify_sender(Ready, true, 5, "/my-resource", false)), Some(SenderAction::Send));
+        assert_eq!(classify_editor_submit(Ready, true, 5, "/plan", false), Some(SenderAction::Command(5)));
+        assert_eq!(classify_editor_submit(Ready, false, 5, "/plan", true), None);
+        for text in ["while streaming", "/my-resource"] {
+            assert_eq!(classify_sender(StopAndSend, false, 5, text, false), Some(SenderAction::Stop));
+            assert_eq!(classify_editor_submit(StopAndSend, false, 5, text, false), Some(SenderAction::Send));
+        }
+        assert_eq!(classify_editor_submit(StopAndSend, false, 5, " ", false), None);
+        assert_eq!(classify_editor_submit(StopAndSend, false, 5, "", true), Some(SenderAction::Send));
+        assert_eq!(classify_editor_submit(StopAndSend, false, 5, "/plan", false), None);
     }
 
     #[test]
@@ -1500,6 +1525,34 @@ impl MainView {
             if slot.input == active { view.slash.dismiss(); }
             cx.notify();
             true
+        })
+    }
+
+    /// Settle an accepted Send even if text changed while it was in flight.
+    /// The returned receipt can be saved by the existing draft owner. Marked
+    /// text defers settlement, retaining the original Send receipt for retry.
+    pub fn accept_backend_draft(&mut self, route: &str, sent: &DraftReceipt, window: &mut Window, cx: &mut Context<Self>) -> Option<DraftReceipt> {
+        self.composer.update(cx, |view, cx| {
+            let clock = view.revision_clock.clone();
+            let active = view.editor.input.clone();
+            let slot = view.backend_slot_mut(route)?;
+            if slot.has_preedit(window, cx) { return None; }
+            let current = slot.receipt(cx);
+            let remainder = current.accepted_remainder(sent);
+            if remainder == current { return Some(current); }
+            let mut media = slot.media.clone();
+            media.attachments.retain(|item| remainder.attachment_ids.contains(&item.id));
+            media.references.retain(|item| remainder.reference_ids.contains(&item.id));
+            if remainder.text == current.text {
+                // Keep caret/undo/selection and every user character intact.
+                slot.media = media;
+                slot.image_tokens.borrow_mut().clear();
+                slot.revision.set(next_revision(&clock));
+            } else if !slot.replace_draft(&remainder.text, &media, &clock, window, cx) { return None; }
+            let next = slot.receipt(cx);
+            if slot.input == active { view.slash.dismiss(); }
+            cx.notify();
+            Some(next)
         })
     }
 

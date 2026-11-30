@@ -16,9 +16,9 @@ use crate::{backend_chat::Selection, draft_media::DraftMedia};
 const SAFE: u64 = 9_007_199_254_740_991;
 const INVALID: &str = "invalid draft journal receipt";
 const INVALID_MEDIA: &str = "invalid draft journal media; original preserved";
-const CONFLICT: &str = "draft editor changed; original source locked";
+const CONFLICT: &str = "draft editor changed; original preserved";
 const OCCUPIED: &str = "destination draft journal already exists; both drafts preserved";
-const UNKNOWN: &str = "draft journal outcome unknown; original source locked";
+const UNKNOWN: &str = "draft journal outcome unknown; original preserved";
 const NOT_DISPATCHED: &str = "draft request not dispatched";
 const READ_FAILED: &str = "draft journal read rejected";
 const SEND_UNKNOWN: &str = "draft Send outcome unknown; original source locked";
@@ -56,7 +56,7 @@ fn source_id(s: &Selection) -> Option<SourceId> {
     }
 }
 
-fn text_ok(text: &str) -> bool { !text.contains('\0') && text.encode_utf16().count() <= 12_000 }
+fn text_ok(text: &str) -> bool { !text.contains('\0') }
 fn media_empty(d: &DraftReceipt) -> bool {
     d.attachment_ids.is_empty() && d.reference_ids.is_empty()
 }
@@ -104,8 +104,6 @@ fn parse_reply(f: &Flight, value: &Value) -> Result<JournalReply, &'static str> 
 
 /// Parent checks the exact cached entity and current complete `captured`
 /// receipt (including IME admission) before atomically applying text and media.
-/// For ClearEditor clear all sent content using `captured` on the original
-/// route's cached entity, even when hidden.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorUpdate {
     pub selection: Selection,
@@ -113,15 +111,10 @@ pub struct EditorUpdate {
     pub captured: DraftReceipt,
     pub text: String,
     pub media: DraftMedia,
-    /// Set only after the first Send's local-key clear is confirmed. After
-    /// `adopt_editor` returns true, the parent may freshly select this exact
-    /// target if the original route is still selected. Hidden routes stay hidden.
-    pub allocated_target: Option<ConversationTarget>,
 }
 
 pub enum DraftEvent {
     Restore(EditorUpdate),
-    ClearEditor(EditorUpdate),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,28 +141,6 @@ impl PartialEq for DiscardOwner {
     fn eq(&self, other: &Self) -> bool { Arc::ptr_eq(&self.0, &other.0) }
 }
 impl Eq for DiscardOwner {}
-
-struct SaveRejection {
-    key: DraftKey,
-    cas: u64,
-    captured: Content,
-}
-
-/// Close-only evidence for an exact unsaved editor; carries private draft text.
-#[derive(Clone, PartialEq, Eq)]
-pub struct DiscardProof {
-    owner: DiscardOwner,
-    epoch: u64,
-    selection: Selection,
-    key: DraftKey,
-    cas: u64,
-    editor: DraftReceipt,
-    saved: Content,
-    present: bool,
-    loaded_target: Value,
-    needs_bind: bool,
-    lock_generation: u64,
-}
 
 struct StagedDestination {
     editor: DraftReceipt,
@@ -223,58 +194,36 @@ struct Source {
     selection: Selection,
     journal: Persistence,
     present: bool,
+    read_retry: bool,
     editor_update: Option<EditorUpdate>,
     sending: Option<SendReceipt>,
     accepted_clear: Option<AcceptedClear>,
     error: Option<&'static str>,
     lock_generation: Option<u64>,
-    rejected_save: Option<SaveRejection>,
 }
 impl Source {
     fn new(selection: &Selection, key: DraftKey) -> Self {
         Self { rewind: None, staged: None, selection: selection.clone(), journal: Persistence { key: Some(key), ..Persistence::default() },
-            present: false, editor_update: None, sending: None, accepted_clear: None, error: None,
-            lock_generation: Some(0), rejected_save: None }
-    }
-
-    fn outcome_locked(&self) -> bool {
-        matches!(self.error, Some(REWIND_UNKNOWN | SEND_UNKNOWN | UNKNOWN | CONFLICT | OCCUPIED)) || self.journal.uncertain.is_some()
-    }
-
-    fn close_blocked(&self) -> bool {
-        self.close_in_progress() || self.outcome_locked()
-    }
-
-    fn close_in_progress(&self) -> bool {
-        self.rewind.is_some() || self.staged.is_some() || self.journal.flight.is_some() || self.journal.clear.is_some()
-            || self.sending.is_some() || self.accepted_clear.is_some() || self.editor_update.is_some()
-    }
-
-    // Send was admitted only after a durable draft receipt. The Send lock is
-    // still required for editing, resending and clearing, but need not hold the
-    // window when closing leaves the exact saved snapshot and CAS untouched.
-    fn unknown_send_preserved(&self, editor: &Content) -> bool {
-        let p = &self.journal;
-        self.error == Some(SEND_UNKNOWN) && !self.close_in_progress() && p.uncertain.is_none()
-            && self.present && p.loaded && !p.needs_bind && p.revision <= SAFE
-            && p.key.is_some() && p.key == key_for(&self.selection)
-            && p.loaded_target.as_ref() == Some(&self.selection.target.wire(self.selection.revision))
-            && !editor.empty() && p.saved.as_ref() == Some(editor)
+            present: false, read_retry: false, editor_update: None, sending: None, accepted_clear: None, error: None,
+            lock_generation: Some(0) }
     }
 
     fn lock(&mut self, reason: &'static str) {
         self.journal.failed = true;
+        // Completed journal failures leave the current editor usable.
+        self.staged = None;
+        // A positively published rewind only retains a one-shot restore intent.
+        // Retire that intent when the editor changes; keep the journal and any
+        // actual RPC flight intact. Unknown rewind outcomes retain their owner.
+        if reason == CONFLICT && self.rewind.as_ref().is_some_and(|r| matches!(r.phase, RewindPhase::Staged(_))) {
+            self.rewind = None;
+        }
         // A later admission failure must never replace an unknown outcome.
-        if !matches!(self.error, Some(REWIND_UNKNOWN | SEND_UNKNOWN | UNKNOWN | CONFLICT | OCCUPIED)) {
+        if matches!(reason, REWIND_UNKNOWN | SEND_UNKNOWN)
+            || !matches!(self.error, Some(REWIND_UNKNOWN | SEND_UNKNOWN | UNKNOWN | CONFLICT | OCCUPIED)) {
             self.error = Some(reason);
         }
         self.lock_generation = self.lock_generation.and_then(|n| n.checked_add(1));
-        self.rejected_save = None;
-    }
-
-    fn reject_save(&mut self, reason: &'static str, rejection: SaveRejection) {
-        self.lock(reason);
-        self.rejected_save = Some(rejection);
     }
 }
 
@@ -522,14 +471,6 @@ impl BackendDrafts {
         })
     }
 
-    pub fn close_issue(&self, s: &Selection) -> Option<&'static str> {
-        match self.error(s) {
-            Some(SEND_UNKNOWN) => Some("发送结果未知，当前编辑与已保存快照的完整匹配尚未确认。请保留编辑，先核对会话历史，避免重复发送"),
-            Some(UNKNOWN) => Some("草稿写入结果未知。请保留编辑，勿重复写入或舍弃本次编辑"),
-            _ => self.issue_notice(s),
-        }
-    }
-
     pub fn can_retry(&self, s: &Selection, editor: &DraftReceipt) -> bool {
         !self.stopped && self.pending.is_none() && self.visible.as_ref() == Some(s)
             && text_ok(&editor.text) && self.source(s).is_some_and(|a|
@@ -538,7 +479,7 @@ impl BackendDrafts {
                 && a.editor_update.is_none() && match (&a.rewind, &a.staged) {
                     (Some(rewind), None) => matches!(rewind.phase, RewindPhase::Staged(_)) && &rewind.editor == editor,
                     (None, Some(stage)) => stage.ack.is_none() && &stage.editor == editor,
-                    (None, None) => a.journal.loaded || (editor.text.is_empty() && media_empty(editor)),
+                    (None, None) => true,
                     _ => false,
                 })
     }
@@ -548,9 +489,9 @@ impl BackendDrafts {
     pub fn retry(&mut self, s: &Selection, editor: &DraftReceipt) -> Result<(), &'static str> {
         if !self.can_retry(s, editor) { return Err("draft retry unavailable"); }
         let a = self.sources.get_mut(&source_id(s).unwrap()).unwrap();
+        a.read_retry = !a.journal.loaded;
         a.journal.failed = false;
         a.error = None;
-        a.rejected_save = None;
         a.lock_generation = a.lock_generation.and_then(|n| n.checked_add(1));
         Ok(())
     }
@@ -566,72 +507,6 @@ impl BackendDrafts {
         self.source(s).is_some_and(|a| a.present && !a.journal.failed
             && a.journal.saved.as_ref() == Some(&content(draft)))
     }
-    /// Include the matching journal even on a stale selection and the UUID
-    /// source that can still own an allocated route's cached editor.
-    fn close_sources(&self, s: &Selection) -> impl Iterator<Item = &Source> {
-        source_id(s).and_then(|id| self.sources.get(&id)).into_iter().chain(self.original_local(s))
-    }
-
-    pub fn close_safe(&self, s: &Selection, draft: &DraftReceipt) -> bool {
-        if self.pending.is_some() { return false; }
-        let current = content(draft);
-        // The allocated route can still be owned by its original UUID draft.
-        // Never let that receipt stand in for a second journal on the route.
-        let source = self.source(s).or_else(|| {
-            s.target.session_path.as_ref()?;
-            self.original_local(s)
-        });
-        if let Some(source) = source
-            && source.selection.route == s.route && source.unknown_send_preserved(&current)
-            && self.close_sources(s).all(|other| std::ptr::eq(other, source))
-        {
-            return true;
-        }
-        if self.close_sources(s).any(Source::close_blocked) { return false; }
-        if draft.text.is_empty() && media_empty(draft) {
-            // A manual clear may supersede saved text or the last media ID.
-            return self.close_sources(s).all(|a| a.journal.saved.as_ref().is_none_or(Content::empty));
-        }
-        self.saved_exact(s, draft)
-    }
-
-    /// The parent supplies the live, IME-free receipt of this source's cached
-    /// editor, and obtains explicit consent before using the proof for close.
-    /// Hidden sources are checked using their own confirmed selections.
-    pub fn discard_proof(&self, s: &Selection, editor: &DraftReceipt) -> Option<DiscardProof> {
-        if self.pending.is_some() || self.close_sources(s).any(Source::close_blocked)
-            || (s.target.session_path.is_some() && self.original_local(s).is_some()) { return None; }
-        let a = self.source(s)?;
-        let p = &a.journal;
-        let key = p.key.as_ref()?;
-        let saved = p.saved.as_ref()?;
-        let loaded_target = p.loaded_target.as_ref()?;
-        if !p.loaded || key_for(s).as_ref() != Some(key) || p.revision > SAFE
-            || editor.revision <= saved.revision { return None; }
-        let current = content(editor);
-        // A failed save leaves its original CAS intact. A subsequent manual
-        // clear may be discarded too; it must not overwrite the saved draft.
-        // Reselecting the same source retains the cached editor and rejection,
-        // but the new selection requires a fresh confirmation/proof.
-        let rejected = p.failed && a.rejected_save.as_ref().is_some_and(|r|
-            &r.key == key && r.cas == p.revision && (r.captured == current
-                || (current.empty() && !saved.empty() && editor.revision > r.captured.revision)));
-        let invalid = !current.empty() && (!text_ok(&editor.text) || p.revision == SAFE || {
-            let mut params = json!({"key": key.wire(), "target": s.target.wire(s.revision), "expectedRevision": p.revision});
-            save_params(&mut params, &current);
-            !valid_params(Method::DraftsSave, &params)
-        });
-        if !rejected && !invalid { return None; }
-        Some(DiscardProof { owner: self.discard_owner.clone(), epoch: self.epoch,
-            selection: s.clone(), key: key.clone(), cas: p.revision,
-            editor: editor.clone(), saved: saved.clone(), present: a.present, loaded_target: loaded_target.clone(),
-            needs_bind: p.needs_bind, lock_generation: a.lock_generation? })
-    }
-
-    pub fn close_safe_after_discard(&self, s: &Selection, editor: &DraftReceipt, proof: &DiscardProof) -> bool {
-        self.discard_proof(s, editor).as_ref() == Some(proof)
-    }
-
     pub fn lock_source(&mut self, s: &Selection, error: &'static str) {
         if let Some(a) = source_id(s).and_then(|id| self.sources.get_mut(&id)).filter(|a| &a.selection == s) {
             // A synchronous save rejection is already recorded by flush.
@@ -639,16 +514,14 @@ impl BackendDrafts {
         }
     }
     pub fn transaction_pending(&self) -> bool {
-        self.sources.values().any(|a| a.sending.is_some()
-            || (!a.journal.failed && (a.accepted_clear.is_some()
-                || a.editor_update.as_ref().is_some_and(|u| u.allocated_target.is_some())))
-            || a.journal.flight.as_ref().is_some_and(|f| f.method == Method::DraftsClear))
+        self.sources.values().any(|a| a.rewind.is_some() || a.staged.is_some())
     }
 
     /// Parent can hold editing on a first selection until adopt_editor succeeds.
     /// Subsequent bind/save flights need no editor freeze.
     pub fn editor_ready(&self, s: &Selection) -> bool {
-        !self.stopped && self.source(s).is_some_and(|a| a.rewind.is_none() && a.staged.is_none() && a.journal.loaded && !a.journal.failed)
+        !self.stopped && self.source(s).is_some_and(|a| a.rewind.is_none() && a.staged.is_none()
+            && a.editor_update.is_none() && a.error != Some(SEND_UNKNOWN))
     }
 
     /// Latest confirmed authority for each queued clear, including hidden routes.
@@ -668,17 +541,14 @@ impl BackendDrafts {
         if let Some(old) = self.visible.take() {
             if let Some(source) = source_id(&old).and_then(|id| self.sources.get_mut(&id)) {
                 if source.editor_update.is_some() && !source.journal.loaded {
-                    source.editor_update = None; // retire a one-shot Restore, not a hidden ClearEditor
+                    source.editor_update = None; // Retire this one-shot restore intent.
                 }
             }
         }
         let Some(selection) = selection else { return Ok(()); };
         let key = key_for(selection).ok_or("draft requires a persisted session or UUID local route")?;
-        // Allocation can become visible in chat immediately on Send ACK, while
-        // its original journal transaction still owns this same editor route.
-        if key.local_draft_id.is_none() && self.original_local(selection).is_some() {
-            return Err("original local draft still owns editor route");
-        }
+        // Allocation adopts the existing editor immediately. The original
+        // UUID journal may drain independently of the new persisted source.
         if self.latest.as_ref().is_some_and(|old| old.revision >= selection.revision && old != selection) {
             return Err("stale draft selection");
         }
@@ -744,8 +614,10 @@ impl BackendDrafts {
             if !p.needs_bind { return Ok(None); }
             Method::DraftsBind
         } else {
-            if !editor.text.is_empty() || !media_empty(editor) { return Ok(None); }
-            Method::DraftsLoad
+            if !editor.text.is_empty() || !media_empty(editor) {
+                if !a.read_retry { return Ok(None); }
+                Method::DraftsBind
+            } else { Method::DraftsLoad }
         };
         if method == Method::DraftsBind {
             if let Some(rewind) = self.sources.get_mut(&source_id(s).unwrap()).unwrap().rewind.as_mut() {
@@ -780,30 +652,27 @@ impl BackendDrafts {
         if !text_ok(&editor.text) { return Ok(None); }
         let target = p.loaded_target.clone().ok_or("missing loaded draft authority")?;
         let captured = content(editor);
-        let rejection = SaveRejection { key: p.key.clone().ok_or("missing draft key")?,
-            cas: p.revision, captured: captured.clone() };
         if !owned { return Err("draft requires its interactive owner"); }
         let result = self.submit_via(tickets, s, Method::DraftsSave, target, captured, dispatch);
         // A synchronous submit error precedes owner command admission.
         if let Err(reason) = result {
-            self.sources.get_mut(&source_id(s).unwrap()).unwrap().reject_save(reason, rejection);
+            self.sources.get_mut(&source_id(s).unwrap()).unwrap().lock(reason);
         }
         result.map(Some)
     }
 
     pub fn can_send(&self, s: &Selection, draft: &DraftReceipt) -> bool {
-        !self.stopped && self.pending.is_none() && self.visible.as_ref() == Some(s)
+        !self.stopped && self.visible.as_ref() == Some(s)
             && text_ok(&draft.text) && (!draft.text.trim().is_empty() || !media_empty(draft)) && self.source(s).is_some_and(|a| {
-                a.rewind.is_none() && a.staged.is_none() && a.editor_update.is_none() && a.sending.is_none() && a.present
-                    && a.journal.loaded_target.as_ref() == Some(&s.target.wire(s.revision))
-                    && a.journal.drained(&content(draft))
+                a.rewind.is_none() && a.staged.is_none() && a.editor_update.is_none() && a.sending.is_none()
+                    && a.error != Some(SEND_UNKNOWN)
             })
     }
 
     /// Gate plus synchronous dispatch, so no persistence operation can slip
     /// between admission and protection of the actual chat ticket. `dispatch`
     /// invokes normal chat Send with its additional idle/trust/mode gates.
-    /// A dirty editor must first save; no automatic Send after that save.
+    /// Autosave is best effort and never a prerequisite for dispatch.
     pub fn send(&mut self, s: &Selection, draft: &DraftReceipt,
         dispatch: impl FnOnce() -> Result<u64, &'static str>) -> Result<u64, &'static str>
     {
@@ -819,8 +688,8 @@ impl BackendDrafts {
     /// is the *original* cached entity's live, IME-free draft, even when hidden.
     /// Acceptance may clear only that unchanged original. A local first Send
     /// also requires the validated allocation from that exact Send receipt.
-    /// Edits are allowed during Send; any advance before acceptance locks the
-    /// source, preserving the editor and old journal, without replaying Send.
+    /// Edits made during Send stay usable. Only a real unknown Send result
+    /// fences another dispatch; journal failures preserve the editor.
     pub fn acknowledge_send(&mut self, route: &str, sent: &SendReceipt, outcome: &SendOutcome,
         editor: Option<&DraftReceipt>) -> SendAck
     {
@@ -837,13 +706,18 @@ impl BackendDrafts {
                     actual.as_ref().is_some_and(|t| t.cwd == sent.target.cwd && t.session_path.is_some()
                         && key_for(&Selection { target: t.clone(), ..original.clone() }).is_some())
                 } else { actual.as_ref().is_none_or(|t| t == &sent.target) };
-                if self.stopped || a.journal.failed || a.selection != original || editor != Some(&sent.draft) || !target_matches {
-                    a.lock(CONFLICT);
+                if !target_matches {
+                    a.lock(SEND_UNKNOWN);
                     return SendAck::Locked;
                 }
+                // The editor is reconciled immediately by Workspace using the
+                // sent revision. New text and media retain their own revision.
+                let _ = editor;
                 let p = &mut a.journal;
-                p.clear = Some((p.key.clone().unwrap(), p.revision));
-                a.accepted_clear = Some(AcceptedClear { sent: sent.clone(), allocated: if local { actual.clone() } else { None } });
+                if a.accepted_clear.is_none() {
+                    if p.loaded && !p.failed { p.clear = Some((p.key.clone().unwrap(), p.revision)); }
+                    a.accepted_clear = Some(AcceptedClear { sent: sent.clone(), allocated: if local { actual.clone() } else { None } });
+                }
                 SendAck::ClearPending
             }
             SendOutcome::Unknown => {
@@ -870,9 +744,6 @@ impl BackendDrafts {
     /// Parent passes the exact cached entity's live, IME-free receipt (None
     /// for conflict). Only an exact match calls `apply`, which synchronously
     /// replaces text and media together and returns the resulting receipt.
-    /// After a positive persisted journal clear, a newer text-only edit survives
-    /// untouched and unsaved. An allocation with a changed editor locks the
-    /// local source and grants no persisted handoff.
     pub fn adopt_editor(&mut self, update: &EditorUpdate, current: Option<&DraftReceipt>,
         apply: impl FnOnce(&str, &DraftMedia) -> Option<DraftReceipt>) -> Result<bool, &'static str>
     {
@@ -880,8 +751,7 @@ impl BackendDrafts {
         let Some(id) = source_id(&update.selection) else { return Ok(false); };
         let Some(a) = self.sources.get_mut(&id) else { return Ok(false); };
         if a.editor_update.as_ref() != Some(update) || a.journal.failed { return Ok(false); }
-        let clearing = a.journal.loaded;
-        if !clearing && self.visible.as_ref() != Some(&update.selection) { return Ok(false); }
+        if self.visible.as_ref() != Some(&update.selection) { return Ok(false); }
         if a.rewind.as_ref().is_some_and(|r| !matches!(r.phase, RewindPhase::Staged(_)) || !r.checked
             || current != Some(&r.editor) || update.captured != r.editor) { return Ok(false); }
         a.editor_update = None;
@@ -896,16 +766,11 @@ impl BackendDrafts {
             a.journal.saved = Some(Content { revision: stage.editor.revision - u64::from(!empty),
                 text: String::new(), attachments: vec![], references: vec![] });
             a.journal.loaded = true;
-            if empty { a.staged = None; }
+            a.staged = None;
             return Ok(true);
         }
         let expected = Content { revision: update.captured.revision, text: update.text.clone(),
             attachments: update.media.attachment_ids(), references: update.media.reference_ids() };
-        if clearing && update.allocated_target.is_none()
-            && current.is_some_and(|d| text_ok(&d.text) && media_empty(d) && d.revision > update.captured.revision) {
-            a.journal.saved = Some(expected);
-            return Ok(true);
-        }
         let matches_content = |d: &DraftReceipt| d.text == expected.text
             && d.attachment_ids == expected.attachments && d.reference_ids == expected.references;
         let adopted = if current != Some(&update.captured) { None }
@@ -915,16 +780,9 @@ impl BackendDrafts {
             a.lock(CONFLICT);
             return Err(CONFLICT);
         };
-        if update.allocated_target.is_some() {
-            // The local journal is now empty and its cached editor reconciled.
-            // Drop this save authority before the route acquires a persisted key.
-            self.sources.remove(&id);
-            if self.visible.as_ref().and_then(source_id).as_ref() == Some(&id) { self.visible = None; }
-        } else {
-            a.rewind = None;
-            a.journal.loaded = true;
-            a.journal.saved = Some(content(&d));
-        }
+        a.rewind = None;
+        a.journal.loaded = true;
+        a.journal.saved = Some(content(&d));
         Ok(true)
     }
 
@@ -979,8 +837,7 @@ impl BackendDrafts {
                     for a in self.sources.values_mut() {
                         a.journal.owner_closed(owner_epoch);
                         if a.sending.take().is_some() { a.lock(SEND_UNKNOWN); }
-                        if a.journal.uncertain.is_some() || a.journal.clear.is_some()
-                            || a.editor_update.as_ref().is_some_and(|u| u.allocated_target.is_some()) { a.lock(UNKNOWN); }
+                        if a.journal.uncertain.is_some() || a.journal.clear.is_some() { a.lock(UNKNOWN); }
                     }
                     self.pending = None;
                 }
@@ -1014,23 +871,18 @@ impl BackendDrafts {
         }
         let writing = matches!(f.method, Method::DraftsSave | Method::DraftsClear);
         let Some(reply) = reply else {
-            if f.method == Method::DraftsSave && selection.route == a.selection.route && f.selection == selection.revision
-                && a.journal.key.as_ref() == Some(&f.key) && a.journal.revision == f.expected_revision {
-                a.reject_save(NOT_DISPATCHED, SaveRejection { key: f.key,
-                    cas: f.expected_revision, captured: f.captured });
-            } else {
-                a.lock(NOT_DISPATCHED);
-            }
+            a.lock(NOT_DISPATCHED);
             return None;
         };
         // Load is visible intent, whereas positive journal mutation is an
         // original-source fact even after a selection or visibility change.
-        if f.method == Method::DraftsLoad && (self.stopped || view != self.view) {
+        if f.method == Method::DraftsLoad && a.accepted_clear.is_none() && (self.stopped || view != self.view) {
             // A malformed media record still fences this exact journal key.
             if matches!(reply, Err(INVALID_MEDIA)) { a.lock(INVALID_MEDIA); }
             return None;
         }
         if f.method == Method::DraftsBind && a.selection != selection { return None; }
+        let recovery_bind = f.method == Method::DraftsBind && a.read_retry && !a.journal.loaded;
         let initial_bind = f.method == Method::DraftsBind && a.staged.is_some();
         if initial_bind {
             // Even a tombstone is an existing journal CAS, not a new slot.
@@ -1042,7 +894,7 @@ impl BackendDrafts {
         }
         let r = match reply {
             Ok(r) if a.rewind.as_ref().is_none_or(|rewind| r.present && rewind.phase == RewindPhase::Staged(r.revision))
-                && (f.method != Method::DraftsBind || (r.present == a.present && r.revision == f.expected_revision)) => r,
+                && (f.method != Method::DraftsBind || recovery_bind || (r.present == a.present && r.revision == f.expected_revision)) => r,
             result => {
                 let reason = if writing {
                     a.journal.uncertain = Some(f);
@@ -1057,20 +909,36 @@ impl BackendDrafts {
         let p = &mut a.journal;
         p.revision = r.revision;
         a.present = r.present;
+        a.read_retry = false;
         match f.method {
             Method::DraftsLoad | Method::DraftsBind if f.method == Method::DraftsLoad || initial_bind => {
                 p.loaded_target = Some(f.target);
+                if a.accepted_clear.is_some() {
+                    // Acceptance supersedes a load admitted before Send. Its
+                    // CAS may clear the journal, never restore sent content.
+                    p.loaded = true;
+                    p.saved = Some(f.captured);
+                    p.clear = Some((f.key, r.revision));
+                    return None;
+                }
                 let update = EditorUpdate { selection, ticket: f.ticket, captured: receipt(f.captured), text: r.text,
-                    media: r.media, allocated_target: None };
+                    media: r.media };
                 a.editor_update = Some(update.clone());
                 Some(DraftEvent::Restore(update))
             }
             Method::DraftsBind => {
                 p.loaded_target = Some(f.target);
                 p.needs_bind = false;
+                if recovery_bind {
+                    // The editor owns newer text. Adopt only the recovered CAS;
+                    // leave it dirty for normal autosave, with no restore event.
+                    p.loaded = true;
+                    p.saved = None;
+                }
                 None
             }
             Method::DraftsSave => {
+                if let Some((_, cas)) = p.clear.as_mut() { *cas = r.revision; }
                 p.saved = Some(f.captured);
                 if !p.failed { a.staged = None; }
                 None
@@ -1078,12 +946,12 @@ impl BackendDrafts {
             Method::DraftsClear => {
                 p.clear = None;
                 p.needs_bind = true;
-                let AcceptedClear { sent, allocated } = a.accepted_clear.take().unwrap();
-                let original = Selection { route: selection.route, revision: sent.selection, target: sent.target };
-                let update = EditorUpdate { selection: original, ticket: f.ticket, captured: sent.draft, text: String::new(),
-                    media: DraftMedia::default(), allocated_target: allocated };
-                a.editor_update = Some(update.clone());
-                Some(DraftEvent::ClearEditor(update))
+                // Send acceptance already reconciled the editor. A journal
+                // reply must never clear a later editor revision or media.
+                a.accepted_clear = None;
+                p.saved = Some(Content { revision: f.captured.revision, text: String::new(),
+                    attachments: vec![], references: vec![] });
+                None
             }
             _ => unreachable!(),
         }
@@ -1134,7 +1002,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_destination_ack_binds_new_cas_and_waits_for_save_before_next_send() {
+    fn exact_destination_ack_allows_send_while_autosave_is_pending() {
         let s = selection();
         for empty in [false, true] {
             let mut drafts = BackendDrafts::new(1);
@@ -1143,19 +1011,21 @@ mod tests {
                 attachment_ids: if empty { vec![] } else { vec![IMAGE.into()] }, reference_ids: vec![] };
             let ack = stage_effect(&mut drafts, &s, &editor);
             assert_eq!(drafts.request_source_via(&tickets, &s, Some(&editor), |_, _, _| panic!("before ACK")), Ok(None));
+            assert!(drafts.transaction_pending());
             assert!(drafts.finish_destination_ack(&s, Some(&ack)));
             assert!(!drafts.finish_destination_ack(&s, Some(&ack)));
             assert_eq!(drafts.request_source_via(&tickets, &s, None, |_, _, _| panic!("IME")), Ok(None));
             let bind = staged_bind(&mut drafts, &tickets, &s, &editor);
+            assert!(drafts.transaction_pending());
             let Some(DraftEvent::Restore(update)) = drafts.handle_event(1, &journal_reply(&s, Method::DraftsBind, bind, 0, false))
                 else { panic!("expected editor receipt check"); };
             assert!(!drafts.editor_ready(&s));
             assert!(drafts.adopt_editor(&update, Some(&editor), |_, _| panic!("never restore onto a staged slot")).unwrap());
-            assert!(drafts.send(&s, &editor, || panic!("not saved")).is_err());
+            assert!(!drafts.transaction_pending());
+            assert_eq!(drafts.can_send(&s, &editor), !empty);
             let next = if empty {
                 assert!(drafts.editor_ready(&s));
                 assert!(!drafts.needs_save(&s, &editor));
-                assert!(drafts.close_safe(&s, &editor));
                 DraftReceipt { revision: 19, text: "first edit".into(), ..editor }
             } else { editor };
             assert!(drafts.needs_save(&s, &next));
@@ -1165,7 +1035,7 @@ mod tests {
                     "expectedRevision":0, "text":next.text, "attachmentIds":next.attachment_ids, "referenceIds":next.reference_ids}));
                 Ok(())
             }).unwrap().unwrap();
-            assert!(!drafts.can_send(&s, &next));
+            assert!(drafts.can_send(&s, &next));
             drafts.handle_event(1, &journal_reply(&s, Method::DraftsSave, save, 1, true));
             assert!(drafts.saved_exact(&s, &next));
             assert_eq!(drafts.send(&s, &next, || Ok(30)), Ok(30));
@@ -1195,7 +1065,7 @@ mod tests {
             } else { assert!(event.is_none()); }
             assert_eq!(drafts.error(&s), Some(error));
             assert!(!drafts.can_retry(&s, &editor));
-            assert!(!drafts.can_send(&s, &editor));
+            assert!(drafts.can_send(&s, &editor));
             assert_eq!(drafts.request_source_via(&tickets, &s, Some(&editor), |_, _, _| panic!("locked")), Ok(None));
             assert_eq!(drafts.flush_via(&tickets, &s, &editor, true, |_, _, _| panic!("locked")), Ok(None));
         }
@@ -1227,6 +1097,37 @@ mod tests {
     }
 
     #[test]
+    fn failed_initial_load_can_bind_after_editing_without_restoring_or_replaying() {
+        for local in [false, true] {
+            let mut s = selection();
+            if local {
+                s.route = "local-draft:d80d353f-08d4-44f4-9c17-06f376b33c45".into();
+                s.target = ConversationTarget::new_session(s.target.cwd.clone());
+            }
+            let mut drafts = BackendDrafts::new(1);
+            drafts.set_selection(Some(&s)).unwrap();
+            let tickets = Cell::new(0);
+            let empty = DraftReceipt { revision: 1, text: String::new(), attachment_ids: vec![], reference_ids: vec![] };
+            let load = drafts.request_source_via(&tickets, &s, Some(&empty), |m, _, _| {
+                assert_eq!(m, Method::DraftsLoad); Ok(())
+            }).unwrap().unwrap();
+            drafts.handle_event(1, &OwnerEvent::Response(Response { ticket: load, connection_epoch: 1, id: load,
+                method: Method::DraftsLoad, result: Err("settled read failure".into()) }));
+            let edited = DraftReceipt { revision: 2, text: "new user input".into(), ..empty };
+            assert!(drafts.can_retry(&s, &edited));
+            drafts.retry(&s, &edited).unwrap();
+            let bind = drafts.request_source_via(&tickets, &s, Some(&edited), |m, _, _| {
+                assert_eq!(m, Method::DraftsBind); Ok(())
+            }).unwrap().unwrap();
+            assert!(drafts.handle_event(1, &journal_reply(&s, Method::DraftsBind, bind, 4, true)).is_none());
+            assert!(drafts.editor_ready(&s));
+            assert!(drafts.needs_save(&s, &edited));
+            assert_eq!(drafts.source(&s).unwrap().journal.revision, 4);
+            assert_eq!(drafts.request_source_via(&tickets, &s, Some(&edited), |_, _, _| panic!("no replay")), Ok(None));
+        }
+    }
+
+    #[test]
     fn first_send_clears_hidden_uuid_source_before_persisted_handoff() {
         let allocated = selection().target;
         let local = Selection { route: "local-draft:d80d353f-08d4-44f4-9c17-06f376b33c45".into(),
@@ -1255,14 +1156,13 @@ mod tests {
                 "text":"", "attachments":[], "references":[]})) });
         let Some(DraftEvent::Restore(update)) = drafts.handle_event(1, &event) else { panic!("expected restore") };
         assert!(drafts.adopt_editor(&update, Some(&empty), |_, _| Some(empty.clone())).unwrap());
-        let never_send = || panic!("send before the exact journal save");
-        assert!(drafts.send(&local, &draft, never_send).is_err());
+        assert!(drafts.can_send(&local, &draft));
         let save = drafts.flush_via(&tickets, &local, &draft, true, |method, params, _| {
             assert_eq!(method, Method::DraftsSave);
             assert_eq!(params["expectedRevision"], 0);
             Ok(())
         }).unwrap().unwrap();
-        assert!(drafts.send(&local, &draft, never_send).is_err());
+        assert!(drafts.can_send(&local, &draft));
         assert!(drafts.handle_event(1, &journal_reply(&local, Method::DraftsSave, save, 1, true)).is_none());
         assert!(drafts.saved_exact(&local, &draft));
         drafts.send(&local, &draft, || Ok(10)).unwrap();
@@ -1272,9 +1172,8 @@ mod tests {
         let sent = drafts.source(&local).unwrap().sending.clone().unwrap();
         drafts.set_selection(Some(&other)).unwrap();
         assert_eq!(drafts.acknowledge_send(&local.route, &sent, &SendOutcome::Accepted(Some(allocated.clone())), Some(&draft)), SendAck::ClearPending);
-        assert!(drafts.transaction_pending());
+        assert!(!drafts.transaction_pending());
         assert_eq!(drafts.pending_clears(), vec![local.clone()]);
-        assert!(drafts.set_selection(Some(&persisted)).is_err());
 
         // Model the submitted flight without opening an owner transport.
         let a = drafts.sources.get_mut(&id).unwrap();
@@ -1288,26 +1187,14 @@ mod tests {
             key: key.clone(), target: target.clone(), expected_revision, captured: content(&draft) });
         drafts.pending = Some(Pending { source: id, selection: local.clone(), view: drafts.view });
         assert!(drafts.handle_event(1, &OwnerEvent::Rejected { ticket: 11 }).is_none());
-        assert!(drafts.transaction_pending());
+        assert!(!drafts.transaction_pending());
         let reply = OwnerEvent::Response(Response { ticket: 12, connection_epoch: 1, id: 12, method: Method::DraftsClear,
             result: Ok(json!({"key": key.wire(), "target": target, "revision": 2, "present": false})) });
-        let Some(DraftEvent::ClearEditor(update)) = drafts.handle_event(1, &reply) else { panic!("expected clear") };
-        assert_eq!(update.selection, local);
-        assert_eq!(update.allocated_target, Some(allocated));
-        assert!(drafts.transaction_pending());
-        assert_eq!(update.captured, draft);
-        let mut applied = false;
-        assert!(drafts.adopt_editor(&update, Some(&draft), |text, media| {
-            applied = true;
-            assert!(media.is_empty());
-            Some(DraftReceipt { revision: 43, text: text.into(), attachment_ids: vec![], reference_ids: vec![] })
-        }).unwrap());
-        assert!(applied);
+        assert!(drafts.handle_event(1, &reply).is_none());
         assert!(!drafts.transaction_pending());
         drafts.set_selection(Some(&persisted)).unwrap();
-        assert!(drafts.source(&local).is_none());
         assert!(drafts.source(&other).is_some());
-        assert!(!drafts.editor_ready(&persisted));
+        assert!(drafts.editor_ready(&persisted));
     }
 
     #[test]
@@ -1352,7 +1239,7 @@ mod tests {
         let journal = &drafts.source(&a).unwrap().journal;
         assert_eq!(journal.revision, 4);
         assert_eq!(journal.saved.as_ref(), Some(&content(&restored)));
-        assert!(!drafts.editor_ready(&a));
+        assert!(drafts.editor_ready(&a));
         drafts.set_selection(Some(&a)).unwrap();
         let mut owner = ReadOnlyOwner::new_interactive(1);
         let tickets = Cell::new(11);
@@ -1378,7 +1265,7 @@ mod tests {
         assert!(drafts.can_retry(&s, &empty));
         assert!(drafts.retry(&s, &empty).is_ok());
         assert_eq!(drafts.error(&s), None);
-        assert!(!drafts.editor_ready(&s)); // Still needs the real load receipt.
+        assert!(drafts.editor_ready(&s)); // Journal loading stays independent of editing.
 
         let src = drafts.sources.get_mut(&id).unwrap();
         src.journal.loaded = true;
@@ -1389,7 +1276,7 @@ mod tests {
         assert_eq!(drafts.error(&s), Some(UNKNOWN));
     }
 
-    fn loaded_for_close(s: &Selection, saved: &DraftReceipt) -> BackendDrafts {
+    fn loaded_journal(s: &Selection, saved: &DraftReceipt) -> BackendDrafts {
         let mut drafts = BackendDrafts::new(1);
         drafts.set_selection(Some(s)).unwrap();
         let a = drafts.sources.get_mut(&source_id(s).unwrap()).unwrap();
@@ -1405,7 +1292,7 @@ mod tests {
     fn rewind_vacancy_requires_exact_empty_editor_and_known_absent_journal() {
         let s = selection();
         let empty = DraftReceipt { revision: 3, text: String::new(), attachment_ids: vec![], reference_ids: vec![] };
-        let mut drafts = loaded_for_close(&s, &empty);
+        let mut drafts = loaded_journal(&s, &empty);
         assert_eq!(drafts.rewind_vacancy(&s, &empty), Some(4));
         for occupied in [
             DraftReceipt { text: " \n\t".into(), ..empty.clone() },
@@ -1436,13 +1323,12 @@ mod tests {
             let entity = input.entity_id();
             let s = selection();
             let empty = DraftReceipt { revision: 3, text: String::new(), attachment_ids: vec![], reference_ids: vec![] };
-            let mut drafts = loaded_for_close(&s, &empty);
+            let mut drafts = loaded_journal(&s, &empty);
             let ticket = "d80d353f-08d4-44f4-9c17-06f376b33c45";
             let vacant = drafts.rewind_status_guard(&s, Some(entity), Some(&empty)).unwrap();
             let pending = json!({"phase":"unknown", "ticket":ticket, "recoveryAvailable":true});
             assert_eq!(drafts.finish_rewind_status(&vacant, Some(&pending), Some(entity), Some(&empty)), RewindStatus::Available);
             assert!(drafts.rewind_frozen(&s));
-            assert!(!drafts.close_safe(&s, &empty));
             let guard = drafts.rewind_status_guard(&s, Some(entity), Some(&empty)).unwrap();
             assert!(drafts.rewind_recovery_args(&vacant, Some(entity), Some(&empty)).is_none());
             let edited = DraftReceipt { revision: 4, text: "preserve edit".into(), ..empty.clone() };
@@ -1452,6 +1338,8 @@ mod tests {
             let recovered = json!({"phase":"recovered", "ticket":ticket,
                 "draft":{"key":key_for(&s).unwrap().wire(), "revision":5, "present":true}});
             assert_eq!(drafts.finish_rewind_recovery(&guard, Some(&recovered), Some(entity), Some(&empty)), RewindStatus::Staged);
+            assert!(drafts.transaction_pending());
+            assert!(!drafts.editor_ready(&s));
             let tickets = Cell::new(0);
             assert_eq!(drafts.request_source_via(&tickets, &s, Some(&empty), |_, _, _| panic!("editor recheck required")), Ok(None));
             drafts.check_rewind_editor(&s, Some(entity), Some(&empty));
@@ -1474,145 +1362,96 @@ mod tests {
                 Some(restored.clone())
             }).unwrap());
             assert!(!drafts.rewind_frozen(&s));
+            assert!(!drafts.transaction_pending());
             assert!(drafts.saved_exact(&s, &restored));
 
             // Closing the owner keeps a persisted unknown recovery locked.
-            let mut drafts = loaded_for_close(&s, &empty);
+            let mut drafts = loaded_journal(&s, &empty);
             let guard = drafts.rewind_status_guard(&s, Some(entity), Some(&empty)).unwrap();
             assert_eq!(drafts.finish_rewind_status(&guard, Some(&pending), Some(entity), Some(&empty)), RewindStatus::Available);
             drafts.handle_event(1, &OwnerEvent::Closed { epoch:1 });
             assert!(drafts.rewind_frozen(&s));
             assert_eq!(drafts.error(&s), Some(REWIND_UNKNOWN));
-            assert!(!drafts.close_safe(&s, &empty));
             assert!(drafts.rewind_status_guard(&s, Some(entity), Some(&empty)).is_none());
         });
     }
 
     #[test]
-    fn unknown_send_allows_only_exact_durable_draft_to_close_without_unlocking() {
+    fn unknown_send_keeps_durable_draft_locked_against_resend() {
         let s = selection();
         let editor = DraftReceipt { revision: 3, text: "saved".into(), attachment_ids: vec![IMAGE.into()],
             reference_ids: vec![REFERENCE.into()] };
-        let mut drafts = loaded_for_close(&s, &editor);
+        let mut drafts = loaded_journal(&s, &editor);
         let ticket = drafts.send(&s, &editor, || Ok(8)).unwrap();
-        assert!(!drafts.close_safe(&s, &editor));
         let sent = drafts.source(&s).unwrap().sending.clone().unwrap();
         assert_eq!(sent.ticket, ticket);
         assert!(matches!(drafts.acknowledge_send(&s.route, &sent, &SendOutcome::Unknown, Some(&editor)), SendAck::Locked));
-        assert!(drafts.close_safe(&s, &editor));
         assert_eq!(drafts.error(&s), Some(SEND_UNKNOWN));
         assert!(!drafts.can_send(&s, &editor));
         assert!(drafts.pending_clears().is_empty());
-        for edited in [DraftReceipt { reference_ids: vec![], ..editor.clone() },
-            DraftReceipt { revision: 4, ..editor.clone() }] {
-            assert!(!drafts.close_safe(&s, &edited));
-            assert!(drafts.discard_proof(&s, &edited).is_none());
-        }
-        let a = drafts.sources.get_mut(&source_id(&s).unwrap()).unwrap();
-        assert_eq!(a.journal.revision, 4);
-        a.journal.needs_bind = true;
-        assert!(!drafts.close_safe(&s, &editor));
+        assert_eq!(drafts.source(&s).unwrap().journal.revision, 4);
+        assert_eq!(drafts.source(&s).unwrap().journal.saved.as_ref(), Some(&content(&editor)));
     }
 
     #[test]
-    fn rejected_save_close_proof_checks_hidden_source_and_complete_receipt() {
+    fn accepted_send_during_save_keeps_new_text_and_media_usable() {
+        let s = selection();
+        let saved = DraftReceipt { revision: 1, text: "saved".into(), attachment_ids: vec![], reference_ids: vec![] };
+        let sent_draft = DraftReceipt { revision: 2, text: "send now".into(), ..saved.clone() };
+        let newer = DraftReceipt { revision: 3, text: "next message".into(), attachment_ids: vec![IMAGE.into()],
+            reference_ids: vec![REFERENCE.into()] };
+        let mut drafts = loaded_journal(&s, &saved);
+        let tickets = Cell::new(20);
+        let save = drafts.flush_via(&tickets, &s, &sent_draft, true, |_, _, _| Ok(())).unwrap().unwrap();
+        assert!(drafts.is_pending());
+        assert_eq!(drafts.send(&s, &sent_draft, || Ok(30)), Ok(30));
+        let sent = drafts.source(&s).unwrap().sending.clone().unwrap();
+        assert_eq!(drafts.acknowledge_send(&s.route, &sent, &SendOutcome::Accepted(None), Some(&newer)), SendAck::ClearPending);
+        assert!(!drafts.transaction_pending());
+        assert!(drafts.can_send(&s, &newer));
+        assert!(drafts.editor_ready(&s));
+        assert_eq!(drafts.error(&s), None);
+        assert!(drafts.handle_event(1, &journal_reply(&s, Method::DraftsSave, save, 5, true)).is_none());
+        assert_eq!(drafts.source(&s).unwrap().journal.clear.as_ref().unwrap().1, 5);
+        assert!(drafts.can_send(&s, &newer));
+    }
+
+    #[test]
+    fn journal_failure_does_not_mask_a_later_unknown_send() {
+        let s = selection();
+        let editor = DraftReceipt { revision: 1, text: "message".into(), attachment_ids: vec![], reference_ids: vec![] };
+        let mut drafts = loaded_journal(&s, &editor);
+        drafts.lock_source(&s, UNKNOWN);
+        drafts.send(&s, &editor, || Ok(9)).unwrap();
+        let sent = drafts.source(&s).unwrap().sending.clone().unwrap();
+        assert_eq!(drafts.acknowledge_send(&s.route, &sent, &SendOutcome::Unknown, Some(&editor)), SendAck::Locked);
+        assert_eq!(drafts.error(&s), Some(SEND_UNKNOWN));
+        assert!(!drafts.can_send(&s, &editor));
+    }
+
+    #[test]
+    fn journal_failures_preserve_editor_and_allow_explicit_send() {
         let s = selection();
         let saved = DraftReceipt { revision: 1, text: "saved".into(), attachment_ids: vec![], reference_ids: vec![] };
         let editor = DraftReceipt { revision: 2, text: "edited".into(), attachment_ids: vec![IMAGE.into()],
             reference_ids: vec![REFERENCE.into(), SECOND_REFERENCE.into()] };
-        let mut drafts = loaded_for_close(&s, &saved);
-        assert!(drafts.discard_proof(&s, &editor).is_none());
-        let id = source_id(&s).unwrap();
-        let key = key_for(&s).unwrap();
-        let f = Flight { ticket: 9, epoch: 1, selection: s.revision, method: Method::DraftsSave,
-            key: key.clone(), target: s.target.wire(s.revision), expected_revision: 4, captured: content(&editor) };
-        drafts.sources.get_mut(&id).unwrap().journal.flight = Some(f);
-        drafts.pending = Some(Pending { source: id, selection: s.clone(), view: drafts.view });
-        let b = Selection { route: "b".into(), revision: 2, target: ConversationTarget {
-            cwd: s.target.cwd.clone(), session_path: Some("/sdk/b.jsonl".into()), session_id: Some("b".into()),
-        } };
-        drafts.set_selection(Some(&b)).unwrap();
-        assert!(drafts.discard_proof(&s, &editor).is_none());
-        assert!(drafts.handle_event(1, &OwnerEvent::Rejected { ticket: 9 }).is_none());
-        let proof = drafts.discard_proof(&s, &editor).unwrap();
-        assert!(drafts.close_safe_after_discard(&s, &editor, &proof));
-        assert!(!drafts.close_safe_after_discard(&b, &editor, &proof));
-        let mut reordered = editor.clone();
-        reordered.reference_ids.reverse();
-        assert!(!drafts.close_safe_after_discard(&s, &reordered, &proof));
-        let cleared = DraftReceipt { revision: 3, text: String::new(), attachment_ids: vec![], reference_ids: vec![] };
-        assert!(!drafts.close_safe(&s, &cleared));
-        assert!(!drafts.close_safe_after_discard(&s, &cleared, &proof));
-        let clear_proof = drafts.discard_proof(&s, &cleared).unwrap();
-        assert!(drafts.close_safe_after_discard(&s, &cleared, &clear_proof));
-        assert_eq!(drafts.source(&s).unwrap().journal.saved.as_ref(), Some(&content(&saved)));
-        assert!(!drafts.saved_exact(&s, &editor));
-        let again = Selection { revision: 3, ..s.clone() };
-        drafts.set_selection(Some(&again)).unwrap();
-        assert!(!drafts.close_safe_after_discard(&again, &editor, &proof));
-        assert!(!drafts.close_safe_after_discard(&s, &editor, &proof));
-        assert!(drafts.discard_proof(&again, &editor).is_some());
-    }
-
-    #[test]
-    fn unpublishable_close_proof_checks_owner_cas_and_editor_aba() {
-        let s = selection();
-        let empty = DraftReceipt { revision: 1, text: String::new(), attachment_ids: vec![], reference_ids: vec![] };
-        let editor = DraftReceipt { revision: 2, text: "x".repeat(12_001), ..empty.clone() };
-        let mut drafts = loaded_for_close(&s, &empty);
-        let proof = drafts.discard_proof(&s, &editor).unwrap();
-        assert!(drafts.close_safe_after_discard(&s, &editor, &proof));
-        assert!(!loaded_for_close(&s, &empty).close_safe_after_discard(&s, &editor, &proof));
-        let again = DraftReceipt { revision: 4, ..editor.clone() };
-        assert!(!drafts.close_safe_after_discard(&s, &again, &proof));
-        let a = drafts.sources.get_mut(&source_id(&s).unwrap()).unwrap();
-        a.journal.revision += 1;
-        assert!(!drafts.close_safe_after_discard(&s, &editor, &proof));
-        let proof = drafts.discard_proof(&s, &editor).unwrap();
-        let a = drafts.sources.get_mut(&source_id(&s).unwrap()).unwrap();
-        a.journal.key.as_mut().unwrap().session_id = Some("other".into());
-        assert!(drafts.discard_proof(&s, &editor).is_none());
-        let a = drafts.sources.get_mut(&source_id(&s).unwrap()).unwrap();
-        a.journal.key = key_for(&s);
-        drafts.lock_source(&s, SEND_UNKNOWN);
-        assert!(!drafts.close_safe_after_discard(&s, &editor, &proof));
-    }
-
-    #[test]
-    fn empty_close_checks_unknown_outcomes_on_original_local_aliases() {
-        let session = selection();
-        let local = Selection { route: "local-draft:d80d353f-08d4-44f4-9c17-06f376b33c45".into(),
-            target: ConversationTarget::new_session(session.target.cwd.clone()), revision: 1 };
-        let alias = Selection { target: session.target, revision: 2, ..local.clone() };
-        let empty = DraftReceipt { revision: 1, text: String::new(), attachment_ids: vec![], reference_ids: vec![] };
-        let mut drafts = BackendDrafts::new(1);
-        drafts.set_selection(Some(&local)).unwrap();
-        assert!(drafts.close_safe(&local, &empty));
-        assert!(drafts.close_safe(&alias, &empty));
-        let id = source_id(&local).unwrap();
-        let a = drafts.sources.get_mut(&id).unwrap();
-        let flight = Flight { ticket: 9, epoch: 1, selection: 1, method: Method::DraftsSave,
-            key: key_for(&local).unwrap(), target: local.target.wire(1), expected_revision: 0, captured: content(&empty) };
-        a.journal.flight = Some(flight.clone());
-        assert!(!drafts.close_safe(&alias, &empty));
-        let a = drafts.sources.get_mut(&id).unwrap();
-        a.journal.flight = None;
-        a.journal.uncertain = Some(flight);
-        assert!(!drafts.close_safe(&alias, &empty));
-        let a = drafts.sources.get_mut(&id).unwrap();
-        a.journal.uncertain = None;
-        a.accepted_clear = Some(AcceptedClear { sent: SendReceipt { ticket: 10, epoch: 1, selection: 1,
-            target: local.target.clone(), draft: empty.clone() }, allocated: Some(alias.target.clone()) });
-        assert!(!drafts.close_safe(&alias, &empty));
-        for error in [SEND_UNKNOWN, UNKNOWN] {
-            let a = drafts.sources.get_mut(&id).unwrap();
-            a.accepted_clear = None;
-            a.error = Some(error);
-            drafts.lock_source(&local, NOT_DISPATCHED);
-            assert_eq!(drafts.error(&local), Some(error));
-            assert!(!drafts.close_safe(&local, &empty));
-            assert!(!drafts.close_safe(&alias, &empty));
-            assert!(drafts.discard_proof(&alias, &empty).is_none());
+        for reason in [NOT_DISPATCHED, READ_FAILED, CONFLICT, OCCUPIED, UNKNOWN] {
+            let mut drafts = loaded_journal(&s, &saved);
+            drafts.lock_source(&s, reason);
+            assert!(drafts.editor_ready(&s));
+            assert!(!drafts.transaction_pending());
+            assert!(drafts.can_send(&s, &editor));
+            assert_eq!(drafts.source(&s).unwrap().journal.saved.as_ref(), Some(&content(&saved)));
+            assert!(drafts.issue_notice(&s).is_some());
+            assert_eq!(drafts.send(&s, &editor, || Ok(9)), Ok(9));
+            let sent = drafts.source(&s).unwrap().sending.clone().unwrap();
+            assert_eq!(sent.draft, editor);
+            let newer = DraftReceipt { revision: 3, text: "next message".into(),
+                attachment_ids: vec![], reference_ids: vec![SECOND_REFERENCE.into()] };
+            assert_eq!(drafts.acknowledge_send(&s.route, &sent, &SendOutcome::Accepted(None), Some(&newer)), SendAck::ClearPending);
+            assert!(drafts.editor_ready(&s));
+            assert!(drafts.can_send(&s, &newer));
+            assert_eq!(drafts.error(&s), Some(reason));
         }
     }
 
@@ -1659,17 +1498,14 @@ mod tests {
         }).unwrap());
         assert!(drafts.editor_ready(&s));
         assert!(drafts.can_send(&s, &restored));
-        assert!(drafts.close_safe(&s, &restored));
         assert!(!drafts.needs_save(&s, &restored));
         let mut reordered = restored;
         reordered.reference_ids.reverse();
         assert!(drafts.needs_save(&s, &reordered));
-        assert!(!drafts.can_send(&s, &reordered));
-        assert!(!drafts.close_safe(&s, &reordered));
+        assert!(drafts.can_send(&s, &reordered));
         let removed = DraftReceipt { revision: reordered.revision + 1, text: String::new(),
             attachment_ids: Vec::new(), reference_ids: Vec::new() };
         assert!(drafts.needs_save(&s, &removed));
-        assert!(!drafts.close_safe(&s, &removed)); // The old on-disk media would reappear.
 
         // Strict write replies still reject an incorrect CAS or extra fields.
         f.method = Method::DraftsClear;

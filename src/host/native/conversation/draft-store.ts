@@ -3,10 +3,9 @@ import { constants, type BigIntStats } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { inspectReferenceImage } from '../../../main/agent/codex-image-transport'
 import { AtomicJsonPrecommitError } from '../../../main/atomic-json-file'
-import { NATIVE_ATTACHMENT_LIMITS as IMAGES } from '../../../shared/desktop-protocol/native-attachments'
-import { NATIVE_TEXT_REFERENCE_LIMITS as REFS } from '../../../shared/desktop-protocol/native-text-references'
+import { NATIVE_ATTACHMENT_LIMITS as IMAGES, isNativeAttachmentMimeType, type NativeAttachmentMimeType } from '../../../shared/desktop-protocol/native-attachments'
+import { NATIVE_TEXT_REFERENCE_LIMITS as REFS, NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES } from '../../../shared/desktop-protocol/native-text-references'
 import { isNativeReferencePath } from '../../../shared/desktop-protocol/native-references'
 import {
   nativeDraftKeyId, parseNativeDraftParams, validateNativeDraftKey,
@@ -29,7 +28,7 @@ export type NativeDraftFileSystem = Pick<typeof fs, 'open' | 'mkdir' | 'rename' 
 interface BlobReceipt { file: string; bytes: number; sha256: string }
 interface StoredSnapshot {
   text: string
-  attachments: Array<{ name: string; mimeType: 'image/png' | 'image/jpeg'; blob: BlobReceipt }>
+  attachments: Array<{ name: string; mimeType: NativeAttachmentMimeType; blob: BlobReceipt }>
   references: Array<{ name: string; path: string; blob: BlobReceipt }>
 }
 interface RecordEntry { key: NativeDraftKey; revision: number; snapshot: StoredSnapshot | null }
@@ -56,19 +55,18 @@ function blob(value: unknown, max: number): asserts value is BlobReceipt {
     || typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256)) fail()
 }
 export function validateNativeDraftSnapshot(value: NativeDraftSnapshot): void {
-  if (!value || typeof value.text !== 'string' || value.text.includes('\0') || value.text.length > 12_000
+  if (!value || typeof value.text !== 'string' || value.text.includes('\0')
     || !Array.isArray(value.attachments) || value.attachments.length > IMAGES.count
     || !Array.isArray(value.references) || value.references.length > REFS.count) fail()
-  let budget = Buffer.byteLength(value.text, 'utf8')
+  let budget = 0 // Media budget; user text travels on the segmented lane.
   for (const image of value.attachments) {
     if (!label(image.name) || !(image.bytes instanceof Uint8Array) || image.bytes.length < 1 || image.bytes.length > IMAGES.bytes
-      || (image.mimeType !== 'image/png' && image.mimeType !== 'image/jpeg')) fail()
-    inspectReferenceImage(image.bytes, image.mimeType)
+      || !isNativeAttachmentMimeType(image.mimeType)) fail()
     budget += Math.ceil(image.bytes.length / 3) * 4
   }
   for (const ref of value.references) {
-    if (!label(ref.name) || !isNativeReferencePath(ref.path) || typeof ref.content !== 'string' || ref.content.includes('\0')
-      || Buffer.byteLength(ref.content, 'utf8') > REFS.bytes) fail()
+    if (!label(ref.name) || !isNativeReferencePath(ref.path) || typeof ref.content !== 'string'
+      || Buffer.byteLength(ref.content, 'utf8') > NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES) fail()
     budget += Buffer.byteLength(`[文件参考 @${ref.name.replace(/\s+/g, '_')}]\n<reference-content>\n${ref.content}\n</reference-content>`, 'utf8') + 2
   }
   if (budget > REFS.messageBytes || budget > IMAGES.encodedCharacters) fail()
@@ -87,6 +85,7 @@ export class NativeDraftStore {
   private retired = false
   private blocked: { error: unknown } | undefined
   private readonly unknownClosures = new Map<FileHandle, Promise<void>>()
+  private readonly unreadSnapshots = new Map<string, unknown>()
   private closing: Promise<void> | undefined
   private uncertainPublication: { error: unknown } | undefined
   constructor(userData: string, private readonly files: NativeDraftFileSystem = fs) {
@@ -173,15 +172,15 @@ export class NativeDraftStore {
     if ((!fields(value, ['version', 'records']) && !fields(value, ['version', 'records', 'rewinds']))
       || value.version !== 1 || !Array.isArray(value.records)) fail()
     const snapshot = (s: unknown): void => {
-      if (!fields(s, ['text', 'attachments', 'references']) || typeof s.text !== 'string' || s.text.length > 12_000 || s.text.includes('\0')
+      if (!fields(s, ['text', 'attachments', 'references']) || typeof s.text !== 'string' || s.text.includes('\0')
         || !Array.isArray(s.attachments) || s.attachments.length > IMAGES.count || !Array.isArray(s.references) || s.references.length > REFS.count) fail()
       for (const a of s.attachments) {
-        if (!fields(a, ['name', 'mimeType', 'blob']) || !label(a.name) || (a.mimeType !== 'image/png' && a.mimeType !== 'image/jpeg')) fail()
+        if (!fields(a, ['name', 'mimeType', 'blob']) || !label(a.name) || !isNativeAttachmentMimeType(a.mimeType)) fail()
         blob(a.blob, IMAGES.bytes)
       }
       for (const r of s.references) {
         if (!fields(r, ['name', 'path', 'blob']) || !label(r.name) || !isNativeReferencePath(r.path)) fail()
-        blob(r.blob, REFS.bytes)
+        blob(r.blob, NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES)
       }
     }
     const records = new Map<string, { revision: number; snapshot: unknown }>()
@@ -219,25 +218,22 @@ export class NativeDraftStore {
   }
   private async journal(current: NativeDraftGuard): Promise<Journal> {
     if (this.document) return this.document
-    try {
-      const parents = await this.parents(current, true)
-      let observed: BigIntStats
-      try { observed = await this.files.lstat(this.metadata, { bigint: true }) } catch (error) {
-        current()
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || await this.parents(current, true) !== parents) throw error
-        current()
-        return this.document = { version: 1, records: [] }
-      }
-      // ENOENT after observing a manifest is a failed read, never a blank journal.
-      const bytes = await this.read(this.metadata, current, undefined, stamp(observed))
-      if (await this.parents(current) !== parents) fail()
-      const data = this.parse(bytes)
+    const parents = await this.parents(current, true)
+    let observed: BigIntStats
+    try { observed = await this.files.lstat(this.metadata, { bigint: true }) } catch (error) {
       current()
-      return this.document = data
-    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || await this.parents(current, true) !== parents) throw error
       current()
-      this.blocked ??= { error }; throw error
+      return this.document = { version: 1, records: [] }
     }
+    // Every operation reads until a valid journal is admitted. A corrupt source
+    // stays untouched; a settled read failure can recover on the next request.
+    // ENOENT after observing a manifest remains a failed read.
+    const bytes = await this.read(this.metadata, current, undefined, stamp(observed))
+    if (await this.parents(current) !== parents) fail()
+    const data = this.parse(bytes)
+    current()
+    return this.document = data
   }
   private record(data: Journal, key: NativeDraftKey): RecordEntry | undefined {
     const id = nativeDraftKeyId(key)
@@ -315,7 +311,7 @@ export class NativeDraftStore {
     for (const a of stored.attachments) snapshot.attachments.push({ name: a.name, mimeType: a.mimeType,
       bytes: Uint8Array.from(await this.read(join(this.directory, a.blob.file), current, a.blob)) })
     for (const r of stored.references) snapshot.references.push({ name: r.name, path: r.path,
-      content: new TextDecoder('utf-8', { fatal: true }).decode(await this.read(join(this.directory, r.blob.file), current, r.blob)) })
+      content: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await this.read(join(this.directory, r.blob.file), current, r.blob)) })
     validateNativeDraftSnapshot(snapshot)
     return snapshot
   }
@@ -428,8 +424,12 @@ export class NativeDraftStore {
       if (record?.snapshot) {
         try {
           snapshot = await this.readSnapshot(record.snapshot, current)
-        } catch (error) { current(); this.blocked = { error }; throw error }
+        } catch (error) {
+          this.unreadSnapshots.set(nativeDraftKeyId(key), error)
+          current(); throw error
+        }
       }
+      this.unreadSnapshots.delete(nativeDraftKeyId(key))
       // Caller guard MUST capture the original empty draft/text/IME revision.
       // Only composition may re-admit snapshots; this result stays host-private.
       current()
@@ -442,6 +442,7 @@ export class NativeDraftStore {
       const data = await this.journal(current); current()
       const previous = this.record(data, params.key)
       if ((previous?.revision ?? 0) !== params.expectedRevision || params.expectedRevision >= Number.MAX_SAFE_INTEGER) fail()
+      if (this.unreadSnapshots.has(nativeDraftKeyId(params.key))) throw this.unreadSnapshots.get(nativeDraftKeyId(params.key))
       // Synchronous owner-checked private Store callbacks resolve IDs only.
       const inputs = snapshot(params, current); current()
       const payload: NativeDraftSnapshot = { text: params.text,
@@ -465,6 +466,7 @@ export class NativeDraftStore {
       const data = await this.journal(current); current()
       const previous = this.record(data, params.key)
       if ((previous?.revision ?? 0) !== params.expectedRevision || params.expectedRevision >= Number.MAX_SAFE_INTEGER) fail()
+      if (this.unreadSnapshots.has(nativeDraftKeyId(params.key))) throw this.unreadSnapshots.get(nativeDraftKeyId(params.key))
       await this.ensureDirectory(current)
       const revision = params.expectedRevision + 1
       await this.publish({ ...data, records: [...data.records.filter(r => r !== previous), { key: params.key, revision, snapshot: null }] }, current)

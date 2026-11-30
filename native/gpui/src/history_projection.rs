@@ -191,6 +191,16 @@ pub fn tool_receipts(envelope: &Value) -> Result<Vec<ToolCallReceipt>> {
 /// Within a physical page, only results following their assistant in the same
 /// run of slots can join. Live append notices are not a physical branch slice.
 pub(crate) fn collect_tool_receipts(entries: &[Value], physical: bool) -> Result<(Vec<ToolCallReceipt>, BTreeSet<String>)> {
+    collect_tool_receipts_bounded(entries, physical, TOOL_LIMIT)
+}
+
+/// Every chunk has already passed its frame and per-page structural limits.
+/// Cross-chunk joins keep original call/result IDs and physical branch order.
+pub(crate) fn collect_complete_tool_receipts(entries: &[Value]) -> Result<(Vec<ToolCallReceipt>, BTreeSet<String>)> {
+    collect_tool_receipts_bounded(entries, true, usize::MAX)
+}
+
+fn collect_tool_receipts_bounded(entries: &[Value], physical: bool, limit: usize) -> Result<(Vec<ToolCallReceipt>, BTreeSet<String>)> {
     let mut entry_ids = BTreeSet::new();
     let mut repeated_entries = BTreeSet::new();
     for entry in entries {
@@ -217,7 +227,7 @@ pub(crate) fn collect_tool_receipts(entries: &[Value], physical: bool) -> Result
                     if part["type"] != "toolCall" || !root_tool(message) || !root_tool(part) { continue; }
                     let Some(call) = tool_id(&part["id"]) else { continue; };
                     if !seen_calls.insert(call) { ambiguous.insert(call.to_owned()); }
-                    if seen_calls.len() > TOOL_LIMIT { return Err(ProjectionError::Budget); }
+                    if seen_calls.len() > limit { return Err(ProjectionError::Budget); }
                     let (Some(id), Some(name)) = (id, tool_id(&part["name"])) else { continue; };
                     if repeated_entries.contains(id) { ambiguous.insert(call.to_owned()); continue; }
                     // Only this narrow path field (or the original SDK path in a
@@ -225,7 +235,7 @@ pub(crate) fn collect_tool_receipts(entries: &[Value], physical: bool) -> Result
                     let path = tool_path(part, name).map(str::to_owned);
                     calls.push(ToolCallReceipt { entry_id: id.to_owned(), call_id: call.to_owned(), name: name.to_owned(),
                         result_entry_id: None, result: None, is_error: None, path, result_truncated: false });
-                    if calls.len() > TOOL_LIMIT { return Err(ProjectionError::Budget); }
+                    if calls.len() > limit { return Err(ProjectionError::Budget); }
                 }
             },
             Some("toolResult") if root_tool(message) => {
@@ -234,7 +244,7 @@ pub(crate) fn collect_tool_receipts(entries: &[Value], physical: bool) -> Result
                     || id.is_none_or(|id| repeated_entries.contains(id)) {
                     ambiguous.insert(call.to_owned());
                 }
-                if results.len() > TOOL_LIMIT { return Err(ProjectionError::Budget); }
+                if results.len() > limit { return Err(ProjectionError::Budget); }
             },
             _ if physical => assistant = None,
             _ => {},

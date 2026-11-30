@@ -55,6 +55,26 @@ describe('native existing model control composition lease', () => {
     expect(h.bridge.activeKey).toBe('B')
     for (const spy of [h.bridge.ensureActiveBackend, h.bridge.authService, h.bridge.getModelProviders, h.bridge.getSubagentModels]) expect(spy).not.toHaveBeenCalled()
   })
+  it('preserves an unavailable selected identity and allows a different actual runtime choice', async () => {
+    const h = harness(); h.activateA()
+    h.a.state.model = { ...model, id: 'retired-model' }
+    const lease = h.lease()
+    expect(await lease.read()).toMatchObject({ selected: { ...choice, id: 'retired-model' }, models: [{ ...choice, reasoning: true }] })
+    await expect(lease.setModel({ ...choice, id: 'retired-model' })).rejects.toThrow('unavailable')
+    h.a.client.setModel.mockImplementationOnce(async () => { h.a.state.model = { ...model } })
+    await lease.setModel(choice)
+    expect(h.a.client.setModel).toHaveBeenCalledExactlyOnceWith(model.provider, model.id)
+  })
+  it('preserves a confirmed mutation when preference persistence and optional refresh fail', async () => {
+    const h = harness(); h.activateA()
+    h.bridge.setCapabilityPreferenceError = vi.fn()
+    h.bridge.sessionModelPreferences.setSessionModel.mockRejectedValueOnce(new Error('settings unavailable'))
+    h.bridge.refresh.mockRejectedValueOnce(new Error('optional refresh failed'))
+    await expect(h.lease().setModel(choice)).resolves.toBeUndefined()
+    expect(h.a.client.setModel).toHaveBeenCalledExactlyOnceWith(model.provider, model.id)
+    expect(h.bridge.setCapabilityPreferenceError).toHaveBeenCalledTimes(2)
+    expect(h.a.backend.capability.quarantined).not.toBe(true)
+  })
   it('reads task scope only from accepted cached session and separate display/usage facts', () => {
     const h = harness()
     expect(h.bridge.cachedNativeTaskScope(h.a.target, () => {})).toBeNull()

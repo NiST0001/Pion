@@ -67,7 +67,7 @@ export function parseNativeP4CommandArgs(operation: string, value: unknown): Nat
   const v = object(value)
   if (['list', 'prepare'].includes(operation) && Object.keys(v).length === 0) return {}
   if (operation !== 'execute' || Object.keys(v).some(k => !['rawSlash', 'scope'].includes(k))
-    || typeof v.rawSlash !== 'string' || !v.rawSlash.length || v.rawSlash.length > 16384 || (!parseNativeP4Slash(v.rawSlash) && !isRetiredSlashCommand(v.rawSlash))) throw new Error('Invalid native command')
+    || typeof v.rawSlash !== 'string' || !v.rawSlash.length || (!parseNativeP4Slash(v.rawSlash) && !isRetiredSlashCommand(v.rawSlash))) throw new Error('Invalid native command')
   let scope: NativeP4CommandScope | undefined
   if (v.scope !== undefined) {
     const s = object(v.scope)

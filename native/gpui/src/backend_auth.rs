@@ -34,13 +34,26 @@ pub struct TextChallenge {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LoginAuthType { OAuth, ApiKey }
+
+impl LoginAuthType {
+    fn as_str(self) -> &'static str {
+        match self { Self::OAuth => "oauth", Self::ApiKey => "api_key" }
+    }
+
+    fn label(self) -> &'static str {
+        match self { Self::OAuth => "OAuth", Self::ApiKey => "API Key" }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AuthAction {
     Close,
     Refresh,
     Prepare,
     PreviousPage,
     NextPage,
-    Login(usize),
+    Login(usize, LoginAuthType),
     Logout(usize),
     Confirm,
     Back,
@@ -81,7 +94,7 @@ struct Flight {
     reply_request: Option<String>,
 }
 
-enum Confirmation { Prepare, Login(String), Logout(String) }
+enum Confirmation { Prepare, Login(String, LoginAuthType), Logout(String) }
 
 pub struct BackendAuth {
     owner: Rc<RefCell<ReadOnlyOwner>>,
@@ -191,15 +204,19 @@ impl BackendAuth {
             AuthAction::HideDeviceCode => { self.clear_device_code(); return Ok(()); }
             AuthAction::Prepare => { self.confirm = Some(Confirmation::Prepare); return Ok(()); }
             AuthAction::Back => { self.confirm = None; return Ok(()); }
-            AuthAction::Login(i) | AuthAction::Logout(i) => {
+            AuthAction::Login(i, auth_type) => {
                 let id = self.snapshot.as_ref().and_then(|s| s.providers.get(i)).ok_or(STALE)?.id.clone();
-                self.confirm = Some(if matches!(action, AuthAction::Login(_)) { Confirmation::Login(id) }
-                    else { Confirmation::Logout(id) });
+                self.confirm = Some(Confirmation::Login(id, auth_type));
+                return Ok(());
+            }
+            AuthAction::Logout(i) => {
+                let id = self.snapshot.as_ref().and_then(|s| s.providers.get(i)).ok_or(STALE)?.id.clone();
+                self.confirm = Some(Confirmation::Logout(id));
                 return Ok(());
             }
             AuthAction::Confirm => match self.confirm.take().ok_or(STALE)? {
                 Confirmation::Prepare => (Request::Prepare, json!({})),
-                Confirmation::Login(provider) => (Request::Login, json!({"provider":provider,"authType":"oauth"})),
+                Confirmation::Login(provider, auth_type) => (Request::Login, json!({"provider":provider,"authType":auth_type.as_str()})),
                 Confirmation::Logout(provider) => (Request::Logout, json!({"provider":provider})),
             },
             AuthAction::PreviousPage | AuthAction::NextPage => {
@@ -236,7 +253,7 @@ impl BackendAuth {
         if let Some(confirm) = &self.confirm {
             text.push_str(&match confirm {
                 Confirmation::Prepare => "\n准备目录将初始化后端认证目录。".into(),
-                Confirmation::Login(id) => format!("\n确认登录 {id}？认证适用于当前配置档。"),
+                Confirmation::Login(id, auth_type) => format!("\n确认使用 {} 登录 {id}？认证适用于当前配置档。", auth_type.label()),
                 Confirmation::Logout(id) => format!("\n确认登出 {id}？此操作将移除当前配置档中的该提供商凭据。"),
             });
             add(AuthAction::Confirm, "确认".into());
@@ -260,7 +277,7 @@ impl BackendAuth {
                     "正在登出；请等待操作收口。"
                 } else { "认证操作进行中；可手动刷新进度。" };
                 text.push_str(&format!("\n{status}"));
-                let login = s.auth_type.as_deref() == Some("oauth") && self.operation().is_some();
+                let login = matches!(s.auth_type.as_deref(), Some("oauth" | "api_key")) && self.operation().is_some();
                 let waiting = login && s.actual_pending && s.phase == "waiting";
                 if login && s.actual_pending && !self.busy(Request::Cancel)
                     && (waiting || (opener_busy && matches!(s.phase.as_str(), "completed" | "failed"))) {
@@ -276,7 +293,8 @@ impl BackendAuth {
                         }
                     }
                     if !opener_busy && !action_busy && !read_busy
-                        && self.notice != UNKNOWN && s.open_url_availability == "available" {
+                        && self.notice != UNKNOWN && s.auth_type.as_deref() == Some("oauth")
+                        && s.open_url_availability == "available" {
                         for (i, link) in s.links.iter().enumerate() {
                             if uuid_v4(&link.id) { add(AuthAction::OpenLink(i), format!("打开认证页面 {}", i + 1)); }
                         }
@@ -313,7 +331,10 @@ impl BackendAuth {
                         if s.open_url_availability != "available" { text.push_str("\n后端外链端口不可用，OAuth 登录已关闭。"); }
                         for (i, provider) in s.providers.iter().enumerate().skip(start).take(PAGE) {
                             if provider.oauth_interactive && s.open_url_availability == "available" {
-                                add(AuthAction::Login(i), format!("登录 {}", provider.id));
+                                add(AuthAction::Login(i, LoginAuthType::OAuth), format!("OAuth 登录 {}", provider.id));
+                            }
+                            if provider.api_key_interactive {
+                                add(AuthAction::Login(i, LoginAuthType::ApiKey), format!("API Key 登录 {}", provider.id));
                             }
                             add(AuthAction::Logout(i), format!("登出 {}", provider.id));
                         }
@@ -410,7 +431,7 @@ impl BackendAuth {
         let snapshot = self.snapshot.as_ref()?;
         let operation = self.operation()?;
         let challenge = snapshot.challenge.as_ref()?;
-        (snapshot.availability == "available" && snapshot.auth_type.as_deref() == Some("oauth")
+        (snapshot.availability == "available" && matches!(snapshot.auth_type.as_deref(), Some("oauth" | "api_key"))
             && snapshot.actual_pending && snapshot.phase == "waiting" && challenge.method == "input"
             && uuid_v4(operation) && uuid_v4(&challenge.request_id)
             && !self.was_submitted(operation, &challenge.request_id))
@@ -704,6 +725,66 @@ mod tests {
         snapshot["challenge"] = json!({"requestId":id,"method":"input","secret":secret,
             "title":"PRIVATE-PROMPT","placeholder":"PRIVATE-HINT"});
         snapshot
+    }
+
+    #[test]
+    fn provider_login_choice_keeps_the_selected_auth_type_without_requiring_api_key_links() {
+        let mut auth = adapter();
+        let mut idle = state("idle", false);
+        idle["operationId"] = Value::Null;
+        idle["authType"] = Value::Null;
+        idle["providersAvailability"] = json!("available");
+        idle["providers"] = json!([
+            {"id":"both","oauthInteractive":true,"apiKeyInteractive":true},
+            {"id":"key-only","oauthInteractive":false,"apiKeyInteractive":true},
+            {"id":"oauth-only","oauthInteractive":true,"apiKeyInteractive":false}
+        ]);
+        event(&mut auth, 7, idle.clone());
+        assert!(offered(&auth, AuthAction::Login(0, LoginAuthType::OAuth)));
+        assert!(offered(&auth, AuthAction::Login(0, LoginAuthType::ApiKey)));
+        assert!(offered(&auth, AuthAction::Login(1, LoginAuthType::ApiKey)));
+        assert!(!offered(&auth, AuthAction::Login(1, LoginAuthType::OAuth)));
+        assert!(!offered(&auth, AuthAction::Login(2, LoginAuthType::ApiKey)));
+        idle["openUrlAvailability"] = json!("unsupported");
+        event(&mut auth, 7, idle);
+        assert!(offered(&auth, AuthAction::Login(0, LoginAuthType::ApiKey)));
+        assert!(offered(&auth, AuthAction::Login(1, LoginAuthType::ApiKey)));
+        assert!(!offered(&auth, AuthAction::Login(0, LoginAuthType::OAuth)));
+        for (auth_type, wire_type, label) in [
+            (LoginAuthType::OAuth, "oauth", "OAuth"),
+            (LoginAuthType::ApiKey, "api_key", "API Key"),
+        ] {
+            auth.confirm = Some(Confirmation::Login("both".into(), auth_type));
+            assert!(auth.controls().unwrap().0.contains(label));
+            assert_eq!(auth_type.as_str(), wire_type);
+        }
+    }
+
+    #[test]
+    fn api_key_and_oauth_inputs_share_private_challenge_lifecycle() {
+        for auth_type in ["api_key", "oauth"] {
+            let mut auth = adapter();
+            let mut waiting = text_state(1, CHALLENGE, true);
+            waiting["authType"] = json!(auth_type);
+            waiting["openUrlAvailability"] = json!("unsupported");
+            event(&mut auth, 7, waiting.clone());
+            let challenge = auth.text.clone().unwrap();
+            assert!(offered(&auth, AuthAction::Cancel));
+            assert!(!auth.controls().unwrap().0.contains("PRIVATE-"));
+            auth.submit_text_with(&challenge, "LOCAL-KEY-OR-CODE".into(), |auth, args| {
+                assert_eq!(args, json!({"operationId":OP,"requestId":CHALLENGE,"value":"LOCAL-KEY-OR-CODE"}));
+                preload(auth, Request::Reply, args);
+                Ok(())
+            }).unwrap();
+            assert!(auth.text.is_none());
+            assert!(!auth.controls().unwrap().0.contains("LOCAL-KEY-OR-CODE"));
+            waiting["revision"] = json!(2);
+            event(&mut auth, 7, waiting);
+            assert!(auth.text.is_none());
+            auth.hide();
+            auth.show();
+            assert!(auth.text.is_none());
+        }
     }
 
     #[test]

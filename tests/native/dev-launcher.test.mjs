@@ -77,10 +77,11 @@ export async function checkSdkPatch(path) {
   const binary = join(root, 'native-fixture')
   const cwdRecord = join(root, 'app-cwd')
   const envRecord = join(root, 'app-env')
+  const inheritedRecord = join(root, 'app-inherited-env')
   await executable(binary, `#!/bin/sh
 pwd -P > '${cwdRecord}'
-printf '%s\\n' "\${PION_NATIVE_NORMAL_HOST-}" "\${HOME-}" "\${XDG_CONFIG_HOME-}" "\${XDG_DATA_HOME-}" "\${XDG_CACHE_HOME-}" > '${envRecord}'
-[ "\${OPENAI_API_KEY+x}" != x ] && [ "\${CUSTOM_PROVIDER_TOKEN+x}" != x ] || exit 87
+printf '%s\\n' "\${HOME-}" "\${XDG_CONFIG_HOME-}" "\${XDG_DATA_HOME-}" "\${XDG_CACHE_HOME-}" > '${envRecord}'
+printf '%s\\n' "\${OPENAI_API_KEY+x}" "\${CUSTOM_PROVIDER_TOKEN+x}" "\${HTTPS_PROXY+x}" "\${http_proxy+x}" "\${WAYLAND_DISPLAY+x}" "\${DISPLAY+x}" "\${DBUS_SESSION_BUS_ADDRESS+x}" > '${inheritedRecord}'
 printf '%s\\n' "$@" > '${record}'
 for arg in "$@"; do
   case "$arg" in
@@ -121,7 +122,7 @@ printf '%s\\n' '{"reason":"build-finished","success":true}'
   const launchWithCargo = (...args) => exec(process.execPath, [launcher, ...args], { env })
   const launch = (...args) => launchWithCargo('--binary', binary, ...args)
   const recorded = async () => (await readFile(record, 'utf8')).trimEnd().split('\n').slice(4)
-  return { launch, launchWithCargo, record, recorded, cargoRecord, cwdRecord, envRecord, env }
+  return { launch, launchWithCargo, record, recorded, cargoRecord, cwdRecord, envRecord, inheritedRecord, env }
 }
 
 async function stubBundler(root, { exitCode = 0, entries = nodeEntries, waitForStop = false, profileMarker } = {}) {
@@ -355,6 +356,27 @@ test('diagnostic, probe and explicit workspace modes bypass the SDK check, bundl
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
+test('interactive launch inherits providers, proxies and desktop environment without extra flags', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pion-native-environment-'))
+  try {
+    const app = await recordingLauncher(root, root, { overrides: {
+      OPENAI_API_KEY: 'fixture-only', CUSTOM_PROVIDER_TOKEN: 'fixture-only',
+      HTTPS_PROXY: 'http://fixture.invalid', http_proxy: 'http://fixture.invalid',
+      WAYLAND_DISPLAY: 'wayland-fixture', DISPLAY: ':42', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/fixture/bus'
+    } })
+    await stubBundler(root)
+    const manual = workspace('/explicit/sidecar.mjs', '/isolated/profile', '/isolated/sdk', '/explicit/runtime.mjs')
+    for (const args of [[], ['--interactive', ...manual]]) {
+      await app.launch(...args)
+      assert.equal(await readFile(app.inheritedRecord, 'utf8'), 'x\nx\nx\nx\nx\nx\nx\n')
+    }
+    for (const args of [['--diagnostics'], ['--probe-only'], manual]) {
+      await app.launch(...args)
+      assert.equal(await readFile(app.inheritedRecord, 'utf8'), '\n\n\n\nx\n\n\n')
+    }
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
 test('native development forwards an explicit opener only for interactive workspaces', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pion-native-opener-'))
   try {
@@ -500,7 +522,7 @@ test('branch handoff from main to a checked-out GPUI worktree', async () => {
       assert.match(result.stdout, /uncommitted target launcher/)
       await assert.rejects(lstat(fallback), { code: 'ENOENT' })
       assert.equal((await readFile(app.cwdRecord, 'utf8')).trimEnd(), target)
-      assert.equal(await readFile(app.envRecord, 'utf8'), `1\n${home}\n${configHome}\n${dataHome}\n${cacheHome}\n`)
+      assert.equal(await readFile(app.envRecord, 'utf8'), `${home}\n${configHome}\n${dataHome}\n${cacheHome}\n`)
       assert.deepEqual((await readFile(app.record, 'utf8')).split('\n').slice(0, 4), [
         '--node', process.execPath, '--sidecar', join(target, 'src/host/dev-sidecar.mjs')
       ])

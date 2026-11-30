@@ -61,7 +61,7 @@ F12 开合同 surface 外观面板，在 tone map 后叠加。旧全局调参键
 
 ### 当前玻璃工作区显式业务入口
 
-玻璃会话的「提供商登录管理」默认只查看缓存。开发时如需浏览器授权，可在交互启动前将 `PION_NATIVE_EXTERNAL_OPENER` 设为可信本机 URL 打开程序的绝对路径；未设置时 OAuth 登录保持关闭。目录准备、登录、打开链接及登出分别由用户点击。
+玻璃会话的「提供商登录管理」默认只查看缓存。Linux 交互入口默认用系统 `xdg-open` 打开用户明确激活的外链与 OAuth 链接，无需额外开关；`PION_NATIVE_EXTERNAL_OPENER` 可显式覆盖为可信本机 URL 打开程序的绝对路径。目录准备、登录、打开链接及登出分别由用户点击，原 operation/owner 与实际 helper 收尾保持。
 
 GPUI 工作树的 `./dev.sh` 从当前源码离线增量编译 Rust；可加 `--binary ABS_NATIVE_BIN` 显式复用已有 Rust 二进制。默认业务启动先只读核验工作树内锁定 Pi SDK 的两份 RPC 文件和 Pion 宿主补丁；发现原版、混合补丁或缺依赖时直接提示对应恢复方式。预检通过后并行准备 Rust 与 Node 后端。Rust 每次由 Cargo 检查当前 `pion-native-dev` 目标，日志区分增量命中和重新构建，只采用本次 Cargo 报告的可执行文件。多个工作树并发开发时应分别配置 `CARGO_TARGET_DIR`，可共享依赖缓存和工具链。
 
@@ -82,9 +82,13 @@ Node 每次按当前工作树的 electron-vite 主进程配置构建 `agent-side
 
 手动覆盖可另传 `--read-only-cwd ABS_CWD` 固定初始项目；省略时同样由业务侧发现。profile 与 SDK 根仍由调用者显式指定。成功提交首帧后单次启动业务 sidecar，失败或退休后无自动重启；`--probe-only` 拒绝业务配置。
 
-**提供商环境限制。** 启动器给 GPUI 传固定的平台、渲染与无障碍变量；普通模式额外传 XDG 用户根、`TMPDIR`、`SHELL` 及内部模式标记。Rust 为业务 sidecar 清空继承环境并注入 `PI_CODING_AGENT_DIR` 与私有 `HOME`；普通交互模式仅额外保留绝对的 `HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`、`TMPDIR`、`SHELL` 及 `PATH` 的绝对条目。显式通知 helper 沿现有 Linux 会话/locale 窄通道。`NODE_OPTIONS`、内建提供商 API key、云认证变量以及自定义 `models.json` 中引用的 shell 凭据或 header 变量均不从启动 shell 注入。普通模式沿原 SDK 凭据与模型配置路径工作；仅使用 shell 环境变量的提供商仍有兼容性缺口。锁定 SDK 未提供覆盖所有认证及 header 路径的实例级环境注入；注入共享 `process.env` 会扩大 Git、PTY 或 SDK 执行的外部命令可见范围，因此保留现状。
+**当前环境继承。** 普通交互入口向 GPUI 与业务 sidecar 继承完整宿主环境，随后覆盖所属 profile、SDK 根和内部运行路径；提供商 API key、云认证及 `models.json` 引用的变量沿此环境读取。Git、PTY、SDK 执行的外部命令也可见继承变量，启动前应审查环境。诊断入口继续使用最小白名单，显式只读入口保留原隔离边界。
 
-四条路径启用只读工作区，源码已接真实会话列表与所选会话的最新历史；再加 `--interactive` 才开放显式文本发送、流式回复、停止及所属会话的权限和提问卡片。列表、选择与历史读取无隐式 SDK 启动。新会话须明确选计划或构建模式，且取得目录信任与策略回执才可发送；已有会话可先读取历史；点「继续会话」才恢复所属运行时，随后等待同一后端的空闲与模式回执。续聊已通过定向离线回归；重启后真实进程与 GUI 路径待验。发送走既有 Bridge。新会话需点「新建会话」、选择模式、明确信任当前项目；需要真实回复时，所选 SDK 根还须已有可用的模型配置。玻璃斜杠菜单支持 `/new`、`/resume`（继续当前所选会话）、`/plan`（发送前的新会话）、`/hotkeys`、`/name` 与 `/session`（已恢复的空闲会话）。`/model` 与 `/thinking` 现阶段回显导航提示，选择页待接。此前聊天基线的离线构建、定向回归和隔离开窗各守所属快照。全功能范围见[迁移清单](native/migration/gpui-glass-feature-parity.md)。真实模型与认证独立验收。
+四条路径启用只读工作区，附加 `--interactive` 开放文本发送、流式回复、停止及所属会话权限／提问。普通交互历史复用原 `AgentBridge.resolveListedSession` / `openCurrentSessionManager` 与 SDK `SessionManager.open`，旧格式迁移沿原 SDK；显式只读／诊断保留只读适配。普通列表与目录读取保持冷态；明确新建会话或打开会话模型选择器时沿原流程准备 runtime，已有会话点选即可续聊。发送保留原模式、项目信任和权限；`/model`、`/thinking` 接当前选择器，`/resume` 使用当前项目完整已保存会话集合。详细范围见[日常源码记录](native/history/gpui-daily-behavior-parity.md)与[迁移清单](native/migration/gpui-glass-feature-parity.md)。
+
+当前日常行为对齐范围见[源码记录](native/history/gpui-daily-behavior-parity.md)：图片 helper 复用锁定 `image` codec，预览支持 PNG/JPEG/GIF/WebP/BMP/TIFF/ICO 七类栅格及本机 SVG；原文件附件保留格式，AVIF/HEIC 可接收，预览留待后续。Enter 复用原 Bridge 的发送／运行中 steer 与队列语义，队列单击操作；草稿保存与发送解耦，草稿、阅读位置、模型选择按所属会话隔离，普通文字引用与符号链接沿原读取路径。业务工作区一次关窗即退休 owner，无额外草稿读取、保存、清理、IME 门、回执等待或再次点击要求；已接纳的文件事务与 Node 子进程操作在正常窗口关闭后沿原 owner shutdown 收尾。picker 的 UI／App 继续持有实际 Future 收尾，关闭意图一次退休，沿原 GPU 收尾路径退出。本轮仅源码同步，启动由用户执行，未新增构建、测试或实机收据；已有历史收据保持冻结。
+
+API key 提交、登录与登出复用原 `ProviderAuthService`。原生 PTY 默认复用原 `TerminalService` 的惰性 Node `node-pty` 加载，可选私有 root 覆盖；实际 Node ABI 兼容性待运行确认，无自动安装。Linux 通知默认从 PATH 调用 `notify-send`，可选显式 helper；状态读取仅读本地状态，无系统探测。上述清理仅源码，未构建、测试或 GUI 验证，旧证据冻结。
 
 ### 以下旧原生 UI 操作与收据限历史快照
 

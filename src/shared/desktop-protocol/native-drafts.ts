@@ -43,8 +43,10 @@ export function validateNativeDraftKey(value: unknown): NativeDraftKey {
   if (target.sessionPath === null ? typeof p.localDraftId !== 'string' || !uuid.test(p.localDraftId) : p.localDraftId !== null) fail()
   return { cwd: target.cwd, sessionPath: target.sessionPath, sessionId: target.sessionId, localDraftId: p.localDraftId as string | null }
 }
+/** Metadata-only methods retain their parser budget. Save parses the privately assembled text;
+ * actual G1 frames remain bounded independently in the transport. */
 export function parseNativeDraftParams<M extends NativeDraftMethod>(method: M, raw: unknown): NativeDraftParameters[M] {
-  const parsed = parseDesktopJson(raw, 192 * 1024)
+  const parsed = parseDesktopJson(raw, method === 'drafts.save' && typeof raw === 'string' ? Math.max(192 * 1024, raw.length) : 192 * 1024)
   const p = parsed.ok ? parsed.value as Record<string, unknown> : undefined
   const fields = method === 'drafts.load' || method === 'drafts.bind' ? ['key'] : method === 'drafts.clear' ? ['key', 'expectedRevision']
     : method === 'drafts.save' ? ['key', 'expectedRevision', 'text', 'attachmentIds', 'referenceIds'] : fail()
@@ -52,7 +54,7 @@ export function parseNativeDraftParams<M extends NativeDraftMethod>(method: M, r
   const key = validateNativeDraftKey(p.key)
   if (method !== 'drafts.load' && method !== 'drafts.bind' && (!Number.isSafeInteger(p.expectedRevision) || (p.expectedRevision as number) < 0)) fail()
   if (method === 'drafts.save') {
-    if (typeof p.text !== 'string' || p.text.includes('\0') || p.text.length > 12_000) fail()
+    if (typeof p.text !== 'string' || p.text.includes('\0')) fail()
     validateNativeAttachmentIds(p.attachmentIds)
     validateNativeTextReferenceIds(p.referenceIds)
   }

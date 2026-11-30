@@ -31,6 +31,7 @@ interface SelectionReceipt {
   live: boolean
   writable: boolean
   loadGeneration: number
+  attemptedLoad?: string
   key?: NativeDraftKey
   revision?: number
   clearTarget?: NativeConversationTarget
@@ -145,7 +146,7 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
       snapshot.position = position; snapshot.cursor = nextCursor
       return { drafts: rows, nextCursor }
     }
-    const parsed = parseDesktopJson(raw, 192 * 1024)
+    const parsed = parseDesktopJson(raw, method === 'drafts.save' && typeof raw === 'string' ? Math.max(192 * 1024, raw.length) : 192 * 1024)
     if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) fail()
     const { target: targetValue, ...rest } = parsed.value as Record<string, unknown>
     const intent = target(targetValue)
@@ -158,7 +159,10 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
       if (receipt.key && nativeDraftKeyId(receipt.key) !== id) fail()
       // Metadata bind may recover an existing persisted identity, or a local key
       // previously admitted by this connection. It grants draft-only authority.
-      if (method === 'drafts.bind' && !loadedKeys.has(id) && params.key.sessionPath === null) fail()
+      if (method === 'drafts.bind' && !loadedKeys.has(id) && receipt.attemptedLoad !== id && params.key.sessionPath === null) fail()
+      // A settled initial load may be retried as metadata-only after editing.
+      // This records identity alone and grants no write or restore authority.
+      receipt.attemptedLoad = id
       const loaded = await ports.store.load(params.key, guard)
       guard()
       const scope = target(ports.canonicalTarget(intent))
@@ -185,18 +189,18 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
         // IDs already owned in the same conversation remain valid by Store scope.
         return { key: loaded.key, revision: loaded.revision, present: loaded.present, target: intent }
       }
-      // G1 output is bounded BEFORE admitting any private snapshot IDs.
-      if (loaded.snapshot && (loaded.snapshot.text.length > 12_000 || Buffer.byteLength(loaded.snapshot.text, 'utf8') > 48_000)) fail()
-      // Charge the exact metadata shape before either Store publishes fresh IDs.
+      // Charge the exact G1 display shape before either Store publishes fresh IDs.
+      // Keep its shared transport budgets; draft text has no separate character cap.
       // All generated IDs have the same fixed ASCII length; numeric receipt
       // fields have the display projector's constant scalar cost.
       const placeholder = '00000000-0000-4000-8000-000000000000'
       nativeDisplayPayload({ key: loaded.key, revision: loaded.revision, present: loaded.present, target: intent,
-        text: loaded.snapshot?.text ?? '',
+        text: { textReceipt: `text-${placeholder}` },
         attachments: loaded.snapshot?.attachments.map(a => ({ id: `attachment-${placeholder}`, name: a.name,
           mimeType: a.mimeType, width: 1, height: 1, byteLength: a.bytes.length })) ?? [],
         references: loaded.snapshot?.references.map(r => ({ id: `reference-${placeholder}`, name: r.name,
           path: r.path, mimeType: 'text/plain', byteLength: Buffer.byteLength(r.content, 'utf8') })) ?? [] })
+      // Editable text is delivered separately through the private segmented lane.
       let attachments: NativeAttachmentReceipt[] = []
       let references: NativeTextReferenceReceipt[] = []
       try {
@@ -267,6 +271,17 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
   }
   return {
     selected: selectedTarget,
+    captureTextSource(intent: NativeConversationTarget, key: NativeDraftKey, revision: number): () => void {
+      const receipt = keys.get(nativeDraftKeyId(key))
+      if (!receipt || !sameTarget(receipt.target, intent) || !sameScope(key, intent)
+        || receipt.revision !== revision || !receipt.writable || receipt.clearTarget) fail()
+      const generation = receipt.loadGeneration
+      const guard = () => {
+        source(receipt)
+        if (!receipt.writable || receipt.clearTarget || receipt.revision !== revision || receipt.loadGeneration !== generation) fail()
+      }
+      guard(); return guard
+    },
     captureRewindSource(intent: NativeConversationTarget, key: NativeDraftKey, expectedRevision: number): () => void {
       const receipt = selected
       const id = nativeDraftKeyId(key)

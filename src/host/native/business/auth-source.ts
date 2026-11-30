@@ -1,3 +1,4 @@
+import type { ModelProviderAuthType } from '../../../shared/types'
 import type { ProviderAuthUi } from '../../../main/agent/provider-auth-ui'
 import type { ProviderAuthOperation } from '../../../main/agent/types'
 import { isNativeP4UserCode } from '../../../shared/desktop-protocol/native-p4-auth'
@@ -26,7 +27,7 @@ export interface BridgeProviderAuthPort {
   readProviders: NativeP4AuthPorts['readProviders']
   /** Explicit global auth setup only, never invoked by snapshot/render. */
   prepare?(): Promise<void>
-  begin(operation: 'login' | 'logout', provider: string, authType: 'oauth', operationId: string,
+  begin(operation: 'login' | 'logout', provider: string, authType: ModelProviderAuthType, operationId: string,
     register: (binding: BridgeProviderAuthBinding) => void): Promise<void>
 }
 

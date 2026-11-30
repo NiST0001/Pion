@@ -3,12 +3,12 @@ import type { NativeAttachmentStore } from './attachments'
 import { isNativeReferencePath } from '../../../shared/desktop-protocol/native-references'
 import { constants } from 'node:fs'
 import * as fs from 'node:fs/promises'
-import { basename, dirname, isAbsolute, parse, resolve } from 'node:path'
+import { basename, isAbsolute, resolve } from 'node:path'
 import { TextDecoder } from 'node:util'
 import type { ImageInputFileHandle, ImageInputFileStat, ImageInputFileSystem } from '../../../main/agent/image-inputs'
 import { parseNativeConversationParams, type NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
 import {
-  NATIVE_TEXT_REFERENCE_LIMITS as LIMITS, parseNativeTextReferenceParams, validateNativeTextReferenceIds,
+  NATIVE_TEXT_REFERENCE_LIMITS as LIMITS, NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES, parseNativeTextReferenceParams, validateNativeTextReferenceIds,
   type NativeTextReferenceReceipt
 } from '../../../shared/desktop-protocol/native-text-references'
 
@@ -71,36 +71,18 @@ export class NativeTextReferenceStore {
       || all.reduce((n, entry) => n + entry.cost, 0) > LIMITS.groups * LIMITS.messageBytes
       || scoped.reduce((n, entry) => n + entry.cost, 0) > LIMITS.messageBytes) fail()
   }
-  private async directories(path: string, check: () => void): Promise<string[]> {
-    const paths: string[] = []
-    for (let current = dirname(path); ; current = dirname(current)) {
-      paths.unshift(current)
-      if (current === parse(current).root) break
-    }
-    const stamps: string[] = []
-    for (const parent of paths) {
-      const before = await this.files.lstat(parent); check()
-      if (!before.isDirectory() || before.isSymbolicLink()) fail()
-      const canonical = await this.files.realpath(parent); check()
-      if (canonical !== parent) fail()
-      const after = await this.files.lstat(parent); check()
-      if (!after.isDirectory() || after.isSymbolicLink() || identity(before) !== identity(after)) fail()
-      stamps.push(identity(before))
-    }
-    return stamps
-  }
   private async read(path: string, check: () => void): Promise<Uint8Array> {
     if (!Number.isSafeInteger(constants.O_NOFOLLOW) || constants.O_NOFOLLOW <= 0
       || !Number.isSafeInteger(constants.O_NONBLOCK) || constants.O_NONBLOCK <= 0) fail()
-    const parents = await this.directories(path, check); check()
-    const before = await this.files.lstat(path); check()
-    const expected = stamp(before)
+    // Resolve the source for FD identity while receipts retain the selected
+    // project-relative path, including ordinary file and parent symlinks.
     const canonical = await this.files.realpath(path); check()
-    if (canonical !== path) fail()
+    const before = await this.files.lstat(canonical); check()
+    const expected = stamp(before)
     let handle: ImageInputFileHandle | undefined
     try {
       // Retain the actual late-opened handle before checking owner/selection.
-      handle = await this.files.open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); check()
+      handle = await this.files.open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); check()
       const opened = await handle.stat(); check()
       if (stamp(opened) !== expected) fail()
       const bytes = new Uint8Array(Number(before.size))
@@ -114,12 +96,10 @@ export class NativeTextReferenceStore {
       const eof = await handle.read(new Uint8Array(1), 0, 1, position); check()
       if (eof.bytesRead !== 0) fail()
       const afterFd = await handle.stat(); check()
-      const afterPath = await this.files.lstat(path); check()
+      const afterPath = await this.files.lstat(canonical); check()
       const afterCanonical = await this.files.realpath(path); check()
-      const afterParents = await this.directories(path, check); check()
       const finalFd = await handle.stat(); check()
-      if ([afterFd, afterPath, finalFd].some(value => stamp(value) !== expected) || afterCanonical !== path
-        || JSON.stringify(afterParents) !== JSON.stringify(parents)) fail()
+      if ([afterFd, afterPath, finalFd].some(value => stamp(value) !== expected) || afterCanonical !== canonical) fail()
       return bytes
     } finally {
       if (handle) {
@@ -147,8 +127,7 @@ export class NativeTextReferenceStore {
       const check = () => this.check(owner, guard)
       try {
         const bytes = await this.read(resolve(scope.cwd, params.path), check); check()
-        const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
-        if (content.includes('\0')) fail()
+        const content = new TextDecoder('utf-8').decode(bytes)
         const receipt: NativeTextReferenceReceipt = { id: `reference-${randomUUID()}`, name: basename(params.path), path: params.path, byteLength: bytes.length, mimeType: 'text/plain' }
         const entry: Entry = { scope: { ...scope }, receipt, content, cost: 0 }
         entry.cost = Buffer.byteLength(block(entry), 'utf8') + 2
@@ -180,14 +159,13 @@ export class NativeTextReferenceStore {
     const scopes = candidateScopes.map(target)
     if (scopes.some(scope => scope.cwd !== scopes[0].cwd)
       || (scopes.length === 2 && !sameScope(scopes[0], scopes[1]) && scopes.every(scope => scope.sessionPath !== null))) fail()
-    if (Buffer.byteLength(message, 'utf8') > LIMITS.messageBytes) fail()
     const parts = selected.map(id => {
       const entry = this.entries.get(id)
       if (!entry || !scopes.some(scope => sameScope(entry.scope, scope))) fail()
       return block(entry)
     })
     const result = [message, ...parts].filter(Boolean).join('\n\n')
-    if (Buffer.byteLength(result, 'utf8') > LIMITS.messageBytes) fail()
+    if (Buffer.byteLength(parts.join('\n\n'), 'utf8') > LIMITS.messageBytes) fail()
     this.check(owner, guard)
     return result
   }
@@ -239,8 +217,8 @@ export class NativeTextReferenceStore {
     if (!Array.isArray(snapshots) || snapshots.length > LIMITS.count) fail()
     const entries = snapshots.map(snapshot => {
       if (!snapshot || typeof snapshot.name !== 'string' || snapshot.name.length > 512 || snapshot.name.includes('\0')
-        || !isNativeReferencePath(snapshot.path) || typeof snapshot.content !== 'string' || snapshot.content.includes('\0')
-        || Buffer.byteLength(snapshot.content, 'utf8') > LIMITS.bytes) fail()
+        || !isNativeReferencePath(snapshot.path) || typeof snapshot.content !== 'string'
+        || Buffer.byteLength(snapshot.content, 'utf8') > NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES) fail()
       const receipt: NativeTextReferenceReceipt = { id: `reference-${randomUUID()}`, name: snapshot.name,
         path: snapshot.path, byteLength: Buffer.byteLength(snapshot.content, 'utf8'), mimeType: 'text/plain' }
       const entry: Entry = { scope: { ...scope }, receipt, content: snapshot.content, cost: 0 }
@@ -282,5 +260,5 @@ export function rebindNativeInputScopes(
   }
 }
 
-// Final no-follow opens and directory stamps retain the existing reader's
-// directory-race/hard-link limitations; they provide no OS sandbox guarantee.
+// Final no-follow opens bind the resolved source to the held FD; ordinary
+// selected-path symlinks remain supported. This provides no OS sandbox guarantee.

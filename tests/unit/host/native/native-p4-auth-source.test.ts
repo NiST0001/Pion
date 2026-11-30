@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProviderAuthUi } from '../../../../src/main/agent/provider-auth-ui'
 import { PendingRequestStore } from '../../../../src/main/agent/pending-requests'
 import type { ProviderAuthOperation } from '../../../../src/main/agent/types'
+import type { ModelProviderAuthType } from '../../../../src/shared/types'
 import { createNativeP4AuthSourcePorts } from '../../../../src/host/native/business/auth-source'
 import { createNativeP4AuthController } from '../../../../src/host/native/business/auth'
 import { createNativeP4ModelsDomain } from '../../../../src/host/native/business/models'
@@ -20,7 +21,10 @@ function fixture(autoOpenExternal: boolean | null = false) {
   let alive = true
   const assertOwner = () => { if (!alive) throw new Error('retired') }
   const readProviders = vi.fn(() => [{ id: 'exact', authMethods: [{ type: 'oauth', interactive: true }] }])
-  const canonical = { login: vi.fn(() => originalPromise), logout: vi.fn(() => originalPromise) }
+  const canonical = {
+    login: vi.fn((_provider: string, _authType: ModelProviderAuthType) => originalPromise),
+    logout: vi.fn((_provider: string, _authType: ModelProviderAuthType) => originalPromise)
+  }
 
   const ports = createNativeP4AuthSourcePorts({ assertOwner, readProviders, getCurrentOperation: () => currentOperation,
     begin(kind, provider, authType, operationId, register) {
@@ -29,7 +33,7 @@ function fixture(autoOpenExternal: boolean | null = false) {
       // Registration precedes every callback and canonical service invocation.
       ui.setState({ operationId, providerId: provider, providerName: 'Display', authType,
         phase: 'waiting', message: 'waiting', startedAt: 1 })
-      return canonical[kind]()
+      return canonical[kind](provider, authType)
     }
   })
   return { operation, pending, ui, ports, originalPromise, finish, canonical, readProviders,
@@ -53,6 +57,23 @@ describe('native auth source uses original UI and canonical operation', () => {
     expect(one.receipt).toBe(two.receipt)
     expect(one.state).not.toBe(two.state)
     expect(f.ports.openExternal).toBeUndefined()
+    f.finish()
+  })
+  it.each(['api_key', 'oauth'] as const)('forwards selected %s auth and uses the original private input receipt', async authType => {
+    vi.useFakeTimers()
+    const f = fixture()
+    const source = f.ports.begin('login', 'exact', authType, 'op')
+    expect(source.completion).toBe(f.originalPromise)
+    expect(source.read().state?.authType).toBe(authType)
+    expect(f.canonical.login).toHaveBeenCalledExactlyOnceWith('exact', authType)
+    expect(f.openExternal).not.toHaveBeenCalled()
+    const answer = f.ui.request('op', { method: 'input', title: 'Private input', secret: true }, [f.operation.controller.signal])
+    const challenge = source.read().challenge!
+    source.reply(challenge.receipt, { value: 'local-test-input' })
+    await expect(answer).resolves.toEqual({ value: 'local-test-input' })
+    expect(source.read().challenge).toBeNull()
+    expect(JSON.stringify(source.read().state)).not.toContain('local-test-input')
+    expect(() => source.reply(challenge.receipt, { value: 'duplicate' })).toThrow('过期')
     f.finish()
   })
   it('consumes exact live Store receipt once and rejects an identical clone', async () => {

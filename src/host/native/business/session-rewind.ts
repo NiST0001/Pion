@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { AgentBridge } from '../../../main/agent/agent-bridge'
 import type { NativePreparedMessageRevert } from '../../../main/agent/message-revert'
 import type { NativeDraftKey } from '../../../shared/desktop-protocol/native-drafts'
-import { NATIVE_ATTACHMENT_LIMITS } from '../../../shared/desktop-protocol/native-attachments'
+import { NATIVE_ATTACHMENT_LIMITS, isNativeAttachmentMimeType, nativeAttachmentExtension } from '../../../shared/desktop-protocol/native-attachments'
 import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
 import type { NativeP4RevertArgs, NativeP4RevertOperation, NativeP4RevertPrepare, NativeP4RevertReceipt, NativeP4RevertRecover, NativeP4RevertTicket } from '../../../shared/desktop-protocol/native-p4-sessions'
 import { validateNativeDraftSnapshot, type NativeDraftSnapshot, type NativeDraftStore } from '../conversation/draft-store'
@@ -35,10 +35,10 @@ function snapshot(prepared: NativePreparedMessageRevert): NativeDraftSnapshot {
     || Buffer.from(prepared.text, 'utf8').toString('utf8') !== prepared.text) rejected()
   const attachments = prepared.images.map<NativeDraftSnapshot['attachments'][number]>((image, i) => {
     const { mimeType, data } = image
-    if ((mimeType !== 'image/png' && mimeType !== 'image/jpeg') || data.length > Math.ceil(NATIVE_ATTACHMENT_LIMITS.bytes / 3) * 4) rejected()
+    if (!isNativeAttachmentMimeType(mimeType) || data.length > Math.ceil(NATIVE_ATTACHMENT_LIMITS.bytes / 3) * 4) rejected()
     const bytes = Buffer.from(data, 'base64')
     if (bytes.toString('base64') !== data) rejected()
-    return { name: `image-${i + 1}.${mimeType === 'image/png' ? 'png' : 'jpg'}`, mimeType, bytes }
+    return { name: `image-${i + 1}.${nativeAttachmentExtension(mimeType)}`, mimeType, bytes }
   })
   const result = { text: prepared.text, attachments, references: [] }
   validateNativeDraftSnapshot(result)

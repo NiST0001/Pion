@@ -8,9 +8,11 @@
 
 `src/composer_view.rs` 保持内存草稿，文本发送仅在显式交互模式开放；预览的附件按钮通过 `src/system/file_picker.rs` 私有持真实系统选择请求并仅保存本地路径，实际 receiver 收口前保 owner/退出屏障。`src/controls/icons.rs` 统一纯白几何十字/发送箭头；稳定按钮槽的 `ButtonGeometry` 一次实测共用中心/姿态，图标与玻璃同源且命中框固定，实际 framebuffer/scale 保分数 DPI 对齐。`src/controls/` 复用纯 `ui::animation` 保附件 hover 轻放大/90° 旋转与几何居中十字，移除按压/快击压扁；附件 HDR core 仅真实 picker 选择期启用，常态/hover/归位期功率0而白十字继续显示；选择期转180°并保持、选择或取消立即关光并归0，unknown 冻结原 owner与光源状态；减少动效/forced-colors 静态；`src/glass_window.rs` 按实际布局映射玻璃，借用 GPUI 的设备、队列和 target，不另建可见窗口。`../gpui-wgpu/` 保留固定上游与 Apache-2.0 来源，补同帧回调与 atlas 黑描边；设备与原窗口关闭屏障独立于业务 owner。细节及历史验证见[输入框接线](../../docs/native/gpui-glass-composer.md)。
 
-业务首阶段由 `src/backend_workspace.rs` 接既有私有 sidecar。内部二进制须提供[四项显式绝对业务路径](../../docs/development.md#当前玻璃工作区显式业务入口)，固定单一 cwd（可选 `--read-only-cwd`，默认启动目录），不猜测 profile 或 SDK 根。只读模式接真实会话列表和最新历史；额外 `--interactive` 开放文本发送、流式回复、停止及所属会话权限/提问卡片。工作台、业务设置、高级阅读和附件发送留待后续。锁定离线构建及定向回归已通过；尚未开窗、请求真实模型或认证，历史收据限各自快照。
+业务入口由 `src/backend_workspace.rs` 接既有私有 sidecar。普通开发启动复用 Pion profile 与 SDK 根并启用交互；内部二进制手动覆盖须提供[四项显式绝对业务路径](../../docs/development.md#当前玻璃工作区显式业务入口)，额外 `--interactive` 开放文本发送、流式回复、停止及所属会话权限/提问卡片。普通交互入口向 GPUI 与业务 sidecar 继承完整宿主环境，再覆盖所属 profile/SDK/内部路径；诊断入口保最小白名单，显式只读入口保原隔离边界。Linux 用户明确激活的外链与 OAuth 默认沿系统 `xdg-open`，无需额外开关，可用 `PION_NATIVE_EXTERNAL_OPENER` 显式覆盖，保原 operation/owner 与实际 helper 收尾。
 
-[接线记录](../../docs/native/gpui-glass-composer.md)中的 GPU、窗口和交互证据仅覆盖各自快照。
+当前[日常行为对齐](../../docs/native/history/gpui-daily-behavior-parity.md)仅交付源码，启动由用户执行，本轮未新增构建、测试或实机收据；已有历史收据保持冻结。图片 helper 复用锁定 `image` codec，预览支持 PNG/JPEG/GIF/WebP/BMP/TIFF/ICO 七类栅格及本机 SVG；原文件附件保留格式，AVIF/HEIC 可接收，预览待接。Enter 复用原 Bridge 的发送／运行中 steer 与队列语义，队列单击操作；草稿保存与发送解耦，草稿、阅读位置和模型选择按所属会话隔离，文字引用与符号链接沿原读取路径。普通列表／目录读取保持冷态，明确新建或打开会话模型选择器沿原流程准备 runtime；普通交互历史复用原 Bridge 与 SDK `SessionManager.open`，旧格式迁移沿原 SDK，显式只读／诊断保留只读适配。业务工作区一次关窗即退休 owner，无额外草稿读取、保存、清理、IME 门、回执等待或再次点击要求；已接纳的文件事务与 Node 子进程操作在正常窗口关闭后沿原 owner shutdown 收尾。picker 的 UI／App 继续持有实际 Future 收尾，关闭意图一次退休，沿原 GPU 收尾路径退出。
+
+API key 提交、登录与登出复用原 `ProviderAuthService`。原生 PTY 默认复用原 `TerminalService` 的惰性 Node `node-pty` 加载，可选私有 root 覆盖；实际 Node ABI 兼容性待运行确认，无自动安装。Linux 通知默认从 PATH 调用 `notify-send`，可选显式 helper；状态读取仅读本地状态，无系统探测。本轮仅源码，未构建、测试或 GUI 验证；[接线记录](../../docs/native/gpui-glass-composer.md)中的 GPU、窗口和交互证据保持原快照冻结。
 
 `src/controls/scroll.rs` 提供可复用 `SmoothScrollHandle` 与精确输入分类；数值模型归纯 `ui::scroll`，原 ScrollHandle 继续持布局/scrollbar/reveal，内容子节点消费避免父 Div 双滚。侧栏会话/设置、溢出的 Textarea 及 F12 五分类/Ramp 共用该模型与既有宿主帧回调。离散轮滚平滑，precise pixel/touch、减少动效及 forced-colors 即时；Textarea 保 caret/IME，marked text、失焦、交互阻塞或 picker 占用时停用编辑器平滑。六条 Scene Ramp 保留，资源准入见[渲染说明](../raytrace/README.md)。
 

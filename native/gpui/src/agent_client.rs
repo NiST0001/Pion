@@ -4,6 +4,8 @@ use std::{fs,io::{Read,Write},path::PathBuf,process::{Child,Command,Stdio},
     thread::{self,JoinHandle},time::Duration};
 use serde_json::{Value,json};
 use crate::clipboard_transfer::{self,Namespace,Staged};
+#[path = "text_transport.rs"]
+pub(crate) mod text_transport;
 use crate::agent_wire::{AgentMethod,AgentMode,FrameDecoder,Incoming,ReadMethod,Response,Session,validate_request};
 
 #[derive(Clone)]
@@ -102,6 +104,7 @@ impl ReadOnlyClient {
         if self.closing.load(Ordering::SeqCst) && method!=AgentMethod::ClipboardAck {return Err("connection retiring");}
         if ticket==0 {return Err("missing request ticket");}
         validate_request(self.mode,method,&params)?;
+        text_transport::original_admission(method,&params)?;
         if method==AgentMethod::AttachmentsImportClipboard {return Err("clipboard import requires owned bytes");}
         self.commands.try_send(ReadCommand {method,params,ticket,clipboard:None}).map_err(|_|"agent command admission failed")
     }
@@ -156,25 +159,14 @@ impl Drop for ReadOnlyClient {
         // The GUI must await wait_closed before treating business shutdown as complete.
     }
 }
-// The shared-profile launcher opts into the user's ordinary system paths. Keep
-// application/provider variables out of this environment: the Node host also
-// launches Git, terminals and other helpers.
+// Match main's normal environment inheritance; only the captured SDK root is overridden.
+// Read-only hosts retain their minimal isolated environment.
 fn configure_environment(command:&mut Command,paths:&ReadOnlyPaths,mode:AgentMode,
-    inherited:impl Fn(&str)->Option<std::ffi::OsString>) {
-    command.env_clear().env("PI_CODING_AGENT_DIR",&paths.sdk_agent_dir).env("HOME",&paths.user_data);
-    if mode==AgentMode::Interactive && inherited("PION_NATIVE_NORMAL_HOST").as_deref()==Some(std::ffi::OsStr::new("1")) {
-        for key in ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "TMPDIR", "SHELL"] {
-            if let Some(value)=inherited(key).filter(|value|std::path::Path::new(value).is_absolute()) {command.env(key,value);}
-        }
-        // The fixed Node executable stays absolute. PATH is for normal system
-        // tools and SDK resource resolution, and must not resolve through cwd.
-        if let Some(path)=inherited("PATH") {
-            let absolute=std::env::split_paths(&path).filter(|entry|entry.is_absolute()).collect::<Vec<_>>();
-            if !absolute.is_empty() {
-                if let Ok(value)=std::env::join_paths(absolute) {command.env("PATH",value);}
-            }
-        }
-    }
+    inherited:impl IntoIterator<Item=(std::ffi::OsString,std::ffi::OsString)>) {
+    command.env_clear();
+    if mode==AgentMode::Interactive {command.envs(inherited);}
+    else {command.env("HOME",&paths.user_data);}
+    command.env("PI_CODING_AGENT_DIR",&paths.sdk_agent_dir);
 }
 fn configure_command(command:&mut Command,paths:&ReadOnlyPaths,mode:AgentMode) {
     command.arg(&paths.entry).arg("--user-data").arg(&paths.user_data)
@@ -190,10 +182,6 @@ fn configure_command(command:&mut Command,paths:&ReadOnlyPaths,mode:AgentMode) {
         if let Some(path)=&paths.node_pty_root {command.arg("--node-pty-root").arg(path);}
         if let Some(path)=&paths.notification_executable {
             command.arg("--notification-executable").arg(path);
-            #[cfg(target_os = "linux")]
-            for key in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "LANG", "LC_ALL"] {
-                if let Some(value) = std::env::var_os(key) { command.env(key, value); }
-            }
         }
     }
 }
@@ -211,7 +199,7 @@ fn own(paths:ReadOnlyPaths,epoch:u64,commands:Receiver<ReadCommand>,events:SyncS
     }
     if closing.load(Ordering::SeqCst){return Err(failure(epoch,None,"start retired"));}
     let mut command=Command::new(&paths.node);
-    configure_environment(&mut command,&paths,mode,|name|std::env::var_os(name));
+    configure_environment(&mut command,&paths,mode,std::env::vars_os());
     configure_command(&mut command,&paths,mode);
     let clipboard=if cfg!(target_os="linux") && mode==AgentMode::Interactive {
         clipboard_transfer::nonce().ok().map(|window| {
@@ -310,6 +298,7 @@ fn supervise(child:&mut Child,epoch:u64,pid:u32,commands:Receiver<ReadCommand>,e
     let mut namespace:Option<Namespace>=None;
     let mut staged:Option<(u64,Staged)>=None;
     let mut sequence=0u64;
+    let mut text_transfers=text_transport::Transport::default();
     loop {
         if bad {closing.store(true,Ordering::SeqCst);wire.retire();writer_tx.take();}
         // Retirement closes business admission immediately, but a spawned child
@@ -347,6 +336,11 @@ fn supervise(child:&mut Child,epoch:u64,pid:u32,commands:Receiver<ReadCommand>,e
                     },
                 }
             }else{command.params};
+            match text_transfers.start(&mut wire,command.method,&params,command.ticket) {
+                Ok(Some(frame))=>{if !queue_write(&writer_tx,frame,false){bad=true;}continue;},
+                Ok(None)=>{},
+                Err(_)=>{if !publish(&events,ClientEvent::Rejected {ticket:command.ticket}){bad=true;}continue;},
+            }
             match wire.read(command.method,params,command.ticket) {
                 Ok((_,frame))=>if !queue_write(&writer_tx,frame,ack){
                     // The write queue refused admission: no writer can have this frame.
@@ -377,6 +371,13 @@ fn supervise(child:&mut Child,epoch:u64,pid:u32,commands:Receiver<ReadCommand>,e
                 },
                 Ok(Incoming::Stopped)=>{stopped=true;writer_tx.take();},
                 Ok(Incoming::Response(response))=>{
+                    let response=if closing.load(Ordering::SeqCst) {text_transfers.retire_response(response)} else {
+                        match text_transfers.receive(&mut wire,response) {
+                            Ok(text_transport::Action::Frame(frame))=>{if !queue_write(&writer_tx,frame,false){bad=true;}continue;},
+                            Ok(text_transport::Action::Response(response))=>response,
+                            Err(_)=>{bad=true;continue;},
+                        }
+                    };
                     if response.method==AgentMethod::AttachmentsImportClipboard {
                         if response.result.as_ref().is_err_and(|code| !matches!(code.as_str(),
                             "operation-failed" | "operation-busy" | "operation-stopping" | "operation-read-only"))
@@ -424,20 +425,23 @@ fn supervise(child:&mut Child,epoch:u64,pid:u32,commands:Receiver<ReadCommand>,e
 mod tests {
     #[cfg(unix)]
     #[test]
-    fn normal_host_system_paths_are_interactive_only() {
+    fn ordinary_interactive_environment_is_inherited_without_an_opt_in_marker() {
         use std::{collections::BTreeMap,ffi::OsString};
         let paths=ReadOnlyPaths {node:"/fixture/node".into(),entry:"/fixture/entry".into(),user_data:"/fixture/profile".into(),
             sdk_agent_dir:"/fixture/sdk".into(),runtime_entry:"/fixture/runtime".into(),catalog_coding_root:None,catalog_ai_root:None,
             preview_executable:None,external_opener:None,node_pty_root:None,notification_executable:None};
-        let environment=BTreeMap::from([("PION_NATIVE_NORMAL_HOST","1"),("HOME","/fixture/home"),
+        let environment=BTreeMap::from([("HOME","/fixture/home"),
             ("PATH",":relative:/bin"),("SHELL","relative"),("PI_CODING_AGENT_DIR","/fixture/wrong-root"),
-            ("NODE_OPTIONS","--require=unexpected"),("CUSTOM_PROVIDER_TOKEN","fake-value")]);
+            ("NODE_OPTIONS","--no-warnings"),("CUSTOM_PROVIDER_TOKEN","fixture-only"),
+            ("HTTPS_PROXY","http://fixture.invalid"),("WAYLAND_DISPLAY","wayland-fixture"),
+            ("DISPLAY",":42"),("DBUS_SESSION_BUS_ADDRESS","unix:path=/fixture/bus")]);
         for mode in [AgentMode::Interactive,AgentMode::ReadOnly] {
             let mut command=Command::new(&paths.node);
-            configure_environment(&mut command,&paths,mode,|key|environment.get(key).map(|v|OsString::from(*v)));
+            configure_environment(&mut command,&paths,mode,environment.iter().map(|(key,value)|(OsString::from(*key),OsString::from(*value))));
             let actual=command.get_envs().map(|(key,value)|(key.to_str().unwrap(),value.unwrap().to_str().unwrap())).collect::<BTreeMap<_,_>>();
-            let mut expected=BTreeMap::from([("PI_CODING_AGENT_DIR","/fixture/sdk"),("HOME","/fixture/profile")]);
-            if mode==AgentMode::Interactive {expected.insert("HOME","/fixture/home");expected.insert("PATH","/bin");}
+            let mut expected=if mode==AgentMode::Interactive {environment.clone()}
+                else {BTreeMap::from([("HOME","/fixture/profile")])};
+            expected.insert("PI_CODING_AGENT_DIR","/fixture/sdk");
             assert_eq!(actual,expected);
         }
     }

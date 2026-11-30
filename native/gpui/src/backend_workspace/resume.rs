@@ -4,7 +4,6 @@ use gpui::SharedString;
 use super::*;
 use crate::backend_interactions::ResumeAction;
 
-const LIMIT: usize = 64;
 const BLOCKED: &str = "当前会话状态已变化 · 草稿已保留";
 
 struct Origin {
@@ -29,7 +28,6 @@ struct Row {
 struct Opening {
     origin: Origin,
     rows: Vec<Row>,
-    truncated: bool,
 }
 
 #[derive(Default)]
@@ -58,13 +56,11 @@ impl Workspace {
         if !self.resume_origin_current(&origin) || !self.resume_navigation_clear() { return Err(BLOCKED); }
         if !self.chat.listed() { return Err("会话列表尚未就绪 · 草稿已保留"); }
         // Catalog rows have a persisted path, including drafts with an allocated route.
-        let mut rows: Vec<_> = self.chat.pending_routes()
+        let rows = self.chat.pending_routes()
             .filter(|(cwd, _, route, _)| saved_in(&origin.cwd, cwd, route))
-            .take(LIMIT + 1).map(|(_, path, route, label)| Row {
+            .map(|(_, path, route, label)| Row {
                 route: route.to_owned(), path: path.to_owned(), label: label.to_owned(),
             }).collect();
-        let truncated = rows.len() > LIMIT;
-        rows.truncate(LIMIT);
         let token = self.resume_picker.token.checked_add(1).ok_or(BLOCKED)?;
         if !content.update(cx, |view, cx| view.open_command_drawer(&origin.editor.selection.route, cx)) {
             return Err(BLOCKED);
@@ -72,7 +68,7 @@ impl Workspace {
         self.retire_inline_references(cx);
         self.retire_model_display();
         self.retire_slash_mode_display();
-        self.resume_picker = Picker { token, opening: Some(Opening { origin, rows, truncated }) };
+        self.resume_picker = Picker { token, opening: Some(Opening { origin, rows }) };
         Ok(())
     }
 
@@ -90,9 +86,8 @@ impl Workspace {
             (WorkspaceAction::Resume(token, ResumeAction::Choose(index)),
                 format!("{}{}\n{}", display_text(&row.label), current, display_text(&row.path)).into())
         }));
-        let hint = if opening.rows.is_empty() { "当前项目暂无已保存会话".into() }
-            else if opening.truncated { format!("仅显示前 {LIMIT} 条 · 其他会话可从侧栏选择") }
-            else { "选择要打开的会话".into() };
+        let hint = if opening.rows.is_empty() { "当前项目暂无已保存会话" }
+            else { "选择要打开的会话" };
         Some(format!("当前项目：{}\n{hint}", display_text(&opening.origin.cwd)).into())
     }
 

@@ -23,8 +23,8 @@ function messageOf(event: WireEventInput): WireMessage {
 type Disposition = 'started' | 'queued' | 'handled'
 interface BridgeHarness {
   abort(): Promise<void>
-  send(message: string): Promise<void>
-  queue(message: string, images?: ImageContent[]): Promise<void>
+  send(message: string, images?: ImageContent[], assertPrepared?: () => void, onAccepted?: () => void, onInvoked?: () => void): Promise<void>
+  queue(message: string, images?: ImageContent[], assertPrepared?: () => void, onAccepted?: () => void, onInvoked?: () => void): Promise<void>
   resumeRun(runId: string): Promise<RunOperation>
   startVerificationRepair(sessionPath: string, cwd: string, message: string): Promise<RunOperation | null>
   sendQueuedMessage(request: QueuedMessageEditRequest, ownerId: number,
@@ -107,6 +107,105 @@ function deferred<T>() {
 async function dispatchGap() {
   for (let index = 0; index < 12; index += 1) await Promise.resolve()
 }
+
+describe('AgentBridge native send acceptance', () => {
+  it('captures existing state without startup and fences dispatch after selection changes', async () => {
+    const h = await harness()
+    const sessionPath = join(h.backend.cwd, 'existing.jsonl')
+    h.backend.sessionPath = sessionPath
+    Object.assign(h.state, { sessionFile: sessionPath })
+    h.bridge.activeSessionPath = sessionPath
+    h.bridge.projectedQueueSnapshot(h.backend)
+    Object.assign(h.bridge, {
+      getProjectTrust: vi.fn(() => ({ decision: 'trusted' })),
+      sessionInfoSnapshots: new WeakMap([[h.backend, { info: { sessionId: h.state.sessionId } }]])
+    })
+    const bridge = h.bridge as unknown as AgentBridge
+    const lease = await bridge.captureNativeConversationSend({ cwd: h.backend.cwd, sessionPath,
+      sessionId: h.state.sessionId, selectionRevision: 1 }, () => undefined)
+    expect(lease.info.sessionFile).toBe(sessionPath)
+    expect(lease.mode).toBe('build')
+    expect(lease.tracksSendInvocation).toBe(true)
+    expect(h.getState).toHaveBeenCalledTimes(1)
+    expect(h.ensureActiveBackend).not.toHaveBeenCalled()
+    h.bridge.sessionSelectionGeneration++
+    expect(() => lease.dispatch('send', 'retired input', [], vi.fn())).toThrow('send retired')
+    expect(h.prompt).not.toHaveBeenCalled()
+    await h.runStore.shutdown()
+  })
+
+  it.each(['send', 'queue'] as const)('reports no %s invocation when its original guard rejects', async kind => {
+    const h = await harness()
+    const invoked = vi.fn(), accepted = vi.fn()
+    await expect(h.bridge[kind]('guarded input', [], () => { throw new Error('retired') }, accepted, invoked)).rejects.toThrow('retired')
+    expect(invoked).not.toHaveBeenCalled()
+    expect(accepted).not.toHaveBeenCalled()
+    expect(h.prompt).not.toHaveBeenCalled()
+    expect(h.steer).not.toHaveBeenCalled()
+    await h.runStore.shutdown()
+  })
+
+  it.each(['send', 'queue', 'steer'] as const)('reports the actual %s invocation before a rejected RPC receipt', async kind => {
+    const h = await harness()
+    const invoked = vi.fn(), accepted = vi.fn()
+    const rpc = kind === 'steer' ? h.steer : h.prompt
+    if (kind === 'steer') h.state.isStreaming = true
+    rpc.mockImplementation(() => {
+      expect(invoked).toHaveBeenCalledTimes(1)
+      throw new Error('RPC receipt missing')
+    })
+    await expect(h.bridge[kind === 'queue' ? 'queue' : 'send']('input', [], () => undefined, accepted, invoked)).rejects.toThrow('RPC receipt missing')
+    expect(accepted).not.toHaveBeenCalled()
+    await h.runStore.shutdown()
+  })
+
+  it.each(['send', 'queue'] as const)('records %s SDK acceptance before optional session refresh fails', async kind => {
+    const h = await harness()
+    const accepted = vi.fn()
+    const refreshError = new Error('metadata refresh failed')
+    Object.assign(h.bridge, { syncBackendSession: vi.fn(async () => { throw refreshError }) })
+    await expect(h.bridge[kind]('accepted input', [], () => undefined, accepted)).rejects.toBe(refreshError)
+    expect(h.ensureActiveBackend).not.toHaveBeenCalled()
+    expect(h.prompt).toHaveBeenCalledTimes(1)
+    expect(accepted).toHaveBeenCalledTimes(1)
+    await h.runStore.shutdown()
+  })
+
+  it('records local queue capture before publication fails', async () => {
+    const h = await harness()
+    h.backend.busy = true
+    const accepted = vi.fn()
+    Object.assign(h.bridge, { pushQueueSnapshot: vi.fn(() => { throw new Error('publication failed') }) })
+    await expect(h.bridge.queue('queued input', [], () => undefined, accepted)).rejects.toThrow('publication failed')
+    expect(h.backend.localFollowUps).toHaveLength(1)
+    expect(accepted).toHaveBeenCalledTimes(1)
+    expect(h.getState).not.toHaveBeenCalled()
+    expect(h.prompt).not.toHaveBeenCalled()
+    await h.runStore.shutdown()
+  })
+
+  it('records direct steering receipt before refresh, preserving unknown RPC rejection', async () => {
+    const h = await harness()
+    h.state.isStreaming = true
+    const accepted = vi.fn()
+    Object.assign(h.bridge, { syncBackendSession: vi.fn(async () => { throw new Error('refresh failed') }) })
+    await expect(h.bridge.send('steer input', [], () => undefined, accepted)).rejects.toThrow('refresh failed')
+    expect(accepted).toHaveBeenCalledTimes(1)
+    h.steer.mockRejectedValueOnce(new Error('RPC result unknown'))
+    await expect(h.bridge.send('unknown steer', [], () => undefined, accepted)).rejects.toThrow('RPC result unknown')
+    expect(accepted).toHaveBeenCalledTimes(1)
+    await h.runStore.shutdown()
+  })
+
+  it('keeps rejected prompt acceptance unknown', async () => {
+    const h = await harness()
+    const accepted = vi.fn()
+    h.prompt.mockRejectedValueOnce(new Error('RPC result unknown'))
+    await expect(h.bridge.send('unknown prompt', [], () => undefined, accepted)).rejects.toThrow('RPC result unknown')
+    expect(accepted).not.toHaveBeenCalled()
+    await h.runStore.shutdown()
+  })
+})
 
 describe('AgentBridge inactive queue publication', () => {
   it('publishes local removal with the next SDK queue revision and the inactive backend scope', async () => {

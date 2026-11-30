@@ -100,7 +100,8 @@ pub struct ReadingEvent {
 #[derive(Debug, PartialEq)]
 pub enum ReadingOutcome { Loaded(Option<ReadingPosition>), Saved, Failed(&'static str) }
 
-enum ReadGate { Unread, Ready, Failed }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadGate { Unread, Ready, Failed }
 struct Active {
     scope: ReadingScope,
     target: ReadingTarget,
@@ -158,8 +159,9 @@ impl BackendReading {
         true
     }
 
-    /// Same target is idempotent. Pass None for hide/reset/branch change before
-    /// re-entering the same target. Retiring a scope drops only its UI intent.
+    /// Same target is idempotent. Pass None for hide/reset before re-entering
+    /// the same target; same-selection history snapshots use refresh_scope.
+    /// Retiring a scope drops only its UI intent.
     pub fn set_scope(&mut self, target: Option<ReadingTarget>) -> Result<Option<ReadingScope>, &'static str> {
         if self.stopped { return Ok(None); }
         if self.active.as_ref().map(|active| &active.target) == target.as_ref() { return Ok(self.scope()); }
@@ -170,6 +172,25 @@ impl BackendReading {
         let scope = ReadingScope { epoch: self.epoch, generation: self.generation };
         self.active = Some(Active { scope, target, gate: ReadGate::Unread, captured: None });
         Ok(Some(scope))
+    }
+
+    /// A new history snapshot under the exact same selection retires geometry,
+    /// while preserving the original metadata read/write gate and actual slot.
+    /// Pending metadata targets contain no history revision; their receipts may
+    /// settle the renewed scope, including failures that keep writes disabled.
+    pub(crate) fn refresh_scope(&mut self, scope: ReadingScope)
+        -> Result<Option<(ReadingScope, ReadGate)>, &'static str>
+    {
+        if self.stopped { return Ok(None); }
+        let Some(active) = self.active.as_mut().filter(|active| active.scope == scope) else { return Ok(None); };
+        self.generation = self.generation.checked_add(1).ok_or("reading scope exhausted")?;
+        let fresh = ReadingScope { epoch: self.epoch, generation: self.generation };
+        active.scope = fresh;
+        active.captured = None;
+        if let Some(pending) = self.pending.as_mut().filter(|pending| pending.scope == scope) {
+            pending.scope = fresh;
+        }
+        Ok(Some((fresh, active.gate)))
     }
 
     /// Use the parent app's actual owner and shared last-issued ticket counter.
@@ -343,6 +364,52 @@ mod tests {
         assert_eq!(reading.request_get(&mut owner, &tickets, scope), Ok(None));
         assert_eq!(reading.flush(&mut owner, &tickets, scope), Ok(None));
         assert_eq!(tickets.get(), 12);
+    }
+
+    #[test]
+    fn snapshot_refresh_keeps_read_gate_and_retires_old_capture() {
+        let mut reading = BackendReading::new(7);
+        let target = target();
+        let old = reading.set_scope(Some(target.clone())).unwrap().unwrap();
+        let position = ReadingPosition { entry_id: Some("sdk-user".into()), offset: -12., follow: false, reference: None };
+        reading.pending = Some(Pending { ticket: 10, scope: old, target: target.clone(), write: None });
+        let (fresh, gate) = reading.refresh_scope(old).unwrap().unwrap();
+        assert_ne!(fresh, old);
+        assert_eq!(gate, ReadGate::Unread);
+        assert!(reading.is_pending());
+        assert!(!reading.capture(fresh, position.clone()));
+        let event = reading.handle_event(7, &OwnerEvent::Response(Response {
+            connection_epoch: 7, ticket: 10, id: 10, method: Method::ReadingGet,
+            result: Ok(json!({"target": target.encode(), "position": null})),
+        })).unwrap();
+        assert_eq!(event.scope, fresh);
+        assert_eq!(event.outcome, ReadingOutcome::Loaded(None));
+        assert!(!reading.capture(old, position.clone()));
+        assert!(reading.capture(fresh, position.clone()));
+        let (next, gate) = reading.refresh_scope(fresh).unwrap().unwrap();
+        assert_eq!(gate, ReadGate::Ready);
+        assert!(reading.active.as_ref().unwrap().captured.is_none());
+        assert!(!reading.capture(fresh, position.clone()));
+        assert!(reading.capture(next, position));
+    }
+
+    #[test]
+    fn snapshot_refresh_preserves_failed_and_pending_failure_gates() {
+        for write in [None, Some(ReadingPosition { entry_id: None, offset: 0., follow: true, reference: None })] {
+            let mut reading = BackendReading::new(7);
+            let target = target();
+            let old = reading.set_scope(Some(target.clone())).unwrap().unwrap();
+            if write.is_some() { reading.active.as_mut().unwrap().gate = ReadGate::Ready; }
+            reading.pending = Some(Pending { ticket: 12, scope: old, target, write });
+            let (fresh, _) = reading.refresh_scope(old).unwrap().unwrap();
+            assert_eq!(reading.pending.as_ref().unwrap().ticket, 12);
+            let event = reading.handle_event(7, &OwnerEvent::Rejected { ticket: 12 }).unwrap();
+            assert_eq!(event.scope, fresh);
+            assert!(matches!(event.outcome, ReadingOutcome::Failed(_)));
+            let (next, gate) = reading.refresh_scope(fresh).unwrap().unwrap();
+            assert_eq!(gate, ReadGate::Failed);
+            assert!(!reading.capture(next, ReadingPosition { entry_id: None, offset: 0., follow: true, reference: None }));
+        }
     }
 
     #[test]

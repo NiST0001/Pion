@@ -175,15 +175,14 @@ it('composes all eight domains with cache-only metadata and explicit auth port a
       subagents: { defaultModel: null }, authentication: 'available'
     } })
     expect(models).toHaveBeenCalledWith(target, expect.any(Function))
-    // Available denotes the composed controller, not configured credentials or
-    // an OS opener. Global auth metadata stays lazy with this unconfigured host.
+    // Global auth metadata stays lazy; Linux composes the normal system opener
+    // without probing or launching it.
     await expect(business('models', 'authState', {}, false)).resolves.toMatchObject({ payload: {
       availability: 'available', scope: 'global', phase: 'idle', actualPending: false,
       operationId: null, providersAvailability: 'unavailable', providers: [], links: [],
-      openUrlAvailability: 'unsupported'
+      openUrlAvailability: process.platform === 'linux' ? 'available' : 'unsupported'
     } })
-    await expect(business('models', 'login', { provider: 'fixture', authType: 'oauth' }, false))
-      .rejects.toThrow('owned asynchronous system URL port')
+    expect(CommandRunner.prototype.run).not.toHaveBeenCalled()
     await expect(business('models', 'openAuthUrl', { operationId: 'absent-operation', linkId: 'absent-link' }, false))
       .rejects.toThrow()
     await expect(business('commands', 'list')).resolves.toMatchObject({ domain: 'commands', payload: {

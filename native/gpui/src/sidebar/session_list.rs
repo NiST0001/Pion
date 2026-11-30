@@ -19,6 +19,15 @@ use measured_row::MeasuredRow;
 const HEADER_HEIGHT: f32 = 48.;
 const TAIL: f32 = 10.;
 const MARK_GAP: f32 = 12.;
+// The 20 px marker slot leaves 1.5 px outside the ring's outer radius.
+// Two more pixels place the action/glass edge 3.5 px left of that ring.
+const SESSION_LEFT_PAD: f32 = 2.;
+const SESSION_RIGHT_INSET: f32 = 10.;
+
+fn session_span(width: f32, mark_x: f32) -> (f32, f32) {
+    let left = (mark_x - SESSION_LEFT_PAD).max(0.);
+    (left, (width - SESSION_RIGHT_INSET - left).max(0.))
+}
 
 struct Insets {
     gutter: f32,
@@ -225,7 +234,8 @@ impl SidebarView {
             let id = SharedString::from(id);
             let mark_x = insets.mark_x(depth);
             let session = matches!(&row, Row::Session { .. });
-            // Session titles are presentation only; the marker owns every action.
+            let (session_x, session_width) = session_span(width, mark_x);
+            // Indentation guides stay outside the session's shared action/glass span.
             let mut presentation = div().relative().w_full().h(px(height)).opacity(opacity)
                 .font_weight(weight).text_size(px(size)).line_height(px(size + 8.))
                 .text_color(color(ink));
@@ -235,8 +245,8 @@ impl SidebarView {
                 .w_full()
                 .h(px(height))
                 .flex_none()
-                .pl(px(if session { 0. } else { mark_x }))
-                .pr(px(if session { 0. } else { insets.gutter }))
+                .pl(px(if session { mark_x - session_x } else { mark_x }))
+                .pr(px(if session { (insets.gutter - SESSION_RIGHT_INSET).max(0.) } else { insets.gutter }))
                 .gap(px(MARK_GAP))
                 .justify_start()
                 .items_center()
@@ -321,15 +331,14 @@ impl SidebarView {
                 _ => label,
             };
             if session {
-                let title = div().absolute().left(px(mark_x + MARK_BOX + MARK_GAP))
-                    .right(px(insets.gutter)).top(px(0.)).h(px(height))
+                let title = div().flex_1().min_w(px(0.))
                     .flex().items_center().gap(px(MARK_GAP))
-                    .overflow_hidden().occlude()
+                    .overflow_hidden()
                     .when(pending, |title| title.child(
                         div().size(px(6.)).flex_none().rounded_full().bg(color(0x7acfff)),
                     ))
                     .child(label);
-                presentation = presentation.child(title);
+                button = button.child(title);
             } else {
                 button = button.child(label);
             }
@@ -371,8 +380,8 @@ impl SidebarView {
             content = content.child(MeasuredRow {
                 button: Some(button),
                 presentation: session.then_some(presentation),
-                button_x: if session { mark_x } else { 0. },
-                button_width: session.then_some(MARK_BOX),
+                button_x: if session { session_x } else { 0. },
+                button_width: session.then_some(session_width),
                 glass: row_glass,
                 menu,
                 occupied,
@@ -452,6 +461,24 @@ mod tests {
                 }
             }
         })
+    }
+
+    #[test]
+    fn session_span_includes_title_and_preserves_marker_position_at_every_depth() {
+        for width in [117., 179., 180., 280., 416.] {
+            let insets = Insets::new(width);
+            for depth in 0..=insets.max_depth {
+                let marker = insets.mark_x(depth);
+                let (left, span) = session_span(width, marker);
+                let ring_left = marker + MARK_BOX * 0.5 - 8.5;
+                assert!((ring_left - left - 3.5).abs() < 0.001);
+                assert!((left + span - (width - 10.)).abs() < 0.001);
+                assert_eq!(left + (marker - left), marker);
+                let title_width = span - (marker - left) - MARK_BOX - MARK_GAP
+                    - (insets.gutter - SESSION_RIGHT_INSET).max(0.);
+                assert!(title_width >= 55.99);
+            }
+        }
     }
 
     #[test]

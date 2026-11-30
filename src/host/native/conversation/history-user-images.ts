@@ -1,13 +1,13 @@
 import type { FileEntry, SessionEntry } from '@earendil-works/pi-coding-agent'
 import { COMPUTER_USE_AGENT_SOURCE_FIELD, COMPUTER_USE_OBSERVE_TOOL, COMPUTER_USE_ACT_TOOL } from '../../../shared/computer-use-agent'
-import { NATIVE_ATTACHMENT_PREVIEW_LIMITS as PREVIEW } from '../../../shared/desktop-protocol/native-attachment-preview'
+import { NATIVE_ATTACHMENT_PREVIEW_LIMITS as PREVIEW, NATIVE_ATTACHMENT_PREVIEW_MIME_TYPES } from '../../../shared/desktop-protocol/native-attachment-preview'
+import { isNativeAttachmentMimeType } from '../../../shared/desktop-protocol/native-attachments'
 import type { NativeHistoryPageResponse } from '../../../shared/desktop-protocol/native-history'
 import { NATIVE_USER_IMAGES, NATIVE_USER_IMAGE_LIMITS as L, type NativeUserImages } from '../../../shared/desktop-protocol/native-user-images'
 import type { ImageContent, WireMessage } from '../../../shared/types'
 import type { TurnTiming } from '../../../shared/conversation-timing'
 import { deriveNativeAttachmentThumbnail } from '../media/attachment-preview'
 import { encodeNativePreviewPng } from '../media/attachment-preview-codec'
-import { collectToolImages } from '../../../shared/tool-images'
 import { NATIVE_TOOL_IMAGES, type NativeToolImages } from '../../../shared/desktop-protocol/native-tool-images'
 import type { HistoryToolLink } from './history-file-changes'
 import { historyToolImageCandidates } from './history-tool-images'
@@ -28,7 +28,6 @@ const privateSource = (v: Record<string, unknown>) => ['widgetKey', 'widgetLines
 const computerUseTool = (name: unknown) => name === COMPUTER_USE_OBSERVE_TOOL || name === COMPUTER_USE_ACT_TOOL
 const computerUseContent = (content: unknown): boolean => Array.isArray(content) && content.some(part => record(part)
   && (Object.hasOwn(part, COMPUTER_USE_AGENT_SOURCE_FIELD) || (part.type === 'toolCall' && computerUseTool(part.name))))
-const imageMime = /^image\/[a-z0-9][a-z0-9.+-]{0,63}$/i
 const inlineBytes = /^[A-Za-z0-9+/]+={0,2}$/
 const sameBytesPng = (image: ImageContent, thumbnail: NonNullable<NativeUserImages['items'][number]['thumbnail']>) =>
   image.mimeType === 'image/png' && thumbnail.data === image.data
@@ -62,7 +61,7 @@ export async function attachHistoryUserImages(response: NativeHistoryPageRespons
   const edited = new Set(branch.flatMap(entry => entry.type === 'context_edit' ? [entry.targetId] : []))
   const page = new Map<object, { receipt: NativeUserImages; shell?: WireMessage }>()
   const tools = new Map<object, NativeToolImages>()
-  const candidates: Array<{ item: NativeUserImages['items'][number]; image: ImageContent; tool?: true }> = []
+  const candidates: Array<{ item: NativeUserImages['items'][number]; image: ImageContent }> = []
   let remaining = L.wireBytes
   for (const [position, entry] of window.entries()) {
     if (entry.type !== 'message' || entry.message.role !== 'user' || edited.has(entry.id)) continue
@@ -74,7 +73,7 @@ export async function attachHistoryUserImages(response: NativeHistoryPageRespons
     const images: typeof candidates = []
     for (const [partIndex, part] of original.content.entries()) {
       if (!record(part) || part.type !== 'image' || Object.keys(part).length !== 3 || typeof part.mimeType !== 'string'
-        || !imageMime.test(part.mimeType) || typeof part.data !== 'string' || !part.data.length
+        || !isNativeAttachmentMimeType(part.mimeType) || typeof part.data !== 'string' || !part.data.length
         || part.data.length % 4 !== 0 || !inlineBytes.test(part.data)) continue
       if (receipt.items.length >= L.perMessage) { receipt.omitted++; continue }
       const item = { partIndex, thumbnail: null }
@@ -105,24 +104,24 @@ export async function attachHistoryUserImages(response: NativeHistoryPageRespons
     if (cost > remaining) continue
     remaining -= cost
     tools.set(row, tool.receipt)
-    for (const candidate of tool.candidates) candidates.push({ ...candidate, tool: true })
+    candidates.push(...tool.candidates)
   }
   // Reserve every admitted placeholder before pixel work. Both source work and
   // output are bounded even when every item is invalid or compresses very well.
-  let attempts = 4, jpegAttempts = 1, inputCharacters = 4 * Math.ceil(PREVIEW.sourceBytes / 3)
-  for (const { item, image, tool } of candidates) {
+  let attempts = 4, helperAttempts = 1, inputCharacters = 4 * Math.ceil(PREVIEW.sourceBytes / 3)
+  for (const { item, image } of candidates) {
     if (!attempts || remaining < 128 || !inputCharacters) break
-    if (image.mimeType !== 'image/png' && !(image.mimeType === 'image/jpeg' && jpeg && jpegAttempts)) continue
+    if (!(NATIVE_ATTACHMENT_PREVIEW_MIME_TYPES as readonly string[]).includes(image.mimeType)
+      || (image.mimeType !== 'image/png' && !(jpeg && helperAttempts))) continue
     if (image.data.length > inputCharacters) continue
     inputCharacters -= image.data.length
     attempts--
-    if (image.mimeType === 'image/jpeg') jpegAttempts--
+    if (image.mimeType !== 'image/png') helperAttempts--
     check()
     let thumbnail: NativeUserImages['items'][number]['thumbnail']
     try {
-      // Reuse the legacy inline admission (MIME, dimensions, canonical base64,
-      // animation/profile rules) under the same attempt budget as #100.
-      if (tool && !collectToolImages([image]).images.length) continue
+      // User and ordinary tool snapshots share the bytes-only preview helper.
+      // Original metadata stays private; derived PNGs keep the same page budget.
       thumbnail = await deriveNativeAttachmentThumbnail(image, check, async raster => {
         const ordinary = await encodeNativePreviewPng(raster)
         // An already canonical input can happen to byte-match the derived PNG.

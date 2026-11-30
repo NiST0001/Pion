@@ -26,6 +26,26 @@ pub struct HistoryIndex {
     pub source_revision: String,
 }
 
+impl HistoryIndex {
+    /// Constructed exclusively from a completely accepted branch's projected rows.
+    pub(crate) fn from_complete(rows: &[crate::chat_state::Entry], positions: &std::collections::BTreeMap<String, u64>,
+        times: &std::collections::BTreeMap<crate::chat_state::EntryId, crate::conversation_time::MessageTime>,
+        cursor: &HistoryCursor, source_revision: String) -> Self {
+        use crate::chat_state::{EntryId, Role};
+        let landmarks = rows.iter().filter(|row| row.role == Role::User).filter_map(|row| {
+            let EntryId::Sdk(id) = &row.id else { return None; };
+            let entry_index = *positions.get(id)?;
+            let mut units = 0;
+            let snippet = row.text.chars().take_while(|ch| { units += ch.len_utf16(); units <= SNIPPET_UNITS }).collect();
+            Some((row, id, entry_index, snippet))
+        }).enumerate().map(|(ordinal, (row, id, entry_index, snippet))| Landmark {
+            entry_id: id.clone(), entry_index, ordinal: ordinal as u64 + 1,
+            snippet, message_timestamp: times.get(&row.id).and_then(|time| time.timestamp),
+        }).collect();
+        Self { landmarks, total: cursor.total, leaf_id: cursor.leaf_id.clone(), source_revision }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Landmark {
     pub entry_id: String,
@@ -68,6 +88,13 @@ pub fn project_index(
     revision: &str,
     cursor: &HistoryCursor,
     value: &Value,
+) -> Result<HistoryIndex, IndexError> {
+    project_index_part(expected, session_id, selection, revision, cursor, value, 0)
+}
+
+fn project_index_part(
+    expected: &ChatScope, session_id: &str, selection: u64, revision: &str,
+    cursor: &HistoryCursor, value: &Value, start: u64,
 ) -> Result<HistoryIndex, IndexError> {
     if [expected.connection, expected.selection, expected.backend, expected.branch].contains(&0)
         || !text(&expected.cwd, 4096, false) || !text(&expected.session_path, 4096, false)
@@ -120,7 +147,7 @@ pub fn project_index(
         let entry_index = item.get("entryIndex").and_then(integer).ok_or(IndexError::InvalidLandmark)?;
         let ordinal = item.get("ordinal").and_then(integer).ok_or(IndexError::InvalidLandmark)?;
         if entry_index >= total || previous.is_some_and(|p| entry_index <= p)
-            || ordinal != position as u64 + 1 || ordinal > entry_index + 1
+            || ordinal != start + position as u64 + 1 || ordinal > entry_index + 1
         {
             return Err(IndexError::InvalidLandmark);
         }
@@ -138,6 +165,48 @@ pub fn project_index(
         previous = Some(entry_index);
     }
     Ok(HistoryIndex { landmarks, total, leaf_id, source_revision: source_revision.to_owned() })
+}
+
+/// Private accumulation: only a complete, contiguous index is published to the rail.
+/// The frame budget applies to each part, never to the assembled index.
+#[derive(Default)]
+pub struct IndexPager {
+    index: Option<HistoryIndex>,
+    ids: BTreeSet<String>,
+    total: Option<u64>,
+    next: u64,
+}
+impl IndexPager {
+    pub fn cursor(&self) -> u64 { self.next }
+    pub fn append(&mut self, expected: &ChatScope, session_id: &str, selection: u64,
+        revision: &str, cursor: &HistoryCursor, value: &Value,
+    ) -> Result<Option<HistoryIndex>, IndexError> {
+        let part = project_index_part(expected, session_id, selection, revision, cursor, value, self.next)?;
+        // Older single-frame fixtures remain supported at offset zero.
+        let (start, end, total) = match value.get("indexPage") {
+            None if self.next == 0 => (0, part.landmarks.len() as u64, part.landmarks.len() as u64),
+            Some(page) => (
+                page.get("start").and_then(integer).ok_or(IndexError::InvalidIndex)?,
+                page.get("end").and_then(integer).ok_or(IndexError::InvalidIndex)?,
+                page.get("total").and_then(integer).ok_or(IndexError::InvalidIndex)?,
+            ),
+            _ => return Err(IndexError::InvalidIndex),
+        };
+        if start != self.next || end < start || end > total || total > cursor.total
+            || end - start != part.landmarks.len() as u64 || (end < total && end == start)
+            || self.total.is_some_and(|old| old != total)
+            || self.index.as_ref().is_some_and(|old| old.source_revision != part.source_revision
+                || old.total != part.total || old.leaf_id != part.leaf_id
+                || old.landmarks.last().zip(part.landmarks.first()).is_some_and(|(a, b)| a.entry_index >= b.entry_index))
+            || part.landmarks.iter().any(|item| self.ids.contains(&item.entry_id))
+        { return Err(IndexError::InvalidIndex); }
+        self.ids.extend(part.landmarks.iter().map(|item| item.entry_id.clone()));
+        if let Some(index) = self.index.as_mut() { index.landmarks.extend(part.landmarks); }
+        else { self.index = Some(part); }
+        self.total = Some(total);
+        self.next = end;
+        Ok(if end == total { self.index.take() } else { None })
+    }
 }
 
 #[cfg(test)]
@@ -160,6 +229,26 @@ mod tests {
     }
     fn project(value: &Value) -> Result<HistoryIndex, IndexError> {
         project_index(&scope(), "real-session", 7, "opaque:source", &cursor(), value)
+    }
+    #[test]
+    fn private_pager_commits_only_complete_contiguous_real_landmarks() {
+        let full = response();
+        let mut first = full.clone();
+        first["index"]["landmarks"] = json!([full["index"]["landmarks"][0]]);
+        first["indexPage"] = json!({"start":0,"end":1,"total":2});
+        let mut second = full.clone();
+        second["index"]["landmarks"] = json!([full["index"]["landmarks"][1]]);
+        second["indexPage"] = json!({"start":1,"end":2,"total":2});
+        let mut pager = IndexPager::default();
+        assert!(pager.append(&scope(), "real-session", 7, "opaque:source", &cursor(), &first).unwrap().is_none());
+        assert_eq!(pager.cursor(), 1);
+        let mut changed = second.clone();
+        changed["sourceRevision"] = json!("changed-source");
+        assert_eq!(pager.append(&scope(), "real-session", 7, "opaque:source", &cursor(), &changed).unwrap_err(), IndexError::SourceRevisionMismatch);
+        let index = pager.append(&scope(), "real-session", 7, "opaque:source", &cursor(), &second).unwrap().unwrap();
+        assert_eq!(index.landmarks.iter().map(|mark| mark.entry_id.as_str()).collect::<Vec<_>>(), vec!["real-user-a", "real-user-b"]);
+        assert_eq!(index.landmarks[1].entry_index, 2);
+        assert_eq!(index.landmarks[1].ordinal, 2);
     }
     #[test]
     fn exact_scope_and_aba_selection_are_required() {

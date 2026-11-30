@@ -24,8 +24,36 @@ fn page(request: &HistoryRequest, start: u64, end: u64, total: u64, evidence: Va
 }
 
 #[test]
+fn complete_transfer_keeps_live_output_arriving_between_chunks() {
+    let mut h = HistoryLive::new(HistoryTarget {
+        cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
+    }, 1, 1).unwrap();
+    h.domain_state(1, 1, &json!({"sessionId":"a","sessionFile":"/sdk/a.jsonl","liveState":{
+        "revision":0,"backendId":"live","cwd":"/w","sessionPath":"/sdk/a.jsonl","events":[]}})).unwrap();
+    let req = h.begin(HistoryAction::Latest, 1).unwrap();
+    let mut first = page(&req, 0, 1, 2, json!([]));
+    first.result.as_mut().unwrap()["transfer"] = json!({"snapshotId":"history-11111111-1111-4111-8111-111111111111","baseRevision":null,
+        "prefix":0,"offset":0,"next":1,"total":2,"done":false});
+    assert!(!h.receive_preserving(first, None));
+    assert!(h.has_continuation());
+    h.domain_event(1, 1, &event(1, json!({"type":"message_end","message":{
+        "role":"assistant","content":"arrived live","stopReason":"stop","_pionLiveMessageId":"m"}}))).unwrap();
+    let live_id = h.entries()[0].id.clone();
+    let live_key = h.render_key(&live_id);
+    let req = h.load_continuation(2).unwrap();
+    let mut last = page(&req, 1, 2, 2, json!([]));
+    last.result.as_mut().unwrap()["transfer"] = json!({"snapshotId":"history-11111111-1111-4111-8111-111111111111","baseRevision":null,
+        "prefix":0,"offset":1,"next":2,"total":2,"done":true});
+    assert!(h.receive_preserving(last, None));
+    assert_eq!(h.entries().len(), 3);
+    assert_eq!(h.render_key(&live_id), live_key);
+    assert_eq!(h.entries().last().unwrap().text, "arrived live");
+    assert!(!h.needs_index());
+}
+
+#[test]
 fn older_window_stays_fixed_then_latest_rejoins_by_source_with_same_key() {
-    let mut h = HistoryLive::new(
+    let mut h = HistoryLive::new_legacy(
         HistoryTarget {
             cwd: "/w".into(),
             session_path: "/sdk/a.jsonl".into(),
@@ -92,7 +120,7 @@ fn older_window_stays_fixed_then_latest_rejoins_by_source_with_same_key() {
 fn tool_groups_follow_the_assistant_through_live_history_and_empty_final() {
     use pion_native_dev::tool_activity::ToolStatus;
 
-    let mut h = HistoryLive::new(HistoryTarget {
+    let mut h = HistoryLive::new_legacy(HistoryTarget {
         cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
     }, 1, 1).unwrap();
     h.domain_state(1, 1, &json!({"sessionId":"a","sessionFile":"/sdk/a.jsonl","liveState":{
@@ -141,7 +169,7 @@ fn tool_groups_follow_the_assistant_through_live_history_and_empty_final() {
 
 #[test]
 fn live_tools_leave_an_older_window_untouched() {
-    let mut h = HistoryLive::new(HistoryTarget {
+    let mut h = HistoryLive::new_legacy(HistoryTarget {
         cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
     }, 1, 1).unwrap();
     let req = h.begin(HistoryAction::Latest, 1).unwrap();
@@ -164,7 +192,7 @@ fn live_tools_leave_an_older_window_untouched() {
 
 #[test]
 fn settled_file_card_uses_last_visible_row_before_hidden_turn_tail() {
-    let mut h = HistoryLive::new(HistoryTarget {
+    let mut h = HistoryLive::new_legacy(HistoryTarget {
         cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
     }, 1, 1).unwrap();
     let req = h.begin(HistoryAction::Latest, 1).unwrap();

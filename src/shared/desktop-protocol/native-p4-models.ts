@@ -5,9 +5,8 @@ export type NativeP4ModelsOperation = typeof NATIVE_P4_MODEL_OPERATIONS[number]
 export interface NativeP4ModelIdentity { provider: string; id: string; transport: string }
 export interface NativeP4ModelOption extends NativeP4ModelIdentity { name?: string; reasoning: boolean }
 export interface NativeP4Provider { id: string; name: string; visible: boolean; configured: boolean | 'unknown' }
-// Two maximally sized UTF-8 metadata rows per array fit the unchanged conservative
-// 192 KiB G1 metadata projection, including duplicated catalog provider metadata.
-export const NATIVE_P4_MODELS_PAGE_SIZE = 2
+// Target stride. The host reduces it to fit the unchanged G1 metadata budget.
+export const NATIVE_P4_MODELS_PAGE_SIZE = 32
 export interface NativeCatalogModel extends NativeP4ModelOption {
   api: string
   contextWindow: number
@@ -29,7 +28,9 @@ export interface NativeP4ModelsPagination {
   catalogModelTotal: number
   runtimeModelTotal: number
   subagentModelTotal: number
-  pageSize: typeof NATIVE_P4_MODELS_PAGE_SIZE
+  /** Accepted common stride (1–32), not the requested target. Advance each
+   * unfinished array cursor by this value; the final array slice may be shorter. */
+  pageSize: number
 }
 /** Public metadata only. No credentials, URLs, auth prompts, endpoints or raw SDK errors. */
 export interface NativeP4ModelsSnapshot {
@@ -45,7 +46,7 @@ export interface NativeP4ModelsSnapshot {
   thinkingLevels: string[]
   selected: NativeP4ModelIdentity | null
   thinking: string | null
-  subagents: SubagentSettings
+  subagents: SubagentSettings | null
   subagentModels: { provider: string; id: string }[]
   authentication: 'unsupported' | 'available'
 }
@@ -64,7 +65,7 @@ function exact(args: NativeP4ModelArgs, keys: string[]): void {
   if (Reflect.ownKeys(args).length !== keys.length || keys.some(key => !Object.prototype.propertyIsEnumerable.call(args, key))) throw new Error('Invalid models fields')
 }
 function pageOffset(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value % NATIVE_P4_MODELS_PAGE_SIZE !== 0) throw new Error('Invalid models page offset')
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('Invalid models page offset')
   return value
 }
 export function parseNativeP4ModelsArgs(operation: string, value: unknown): NativeP4ModelArgs {
@@ -132,8 +133,8 @@ export function parseNativeP4ModelsArgs(operation: string, value: unknown): Nati
     }
     case 'login':
       exact(args, ['provider', 'authType'])
-      if (args.authType !== 'oauth') throw new Error('Native auth supports explicit OAuth only')
-      return { provider: nativeModelText(args.provider, 128), authType: 'oauth' }
+      if (args.authType !== 'oauth' && args.authType !== 'api_key') throw new Error('Invalid provider auth type')
+      return { provider: nativeModelText(args.provider, 128), authType: args.authType }
     case 'logout':
       exact(args, ['provider']); return { provider: nativeModelText(args.provider, 128) }
     default: throw new Error('Unsupported models operation')

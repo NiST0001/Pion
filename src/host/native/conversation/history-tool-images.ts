@@ -3,6 +3,7 @@ import { COMPUTER_USE_AGENT_SOURCE_FIELD } from '../../../shared/computer-use-ag
 import { IMAGE_GENERATION_TOOL_NAME, generatedImageModelInfo } from '../../../shared/image-generation'
 import { MAX_TOOL_IMAGE_BASE64_LENGTH, MAX_TOOL_IMAGES } from '../../../shared/tool-images'
 import type { NativeToolImages } from '../../../shared/desktop-protocol/native-tool-images'
+import { isNativeAttachmentMimeType } from '../../../shared/desktop-protocol/native-attachments'
 import type { HistoryToolLink } from './history-file-changes'
 
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -33,7 +34,7 @@ export function historyToolImageCandidates(link: HistoryToolLink): {
   const receipt: Extract<NativeToolImages, { kind: 'inline' }> = { version: 1, kind: 'inline', assistantEntryId, items: [], omitted: 0 }
   for (const [partIndex, part] of result.content.entries()) {
     if (!record(part) || part.type !== 'image' || Object.keys(part).length !== 3 || !Object.hasOwn(part, 'data') || !Object.hasOwn(part, 'mimeType')
-      || (part.mimeType !== 'image/png' && part.mimeType !== 'image/jpeg') || typeof part.data !== 'string'
+      || !isNativeAttachmentMimeType(part.mimeType) || typeof part.data !== 'string'
       || !part.data.length || part.data.length > MAX_TOOL_IMAGE_BASE64_LENGTH || part.data.length % 4 !== 0
       || /^(?:data:|https?:|file:)/i.test(part.data)) continue
     if (receipt.items.length === MAX_TOOL_IMAGES) { receipt.omitted++; continue }

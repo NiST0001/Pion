@@ -7,11 +7,11 @@ use std::collections::HashSet;
 // Mirrors native-attachments.ts, native-text-references.ts and draft-store.ts.
 pub(crate) const MAX_ITEMS: usize = 32;
 const MAX_ATTACHMENT_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_REFERENCE_BYTES: u64 = 1024 * 1024;
+// A File.text()-decoded snapshot may expand each original byte to U+FFFD.
+const MAX_REFERENCE_BYTES: u64 = 3 * 1024 * 1024;
 const MAX_MESSAGE_BYTES: u64 = 24 * 1024 * 1024;
-// inspectReferenceImage applies these limits per attachment during draft restore.
-const MAX_IMAGE_SIDE: u64 = 4096;
-const MAX_IMAGE_PIXELS: u64 = 16_000_000;
+// Dimensions are optional display metadata; original image admission is byte-only.
+const MAX_IMAGE_SIDE: u64 = 9_007_199_254_740_991;
 const MAX_DISPLAY_METADATA: usize = 192 * 1024;
 
 const ATTACHMENT_FIELDS: &[&str] = &["id", "name", "mimeType", "width", "height", "byteLength"];
@@ -38,12 +38,12 @@ impl DraftMedia {
         // Charge the media fields' share of the G1 display metadata budget.
         let mut metadata = 6 * ("attachments".len() + "references".len()) + 8;
         let attachments = parse_items(attachments, "attachment-", ATTACHMENT_FIELDS, &mut metadata, |item, _| {
-            if !matches!(item["mimeType"].as_str()?, "image/png" | "image/jpeg") {
+            if !pion_native_dev::image_attachment::is_image_attachment_mime(item["mimeType"].as_str()?) {
                 return None;
             }
-            let width = bounded_int(&item["width"], 1, MAX_IMAGE_SIDE)?;
-            let height = bounded_int(&item["height"], 1, MAX_IMAGE_SIDE)?;
-            if width * height > MAX_IMAGE_PIXELS {
+            let width = bounded_int(&item["width"], 0, MAX_IMAGE_SIDE)?;
+            let height = bounded_int(&item["height"], 0, MAX_IMAGE_SIDE)?;
+            if (width == 0) != (height == 0) {
                 return None;
             }
             let bytes = bounded_int(&item["byteLength"], 1, MAX_ATTACHMENT_BYTES)?;
@@ -68,8 +68,8 @@ impl DraftMedia {
     pub fn append(&mut self, added: DraftMedia, text: &str) -> bool {
         if self.attachments.len() + added.attachments.len() > MAX_ITEMS
             || self.references.len() + added.references.len() > MAX_ITEMS
-            || text.encode_utf16().count() > 12_000 || text.contains('\0') { return false; }
-        let mut budget = text.len() as u64;
+            || text.contains('\0') { return false; }
+        let mut budget = 0u64; // Media budget; editor text uses segmented transport.
         let mut metadata = 6 * ("attachments".len() + "references".len()) + 12;
         let mut ids = HashSet::new();
         for item in self.attachments.iter().chain(&self.references).chain(&added.attachments).chain(&added.references) {
@@ -188,8 +188,8 @@ mod tests {
         let empty = json!([]);
         assert!(DraftMedia::parse(&Value::Null, &empty).is_none());
         assert!(DraftMedia::parse(&json!([image(1, 100), image(1, 100)]), &empty).is_none());
-        for (field, value) in [("width", json!(4000.5)), ("height", json!(4001)), ("name", json!("\0")),
-            ("mimeType", json!("image/gif")), ("byteLength", json!(0)), ("id", json!("attachment-123")), ("data", json!(""))]
+        for (field, value) in [("width", json!(4000.5)), ("height", json!(0)), ("name", json!("\0")),
+            ("mimeType", json!("image/unsupported")), ("byteLength", json!(0)), ("id", json!("attachment-123")), ("data", json!(""))]
         {
             let mut a = image(1, 100);
             a[field] = value;
@@ -198,6 +198,17 @@ mod tests {
         let mut r = reference(1, 0);
         r["path"] = json!("dir/.GiT/notes.txt");
         assert!(DraftMedia::parse(&empty, &json!([r])).is_none());
+    }
+
+    #[test]
+    fn projects_all_original_formats_with_undecoded_dimensions() {
+        for (_, mime) in pion_native_dev::image_attachment::IMAGE_ATTACHMENT_TYPES {
+            let mut item = image(1, 100);
+            item["mimeType"] = json!(mime);
+            item["width"] = json!(0);
+            item["height"] = json!(0);
+            assert!(DraftMedia::parse(&json!([item]), &json!([])).is_some(), "{mime}");
+        }
     }
 
     #[test]
@@ -216,7 +227,9 @@ mod tests {
     fn enforces_media_budgets() {
         let empty = json!([]);
         let images = json!([image(1, MAX_ATTACHMENT_BYTES), image(2, MAX_ATTACHMENT_BYTES)]);
-        assert!(DraftMedia::parse(&images, &json!([reference(1, MAX_REFERENCE_BYTES)])).is_some());
+        assert!(DraftMedia::parse(&images, &json!([reference(1, 1024 * 1024)])).is_some());
+        assert!(DraftMedia::parse(&empty, &json!([reference(1, MAX_REFERENCE_BYTES)])).is_some());
+        assert!(DraftMedia::parse(&empty, &json!([reference(1, MAX_REFERENCE_BYTES + 1)])).is_none());
         let refs = Value::Array((0..3).map(|id| reference(id, MAX_REFERENCE_BYTES)).collect());
         assert!(DraftMedia::parse(&images, &refs).is_none());
         let refs = Value::Array((0..33).map(|id| reference(id, 0)).collect());

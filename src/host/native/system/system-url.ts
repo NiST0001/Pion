@@ -9,15 +9,14 @@ export class NativeSystemUrlOpener {
   private readonly pending = new Map<string, Promise<void>>()
   private readonly cancelled = new Set<string>()
   private readonly env: NodeJS.ProcessEnv
-  constructor(private readonly executable: string, private readonly assertOwner: () => void,
+  private readonly executable: string
+  constructor(executable: string | undefined, private readonly assertOwner: () => void,
     private readonly runner = new CommandRunner(), environment: NodeJS.ProcessEnv = process.env) {
-    if (!isAbsolute(executable) || executable.includes('\0')) throw new Error('Explicit absolute external opener required')
-    this.env = { PATH: '/usr/bin:/bin' }
-    for (const key of ['HOME', 'WAYLAND_DISPLAY', 'DISPLAY', 'XDG_RUNTIME_DIR', 'XDG_SESSION_TYPE',
-      'XDG_CURRENT_DESKTOP', 'XDG_SESSION_DESKTOP', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_DATA_DIRS',
-      'DBUS_SESSION_BUS_ADDRESS', 'LANG', 'LANGUAGE', 'LC_ALL', 'LC_CTYPE']) {
-      if (environment[key] !== undefined) this.env[key] = environment[key]
-    }
+    if (executable !== undefined && (!isAbsolute(executable) || executable.includes('\0'))) throw new Error('Explicit absolute external opener required')
+    if (executable === undefined && process.platform !== 'linux') throw new Error('System external opener unavailable')
+    this.executable = executable ?? 'xdg-open'
+    // Capture the owner's ordinary desktop environment. xdg-open resolves through its PATH.
+    this.env = { ...environment }
   }
   private check(preDispatch: () => void): void {
     if (this.retired) throw new Error('External opener retired')
