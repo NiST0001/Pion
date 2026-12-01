@@ -71,14 +71,6 @@ const api: PionApi = {
     : ipcRenderer.invoke(IPC.UsageOverview, query)) as Promise<UsageOverview>,
   getUsageBackgroundCollection: () => ipcRenderer.invoke(IPC.GetUsageBackgroundCollection) as Promise<boolean>,
   setUsageBackgroundCollection: (enabled: boolean) => ipcRenderer.invoke(IPC.SetUsageBackgroundCollection, enabled) as Promise<boolean>,
-  computerUse: {
-    getState: () => ipcRenderer.invoke(IPC.ComputerUseGetState),
-    start: (consent) => ipcRenderer.invoke(IPC.ComputerUseStart, consent),
-    capture: (request) => ipcRenderer.invoke(IPC.ComputerUseCapture, request),
-    act: (request) => ipcRenderer.invoke(IPC.ComputerUseAct, request),
-    stop: () => ipcRenderer.invoke(IPC.ComputerUseStop),
-    onState: (listener) => subscribe<import('../shared/computer-use').ComputerUseStatus>(IPC_EVENTS.ComputerUseState, listener)
-  },
   openTerminal: (cwd, cols, rows) => ipcRenderer.invoke(IPC.TerminalOpen, cwd, cols, rows),
   writeTerminal: (id, data) => ipcRenderer.invoke(IPC.TerminalWrite, id, data),
   resizeTerminal: (id, cols, rows) => ipcRenderer.invoke(IPC.TerminalResize, id, cols, rows),

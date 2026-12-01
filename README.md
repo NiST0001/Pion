@@ -41,6 +41,7 @@ npm install
 
 - [开发、构建与安装](docs/development.md)
 - [功能说明与限制](docs/feature-contracts.md)
+- [本机可选：Cua Driver MCP 配置（仅查本连接的会话计数）](docs/local-computer-use-mcp.md)
 - [开发约定](AGENTS.md)
 
 [MIT License](LICENSE)

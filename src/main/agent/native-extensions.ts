@@ -1,10 +1,14 @@
+import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
 import {
-  createCodemodeExtension, createMcpExtension, createToolSearchExtension,
-  type ExtensionAPI, type ExtensionFactory, type ExtensionToolContext, type ToolDefinition,
+  createCodemodeExtension, createMcpExtension, createToolSearchExtension, getAgentDir,
+  type ExtensionAPI, type ExtensionContext, type ExtensionFactory, type ExtensionToolContext, type McpServerEntry, type ToolDefinition,
   type ToolResultEvent, type ToolResultEventResult,
   type InlineExtension, type McpExtensionOptions
 } from '@earendil-works/pi-coding-agent'
 import { collectToolImages } from '../../shared/tool-images'
+import { auditedMcpModulePath, cuaDriverCommand, isRawCuaDriverMcp, nativeMcpNamespaceKey, readCanonicalMcpConfiguration } from './capability-mcp'
+import { createCuaMcpTransport, CUA_TIMEOUT_SECONDS, CUA_TOOL_NAME } from './cua-mcp-transport'
 import type { createMcpStatusObserver } from './mcp-status-observer'
 
 export const NATIVE_SCRIPT_MAX_MODEL_CALLS = 8
@@ -294,26 +298,120 @@ export interface PionNativeMcpPolicy {
   closeBarrier: NativeMcpCloseBarrier
 }
 
-function policyMcpFactory(factory: ExtensionFactory, policy: PionNativeMcpPolicy): ExtensionFactory {
+function nativeMcpFactory(policy?: PionNativeMcpPolicy): ExtensionFactory {
+  // A new SDK extension instance on /reload still has the same Pion policy
+  // snapshot. It must not reuse the admission spent by the old instance.
+  let cuaAttempted = false
   return (pi) => {
-    // SDK 1.4 replacement and its RPC caller both bind the same new runtime.
+    type TransportFactory = NonNullable<McpExtensionOptions['createTransport']>
+    type UpdateConfig = NonNullable<McpExtensionOptions['updateConfig']>
+    let blockedNamespaces = new Set<string>()
+    let config: ReturnType<PionNativeMcpPolicy['loadConfig']> | undefined
+    let admitted: McpServerEntry | undefined
+    let transport: ReturnType<TransportFactory> | undefined
+    let defaultTransport: TransportFactory | undefined
+    let retiring = false
+    let closePromise: Promise<void> | undefined
+    const prepare = async (ctx: ExtensionContext) => {
+      // Match Pi's canonical config when the runtime has no capabilities file.
+      const loaded = policy ? policy.loadConfig(ctx) : readCanonicalMcpConfiguration({
+        cwd: ctx.cwd, agentDir: getAgentDir(), projectTrusted: ctx.isProjectTrusted()
+      })
+      // Keep reservations even for disabled/rejected rows and literal aliases.
+      blockedNamespaces = new Set(loaded.servers.filter(isRawCuaDriverMcp).map(({ name }) => nativeMcpNamespaceKey(name)))
+      const servers = loaded.servers.filter((entry) => !blockedNamespaces.has(nativeMcpNamespaceKey(entry.name)))
+      const candidates = loaded.servers.filter((entry) => entry.config.enabled === true && cuaDriverCommand(entry))
+      // Restricted stdio requires the host's cross-runtime close barrier.
+      const filtered = { ...loaded, servers }
+      if (!policy || candidates.length !== 1) { config = filtered; return }
+      if (cuaAttempted) {
+        config = { ...filtered, errors: [...filtered.errors, '受限 Cua Driver MCP 需要新的准入。'] }
+        return
+      }
+      try {
+        // SDK's public createTransport option has no default-factory argument.
+        // Use the same pinned module as its lazy runtime for non-Cua entries.
+        const runtime = await import(/* @vite-ignore */ pathToFileURL(auditedMcpModulePath('runtime.js')).href) as {
+          createDefaultTransport?: TransportFactory
+        }
+        if (typeof runtime.createDefaultTransport !== 'function') throw new Error()
+        defaultTransport = runtime.createDefaultTransport
+        const entry = candidates[0]
+        admitted = { ...entry, config: { ...entry.config, timeout: CUA_TIMEOUT_SECONDS,
+          exposure: 'hidden', toolExposure: { [CUA_TOOL_NAME]: 'direct' } } }
+        servers.push(admitted)
+      } catch {
+        config = { ...filtered, errors: [...filtered.errors, '受限 Cua Driver MCP 运行时不可用；已跳过该连接。'] }
+        return
+      }
+      config = filtered
+    }
+    const retired = () => new Error('原生 MCP 已进入收尾；未重新启动旧运行时。')
+    const requireConfig = () => {
+      if (retiring) throw retired()
+      if (!config) throw new Error('原生 MCP 配置尚未准入。')
+      return config
+    }
+    const createTransport: TransportFactory = (entry, cwd, authProvider) => {
+      requireConfig()
+      if (entry !== admitted) {
+        if (isRawCuaDriverMcp(entry) || blockedNamespaces.has(nativeMcpNamespaceKey(entry.name))) throw new Error('Cua Driver MCP 配置未获准。')
+        return defaultTransport!(entry, cwd, authProvider)
+      }
+      if (cuaAttempted || authProvider || !('command' in entry.config)) throw new Error('受限 Cua Driver MCP 连接未获准，需要新的准入。')
+      // Pi getClient() lazily reconnects failed/dropped connections with this
+      // same factory. Spend the admission even if construction or start fails.
+      cuaAttempted = true
+      return transport = createCuaMcpTransport(entry.config.command)
+    }
+    const factory = createMcpExtension({
+      loadConfig: requireConfig,
+      // Pi reads this in createConnection, after its session_start loaded the
+      // filtered config. No opt-in keeps the SDK's default factory untouched.
+      get createTransport() { requireConfig(); return admitted ? createTransport : undefined },
+      updateConfig: (entry, patch) => {
+        if (isRawCuaDriverMcp(entry) || blockedNamespaces.has(nativeMcpNamespaceKey(entry.name))) throw new Error('请在 Pion 工具与能力设置中管理受限 Cua Driver。')
+        const module = createRequire(import.meta.url)(auditedMcpModulePath('config.js')) as {
+          updateMcpServerConfig: (path: string, name: string, patch: Parameters<UpdateConfig>[1], options: { override: boolean }) => void
+        }
+        module.updateMcpServerConfig(entry.override ?? entry.source, entry.name, patch, { override: entry.override !== undefined })
+      }
+    })
+    // SDK replacement and its RPC caller both bind the same new runtime.
     // Memoize only this factory instance; a reload still needs the close fence.
     let startPromise: Promise<unknown> | undefined
-    let closePromise: Promise<void> | undefined
-    const retired = () => new Error('原生 MCP 已进入收尾；未重新启动旧运行时。')
     return factory(new Proxy(pi, {
       get(target, property) {
-        if (property === 'getMcpServers') return () => policy.registrations(target.getMcpServers())
+        if (property === 'getMcpServers') return () => {
+          requireConfig()
+          const entries = target.getMcpServers()
+          // Recheck on mcp_servers_change as well as on session_start. Leaving
+          // a disabled registration would let the SDK manager re-enable it.
+          return (policy ? policy.registrations(entries) : entries).filter((entry) =>
+            !isRawCuaDriverMcp(entry) && !blockedNamespaces.has(nativeMcpNamespaceKey(entry.name)))
+        }
         if (property === 'on') return (event: string, handler: (...args: unknown[]) => unknown) => {
           const wrapped = event === 'session_start' ? (...args: unknown[]) => {
-            if (closePromise) return Promise.reject(retired())
-            return startPromise ??= policy.closeBarrier.start().then(() => {
-              // Shutdown can arrive while the previous factory's close is pending.
-              if (closePromise) throw retired()
+            if (retiring) return Promise.reject(retired())
+            return startPromise ??= (async () => {
+              await policy?.closeBarrier.start()
+              if (retiring) throw retired()
+              await prepare(args[1] as ExtensionContext)
+              // Shutdown can arrive during previous close or runtime import.
+              if (retiring) throw retired()
               return handler(...args)
-            })
-          } : event === 'session_shutdown' ? (...args: unknown[]) =>
-            closePromise ??= policy.closeBarrier.close(() => handler(...args)) : handler
+            })()
+          } : event === 'session_shutdown' ? (...args: unknown[]) => {
+            retiring = true
+            const shutdown = async () => {
+              // SDK intentionally catches client-close errors internally. Keep
+              // the restricted transport's own close Promise in the barrier.
+              const current = transport
+              try { await handler(...args) }
+              finally { await current?.close() }
+            }
+            return closePromise ??= policy ? policy.closeBarrier.close(shutdown) : shutdown()
+          } : handler
           return Reflect.apply(target.on, target, [event, wrapped])
         }
         const value: unknown = Reflect.get(target, property, target)
@@ -328,8 +426,7 @@ export function createPionNativeExtensions(
   observer?: Pick<ReturnType<typeof createMcpStatusObserver>, 'wrapNative'>,
   policy?: PionNativeMcpPolicy
 ): InlineExtension[] {
-  const native = policy ? createMcpExtension({ loadConfig: policy.loadConfig }) : createMcpExtension()
-  const mcp = policy ? policyMcpFactory(native, policy) : native
+  const mcp = nativeMcpFactory(policy)
   return [
     { name: 'codemode', builtin: true, replaceable: true, factory: guardedNativeFactory(createCodemodeExtension({ models: true }), 'codemode') },
     { name: 'tool-search', builtin: true, replaceable: true, factory: createToolSearchExtension() },

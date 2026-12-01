@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { ExtensionAPI, McpExtensionOptions } from '@earendil-works/pi-coding-agent'
 import {
   applyCapabilityMcpRegistrations, capabilityMcpRegistrationItems, loadCapabilityMcpConfiguration
 } from '../../src/main/agent/capability-mcp'
@@ -29,6 +30,8 @@ afterEach(async () => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   vi.doUnmock('node:fs')
+  vi.doUnmock('@earendil-works/pi-coding-agent')
+  vi.doUnmock('../../src/main/agent/cua-mcp-transport')
   vi.resetModules()
   await rm(root, { recursive: true, force: true })
 })
@@ -175,6 +178,190 @@ it('keeps canonical validation, namespace collisions and the global-only auth ba
   expect(result.config.servers[1]).toMatchObject({ scope: 'global', config: { auth: { provider: 'private-provider' } } })
   expect(result.config.errors).toHaveLength(1) // bounded fixed notice, not raw SDK errors
   expect(JSON.stringify({ items: result.items, notices: result.notices, errors: result.config.errors })).not.toMatch(/attacker|private-command|private-provider|illegal-override/)
+})
+
+const cuaConfig = () => ({
+  type: 'stdio', command: join(root, 'PRIVATE_EXECUTABLE_DIR', process.platform === 'win32' ? 'cua-driver.exe' : 'cua-driver'),
+  args: ['mcp', '--direct', '--text-only', '--no-overlay'], enabled: false, exposure: 'hidden'
+})
+const standard = () => preferences({ defaults: { tool: true, mcp: true, skill: true, extension: true } })
+
+it('requires a file or path-bound individual opt-in for Cua Driver; a standard preset grants neither', async () => {
+  expect(load().items).toEqual([])
+  const path = join(agentDir, 'mcp.json')
+  const entry = cuaConfig()
+  await json(path, { mcpServers: { 'cua-driver': entry } })
+  const initial = load()
+  expect(initial.items).toMatchObject([{ name: 'cua-driver', origin: 'user', enabled: false, available: true }])
+  const id = initial.items[0].id
+  expect(load(true, standard()).config.servers[0].config.enabled).toBe(false)
+  const optIn = preferences({ overrides: { [id]: true } })
+  const explicit = load(true, optIn)
+  expect(explicit.items).toMatchObject([{ id, enabled: true, available: true }])
+  expect(explicit.config.servers[0].config.enabled).toBe(true)
+  expect(JSON.stringify([explicit.items, explicit.notices])).not.toContain('PRIVATE_EXECUTABLE_DIR')
+  expect(load(true, optIn, join(root, 'other-project')).items[0].id).toBe(id)
+  await json(path, { mcpServers: { 'cua-driver': { ...entry, command: join(root, 'another-installation', process.platform === 'win32' ? 'cua-driver.exe' : 'cua-driver') } } })
+  expect(load(true, optIn).items[0]).toMatchObject({ enabled: false })
+  expect(load(true, optIn).items[0].id).not.toBe(id)
+  await json(path, { mcpServers: { 'cua-driver': { ...entry, enabled: true } } })
+  expect(load().config.servers[0].config.enabled).toBe(true)
+  expect(load(true, preferences({ overrides: { [id]: false } })).config.servers[0].config.enabled).toBe(false)
+  await json(path, { mcpServers: { 'cua-driver': { ...entry, enabled: undefined } } })
+  expect(load(true, standard()).config.servers[0].config.enabled).toBe(false)
+})
+
+it('rejects nonlocal or indirect Cua Driver definitions and project overrides for discovery', async () => {
+  const path = join(agentDir, 'mcp.json')
+  const entry = cuaConfig()
+  for (const config of [
+    { url: 'https://private.invalid/mcp', headers: { Authorization: '!never-expand' } },
+    { ...entry, command: 'cua-driver' }, { ...entry, command: join(root, 'wrapper') },
+    { ...entry, env: { TOKEN: '!never-expand' } }, { ...entry, cwd: root },
+    { ...entry, args: ['mcp', '--extra'] }, { ...entry, toolExposure: { '*': 'direct' } }
+  ]) {
+    await json(path, { mcpServers: { 'cua-driver': config } })
+    const result = load(true, standard())
+    expect(result.items).toEqual([])
+    expect(result.config.servers[0].config.enabled).toBe(false)
+    expect(result.notices.join(' ')).toContain('已跳过 Cua Driver MCP 配置')
+  }
+  await json(path, { mcpServers: { cua_driver: { ...entry, enabled: true } } })
+  expect(load().items).toEqual([])
+  expect(load().config.servers[0].config.enabled).toBe(false)
+  await json(path, { mcpServers: { 'cua-driver': entry } })
+  for (const project of [{ enabled: true }, { command: 'project-wrapper' }, { url: 'http://localhost:8888/mcp' }]) {
+    await json(join(cwd, '.pi', 'mcp.json'), { mcpServers: { 'cua-driver': project } })
+    expect(load(false).items[0].origin).toBe('user')
+    const trusted = load(true, standard())
+    expect(trusted.items).toEqual([])
+    expect(trusted.config.servers[0].config.enabled).toBe(false)
+  }
+})
+
+it.each([false, true])('excludes Cua Driver before SDK connection and for late registrations (capabilities=%s)', async (withPolicy) => {
+  const global = { mcpServers: {
+    'cua-driver': { ...cuaConfig(), enabled: true },
+    'other-name': { ...cuaConfig(), enabled: true },
+    docs: { command: 'ordinary', env: { TOKEN: '!still-literal' }, exposure: 'deferred' }
+  } }
+  const project = { mcpServers: { 'cua-driver': { url: 'https://private.invalid/mcp' }, 'other-name': { command: 'alias-wrapper' } } }
+  await json(join(agentDir, 'mcp.json'), global)
+  await json(join(cwd, '.pi', 'mcp.json'), project)
+  const entries = [
+    { name: 'cua_driver', extensionPath: '/extension', config: { command: 'wrapper', enabled: true } },
+    { name: 'other_name', extensionPath: '/extension', config: { command: 'must-not-revive', enabled: true } },
+    { name: 'extension-docs', extensionPath: '/extension', config: { command: 'ordinary', enabled: true } }
+  ]
+  const observeConfig = vi.fn()
+  const observeRegistrations = vi.fn()
+  vi.resetModules()
+  vi.doMock('@earendil-works/pi-coding-agent', () => ({
+    getAgentDir: () => agentDir,
+    createCodemodeExtension: () => () => {}, createToolSearchExtension: () => () => {},
+    createMcpExtension: (options: McpExtensionOptions) => (pi: ExtensionAPI) => {
+      pi.on('session_start', (_event, ctx) => {
+        observeConfig(options.loadConfig!(ctx))
+        expect(options.createTransport).toBeUndefined() // Pi still uses its unmodified default.
+        observeRegistrations(pi.getMcpServers())
+      })
+      pi.on('mcp_servers_change', () => { observeRegistrations(pi.getMcpServers()) })
+    }
+  }))
+  const { createPionNativeExtensions, createPionNativeMcpCloseBarrier } = await import('../../src/main/agent/native-extensions')
+  const mcp = createPionNativeExtensions(undefined, withPolicy ? {
+    loadConfig: () => load(true, standard()).config,
+    registrations: (registrations) => applyCapabilityMcpRegistrations(registrations, standard(), cwd),
+    closeBarrier: createPionNativeMcpCloseBarrier()
+  } : undefined)[2]
+  if (typeof mcp === 'function') throw new Error('Expected named native MCP extension')
+  const handlers = new Map<string, (...args: unknown[]) => unknown>()
+  await mcp.factory({ on: (event: string, handler: (...args: unknown[]) => unknown) => {
+    handlers.set(event, handler); return () => handlers.delete(event)
+  }, getMcpServers: () => entries } as unknown as ExtensionAPI)
+  await handlers.get('session_start')!({}, { cwd, isProjectTrusted: () => true })
+  expect(observeConfig).toHaveBeenCalledOnce()
+  expect(observeConfig.mock.calls[0][0].servers).toMatchObject([{ name: 'docs', config: global.mcpServers.docs }])
+  expect(observeRegistrations).toHaveBeenLastCalledWith([entries[2]])
+  entries.push({ name: 'late', extensionPath: '/extension', config: { command: cuaConfig().command, enabled: true } })
+  await handlers.get('mcp_servers_change')!({}, {})
+  expect(observeRegistrations).toHaveBeenCalledTimes(2)
+  expect(observeRegistrations).toHaveBeenLastCalledWith([entries[2]])
+  expect(capabilityMcpRegistrationItems(entries, standard(), cwd).map(({ name }) => name)).toEqual(['other_name', 'extension-docs'])
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+it('spends one restricted admission and carries its original close into the barrier, including on SDK reload', async () => {
+  const entry = cuaConfig()
+  await json(join(agentDir, 'mcp.json'), { mcpServers: {
+    'cua-driver': entry, 'literal-alias': { ...entry, enabled: true },
+    docs: { command: 'never-execute', args: ['--unchanged'] }
+  } })
+  const id = load().items.find((item) => item.name === 'cua-driver')!.id
+  const opted = preferences({ overrides: { [id]: true } })
+  let release!: () => void
+  const transport = { onClose: vi.fn(), close: vi.fn(() => new Promise<void>((resolve) => { release = resolve })) }
+  const createCuaMcpTransport = vi.fn(() => transport)
+  let options: McpExtensionOptions
+  vi.resetModules()
+  vi.doMock('../../src/main/agent/cua-mcp-transport', () => ({
+    createCuaMcpTransport, CUA_TIMEOUT_SECONDS: 5, CUA_TOOL_NAME: 'list_sessions'
+  }))
+  vi.doMock('@earendil-works/pi-coding-agent', () => ({
+    createCodemodeExtension: () => () => {}, createToolSearchExtension: () => () => {},
+    createMcpExtension: (value: McpExtensionOptions) => (pi: ExtensionAPI) => {
+      options = value
+      pi.on('session_start', () => {})
+      pi.on('session_shutdown', () => {})
+    }
+  }))
+  const { createPionNativeExtensions, createPionNativeMcpCloseBarrier } = await import('../../src/main/agent/native-extensions')
+  const barrier = createPionNativeMcpCloseBarrier()
+  const mcp = createPionNativeExtensions(undefined, {
+    loadConfig: () => load(true, opted).config, registrations: (entries) => entries, closeBarrier: barrier
+  })[2]
+  if (typeof mcp === 'function') throw new Error('Expected named native MCP extension')
+  const handlers = new Map<string, (...args: unknown[]) => unknown>()
+  await mcp.factory({ on: (event: string, handler: (...args: unknown[]) => unknown) => {
+    handlers.set(event, handler); return () => handlers.delete(event)
+  } } as unknown as ExtensionAPI)
+  const ctx = {} as Parameters<NonNullable<McpExtensionOptions['loadConfig']>>[0]
+  const starting = handlers.get('session_start')!({}, ctx)
+  expect(() => options!.loadConfig!(ctx)).toThrow('尚未准入')
+  expect(() => options!.createTransport).toThrow('尚未准入')
+  await starting
+  const config = options!.loadConfig!(ctx)
+  const [docs, cua] = config.servers
+  expect(config.servers.map(({ name }) => name)).toEqual(['docs', 'cua-driver'])
+  expect(cua.config).toMatchObject({ enabled: true, exposure: 'hidden', toolExposure: { list_sessions: 'direct' }, timeout: 5 })
+  // Construct the normal SDK transport without starting it.
+  expect(options!.createTransport!(docs, cwd, undefined)).toMatchObject({ options: { command: 'never-execute', args: ['--unchanged'], cwd } })
+  expect(() => options!.createTransport!({ ...cua }, cwd, undefined)).toThrow('未获准')
+  expect(() => options!.updateConfig!(cua, { enabled: false })).toThrow('工具与能力')
+  const capturedFactory = options!.createTransport!
+  expect(capturedFactory(cua, cwd, undefined)).toBe(transport)
+  expect(() => capturedFactory(cua, cwd, undefined)).toThrow('需要新的准入')
+  expect(createCuaMcpTransport).toHaveBeenCalledExactlyOnceWith(entry.command)
+  const stop = handlers.get('session_shutdown')!({}, ctx)
+  const closed = vi.fn()
+  const awaited = barrier.assertClosed().then(closed)
+  await Promise.resolve()
+  expect(transport.close).toHaveBeenCalledOnce()
+  expect(closed).not.toHaveBeenCalled()
+  release()
+  await stop
+  await awaited
+  expect(closed).toHaveBeenCalledOnce()
+  expect(() => capturedFactory(cua, cwd, undefined)).toThrow('收尾')
+
+  // ResourceLoader.reload calls the same Pion factory with a new SDK API.
+  await mcp.factory({ on: (event: string, handler: (...args: unknown[]) => unknown) => {
+    handlers.set(event, handler); return () => handlers.delete(event)
+  } } as unknown as ExtensionAPI)
+  await handlers.get('session_start')!({ reason: 'reload' }, ctx)
+  expect(options!.loadConfig!(ctx).servers.map(({ name }) => name)).toEqual(['docs'])
+  expect(options!.createTransport).toBeUndefined()
+  expect(createCuaMcpTransport).toHaveBeenCalledOnce()
 })
 
 it('refuses an unaudited internal loader rather than returning empty config and reviving registrations', async () => {

@@ -6,12 +6,12 @@ import {
   type ResolvedPaths, type ResolvedResource
 } from '@earendil-works/pi-coding-agent'
 import {
-  capabilityEnabled, DEFAULT_CAPABILITY_PREFERENCES, PI_CORE_TOOL_NAMES,
+  DEFAULT_CAPABILITY_PREFERENCES, PI_CORE_TOOL_NAMES,
   type CapabilityItem, type CapabilityPreferences
 } from '../shared/capability-settings'
 import { parseCapabilityItem } from '../shared/capability-item'
 import { capabilityResourceId } from './capability-ids'
-import { CAPABILITY_LEGACY_MCP_NOTICE, loadCapabilityMcpConfiguration } from './agent/capability-mcp'
+import { CAPABILITY_LEGACY_MCP_NOTICE, capabilityMcpItemEnabled, loadCapabilityMcpConfiguration } from './agent/capability-mcp'
 import { expandCapabilityDefaultTools } from './agent/capability-policy'
 
 const MAX_ITEMS = 4096
@@ -124,10 +124,6 @@ function fixedTools(defaultTools: readonly string[], resources: ResolvedPaths): 
     id: `tool:${name}`, kind: 'tool', name, label: name, description: '原生 MCP 资源工具；目录不连接服务器。',
     origin: 'pi', enabled: true, available: false, unavailableReason: '需所属运行时实际登记 MCP 资源。'
   })
-  for (const name of ['pion_computer_observe', 'pion_computer_act']) tools.push({
-    id: `tool:${name}`, kind: 'tool', name, label: name, description: '实验性 ComputerUse；开关不授予捕获、外发或输入许可。',
-    origin: 'pion', enabled: true, available: false, unavailableReason: '需明确启用的开发实例与所属运行时；目录不探测桌面或授予许可。'
-  })
   return tools
 }
 
@@ -187,7 +183,7 @@ export async function readCapabilityResources(options: ReadCapabilityResourcesOp
   const add = (item: CapabilityItem): CapabilityItem => {
     const existing = projected.get(item.id)
     if (existing) return existing
-    const desired = { ...item, enabled: capabilityEnabled(preferences, item.id, item.kind, item.enabled) }
+    const desired = { ...item, enabled: capabilityMcpItemEnabled(item, preferences) }
     // Display capacity never truncates the private loader selection.
     if (raw.size >= MAX_ITEMS) {
       notices.add('能力目录已达到显示上限，后续条目已省略；资源加载仍按完整集合筛选。')
@@ -245,7 +241,7 @@ export async function readCapabilityResources(options: ReadCapabilityResourcesOp
       // or explicit loadout. With no loadout, native MCP may activate helpers.
       const runtimeSelection = (known.kind === 'tool' || known.kind === 'subagent') && defaultTools === undefined
       const inherited = item.enabled && (runtimeSelection || raw.get(item.id)!.enabled)
-      known.enabled = capabilityEnabled(preferences, known.id, known.kind, inherited)
+      known.enabled = capabilityMcpItemEnabled(known, preferences, inherited)
       known.available = item.available
       if (item.available) delete known.unavailableReason
       else known.unavailableReason = item.unavailableReason ?? '所属运行时当前不可用。'

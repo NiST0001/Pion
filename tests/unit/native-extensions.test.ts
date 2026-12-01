@@ -71,7 +71,7 @@ it('creates fresh named, replaceable CLI builtins for every backend with models 
     }
   })
   expect(mocks.codemode).toHaveBeenCalledWith({ models: true })
-  expect(mocks.mcp.mock.calls).toEqual([[], []])
+  expect(mocks.mcp).not.toHaveBeenCalled()
   expect(mocks.start).not.toHaveBeenCalled()
 })
 

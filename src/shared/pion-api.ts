@@ -79,22 +79,6 @@ import type {
   WorkflowUpdate
 } from './workflows'
 
-export interface ComputerUseLocalApi {
-  /** Cached metadata only; never probes the OS or starts a helper. */
-  getState(): Promise<import('./computer-use').ComputerUseStatus>
-  /** Explicit manual consent; upload is always false. Control additionally needs
-   * display scope and the host development gate; default window capture is unchanged.
-   * retention is intent only: this local workflow never writes SDK history. */
-  start(consent: import('./computer-use').ComputerUseConsent): Promise<import('./computer-use').ComputerUseStatus>
-  /** Exact current scopeRevision from getState/onState. At most one independent
-   * static PNG thumbnail (512px/96KiB); never returns the original/model PNG. */
-  capture(request: { scopeRevision: number }): Promise<{ state: import('./computer-use').ComputerUseStatus; preview?: string; previewUnavailable?: 'thumbnail-not-supported' }>
-  /** Development-gated local manual submission, not an SDK success receipt. */
-  act(request: import('./computer-use').ComputerUseLocalActRequest): Promise<import('./computer-use').ComputerUseStatus>
-  stop(): Promise<import('./computer-use').ComputerUseStatus>
-  onState(listener: (state: import('./computer-use').ComputerUseStatus) => void): () => void
-}
-
 export interface PionApi {
   getSessionOrganization(): Promise<SessionOrganization>
   updateSessionOrganization(change: SessionOrganizationChange): Promise<SessionOrganization>
@@ -102,7 +86,6 @@ export interface PionApi {
   getUsageOverview(query?: UsageOverviewQuery): Promise<UsageOverview>
   getUsageBackgroundCollection(): Promise<boolean>
   setUsageBackgroundCollection(enabled: boolean): Promise<boolean>
-  computerUse: ComputerUseLocalApi
   openTerminal(cwd: string, cols: number, rows: number): Promise<import('./terminal').TerminalSnapshot>
   writeTerminal(id: string, data: string): Promise<void>
   resizeTerminal(id: string, cols: number, rows: number): Promise<void>

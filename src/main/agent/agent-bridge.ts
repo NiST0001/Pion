@@ -96,10 +96,7 @@ import {
   ToolPermissionStore
 } from '../tool-permissions'
 import { parseToolPermissionMetadata } from './tool-permission-request'
-import { computerUsePolicyCategories } from '../tool-permissions'
-import { ComputerUseAgentBridge, ComputerUseAgentProtocolError, type ComputerUseAgentAdmission, type ComputerUseAgentBridgeOptions } from './computer-use-bridge'
-import { COMPUTER_USE_ACT_TOOL, COMPUTER_USE_OBSERVE_TOOL, COMPUTER_USE_AGENT_LIMITS, COMPUTER_USE_AGENT_SOURCE_FIELD, isComputerUseAgentTitle, parseComputerUseAgentSource, stripComputerUseAgentImages, type ComputerUseAgentRequest, type ComputerUseAgentSource } from '../../shared/computer-use-agent'
-import type { ComputerUseOwner } from '../../shared/computer-use'
+import { stripComputerUseAgentImages } from '../../shared/legacy-desktop-history'
 import { ensureNativeTaskExtension } from './task-planning'
 import { ensureNativePlanModeExtension } from './plan-mode'
 import { BackendPool } from './backend-pool'
@@ -279,16 +276,7 @@ export function projectAgentDisplay<T>(input: T): T {
  * worktrees; the oldest is evicted before loading an eleventh. Only the active
  * backend's events are forwarded.
  */
-export interface ComputerUseAgentHostOptions extends Omit<ComputerUseAgentBridgeOptions, 'authorize' | 'assertPolicy' | 'onRevoked'> {
-  /** Actual live main-frame/document incarnation, supplied by main/index only. */
-  document(): { windowId: number; generation: number; frame: object }
-}
-
 export class AgentBridge {
-  private computerUseAgent?: ComputerUseAgentBridge
-  private computerUseAgentHost?: ComputerUseAgentHostOptions
-  private computerUseSessionIdentities?: WeakMap<BackendRecord, { client: RpcClient; runtimeId: string; sessionPath: string; sessionId: string; identity: object }>
-  private computerUseWatchAdmissions?: WeakMap<BackendRecord, Map<string, { client: RpcClient; request: ComputerUseAgentRequest; admission: Promise<ComputerUseAgentAdmission>; cleanup?: ComputerUseAgentAdmission; released?: boolean }>>
   private subagentRuntimeSources?: WeakMap<BackendRecord, Set<string>>
   /** Stable captured-child adapter, shared by startup, UI stops and shutdown. */
   private processStopClients?: WeakMap<RpcClient, RpcClient>
@@ -376,8 +364,6 @@ export class AgentBridge {
     }
     if (!confirmed) return
     this.subagentRuntimeSources?.delete(backend)
-    this.computerUseWatchAdmissions?.delete(backend)
-    this.computerUseSessionIdentities?.delete(backend)
     this.retireToolReceiptScope(backend)
     this.toolReceiptScopes?.delete(backend)
     backend.nativeToolReceipts?.clear()
@@ -397,12 +383,10 @@ export class AgentBridge {
       || !Array.isArray(process.stdio) || process.stdio.length !== 3
       || process.stdio.some(stream => !stream || typeof stream.closed !== 'boolean')) return
     const id = backend.liveState?.backendId
-    const usageBackendId = backend.usageBackendId
     if (!id) return
     // Display invalidation is immediate; terminal retention additionally waits
     // for this captured child's stdio and every owned RPC/checkpoint operation.
     const exited = () => {
-      if (usageBackendId) this.computerUseAgent?.revokeBackend(usageBackendId)
       this.updateSubagentLifetime(store => store.markBackendGone(id, false))
     }
     const closed = () => {
@@ -740,7 +724,7 @@ export class AgentBridge {
       getOperationId: () => this.providerAuthOperation?.id,
       pushState: () => this.pushModelProviderAuthState()
     })
-    this.runStore.onChanged((run) => { this.computerUseAgent?.recheck(); this.scheduleRunTelemetry(run) })
+    this.runStore.onChanged((run) => this.scheduleRunTelemetry(run))
   }
 
   private getActiveBackend(): BackendRecord | null {
@@ -983,7 +967,6 @@ export class AgentBridge {
   private capabilityHasPendingInteraction(backend: BackendRecord): boolean {
     return this.pendingRequests.getToolPermissionRequests().some(request => this.pendingRequests.getToolPermission(request.id)?.backendKey === backend.key)
       || this.pendingRequests.getExtensionUiRequests().some(request => this.pendingRequests.getExtensionUi(request.id)?.backendKey === backend.key)
-      || [...(this.computerUseWatchAdmissions?.get(backend)?.values() ?? [])].some(watch => !watch.released)
   }
 
   /** Only explicit saves and reliable lifecycle/operation close hooks call this. Never a getter. */
@@ -1087,8 +1070,6 @@ export class AgentBridge {
       } else if (before.messageCount !== 0) throw new Error('未落盘会话包含消息，未替换运行时')
       assertOwned()
       const previousRuntime = capability.notice?.runtimeId
-      if (backend.usageBackendId) this.computerUseAgent?.revokeBackend(backend.usageBackendId)
-      this.computerUseAgent?.recheck()
       invoked = true
       // Public RPC awaits shutdown and recreates the runtime even for the SAME path.
       // No private command, /reload, prompt, stop or replacement transport is used.
@@ -1108,15 +1089,6 @@ export class AgentBridge {
       if (after.isStreaming !== false || after.isCompacting !== false || after.pendingMessageCount !== 0
         || (persisted && (after.sessionFile !== originalPath || after.sessionId !== before.sessionId))
         || (!persisted && after.messageCount !== 0)) throw new Error('替代运行时会话身份未确认')
-      // Keep the original ComputerUse unwatch cleanup identity until the real
-      // replacement RPC closes. Never authenticate a new capture source from
-      // the capability receipt; future tools still need their own factory proof.
-      const computerRuntime = backend.computerUseRuntimeId
-      if (computerRuntime) {
-        backend.computerUseRetiredRuntimeIds = [computerRuntime]
-        backend.computerUseRuntimeId = undefined
-        this.computerUseSessionIdentities?.delete(backend)
-      }
       if (!persisted && after.sessionFile !== originalPath) {
         if (after.sessionFile && (!isAbsolute(after.sessionFile) || resolve(after.sessionFile) !== after.sessionFile)) throw new Error('替代运行时路径无效')
         if (originalPath && this.backendKeysBySessionPath.get(originalPath) === backend.key) this.backendKeysBySessionPath.delete(originalPath)
@@ -1212,275 +1184,6 @@ export class AgentBridge {
     }
   }
 
-  configureComputerUseAgent(host: ComputerUseAgentHostOptions): void {
-    if (this.computerUseAgent) throw new Error('ComputerUse Agent already configured')
-    this.computerUseAgentHost = host
-    this.computerUseAgent = new ComputerUseAgentBridge({ ...host,
-      authorize: (scope, operation) => this.requestComputerUseApproval(scope, operation),
-      onRevoked: scope => {
-        for (const request of this.pendingRequests.getToolPermissionRequests()) {
-          const pending = this.pendingRequests.getToolPermission(request.id)
-          if (pending?.resolveApproval && pending.scope?.backend.usageBackendId === scope.owner.backendId && pending.scope.runId === scope.owner.runId) this.clearToolPermissionRequest(request.id)
-        }
-      },
-      assertPolicy: (scope, operation) => {
-        const policy = this.toolPermissionStore.getPolicySnapshot(scope.cwd)
-        if (computerUsePolicyCategories(operation).some(category => policy.rules[category] === 'deny')) throw new ComputerUseAgentProtocolError('permission-denied')
-      }
-    })
-    this.toolPermissionStore.onChanged(() => this.computerUseAgent?.recheck())
-  }
-
-  assertComputerUseAgentOwned(owner: Readonly<ComputerUseOwner>, operation: 'start' | 'capture' | 'act'): void {
-    if (!this.computerUseAgent) throw new ComputerUseAgentProtocolError('unavailable')
-    this.computerUseAgent.assertOwned(owner, operation)
-  }
-
-  revokeComputerUseAgent(): void { this.computerUseAgent?.revoke() }
-  onComputerUseState(state: import('../../shared/computer-use').ComputerUseStatus): void { this.computerUseAgent?.onServiceState(state) }
-
-  /** The source field is stamped by the actual runtime factory event adapter,
-   * after checking its tool definition/execute incarnation. SDK's ordinary
-   * tool_execution_start has only a name and is deliberately insufficient. */
-  private computerUseSource(backend: BackendRecord, event: unknown, toolCallId?: string): ComputerUseAgentSource | undefined {
-    try {
-      const source = parseComputerUseAgentSource((event as Record<string, unknown>)[COMPUTER_USE_AGENT_SOURCE_FIELD])
-      if (!backend.computerUseAgentNonce || source.runtimeNonce !== backend.computerUseAgentNonce || source.toolCallId !== toolCallId
-        || backend.computerUseRetiredRuntimeIds?.includes(source.runtimeId)) return undefined
-      if (backend.computerUseRuntimeId !== source.runtimeId) {
-        if (backend.computerUseRuntimeId) {
-          backend.computerUseRetiredRuntimeIds = [backend.computerUseRuntimeId]
-          this.computerUseAgent?.recheck()
-        }
-        backend.computerUseRuntimeId = source.runtimeId
-        this.computerUseAgent?.recheck()
-      }
-      return source
-    } catch { return undefined }
-  }
-
-  private admitComputerUseRequest(backend: BackendRecord, client: RpcClient, request: ComputerUseAgentRequest): Promise<ComputerUseAgentAdmission> {
-    // Return the exact shared Promise: watch delivery queues before cleanup
-    // waiting on that same admission, including an immediately cached getAuth.
-    try { return this.prepareComputerUseRequest(backend, client, request) }
-    catch (error) { return Promise.reject(error) }
-  }
-
-  private prepareComputerUseRequest(backend: BackendRecord, client: RpcClient, request: ComputerUseAgentRequest): Promise<ComputerUseAgentAdmission> {
-    const host = this.computerUseAgentHost
-    if (!host?.enabled) throw new ComputerUseAgentProtocolError('unavailable')
-    if (request.operation === 'unwatch') {
-      const watch = request.watchRequestId && this.computerUseWatchAdmissions?.get(backend)?.get(request.watchRequestId)
-      if (!watch || watch.client !== client || watch.request.runtimeId !== request.runtimeId
-        || watch.request.runtimeNonce !== request.runtimeNonce || watch.request.provider !== request.provider || watch.request.modelId !== request.modelId) throw new ComputerUseAgentProtocolError('source-unverified')
-      // Reuse the ORIGINAL pending admission, never infer a new run or create a
-      // watch from cleanup. Its actual state RPC must settle before cleanup.
-      return watch.admission.then(admission => admission, error => {
-        if (!watch.cleanup) throw error
-        return watch.cleanup
-      }).then(admission => {
-        if (this.computerUseWatchAdmissions?.get(backend)?.get(request.watchRequestId!) !== watch) throw new ComputerUseAgentProtocolError('source-unverified')
-        admission.assertCleanupCurrent()
-        return admission
-      })
-    }
-    // RPC ui.input emits no sourceInfo. Observe/act bind the actual running
-    // factory ROOT receipt; retained binds that exact now-ended observe receipt.
-    // Egress/watch use only a runtime previously proven by such a real receipt;
-    // an unregistered restarted/tainted runtime cannot self-register via nonce.
-    const receiptSource = request.toolCallId ? backend.nativeToolReceipts?.get(request.toolCallId)?.computerUseSource : undefined
-    const source: ComputerUseAgentSource | undefined = receiptSource ?? (!request.toolCallId && backend.computerUseRuntimeId === request.runtimeId && backend.computerUseAgentNonce === request.runtimeNonce
-      ? { version: 1, runtimeId: request.runtimeId, runtimeNonce: request.runtimeNonce } : undefined)
-    if (!source || source.runtimeId !== request.runtimeId || source.runtimeNonce !== request.runtimeNonce) throw new ComputerUseAgentProtocolError('source-unverified')
-    const pending = this.capturePendingScope(backend)
-    const selection = this.sessionSelectionGeneration
-    const cwd = backend.cwd
-    const sessionPath = backend.sessionPath
-    const backendId = backend.usageBackendId
-    const runId = backend.activeRunId
-    const document = host.document()
-    const cleanupIdentity = request.operation === 'watch' ? this.computerUseSessionIdentities?.get(backend) : undefined
-    let sessionIdentity: object | undefined = cleanupIdentity?.identity
-    let watchSessionChanged = false
-    const assertCleanupCurrent = (): void => {
-      // Cleanup survives run/permission withdrawal, retaining the captured
-      // backend/client/runtime/session rather than trusting cleanup payloads.
-      if (this.backendPool.get(backend.key) !== backend || backend.client !== client || backend.cwd !== cwd || backend.sessionPath !== sessionPath
-        || backend.usageBackendId !== backendId || backend.computerUseRuntimeId !== source.runtimeId || backend.computerUseAgentNonce !== source.runtimeNonce
-        || !sessionIdentity || this.computerUseSessionIdentities?.get(backend)?.identity !== sessionIdentity || watchSessionChanged) throw new ComputerUseAgentProtocolError('source-unverified')
-    }
-    const assertCurrent = (): void => {
-      const currentDocument = host.document()
-      const run = runId && this.runStore.get(runId)
-      if (!this.pendingScopeOwned(pending, backend) || backend.client !== client || !runId || !backendId
-        || backend.phase !== 'running' || !backend.busy || backend.compacting || backend.controlDispatchPromises?.size
-        || backend.capability?.applyPromise || backend.capability?.quarantined
-        || this.activeKey !== backend.key || this.activeCwd !== cwd || backend.cwd !== cwd || backend.sessionPath !== sessionPath
-        || selection !== this.sessionSelectionGeneration || backend.computerUseRuntimeId !== request.runtimeId
-        || backend.computerUseAgentNonce !== request.runtimeNonce || backend.usageBackendId !== backendId
-        || (sessionIdentity !== undefined && this.computerUseSessionIdentities?.get(backend)?.identity !== sessionIdentity)
-        || this.yoloSessions.has(backend.key) || (this.desiredModes.get(backend.key) ?? backend.modePrimed ?? 'build') !== 'build'
-        || !run || run.id !== backend.activeRunId || run.usageBackendId !== backendId || run.cwd !== cwd
-        || (run.state !== 'dispatching' && run.state !== 'running' && run.state !== 'ending')
-        || (sessionPath !== undefined && run.sessionPath !== sessionPath)
-        || currentDocument.windowId !== document.windowId || currentDocument.generation !== document.generation || currentDocument.frame !== document.frame
-        || !this.win || this.win.isDestroyed?.() || this.win.webContents.isDestroyed?.() || this.win.webContents.id !== document.windowId) throw new ComputerUseAgentProtocolError('scope-revoked')
-    }
-    const assertRequestCurrent = (): void => {
-      assertCurrent()
-      if (request.operation !== 'observe' && request.operation !== 'act') {
-        // A normal root model request happens between tool batches. A stream
-        // requested while codemode/subagents/another root tool is still running
-        // is not admitted as the parent's screenshot egress channel.
-        if ([...(backend.nativeToolReceipts?.values() ?? [])].some(receipt => receipt.state === 'running'
-          && receipt.runId === runId && receipt.backendId === backendId && !receipt.parentId)) throw new ComputerUseAgentProtocolError('source-unverified')
-        if (request.operation !== 'retained') return
-      }
-      const receipt = request.toolCallId && backend.nativeToolReceipts?.get(request.toolCallId)
-      const name = request.operation === 'act' ? COMPUTER_USE_ACT_TOOL : COMPUTER_USE_OBSERVE_TOOL
-      if (!receipt || receipt.state !== (request.operation === 'retained' ? 'ended' : 'running') || receipt.parentId || receipt.rootId !== request.toolCallId
-        || receipt.name !== name || receipt.backendId !== backendId || receipt.runId !== runId
-        || receipt.computerUseSource?.runtimeId !== source.runtimeId || receipt.computerUseSource.runtimeNonce !== source.runtimeNonce
-        || receipt.computerUseSource.toolCallId !== request.toolCallId) throw new ComputerUseAgentProtocolError('source-unverified')
-    }
-    assertRequestCurrent()
-    const resolveAdmission = async (): Promise<ComputerUseAgentAdmission> => {
-      if (request.operation === 'watch') assertRequestCurrent() // Watch starts after its synchronous registration.
-      // Pure state RPC on the already captured client; no backend/auth/model start.
-      const state = await client.getState()
-      if (request.operation === 'watch' && cleanupIdentity && (cleanupIdentity.client !== client || cleanupIdentity.runtimeId !== source.runtimeId
-        || cleanupIdentity.sessionPath !== sessionPath || state.sessionFile !== cleanupIdentity.sessionPath || state.sessionId !== cleanupIdentity.sessionId)) watchSessionChanged = true
-      assertRequestCurrent()
-      const model = state.model
-      if (!model || model.provider !== request.provider || model.id !== request.modelId || !model.input?.includes('image')) throw new ComputerUseAgentProtocolError('model-unavailable')
-      if (!sessionPath || !isAbsolute(sessionPath) || resolve(sessionPath) !== sessionPath || state.sessionFile !== sessionPath
-        || typeof state.sessionId !== 'string' || !state.sessionId || state.sessionId.length > 256) throw new ComputerUseAgentProtocolError('source-unverified')
-      const identities = this.computerUseSessionIdentities ??= new WeakMap()
-      let identity = identities.get(backend)
-      if (request.operation === 'watch' && identity && (identity.client !== client || identity.runtimeId !== source.runtimeId
-        || identity.sessionPath !== sessionPath || identity.sessionId !== state.sessionId)) throw new ComputerUseAgentProtocolError('source-unverified')
-      if (request.operation === 'retained' && (!request.retained || request.retained.sessionFile !== sessionPath || request.retained.sessionId !== state.sessionId
-        || !identity || identity.client !== client || identity.runtimeId !== source.runtimeId || identity.sessionPath !== sessionPath || identity.sessionId !== state.sessionId)) throw new ComputerUseAgentProtocolError('source-unverified')
-      if (!identity || identity.client !== client || identity.runtimeId !== source.runtimeId || identity.sessionPath !== sessionPath || identity.sessionId !== state.sessionId) {
-        identity = { client, runtimeId: source.runtimeId, sessionPath, sessionId: state.sessionId, identity: Object.freeze({}) }
-        identities.set(backend, identity)
-      }
-      sessionIdentity = identity.identity
-      return { owner: Object.freeze({ ownerWindowId: document.windowId, backendId: backendId!, runtimeId: source.runtimeId, runId: runId!, generation: pending.generation }),
-        cwd, sessionPath, sessionId: state.sessionId, sessionIdentity, provider: model.provider, modelId: model.id, imageSupported: true, assertCurrent, assertRequestCurrent, assertCleanupCurrent }
-    }
-    if (request.operation === 'watch') {
-      const registrations = this.computerUseWatchAdmissions ??= new WeakMap()
-      let watches = registrations.get(backend)
-      if (!watches) { watches = new Map(); registrations.set(backend, watches) }
-      if (watches.has(request.requestId)
-        || [...watches.values()].filter(watch => !watch.released).length >= COMPUTER_USE_AGENT_LIMITS.maxRequests) throw new ComputerUseAgentProtocolError('busy')
-      // Register before getState starts. The Promise closes over this captured
-      // client/runtime/session/root/run; an early unwatch waits for that work.
-      const releaseWatch = (): void => {
-        if (registrations.get(backend) !== watches || watches!.get(request.requestId) !== registration || registration.released) return
-        registration.released = true
-        watches!.delete(request.requestId)
-        watches!.set(request.requestId, registration) // Recency belongs to the first real cleanup ACK.
-        // Preserve exact recent cleanup ACKs; active/unknown watches stay pinned.
-        let completed = [...watches!.values()].filter(watch => watch.released).length
-        for (const [id, watch] of watches!) {
-          if (completed <= COMPUTER_USE_AGENT_LIMITS.maxRequests) break
-          if (watch.released) { watches!.delete(id); completed-- }
-        }
-        this.scheduleCapabilityApplications()
-      }
-      const admission: Promise<ComputerUseAgentAdmission> = Promise.resolve().then(resolveAdmission).then(value => {
-        value.releaseWatch = releaseWatch
-        return value
-      })
-      const registration: { client: RpcClient; request: ComputerUseAgentRequest; admission: Promise<ComputerUseAgentAdmission>; cleanup?: ComputerUseAgentAdmission; released: boolean } = { client, request, admission, released: false }
-      watches.set(request.requestId, registration)
-      void admission.catch(() => {
-        if (registrations.get(backend) !== watches || watches!.get(request.requestId) !== registration) return
-        // execute never gets past await admit for this rejected ORIGINAL Promise,
-        // so no watcher exists. Reuse only the previously verified SDK identity.
-        if (cleanupIdentity && cleanupIdentity.client === client && cleanupIdentity.runtimeId === source.runtimeId && cleanupIdentity.sessionPath === sessionPath) {
-          try {
-            assertCleanupCurrent()
-            const denied = (): never => { throw new ComputerUseAgentProtocolError('source-unverified') }
-            registration.cleanup = { owner: Object.freeze({ ownerWindowId: document.windowId, backendId: backendId!, runtimeId: source.runtimeId, runId: runId!, generation: pending.generation }),
-              cwd, sessionPath: cleanupIdentity.sessionPath, sessionId: cleanupIdentity.sessionId, sessionIdentity: cleanupIdentity.identity,
-              provider: request.provider, modelId: request.modelId, imageSupported: false, assertCurrent: denied, assertRequestCurrent: denied,
-              assertCleanupCurrent, releaseWatch, assertWatchNotInstalled: () => {
-                assertCleanupCurrent()
-                if (registrations.get(backend) !== watches || watches!.get(request.requestId) !== registration || !registration.cleanup) throw new ComputerUseAgentProtocolError('source-unverified')
-              } }
-          } catch { /* A replacement owner/session receives no cleanup receipt. */ }
-        }
-        if (!registration.cleanup) watches!.delete(request.requestId)
-        this.scheduleCapabilityApplications()
-      })
-      return admission
-    }
-    return resolveAdmission()
-  }
-
-  private recordComputerUseScreenshotEntry(backend: BackendRecord, event: unknown): void {
-    const entry = (event as { entry?: { message?: { toolCallId?: unknown } } }).entry
-    const toolCallId = entry?.message?.toolCallId
-    const receipt = typeof toolCallId === 'string' && backend.nativeToolReceipts?.get(toolCallId)
-    const source = receipt && receipt.computerUseSource
-    const identity = this.computerUseSessionIdentities?.get(backend)
-    if (!identity || this.backendPool.get(backend.key) !== backend || identity.client !== backend.client || identity.runtimeId !== backend.computerUseRuntimeId
-      || identity.sessionPath !== backend.sessionPath || !receipt || !source || receipt.parentId || receipt.rootId !== toolCallId || receipt.name !== COMPUTER_USE_OBSERVE_TOOL
-      || receipt.backendId !== backend.usageBackendId || source.runtimeId !== identity.runtimeId || source.runtimeNonce !== backend.computerUseAgentNonce
-      || source.toolCallId !== toolCallId) return
-    this.computerUseAgent?.recordScreenshotEntry(identity.identity, { backendId: receipt.backendId, runtimeId: source.runtimeId, runId: receipt.runId, toolCallId }, entry)
-  }
-
-  private requestComputerUseApproval(admission: ComputerUseAgentAdmission, operation: 'observe' | 'act' | 'egress'): Promise<boolean> {
-    admission.assertCurrent()
-    const backend = this.getActiveBackend()
-    if (!backend) return Promise.resolve(false)
-    const scope = this.capturePendingScope(backend)
-    const id = randomUUID()
-    const createdAt = Date.now()
-    const policyCategories = computerUsePolicyCategories(operation)
-    if (policyCategories.some(category => this.toolPermissionStore.getPolicySnapshot(admission.cwd).rules[category] === 'deny')) return Promise.resolve(false)
-    return new Promise<boolean>(resolveApproval => {
-      const request: ToolPermissionRequest = { id, cwd: admission.cwd, sessionPath: admission.sessionPath,
-        toolName: operation === 'act' ? COMPUTER_USE_ACT_TOOL : COMPUTER_USE_OBSERVE_TOOL,
-        category: 'external', policyCategories, canRemember: false, risks: ['outside-workspace', 'sensitive-path'],
-        summary: operation === 'act' ? 'ComputerUse · 单次真实桌面输入' : operation === 'egress' ? 'ComputerUse · 再次上传会话截图' : 'ComputerUse · 捕获并上传所选窗口',
-        detail: (operation === 'act'
-          ? '仅允许本次键鼠动作；必须已有独立屏幕/控制许可与可信目标/人工接管检查，不是窗口沙箱。'
-          : operation === 'egress'
-            ? '允许本轮将 SDK 会话中已有的桌面截图再次上传；这不是新捕获许可。'
-            : '允许本次通过 Portal 选择窗口并捕获截图、上传原图的有界模型投影，并在 SDK 会话中保留截图。窗口图像可能包含敏感信息。')
-          + `\n精确目标：${admission.provider}/${admission.modelId}。`
-          + '\n只限当前主会话、运行与活文档；撤权阻止后续外发并停止本 scope，但不删除 SDK 历史，也不保证已发远端请求或收费停止。',
-        createdAt, timeoutAt: createdAt + TOOL_PERMISSION_TIMEOUT_MS }
-      const timeout = setTimeout(() => { this.clearToolPermissionRequest(id) }, TOOL_PERMISSION_TIMEOUT_MS)
-      this.pendingRequests.addToolPermission(id, { request, backendKey: backend.key, extensionRequestId: '', scope, timeout, resolveApproval })
-      this.notifyToolPermissionRequested(request)
-      this.pushToolPermissionRequests()
-    })
-  }
-
-  private handleComputerUseAgentRequest(backend: BackendRecord, client: RpcClient, event: unknown): boolean {
-    if (!isComputerUseAgentTitle((event as { title?: unknown }).title)) return false
-    if (this.computerUseAgent) return this.computerUseAgent.handle(event,
-      request => this.admitComputerUseRequest(backend, client, request),
-      (id, value) => this.respondToExtensionUi(client, id, { value }),
-      request => {
-        const watch = this.computerUseWatchAdmissions?.get(backend)?.get(request.requestId)
-        if (!watch || watch.client !== client || watch.request !== request || !watch.cleanup?.assertWatchNotInstalled) return
-        watch.cleanup.assertWatchNotInstalled()
-        watch.cleanup.releaseWatch?.()
-      })
-    const id = (event as { id?: unknown }).id
-    if (typeof id === 'string' && id.length <= 256) {
-      try { this.respondToExtensionUi(client, id, { cancelled: true }) } catch { /* Reserved input stays private. */ }
-    }
-    return true
-  }
-
   /** Synchronous service guard; reservations/actual pending slots cover awaited work. */
   assertWorktreeMutationAvailable(): void {
     this.assertHistoryAvailable()
@@ -1548,7 +1251,6 @@ export class AgentBridge {
 
   unbind(win: BrowserWindow): void {
     if (this.win === win) {
-      this.revokeComputerUseAgent()
       this.sessionListWindowEpoch = {}
       this.win = null
     }
@@ -1759,26 +1461,13 @@ export class AgentBridge {
     return this.toolPermissionStore.setPolicy(cwd, updates)
   }
 
-  private clearToolPermissionRequest(id: string, approved = false): PendingToolPermission | null {
+  private clearToolPermissionRequest(id: string): PendingToolPermission | null {
     const pending = this.pendingRequests.clearToolPermissionRequest(id)
-    pending?.resolveApproval?.(false)
-    // A rejected/cancelled/timed-out ordinary ComputerUse gate withdraws the
-    // existing screenshot permit too. Never let a background/old dialog revoke
-    // a different run's or backend's desktop lease.
-    if (pending && !approved && !pending.resolveApproval
-      && (pending.request.toolName === COMPUTER_USE_OBSERVE_TOOL || pending.request.toolName === COMPUTER_USE_ACT_TOOL)
-      && pending.scope && this.pendingScopeOwned(pending.scope, pending.scope.backend) && pending.scope.backend.usageBackendId) {
-      this.computerUseAgent?.revokeBackend(pending.scope.backend.usageBackendId)
-    }
     this.scheduleCapabilityApplications()
     return pending
   }
 
   private clearBackendToolPermissionRequests(backendKey: string): void {
-    for (const request of this.pendingRequests.getToolPermissionRequests()) {
-      const pending = this.pendingRequests.getToolPermission(request.id)
-      if (pending?.backendKey === backendKey) pending.resolveApproval?.(false)
-    }
     this.pendingRequests.clearBackendToolPermissionRequests(backendKey)
   }
 
@@ -1861,11 +1550,8 @@ export class AgentBridge {
     }
     // A denial still blocks execution; only a resulting tool error (or timeout)
     // latches the queue. It is not, by itself, an interrupted assistant turn.
-    if (pending.resolveApproval) {
-      const denied = pending.request.policyCategories.some(category => this.toolPermissionStore.getPolicySnapshot(pending.request.cwd).rules[category] === 'deny')
-      pending.resolveApproval(effectiveResolution === 'allow-once' && !denied)
-    } else this.respondToExtensionUi(pending.scope!.client, pending.extensionRequestId, { value: effectiveResolution })
-    this.clearToolPermissionRequest(requestId, effectiveResolution === 'allow-once')
+    this.respondToExtensionUi(pending.scope!.client, pending.extensionRequestId, { value: effectiveResolution })
+    this.clearToolPermissionRequest(requestId)
     return policy
   }
 
@@ -1958,8 +1644,7 @@ export class AgentBridge {
       // Yolo mode auto-approves every permission prompt for this session
       // without persisting any project rule or showing UI.
       if (this.yoloSessions.has(backend.key)) {
-        const computerUse = parsed.toolName === COMPUTER_USE_OBSERVE_TOOL || parsed.toolName === COMPUTER_USE_ACT_TOOL
-        this.respondToExtensionUi(backend.client, request.id, { value: computerUse ? 'deny' : 'allow-once' })
+        this.respondToExtensionUi(backend.client, request.id, { value: 'allow-once' })
         return true
       }
       const id = randomUUID()
@@ -2465,7 +2150,6 @@ export class AgentBridge {
       return
     }
     if (type === 'entry_appended') {
-      this.recordComputerUseScreenshotEntry(backend, event)
       this.runStore.recordUsageEntry({ cwd: backend.cwd, sessionPath: backend.sessionPath, backendId: backend.usageBackendId }, event)
       return
     }
@@ -2551,10 +2235,8 @@ export class AgentBridge {
       this.runStore.update(runId, (run) => {
         if (tool.toolCallId && !receipts.has(tool.toolCallId as string) && receipts.size < 512
           && backend.usageBackendId && run.usageBackendId === backend.usageBackendId) {
-          const computerUseSource = (tool.toolName === COMPUTER_USE_OBSERVE_TOOL || tool.toolName === COMPUTER_USE_ACT_TOOL)
-            ? this.computerUseSource(backend, event, tool.toolCallId as string) : undefined
           receipts.set(tool.toolCallId as string, { runId, backendId: backend.usageBackendId, rootId: tool.toolCallId as string,
-            name: tool.toolName as string, state: 'running', usageConsumed: false, ...(computerUseSource ? { computerUseSource } : {}) })
+            name: tool.toolName as string, state: 'running', usageConsumed: false })
         }
         const existing = run.tools.find((candidate) => candidate.toolCallId === tool.toolCallId)
         if (existing) {
@@ -2880,7 +2562,6 @@ export class AgentBridge {
   async start(cwd: string): Promise<void> {
     this.assertHistoryAvailable()
     this.stopping = false
-    this.revokeComputerUseAgent()
     this.sessionSelectionGeneration += 1
     const normalizedCwd = resolve(cwd)
     if (this.activeCwd === normalizedCwd && this.activeKey) {
@@ -3002,7 +2683,6 @@ export class AgentBridge {
       assertOwner()
       if (backend) {
         backend.historyMutation = true
-        this.computerUseAgent?.recheck()
         backend.busy = true
         stopAttempted = true
         this.markSubagentBackendGone(backend, false)
@@ -3551,9 +3231,15 @@ export class AgentBridge {
     const client = backend.client
     client.onEvent((event) => {
       if (backend.client !== client || this.backendPool.get(backend.key) !== backend) return
-      // Original unwatch cleanup survives run/history retirement. Its admission
-      // still checks the captured client/runtime/session; new work is revoked.
-      if (this.handleComputerUseAgentRequest(backend, client, event)) return
+      // Retired desktop input is private; drop the title before generic UI or chat.
+      const legacyInput = event as { type?: unknown; title?: unknown; id?: unknown }
+      if (typeof legacyInput.title === 'string' && legacyInput.title.startsWith('__pion_computer_use_v1__:')) {
+        const id = legacyInput.id
+        if (legacyInput.type === 'extension_ui_request' && typeof id === 'string' && id.length > 0 && id.length <= 256) {
+          try { this.respondToExtensionUi(client, id, { cancelled: true }) } catch { /* The captured transport may already be closed. */ }
+        }
+        return
+      }
       if (this.stopping || backend.historyMutation || backend.historyStopFailed) return
       if ((event as { widgetKey?: unknown }).widgetKey === SUBAGENT_SESSION_WIDGET_KEY) {
         if (backend.phase === 'error') return
@@ -3628,7 +3314,6 @@ export class AgentBridge {
       if (type === 'agent_start' || type === 'agent_settled'
         || type === 'compaction_start' || type === 'compaction_end') {
         this.dispatchLifecycle(backend).generation += 1
-        this.computerUseAgent?.recheck()
       }
       if (type === 'agent_start') {
         if (backend.capability) backend.capability.runPending = true
@@ -3659,7 +3344,6 @@ export class AgentBridge {
         event,
         this.desiredModes
       )
-      if (type === 'entry_appended' && (event as { entry?: { customType?: string } }).entry?.customType === 'plan-mode-state') this.computerUseAgent?.recheck()
       let { runningStateChanged, sessionCompleted } = backendEffect
       // A local follow-up is about to start another turn, so completion
       // notifications should wait until that local queue is empty.
@@ -3785,7 +3469,6 @@ export class AgentBridge {
     assertStartOwnership()
     const subagentViewNonce = randomUUID()
     const questionUiNonce = randomUUID()
-    const computerUseAgentNonce = randomUUID()
     const client = new RpcClient({
       cliPath,
       cwd,
@@ -3795,8 +3478,6 @@ export class AgentBridge {
         PION_SUBAGENT_VIEW_NONCE: subagentViewNonce,
         PION_QUESTION_SETTINGS_FILE: questionSettingsFilePath(),
         PION_QUESTION_UI_NONCE: questionUiNonce,
-        PION_COMPUTER_USE_AGENT_NONCE: computerUseAgentNonce,
-        PION_COMPUTER_USE_AGENT_DEVELOPMENT: this.computerUseAgentHost?.enabled ? '1' : '0',
         ...(capabilityStore ? { PION_CAPABILITY_SETTINGS_FILE: capabilityStore.filePath } : {}) }
     })
     const backend: BackendRecord = {
@@ -3809,7 +3490,6 @@ export class AgentBridge {
       liveState: new LiveSessionProjection(),
       subagentViewNonce,
       questionUiNonce,
-      computerUseAgentNonce,
       phase: 'starting' as BackendPhase,
       busy: false,
       compacting: false,
@@ -4208,8 +3888,6 @@ export class AgentBridge {
   }
 
   private async stopBackends(): Promise<void> {
-    this.revokeComputerUseAgent()
-    for (const request of this.pendingRequests.getToolPermissionRequests()) this.pendingRequests.getToolPermission(request.id)?.resolveApproval?.(false)
     this.stopping = true
     this.cancelModelProviderAuth()
     const errors: unknown[] = []
@@ -4500,7 +4178,6 @@ export class AgentBridge {
   }
 
   async abort(): Promise<void> {
-    this.revokeComputerUseAgent()
     const client = this.client
     const backend = this.getActiveBackend()
     if (!client || !backend) return
@@ -4550,7 +4227,6 @@ export class AgentBridge {
   }
 
   private async createNewSession(): Promise<void> {
-    this.revokeComputerUseAgent()
     this.sessionSelectionGeneration += 1
     const cwd = this.activeCwd ?? this.status.cwd
     if (!cwd) throw new Error('没有活动工作目录')
@@ -4615,7 +4291,6 @@ export class AgentBridge {
   }
 
   private activateLogicalSession(sessionPath: string, cwd?: string): void {
-    this.revokeComputerUseAgent()
     const target = resolve(sessionPath)
     this.assertSessionLoadAllowed(target)
     this.activeSessionPath = target
@@ -4823,7 +4498,6 @@ export class AgentBridge {
         this.assertSessionNotQuarantined(backend.sessionPath)
         reserved.add(backend)
         backend.historyMutation = true
-        this.computerUseAgent?.recheck()
         backend.busy = true
       }
       for (const backend of targets) {
@@ -4909,7 +4583,6 @@ export class AgentBridge {
     this.messageRevertInFlight = true
     this.historyRevision += 1
     backend.historyMutation = true
-    this.computerUseAgent?.recheck()
     backend.busy = true // reserve against pool eviction; never mark this as an Agent run
     let writerStopped = false
     let stoppingWriter = false
@@ -5049,7 +4722,6 @@ export class AgentBridge {
   }
 
   private async interruptBackendRuns(backend: BackendRecord, message: string): Promise<void> {
-    if (backend.usageBackendId) this.computerUseAgent?.revokeBackend(backend.usageBackendId)
     const runIds = new Set([
       backend.activeRunId,
       ...backend.pendingRunIds,
@@ -5080,7 +4752,6 @@ export class AgentBridge {
     if (backend.historyStopFailed) throw new Error('旧 Agent 退出状态未知，请重启 Pion 后再操作此会话')
     if (backend.capability?.applyPromise || backend.capability?.quarantined) throw new Error('能力应用仍在收尾或状态未知，未停止或重启后端')
     backend.historyMutation = true
-    this.computerUseAgent?.recheck()
     try {
       await this.interruptBackendRuns(
         backend,
@@ -5405,7 +5076,6 @@ export class AgentBridge {
   }
 
   async setYoloMode(enabled: boolean): Promise<void> {
-    if (enabled) this.revokeComputerUseAgent()
     const key = this.activeKey
     if (!key) throw new Error('没有活动会话')
     if (enabled) this.yoloSessions.add(key)
@@ -5463,7 +5133,6 @@ export class AgentBridge {
   }
 
   async setMode(mode: AgentMode): Promise<void> {
-    if (mode === 'plan') this.revokeComputerUseAgent()
     this.assertHistoryAvailable()
     const key = this.activeKey
     if (!key) throw new Error('没有活动会话')
@@ -5770,7 +5439,6 @@ export class AgentBridge {
       }
     }
     assertOwner()
-    this.revokeComputerUseAgent()
     await this.capabilityControl(backend, () => client.setModel(provider, modelId), { command: 'set_model', provider, modelId })
     assertOwner()
     if (this.sessionModelPreferences) {

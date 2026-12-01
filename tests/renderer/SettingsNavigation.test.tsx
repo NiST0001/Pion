@@ -689,19 +689,13 @@ describe('SettingsModal authentication navigation', () => {
   })
 })
 
-it('navigates trust to security without approving trust, changing policy or opening desktop observation', async () => {
-  const computerUse = {
-    getState: vi.fn(), onState: vi.fn(), start: vi.fn(), capture: vi.fn(), stop: vi.fn()
-  }
-  window.pion = { computerUse } as unknown as PionApi
+it('navigates trust to security without approving trust or changing policy', async () => {
   const { rerender, props } = renderSettings({
     projectTrust: { cwd: '/workspace/pion', requiresTrust: true, decision: 'untrusted', source: 'saved' },
     navigationRequest: { id: 100, page: 'security' }
   })
   expect(screen.getByRole('heading', { name: '安全与信任' })).toBeInTheDocument()
   expect(screen.getByRole('button', { name: '信任项目' })).toBeEnabled()
-  expect(screen.getByRole('button', { name: '桌面观察（实验）' })).toBeInTheDocument()
-  expect(document.querySelector('.computer-use-consent')).toBeNull()
   expect(props.actions.listModelProviders).not.toHaveBeenCalled()
   goToPage(/^关于 Pion/)
   rerender(<SettingsModal {...props} navigationRequest={{ id: 101, page: 'security' }} />)
@@ -710,6 +704,5 @@ it('navigates trust to security without approving trust, changing policy or open
   expect(props.onProjectTrustChange).not.toHaveBeenCalled()
   expect(props.onToolPermissionChange).not.toHaveBeenCalled()
   expect(props.onToolPermissionReset).not.toHaveBeenCalled()
-  for (const method of Object.values(computerUse)) expect(method).not.toHaveBeenCalled()
   expectNoProviderMutation(props.actions)
 })

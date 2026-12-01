@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "cua-driver": {
+      "type": "stdio",
+      "command": "/absolute/path/to/cua-driver",
+      "args": ["mcp", "--direct", "--text-only", "--no-overlay"],
+      "enabled": false,
+      "exposure": "hidden"
+    }
+  }
+}

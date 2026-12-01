@@ -5,9 +5,9 @@ import { expect, it, vi } from 'vitest'
 function gate(readPolicy = () => ({ write: 'ask' })) {
   const source = readFileSync('src/main/tool-permissions.ts', 'utf8')
   const code = source.slice(source.indexOf('async function checkpointGate'), source.indexOf('export default function (pi)'))
-  return new Function('scope', `const { CHECKPOINT_READ_ONLY, PION_INTERNAL_TOOLS, CHECKPOINT_MARKER, CHECKPOINT_TIMEOUT, COMPUTER_USE_OBSERVE_TOOL, COMPUTER_USE_ACT_TOOL, MARKER, TIMEOUT, classify, readPolicy, canonical, sessionAllows } = scope; ${code}; return gate;`)({
+  return new Function('scope', `const { CHECKPOINT_READ_ONLY, PION_INTERNAL_TOOLS, CHECKPOINT_MARKER, CHECKPOINT_TIMEOUT, MARKER, TIMEOUT, classify, readPolicy, canonical, sessionAllows } = scope; ${code}; return gate;`)({
     CHECKPOINT_READ_ONLY: new Set(['read']), PION_INTERNAL_TOOLS: new Set(['pion_subagents']),
-    CHECKPOINT_MARKER: 'checkpoint', CHECKPOINT_TIMEOUT: 1000, COMPUTER_USE_OBSERVE_TOOL: 'pion_computer_observe', COMPUTER_USE_ACT_TOOL: 'pion_computer_act',
+    CHECKPOINT_MARKER: 'checkpoint', CHECKPOINT_TIMEOUT: 1000,
     MARKER: 'permission:', TIMEOUT: 1000,
     classify: () => ({ policyCategories: ['write'], category: 'write', risks: [], toolName: 'write', summary: 'write', detail: 'a.ts' }),
     readPolicy, canonical: (cwd: string) => cwd, sessionAllows: new Set()

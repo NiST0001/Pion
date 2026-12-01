@@ -108,7 +108,7 @@ afterEach(async () => {
   }
 })
 
-it('lists globals and every fixed slot without cwd, without accidentally trusting a project or probing ComputerUse', async () => {
+it('lists globals and every fixed slot without cwd, without accidentally trusting a project', async () => {
   const globalSkill = await skill(join(agentDir, 'skills', 'global', 'SKILL.md'), 'global-skill')
   const agentsSkill = await skill(join(home, '.agents', 'skills', 'user', 'SKILL.md'), 'user-agents-skill')
   await skill(join(agentDir, '.pi', 'skills', 'not-selected', 'SKILL.md'), 'must-not-load-project')
@@ -122,8 +122,7 @@ it('lists globals and every fixed slot without cwd, without accidentally trustin
     expect(result.items.some((item) => item.id === `tool:${name}`)).toBe(true)
   }
   expect(result.items.filter((item) => item.id === 'tool:pion_subagents')).toMatchObject([{ kind: 'subagent' }])
-  expect(result.items.find((item) => item.name === 'pion_computer_observe')).toMatchObject({ available: false })
-  expect(result.items.find((item) => item.name === 'pion_computer_act')).toMatchObject({ available: false })
+  expect(result.items.some((item) => item.name === 'pion_computer_observe' || item.name === 'pion_computer_act')).toBe(false)
   expect(result.items.find((item) => item.id === 'tool:read')?.enabled).toBe(true)
   expect(result.items.find((item) => item.id === 'tool:bash')?.enabled).toBe(false)
   expect(result.items.find((item) => item.id === 'tool:codemode')?.enabled).toBe(false)
@@ -134,6 +133,35 @@ it('lists globals and every fixed slot without cwd, without accidentally trustin
   expect(publicData).not.toContain(root)
   expect(publicData).not.toContain('PRIVATE_')
   expect(result.notices.join(' ')).toMatch(/未执行扩展工厂.*未知/)
+})
+
+it('requires individual opt-in for a disabled Cua Driver profile in the catalogue and runtime merge', async () => {
+  const path = join(agentDir, 'mcp.json')
+  const config = { mcpServers: {
+    'cua-driver': {
+      command: join(root, process.platform === 'win32' ? 'cua-driver.exe' : 'cua-driver'),
+      args: ['mcp', '--direct', '--text-only', '--no-overlay'], enabled: false, exposure: 'hidden'
+    },
+    ordinary: { command: 'never-execute', enabled: false }
+  } }
+  await json(path, config)
+  const standard = prefs({ defaults: { tool: true, mcp: true, skill: true, extension: true } })
+  const staticOnly = await scan(standard)
+  const cua = staticOnly.items.find((item) => item.kind === 'mcp' && item.name === 'cua-driver')!
+  const ordinary = staticOnly.items.find((item) => item.kind === 'mcp' && item.name === 'ordinary')!
+  expect(cua).toMatchObject({ origin: 'user', enabled: false, available: true })
+  expect(ordinary).toMatchObject({ enabled: true })
+
+  const runtimeItems = [{ ...cua, enabled: true, available: false }, { ...ordinary, enabled: false }]
+  const merged = await scan(standard, true, runtimeItems)
+  expect(merged.items.find((item) => item.id === cua.id)).toMatchObject({ enabled: false, available: false })
+  expect(merged.items.find((item) => item.id === ordinary.id)).toMatchObject({ enabled: true })
+
+  const optedIn = prefs({ ...standard, overrides: { [cua.id]: true } })
+  for (const receipt of [undefined, runtimeItems]) {
+    expect((await scan(optedIn, true, receipt)).items.find((item) => item.id === cua.id)?.enabled).toBe(true)
+  }
+  expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(config)
 })
 
 it.each([

@@ -1,19 +1,16 @@
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Api, Model } from '@earendil-works/pi-ai'
-import type { AgentSession, ExtensionAPI, SessionEntry } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI, SessionEntry } from '@earendil-works/pi-coding-agent'
 import { createPionRuntime, parseRuntimeArgs } from '../../src/main/agent/runtime-host'
 import * as capabilitySettings from '../../src/main/capability-settings'
 import * as capabilityCatalogue from '../../src/main/capability-catalogue'
 import * as capabilityMcp from '../../src/main/agent/capability-mcp'
 import * as nativeExtensions from '../../src/main/agent/native-extensions'
 import { DEFAULT_CAPABILITY_PREFERENCES } from '../../src/shared/capability-settings'
-import * as modelGate from '../../src/main/agent/computer-use-model-gate'
-import * as computerUse from '../../src/main/agent/computer-use'
+import { COMPUTER_USE_TAINT_ENTRY } from '../../src/shared/legacy-desktop-history'
 
 const mocks = vi.hoisted(() => ({ services: vi.fn(), session: vi.fn(), runtime: vi.fn(), settings: vi.fn(), create: vi.fn(), open: vi.fn(), image: vi.fn(), auth: vi.fn() }))
-const io = vi.hoisted(() => ({ open: vi.fn(() => 7), sync: vi.fn(), close: vi.fn() }))
-vi.mock('node:fs', async original => ({ ...await original<typeof import('node:fs')>(), openSync: io.open, fsyncSync: io.sync, closeSync: io.close }))
 vi.mock('@earendil-works/pi-coding-agent', async (original) => ({
   ...await original<typeof import('@earendil-works/pi-coding-agent')>(),
   createAgentSessionServices: mocks.services,
@@ -97,38 +94,21 @@ it('injects a compiled SDK tool, preserves trust gating, and recreates tools for
   expect(mocks.image).toHaveBeenCalledTimes(2)
 })
 
-it('installs timing inside the Cua append/dispose chain and restores the manager before rebuilding (wrapper fakes only)', async () => {
+it('restores the timing append wrapper and retires old model entry points on disposal', async () => {
   const manager = mocks.create()
-  const baseAppend = manager.appendMessage
-  const innerAppends: AgentSession['sessionManager']['appendMessage'][] = []
-  const toolFactory = vi.spyOn(computerUse, 'createComputerUseTools').mockImplementation(() => ({
-    tools: [], authorizeEgress: vi.fn(),
-    attach(session: AgentSession) {
-      const innerAppend = session.sessionManager.appendMessage
-      expect(innerAppend).not.toBe(baseAppend)
-      expect(innerAppends).not.toContain(innerAppend)
-      innerAppends.push(innerAppend)
-      const innerDispose = session.dispose
-      const outer: typeof innerAppend = message => innerAppend.call(manager, message)
-      manager.appendMessage = outer
-      session.dispose = () => {
-        expect(manager.appendMessage).toBe(outer)
-        manager.appendMessage = innerAppend
-        innerDispose.call(session)
-      }
-    }
-  }))
-  try {
-    const initial = await createPionRuntime(['--mode', 'rpc'], cwd)
-    initial.session.dispose()
-    expect(manager.appendMessage).toBe(baseAppend)
-    const [factory, target] = mocks.runtime.mock.calls[0]
-    const replacement = await factory(target)
-    replacement.session.dispose()
-    expect(manager.appendMessage).toBe(baseAppend)
-    expect(innerAppends).toHaveLength(2)
-    expect(mocks.auth).not.toHaveBeenCalled()
-  } finally { toolFactory.mockRestore() }
+  const append = manager.appendMessage
+  const initial = await createPionRuntime(['--mode', 'rpc'], cwd)
+  const installed = manager.appendMessage
+  expect(installed).not.toBe(append)
+  initial.session.dispose()
+  expect(manager.appendMessage).toBe(append)
+  await expect(initial.services.modelRuntime.getAuth('openai-codex')).rejects.toThrow(/egress denied/)
+  const [factory, target] = mocks.runtime.mock.calls[0]
+  const replacement = await factory(target)
+  expect(manager.appendMessage).not.toBe(installed)
+  replacement.session.dispose()
+  expect(manager.appendMessage).toBe(append)
+  expect(mocks.auth).not.toHaveBeenCalled()
 })
 
 it('captures each backend’s own model runtime and only resolves Codex OAuth when the image tool executes', async () => {
@@ -154,54 +134,31 @@ it('captures each backend’s own model runtime and only resolves Codex OAuth wh
   expect(nextAuth.mock.contexts[0]).toBe(nextModels)
 })
 
-it('keeps independent image OAuth usable after live taint without exempting SDK history auth or streams (spies only)', async () => {
-  const model = { provider: 'openai-codex', id: 'mock-vision', api: 'openai-codex-responses', input: ['text', 'image'] } as Model<Api>
-  const entries: SessionEntry[] = [{ type: 'message', id: 'user', parentId: null, timestamp: '', message: { role: 'user', content: 'mock', timestamp: 1 } }]
-  Object.assign(mocks.create(), { getEntries: () => [...entries], getBranch: () => [...entries],
-    isPersisted: () => true, getSessionFile: () => '/mock/session.jsonl',
-    appendCustomEntry: (customType: string, data: unknown) => {
-      entries.push({ type: 'custom', id: 'taint', parentId: 'user', timestamp: '', customType, data })
-      return 'taint'
-    } })
-  const rawModels = { getAuth: mocks.auth, login: vi.fn(), streamSimple: vi.fn(),
-    getPhysicalModel: () => model, getRegisteredProviderConfig: () => undefined, getRegisteredNativeProvider: () => undefined }
+it('keeps the factory-owned image OAuth and login independent of restored screenshot taint', async () => {
+  const model = { provider: 'openai-codex', id: 'mock-vision', api: 'openai-codex-responses' } as Model<Api>
+  const entries: SessionEntry[] = [{ type: 'custom', id: 'taint', parentId: null, timestamp: '',
+    customType: COMPUTER_USE_TAINT_ENTRY, data: { version: 2, retention: 'sdk-session' } }]
+  mocks.open().getEntries = () => entries
+  const rawModels = { getAuth: mocks.auth, login: vi.fn(), streamSimple: vi.fn() }
   mocks.services.mockResolvedValue({ settingsManager: mocks.settings(), modelRuntime: rawModels,
-    resourceLoader: { getExtensions: () => ({ extensions: [] }) }, diagnostics: [] })
-  const createGate = modelGate.createComputerUseModelGate
-  const authorize = vi.fn().mockRejectedValue(new Error('Main egress denied'))
-  const gateFactory = vi.spyOn(modelGate, 'createComputerUseModelGate').mockImplementationOnce((runtime, options) =>
-    // Synthetic Main observation/approval boundaries; marker filesystem is also
-    // mocked above. No screenshot, credential store, provider or network runs.
-    createGate(runtime, { ...options, authorize, assertObservation: vi.fn() }))
-  await createPionRuntime(['--mode', 'rpc', '--approve'], cwd)
-  const gate = gateFactory.mock.results[0].value!
-  expect(mocks.auth).not.toHaveBeenCalled()
-  expect(io.open).not.toHaveBeenCalled()
-  gate.retain(model, { version: 1, operation: 'observe', requestId: 'mock-observe', ok: true, scopeRevision: 4,
-    image: { mimeType: 'image/png', data: 'synthetic-only' } })
-  expect(modelGate.computerUseHistoryState(mocks.create(), gateFactory.mock.calls[0][1].runtimeId)).toBe('current')
+    resourceLoader: { getExtensions: () => ({ extensions: [] }), getSkills: () => ({ skills: [] }) }, diagnostics: [] })
+  await createPionRuntime(['--mode', 'rpc', '--session', 'old-session.jsonl'], cwd)
   const { services, customTools } = mocks.session.mock.calls[0][0]
-  expect(services.modelRuntime).toBe(gate.models)
   expect(services.modelRuntime).not.toBe(rawModels)
-  await expect(services.modelRuntime.getAuth(model)).rejects.toThrow('Main egress denied')
+  expect(customTools.map(({ name }: { name: string }) => name)).toEqual(['pion_ask_user', 'pion_subagents', 'pion_generate_image'])
+  await expect(services.modelRuntime.getAuth(model)).rejects.toThrow(/egress denied/)
   await expect(services.modelRuntime.getAuth('openai-codex')).rejects.toThrow(/egress denied/)
-  expect(await services.modelRuntime.streamSimple(model, { messages: [] }).result()).toMatchObject({ stopReason: 'error', errorMessage: expect.stringContaining('Main egress denied') })
+  expect(await services.modelRuntime.streamSimple(model, { messages: [] }).result()).toMatchObject({ stopReason: 'error', errorMessage: expect.stringContaining('egress denied') })
   expect(rawModels.streamSimple).not.toHaveBeenCalled()
   expect(mocks.auth).not.toHaveBeenCalled()
-  expect(authorize).toHaveBeenCalledTimes(2)
   const signal = new AbortController().signal
   await services.modelRuntime.login('openai-codex', 'oauth', { signal })
   expect(rawModels.login).toHaveBeenCalledWith('openai-codex', 'oauth', { signal })
   const auth = { source: 'OAuth', auth: { apiKey: 'synthetic-only' } }
   mocks.auth.mockResolvedValue(auth)
-  // Execute only the injected auth closure at the image tool boundary, after
-  // its unchanged permission/input gates; it receives no SDK screenshot history.
   expect(await customTools[2].execute(signal)).toBe(auth)
   expect(mocks.auth).toHaveBeenCalledExactlyOnceWith('openai-codex', { signal, minOAuthValidityMs: 300_000 })
   expect(mocks.auth.mock.contexts[0]).toBe(rawModels)
-  await expect(services.modelRuntime.getAuth(model)).rejects.toThrow('Main egress denied')
-  expect(authorize).toHaveBeenCalledTimes(3)
-  expect(mocks.auth).toHaveBeenCalledTimes(1)
 })
 
 it.each([

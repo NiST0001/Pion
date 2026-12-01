@@ -22,9 +22,6 @@ function harness() {
     createWindow: vi.fn(() => { windows.push({}) }),
     process: { platform: 'darwin' },
     console: { error: vi.fn(), warn: vi.fn() },
-    computerUseQuitting: false,
-    computerUse: { getState: vi.fn(() => ({ actualPending: false })) },
-    stopLocalCapture: vi.fn(async () => ({ actualPending: false })),
     bridge: { stop: vi.fn(async () => {}), disposeSubagentSessions: vi.fn() },
     verification: { flush: vi.fn(async () => {}), shutdown: vi.fn(async () => {}) },
     workflows: { flush: vi.fn(async () => {}), shutdown: vi.fn(async () => {}) },
@@ -45,7 +42,7 @@ function harness() {
   const shutdownSource = transpileModule(`${source.slice(source.indexOf('/** Join every cleanup'))}\n${activationSource}`, {
     compilerOptions: { target: ScriptTarget.ES2022 }
   }).outputText
-  const state = runInNewContext(`${shutdownSource}\n({get pending() { return captureQuitPending }, get settled() { return captureQuitSettled }})`, context) as { pending: boolean; settled: boolean }
+  const state = runInNewContext(`${shutdownSource}\n({get pending() { return quitPending }, get settled() { return quitSettled }})`, context) as { pending: boolean; settled: boolean }
   const quit = () => {
     const event = { preventDefault: vi.fn() }
     handlers.get('before-quit')!(event)
@@ -66,58 +63,38 @@ function windowCloseHarness() {
       on: vi.fn((name: string, handler: (event: { preventDefault(): void }) => void) => handlers.set(name, handler)),
       isDestroyed: () => false, close: vi.fn(() => close())
     },
-    ownerId: 41, captureQuitSettled: false, console: { error: vi.fn() },
-    stopLocalCapture: vi.fn(async (_owner?: number) => ({ actualPending: false })),
+    ownerId: 41, quitSettled: false, console: { error: vi.fn() },
     terminals: { disposeOwner: vi.fn(async (_owner: number) => {}) }
   }
-  const start = source.indexOf('  let captureCloseSettled')
-  const closeSource = transpileModule(source.slice(start, source.indexOf("  win.webContents.once('destroyed'", start)), {
+  const start = source.indexOf('  let windowCloseSettled')
+  const closeSource = transpileModule(source.slice(start, source.indexOf("  win.on('closed'", start)), {
     compilerOptions: { target: ScriptTarget.ES2022 }
   }).outputText
-  const state = runInNewContext(`${closeSource}\n({ get pending() { return captureClosePending } })`, context) as { pending: boolean }
+  const state = runInNewContext(`${closeSource}\n({ get pending() { return windowClosePending } })`, context) as { pending: boolean }
   return { context, close, state }
 }
 
-it('joins owner PTY cleanup after a failed helper close and lets a later window close retry', async () => {
+it('joins the owner PTY cleanup across repeated window close requests', async () => {
   const h = windowCloseHarness()
   const pty = deferred()
   h.context.terminals.disposeOwner.mockReturnValueOnce(pty.promise)
-  h.context.stopLocalCapture.mockRejectedValueOnce(new Error('close attempt failed'))
   expect(h.close().preventDefault).toHaveBeenCalledOnce()
   await vi.waitFor(() => expect(h.context.terminals.disposeOwner).toHaveBeenCalledExactlyOnceWith(41))
-  await Promise.resolve()
+  expect(h.close().preventDefault).toHaveBeenCalledOnce()
   expect(h.state.pending).toBe(true)
-  expect(h.context.win.close).not.toHaveBeenCalled()
-  h.close()
   expect(h.context.terminals.disposeOwner).toHaveBeenCalledOnce()
-  pty.resolve()
-  await vi.waitFor(() => expect(h.state.pending).toBe(false))
   expect(h.context.win.close).not.toHaveBeenCalled()
-  h.close()
+  pty.resolve()
   await vi.waitFor(() => expect(h.context.win.close).toHaveBeenCalledOnce())
-  expect(h.context.terminals.disposeOwner).toHaveBeenCalledTimes(2)
-  expect(h.context.stopLocalCapture).toHaveBeenCalledTimes(2)
+  expect(h.close().preventDefault).not.toHaveBeenCalled()
+  expect(h.context.terminals.disposeOwner).toHaveBeenCalledOnce()
 })
 
 it('allows the final application quit to close its already-drained window synchronously', () => {
   const h = windowCloseHarness()
-  h.context.captureQuitSettled = true
+  h.context.quitSettled = true
   expect(h.close().preventDefault).not.toHaveBeenCalled()
   expect(h.context.terminals.disposeOwner).not.toHaveBeenCalled()
-  expect(h.context.stopLocalCapture).not.toHaveBeenCalled()
-})
-
-it('keeps a window open while either its PTY or helper remains unconfirmed', async () => {
-  const h = windowCloseHarness()
-  const pty = deferred()
-  h.context.terminals.disposeOwner.mockReturnValueOnce(pty.promise)
-  h.context.stopLocalCapture.mockResolvedValueOnce({ actualPending: true })
-  h.close()
-  await vi.waitFor(() => expect(h.context.terminals.disposeOwner).toHaveBeenCalledOnce())
-  expect(h.context.win.close).not.toHaveBeenCalled()
-  pty.resolve()
-  await vi.waitFor(() => expect(h.state.pending).toBe(false))
-  expect(h.context.win.close).not.toHaveBeenCalled()
 })
 
 describe('application shutdown aggregation', () => {
@@ -253,8 +230,8 @@ describe('application shutdown aggregation', () => {
     h.context.bridge.stop.mockReturnValue(stop.promise)
     h.quit()
     await vi.waitFor(() => expect(h.context.bridge.stop).toHaveBeenCalledOnce())
-    h.quit()
-    expect(h.context.stopLocalCapture).toHaveBeenCalledOnce()
+    expect(h.quit().preventDefault).toHaveBeenCalledOnce()
+    expect(h.context.bridge.stop).toHaveBeenCalledOnce()
     expect(h.context.projects.shutdown).toHaveBeenCalledOnce()
     expect(h.context.app.quit).not.toHaveBeenCalled()
     stop.resolve()
@@ -263,32 +240,6 @@ describe('application shutdown aggregation', () => {
     h.handlers.get('window-all-closed')!({ preventDefault: vi.fn() })
     await Promise.resolve()
     expect(h.context.bridge.stop).toHaveBeenCalledTimes(closeCalls)
-  })
-
-  it('drains independent resources for an unknown helper and accepts a later released receipt', async () => {
-    const h = harness()
-    h.context.stopLocalCapture.mockResolvedValueOnce({ actualPending: true })
-    h.quit()
-    await vi.waitFor(() => expect(h.state.pending).toBe(false))
-    expect(h.context.bridge.stop).toHaveBeenCalledOnce()
-    expect(h.context.appSettings.shutdown).toHaveBeenCalledOnce()
-    expect(h.context.terminals.shutdown).toHaveBeenCalledOnce()
-    expect(h.context.usageLedger.flush).toHaveBeenCalledOnce()
-    expect(h.context.app.quit).not.toHaveBeenCalled()
-    h.quit()
-    await vi.waitFor(() => expect(h.context.app.quit).toHaveBeenCalledOnce())
-    expect(h.context.stopLocalCapture).toHaveBeenCalledTimes(2)
-  })
-
-  it.each([false, true])('uses the actual helper state after a rejected stop (pending=%s)', async actualPending => {
-    const h = harness()
-    h.context.stopLocalCapture.mockRejectedValue(new Error('helper close call rejected'))
-    h.context.computerUse.getState.mockReturnValue({ actualPending })
-    h.quit()
-    await vi.waitFor(() => expect(h.state.pending).toBe(false))
-    expect(h.context.projects.shutdown).toHaveBeenCalledOnce()
-    expect(h.context.usageLedger.flush).toHaveBeenCalledOnce()
-    expect(h.context.app.quit).toHaveBeenCalledTimes(actualPending ? 0 : 1)
   })
 
   it.each(['bridge', 'workflows', 'verification', 'terminals', 'appSettings', 'usageLedger'] as const)('retains an explicit unknown close from %s without stranding the quit latch', async (resource) => {

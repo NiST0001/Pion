@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, nativeTheme, Notification } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, Notification } from 'electron'
 import { dirname, join, resolve } from 'node:path'
 import { homedir, release } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -32,14 +32,6 @@ import { captureIpcOwner } from './ipc/owner'
 import { registerUsageIpc } from './ipc/usage'
 import { registerGitIpc } from './ipc/git'
 import { registerWindowIpc } from './ipc/window'
-import { registerComputerUseIpc, projectComputerUseState } from './ipc/computer-use'
-import { ComputerUseService } from './computer-use/service'
-import { PersistentComputerUseCoordination } from './computer-use/coordination'
-import { WaylandComputerUseDriver } from './computer-use/wayland-driver'
-import { sameComputerUseOwner, type ComputerUseOwner } from '../shared/computer-use'
-import { COMPUTER_USE_AGENT_LIMITS as COMPUTER_USE_AGENT_IMAGE_LIMITS } from '../shared/computer-use-agent'
-import { randomUUID } from 'node:crypto'
-import { performance } from 'node:perf_hooks'
 import type {
   ProjectMeta,
   StartVerificationOptions,
@@ -63,115 +55,6 @@ const questionSettings = new QuestionSettingsStore()
 const sessionOrganization = new SessionOrganizationStore()
 const themeSettings = new ThemeSettingsStore()
 let mainWindowId: number | undefined
-// Host-only manual workflow ledger. These tokens never claim SDK/run/tool identity.
-let localCaptureOwner: ComputerUseOwner | undefined
-let localCaptureGeneration = 0
-let localCaptureApproved = false
-// Host-owned document incarnation; a WebContents id survives renderer reloads.
-let captureDocument: { windowId: number; generation: number; ready: boolean; frame?: Electron.WebFrameMain } | undefined
-let captureDocumentGeneration = 0
-let localCaptureDocumentGeneration: number | undefined
-let localCaptureFrame: Electron.WebFrameMain | undefined
-let computerUseQuitting = false
-let agentComputerUseHost: Pick<AgentBridge, 'assertComputerUseAgentOwned' | 'revokeComputerUseAgent' | 'onComputerUseState'> | undefined
-
-function requireCaptureDocument(windowId: number, statusOnly = false): Electron.WebFrameMain {
-  const win = BrowserWindow.getAllWindows().find(candidate => !candidate.isDestroyed() && candidate.webContents.id === windowId)
-  const document = captureDocument
-  if ((computerUseQuitting && !statusOnly) || windowId !== mainWindowId || !document || document.windowId !== windowId || !document.ready || !win || win.webContents.isDestroyed()) throw new Error('ComputerUse document unavailable')
-  const frame = win.webContents.mainFrame
-  if (!frame || frame.detached || frame !== document.frame) throw new Error('ComputerUse document unavailable')
-  return frame
-}
-
-function requireLocalCaptureOwner(windowId: number): ComputerUseOwner {
-  const frame = requireCaptureDocument(windowId)
-  if (!localCaptureApproved || !localCaptureOwner || localCaptureOwner.ownerWindowId !== windowId || localCaptureDocumentGeneration !== captureDocument?.generation || localCaptureFrame !== frame) throw new Error('ComputerUse local owner unavailable')
-  return { ...localCaptureOwner }
-}
-
-function createLocalCaptureOwner(windowId: number): ComputerUseOwner {
-  const frame = requireCaptureDocument(windowId)
-  const state = computerUse.getState()
-  if (state.actualPending || state.owner) throw new Error('ComputerUse desktop lease occupied')
-  localCaptureOwner = { ownerWindowId: windowId, backendId: 'local-manual', runtimeId: `local-manual-${windowId}-${captureDocument!.generation}`, runId: `local-manual-${randomUUID()}`, generation: ++localCaptureGeneration }
-  localCaptureDocumentGeneration = captureDocument!.generation
-  localCaptureFrame = frame
-  localCaptureApproved = true
-  return { ...localCaptureOwner }
-}
-
-function bindCaptureDocument(contents: Electron.WebContents): void {
-  const windowId = contents.id
-  // The initial host load has not committed yet and cannot carry approval.
-  captureDocument = { windowId, generation: ++captureDocumentGeneration, ready: false }
-  const invalidate = (): void => {
-    if (captureDocument?.windowId !== windowId || mainWindowId !== windowId) return
-    captureDocument = { windowId, generation: ++captureDocumentGeneration, ready: false }
-    void stopLocalCapture(windowId).catch(error => console.error('[pion] ComputerUse document cleanup unverified:', error))
-  }
-  // Electron 44 details are authoritative; positional arguments are deprecated.
-  // will-navigate excludes in-page changes and does not cover host loadURL/reload.
-  contents.on('will-navigate', () => invalidate())
-  contents.on('did-start-navigation', (details) => {
-    if (details.isMainFrame && !details.isSameDocument && (!details.frame || details.frame === contents.mainFrame)) invalidate()
-  })
-  contents.on('did-finish-load', () => {
-    if (captureDocument?.windowId !== windowId || mainWindowId !== windowId || contents.isDestroyed() || contents.mainFrame.detached) return
-    captureDocument.frame = contents.mainFrame
-    captureDocument.ready = true
-  })
-  contents.on('render-process-gone', invalidate)
-  contents.once('destroyed', invalidate)
-}
-const allowDmaBufReadback = !app.isPackaged && process.env.PION_COMPUTER_USE_DMABUF_DEVELOPMENT === '1'
-const computerUse = new ComputerUseService({
-  allowVirtualInput: !app.isPackaged && process.env.PION_COMPUTER_USE_INPUT_DEVELOPMENT === '1',
-  allowDmaBufReadback,
-  coordination: new PersistentComputerUseCoordination(),
-  clock: () => performance.now(),
-  randomId: () => randomUUID(),
-  driverFactory: () => {
-    // Native packaging is not configured: no asar binary, download or fallback.
-    if (app.isPackaged || process.platform !== 'linux' || process.env.XDG_SESSION_TYPE !== 'wayland') throw new Error('ComputerUse helper unavailable')
-    return new WaylandComputerUseDriver(join(app.getAppPath(), 'native/computer-use/target/debug/pion-computer-use-helper'), allowDmaBufReadback)
-  },
-  assertOwned: (owner, operation) => {
-    // Refuse unsupported hosts before even claiming a persistent marker.
-    if (app.isPackaged || process.platform !== 'linux' || process.env.XDG_SESSION_TYPE !== 'wayland') throw new Error('ComputerUse helper unavailable')
-    const win = BrowserWindow.getAllWindows().find(candidate => !candidate.isDestroyed() && candidate.webContents.id === mainWindowId)
-    if (!win || win.webContents.isDestroyed()) throw new Error('ComputerUse owner unavailable')
-    if (owner.backendId === 'local-manual') {
-      const approvedOwner = requireLocalCaptureOwner(owner.ownerWindowId)
-      if (!sameComputerUseOwner(owner, approvedOwner)) throw new Error('ComputerUse local approval revoked')
-      // Manual local UI is not an Agent tool: no YOLO or SDK plan-mode grant.
-    } else {
-      if (!agentComputerUseHost) throw new Error('ComputerUse Agent unavailable')
-      agentComputerUseHost.assertComputerUseAgentOwned(owner, operation)
-    }
-  },
-  publish: (state) => {
-    agentComputerUseHost?.onComputerUseState(state)
-    const win = BrowserWindow.getAllWindows().find(candidate => !candidate.isDestroyed() && candidate.webContents.id === mainWindowId)
-    if (!win || win.webContents.isDestroyed() || mainWindowId === undefined) return
-    // Reading redacted status needs a live document, not a still-valid grant.
-    // Otherwise host revocation would hide the very stopping/quarantine update.
-    try { requireCaptureDocument(mainWindowId, true) } catch { return }
-    win.webContents.send(IPC_EVENTS.ComputerUseState, projectComputerUseState(state))
-  }
-})
-function stopLocalCapture(windowId?: number): Promise<import('../shared/computer-use').ComputerUseStatus> {
-  if (windowId !== undefined && windowId !== mainWindowId) return Promise.resolve(computerUse.getState())
-  const owner = localCaptureOwner
-  agentComputerUseHost?.revokeComputerUseAgent()
-  localCaptureApproved = false
-  localCaptureOwner = undefined
-  localCaptureDocumentGeneration = undefined
-  localCaptureFrame = undefined
-  if (owner) computerUse.revoke(owner)
-  // No new owner can be installed until this physical lease actually settles.
-  return computerUse.stop(undefined, 'host-lifecycle')
-}
 const windowEffects = new WindowEffectsService(appSettings, {
   platform: process.platform, release: release(), ozonePlatform: app.commandLine.getSwitchValue('ozone-platform'),
   sessionType: process.env.XDG_SESSION_TYPE, desktop: process.env.XDG_CURRENT_DESKTOP,
@@ -184,42 +67,6 @@ bridge.configureToolReceiptArchive(toolReceiptArchive)
 const capabilitySettings = new CapabilitySettingsStore(join(app.getPath('userData'), 'pion-capabilities.json'))
 bridge.configureCapabilitySettings(capabilitySettings)
 bridge.configureUsageLedger(usageLedger)
-agentComputerUseHost = bridge
-bridge.configureComputerUseAgent({
-  enabled: !app.isPackaged && process.env.PION_COMPUTER_USE_AGENT_DEVELOPMENT === '1',
-  service: computerUse,
-  randomId: () => randomUUID(),
-  clock: () => performance.now(),
-  document: () => {
-    if (mainWindowId === undefined) throw new Error('ComputerUse document unavailable')
-    const frame = requireCaptureDocument(mainWindowId)
-    return { windowId: mainWindowId, generation: captureDocument!.generation, frame }
-  },
-  projectFrame: async (png, frame) => {
-    // Only reached after the approved service's complete bounded original-PNG
-    // validation. Never reuse the independent 512px UI preview for targeting.
-    const image = nativeImage.createFromBuffer(Buffer.from(png))
-    const size = image.getSize()
-    if (image.isEmpty() || size.width !== frame.width || size.height !== frame.height) throw new Error('ComputerUse model image unavailable')
-    let scale = Math.min(1, COMPUTER_USE_AGENT_IMAGE_LIMITS.maxModelEdge / Math.max(size.width, size.height))
-    // This is an explicitly bounded model projection, not a change to original
-    // capture settings. Actual dimensions are returned and mapped privately.
-    for (let attempt = 0; attempt < 12; attempt++, scale *= 0.85) {
-      const width = Math.max(1, Math.floor(size.width * scale))
-      const height = Math.max(1, Math.floor(size.height * scale))
-      const projected = scale < 1 ? image.resize({ width, height, quality: 'best' }) : image
-      const actual = projected.getSize()
-      if (projected.isEmpty() || actual.width !== width || actual.height !== height) throw new Error('ComputerUse model image unavailable')
-      // The bridge validates these encoder bytes and strips ancillary chunks
-      // once, before exposing the exact model image.
-      const data = new Uint8Array(projected.toPNG())
-      if (data.byteLength <= COMPUTER_USE_AGENT_IMAGE_LIMITS.maxModelImageBytes
-        && Buffer.from(data).toString('base64').length < COMPUTER_USE_AGENT_IMAGE_LIMITS.maxModelBase64) return { png: data, width: actual.width, height: actual.height }
-    }
-    throw new Error('ComputerUse model image budget exhausted')
-  }
-  // No default trusted target/takeover guard: Agent input fails closed.
-})
 const verification = new VerificationService(join(app.getPath('userData'), 'pion-verification.json'))
 const workflowPermissionStore = new ToolPermissionStore()
 const workflows = new WorkflowManager({
@@ -313,7 +160,6 @@ function createWindow(): void {
   bindBrowserSecurity(win)
   const ownerId = win.webContents.id
   mainWindowId = ownerId
-  bindCaptureDocument(win.webContents)
   const push = (list: ProjectMeta[]): void => {
     if (!win.isDestroyed()) win.webContents.send(IPC_EVENTS.Projects, list)
   }
@@ -329,27 +175,18 @@ function createWindow(): void {
     win.show()
     pushMaximized()
   })
-  let captureCloseSettled = false
-  let captureClosePending = false
+  let windowCloseSettled = false
+  let windowClosePending = false
   win.on('close', (event) => {
-    if (captureCloseSettled || captureQuitSettled) return
+    if (windowCloseSettled || quitSettled) return
     event.preventDefault()
-    if (captureClosePending) return
-    captureClosePending = true
-    void Promise.allSettled([
-      Promise.resolve().then(() => stopLocalCapture(ownerId)),
-      Promise.resolve().then(() => terminals.disposeOwner(ownerId))
-    ]).then(([capture, terminal]) => {
-      if (capture.status === 'rejected') throw capture.reason
-      if (terminal.status === 'rejected') throw terminal.reason
-      if (capture.value.actualPending) return // Unknown physical exit stays quarantined.
-      captureCloseSettled = true
+    if (windowClosePending) return
+    windowClosePending = true
+    void Promise.resolve().then(() => terminals.disposeOwner(ownerId)).then(() => {
+      windowCloseSettled = true
       if (!win.isDestroyed()) win.close()
     }).catch(error => console.error('[pion] window resource close unverified:', error))
-      .finally(() => { captureClosePending = false })
-  })
-  win.webContents.once('destroyed', () => {
-    void stopLocalCapture(ownerId).catch(error => console.error('[pion] ComputerUse destroyed cleanup unverified:', error))
+      .finally(() => { windowClosePending = false })
   })
   win.on('closed', () => {
     if (mainWindowId === ownerId) mainWindowId = undefined
@@ -369,7 +206,6 @@ function createWindow(): void {
     console.error(`[pion] page load FAILED: ${code} ${desc} ${url}`)
   })
   win.webContents.on('render-process-gone', (_e, details) => {
-    void stopLocalCapture(ownerId).catch(error => console.error('[pion] ComputerUse renderer cleanup unverified:', error))
     console.error(`[pion] renderer GONE: ${details.reason} ${details.exitCode ?? ''}`)
   })
   win.webContents.on('console-message', (event) => {
@@ -395,11 +231,6 @@ function registerIpc(): void {
       return value
     })
   }
-  registerComputerUseIpc({
-    ipcMain, service: computerUse, getMainWindowId,
-    createLocalOwner: createLocalCaptureOwner,
-    getLocalOwner: requireLocalCaptureOwner
-  })
   handle(IPC.GetTheme, () => themeSettings.get())
   handle(IPC.SetTheme, (event, theme: unknown) => themeSettings.set(theme, captureIpcOwner(event, getMainWindowId)))
   handle(IPC.GetSubagentSettings, () => subagentSettings.get())
@@ -534,9 +365,9 @@ app.whenReady().then(async () => {
   createWindow()
 
   app.on('activate', async () => {
-    if (computerUseQuitting || BrowserWindow.getAllWindows().length) return
+    if (quitting || BrowserWindow.getAllWindows().length) return
     await windowShutdown.catch(() => undefined)
-    if (!computerUseQuitting && BrowserWindow.getAllWindows().length === 0) createWindow()
+    if (!quitting && BrowserWindow.getAllWindows().length === 0) createWindow()
   })
 })
 
@@ -556,7 +387,7 @@ async function settleApplicationCleanup(operations: Array<() => unknown>): Promi
 
 let windowShutdown: Promise<void> = Promise.resolve()
 app.on('window-all-closed', () => {
-  if (captureQuitSettled) return
+  if (quitSettled) return
   // macOS keeps the application alive: only drain/stop reusable owners here.
   windowShutdown = windowShutdown.catch(() => undefined).then(() => settleApplicationCleanup([
     () => bridge.stop(), () => verification.flush(), () => workflows.flush()
@@ -565,25 +396,17 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
 
-let captureQuitSettled = false
-let captureQuitPending = false
+let quitting = false
+let quitSettled = false
+let quitPending = false
 app.on('before-quit', (event) => {
   usageLedger.stopBackgroundCollection()
-  if (!captureQuitSettled) {
+  if (!quitSettled) {
     event.preventDefault()
-    computerUseQuitting = true
-    if (!captureQuitPending) {
-      captureQuitPending = true
+    quitting = true
+    if (!quitPending) {
+      quitPending = true
       const resources = settleApplicationCleanup([
-        async () => {
-          try {
-            const state = await stopLocalCapture()
-            if (state.actualPending) throw Object.assign(new Error('ComputerUse helper close remains unknown'), { closeUnknown: true })
-          } catch (error) {
-            if (computerUse.getState().actualPending) throw Object.assign(new Error('ComputerUse helper close remains unknown'), { closeUnknown: true, cause: error })
-            throw error
-          }
-        },
         // Wait for admitted window cleanup, then ask current owners again.
         // A settled prior rejection is not a fresh unknown-close receipt.
         () => windowShutdown.catch(() => undefined).then(() => settleApplicationCleanup([
@@ -606,10 +429,10 @@ app.on('before-quit', (event) => {
         async () => { await resources.catch(() => undefined); await usageLedger.flush() }
       ]).then(() => {
         toolReceiptArchive.close()
-        captureQuitSettled = true
+        quitSettled = true
         app.quit()
       }).catch(error => console.error('[pion] shutdown unverified:', error))
-        .finally(() => { captureQuitPending = false })
+        .finally(() => { quitPending = false })
     }
     return
   }

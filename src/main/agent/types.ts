@@ -13,7 +13,6 @@ import type { GitRunCheckpoint } from '../checkpoints'
 import type { RunOperation } from '../../shared/operations'
 import type { LiveSessionProjection } from './live-session-state'
 import type { McpStatusSnapshot } from '../../shared/mcp'
-import type { ComputerUseAgentSource } from '../../shared/computer-use-agent'
 import type { BackendCapabilityState } from './capability-state'
 import type { NotificationSessionContext, SessionCompletionNotice } from '../system-notifications'
 
@@ -33,8 +32,6 @@ export interface PendingBackendScope {
 }
 
 export interface PendingToolPermission {
-  /** Private main-owned approval; clear/cancel must resolve false. */
-  resolveApproval?: (allowed: boolean) => void
   request: ToolPermissionRequest
   backendKey: string
   extensionRequestId: string
@@ -109,9 +106,6 @@ export interface BackendRecord {
   /** Private display routing nonce; not authentication against same-process extensions. */
   subagentViewNonce?: string
   questionUiNonce?: string
-  computerUseAgentNonce?: string
-  computerUseRuntimeId?: string
-  computerUseRetiredRuntimeIds?: string[]
   /** Private observations only; never part of the chat/live projection or billing. */
   mcpStatus?: BackendMcpStatusCache
   key: string
@@ -165,7 +159,6 @@ export interface BackendRecord {
     state: 'running' | 'ended'
     usageConsumed: boolean
     /** Real factory event-adapter receipt, not inferred from name/payload. */
-    computerUseSource?: ComputerUseAgentSource
   }>
   activeRunId?: string
   pendingRunIds: string[]

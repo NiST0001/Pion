@@ -162,10 +162,9 @@ function shellIpc(store: AppSettings) {
     ipcMain: { handle: (channel: string, listener: Parameters<IpcMain['handle']>[1]) => handlers.set(channel, listener) }
   }
   const start = shellSource.indexOf('  const getMainWindowId = ')
-  const end = shellSource.indexOf('  registerComputerUseIpc(', start)
+  const end = shellSource.indexOf('  registerWindowIpc(', start)
   const notification = shellSource.slice(shellSource.indexOf('  handle(IPC.GetCompletionNotifications,'), shellSource.indexOf('  // projects ----'))
-  const settings = shellSource.slice(shellSource.indexOf('  handle(IPC.GetTheme,'), shellSource.indexOf('  registerWindowIpc('))
-  const callbacks = transpileModule(`${shellSource.slice(start, end)}${settings}${notification}\nhandle`, {
+  const callbacks = transpileModule(`${shellSource.slice(start, end)}${notification}\nhandle`, {
     compilerOptions: { target: ScriptTarget.ES2022 }
   }).outputText
   const handle = runInNewContext(callbacks, context) as IpcMain['handle']

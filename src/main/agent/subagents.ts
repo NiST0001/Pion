@@ -246,13 +246,16 @@ export function createSubagentControl(run: Runner, getSettings: () => SubagentSe
   return { tool, extension, stop, isEnabled: () => enabled && capabilityAllowed() }
 }
 
+type BindChildModels = (manager: SessionManager) => { models: ModelRuntime; retire: () => void }
+
 /** Children get only built-in coding tools, each routed through the parent's
  * live hooks. This preserves project policy, YOLO, UI confirmation and lazy
  * checkpoints; copying bare SDK tools alone would silently bypass them. */
-export function createSubagentRunner(getParent: () => AgentSession, getModels: () => ModelRuntime, cwd: string, agentDir: string): Runner {
+export function createSubagentRunner(getParent: () => AgentSession, getModels: () => ModelRuntime, cwd: string, agentDir: string, bindChildModels?: BindChildModels): Runner {
   return async (task, signal, progress, settings = DEFAULT_SUBAGENT_SETTINGS, observer) => {
     let mutationTail: Promise<unknown> = Promise.resolve()
     let childCreated = false
+    let retireChildModels: (() => void) | undefined
     const observe = (fn: (value: SubagentSessionObserver) => void) => { try { if (observer) fn(observer) } catch { /* Display must not affect execution. */ } }
     const displayAbort = () => observe((value) => value.cancelling())
     signal.addEventListener('abort', displayAbort, { once: true })
@@ -314,10 +317,14 @@ export function createSubagentRunner(getParent: () => AgentSession, getModels: (
       if (!parent.agent.beforeToolCall) return { block: true, reason: '主会话权限钩子不可用' }
       return parent.agent.beforeToolCall({ ...context, args, toolCall: { ...context.toolCall, id: prefix + context.toolCall.id } }, gateSignal)
     }
+    const sessionManager = SessionManager.inMemory(cwd)
+    // Use the same manager for SDK persistence and the host's model boundary.
+    const childModels = bindChildModels?.(sessionManager)
+    retireChildModels = childModels?.retire
     const { session } = await createAgentSession({
       cwd, agentDir, model: selectedModel, thinkingLevel,
-      modelRuntime, settingsManager, resourceLoader: loader,
-      sessionManager: SessionManager.inMemory(cwd),
+      modelRuntime: childModels?.models ?? modelRuntime, settingsManager, resourceLoader: loader,
+      sessionManager,
       tools: tools.map((tool) => tool.name),
       customTools: tools.map((tool) => ({ ...tool,
         execute: async (id, args, toolSignal, update) => {
@@ -416,8 +423,9 @@ export function createSubagentRunner(getParent: () => AgentSession, getModels: (
       finalStatus = signal.aborted ? 'aborted' : 'failed'
       return { name: task.name, status: finalStatus, text: String(error).slice(0, Math.min(2000, settings.maxResultChars)), usage }
     } finally {
-      // Keep collecting completed usage while shutdown settles. The returned
-      // result owns this same accumulator, including cancellation/failure paths.
+      // The prompt settled: close model admission synchronously. Keep
+      // collecting usage into the returned accumulator until SDK cleanup.
+      retireChildModels?.()
       try {
         // prompt has really settled here. Await the actual abort as well,
         // then dispose before declaring the display terminal.
@@ -442,6 +450,8 @@ export function createSubagentRunner(getParent: () => AgentSession, getModels: (
       else observe((value) => value.cancelling())
       throw error
     } finally {
+      // Also covers failures after binding but before the prompt's cleanup.
+      retireChildModels?.()
       signal.removeEventListener('abort', displayAbort)
     }
   }

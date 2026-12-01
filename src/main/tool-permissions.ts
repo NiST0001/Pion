@@ -8,7 +8,6 @@ import {
   MAX_IMAGE_REFERENCES, MAX_IMAGE_REFERENCE_PATH_LENGTH, MAX_IMAGE_REFERENCE_PATHS_LENGTH,
   MAX_IMAGE_REQUEST_DIMENSION, MAX_IMAGE_REQUEST_PIXELS
 } from '../shared/image-generation'
-import { COMPUTER_USE_ACT_TOOL, COMPUTER_USE_OBSERVE_TOOL } from '../shared/computer-use-agent'
 import type {
   ProjectToolPermissionPolicy,
   ToolPermissionCategory,
@@ -36,9 +35,6 @@ interface ToolPermissionFile {
 }
 
 const CATEGORIES: ToolPermissionCategory[] = ['read', 'write', 'shell', 'network', 'external']
-export function computerUsePolicyCategories(operation: 'observe' | 'act' | 'egress'): ToolPermissionCategory[] {
-  return operation === 'act' ? ['external', 'read', 'write', 'shell', 'network'] : ['external', 'network', 'read']
-}
 
 /** Shared with the standalone gate, including normalization of saved keys. */
 function canonicalPolicyCwd(cwd: string, io: Pick<typeof import('node:fs'), 'realpathSync'> & Pick<typeof import('node:path'), 'resolve'>): string {
@@ -326,8 +322,6 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const IMAGE_GENERATION_TOOL_NAME = ${JSON.stringify(IMAGE_GENERATION_TOOL_NAME)};
-const COMPUTER_USE_OBSERVE_TOOL = ${JSON.stringify(COMPUTER_USE_OBSERVE_TOOL)};
-const COMPUTER_USE_ACT_TOOL = ${JSON.stringify(COMPUTER_USE_ACT_TOOL)};
 const IMAGE_REQUEST_ALIAS = ${JSON.stringify(CODEX_IMAGE_REQUEST_ALIAS)};
 const IMAGE_MODEL_OPTIONS = ${JSON.stringify(CODEX_IMAGE_MODEL_OPTIONS)};
 const IMAGE_QUALITIES = ${JSON.stringify(CODEX_IMAGE_QUALITIES)};
@@ -540,12 +534,9 @@ function classify(event, ctx) {
   const opaque = isOpaqueTool(toolName);
   const nativeResource = MCP_RESOURCE_TOOLS.has(toolName) && isNativeTool(toolName);
   const nativeSearch = toolName === "tool_search" && isNativeTool(toolName);
-  const computerUse = toolName === COMPUTER_USE_OBSERVE_TOOL || toolName === COMPUTER_USE_ACT_TOOL;
-  const privateInput = opaque || nativeResource || nativeSearch || computerUse;
+  const privateInput = opaque || nativeResource || nativeSearch;
   const categories = [];
-  if (toolName === COMPUTER_USE_ACT_TOOL) categories.push("external", "read", "write", "shell", "network");
-  else if (toolName === COMPUTER_USE_OBSERVE_TOOL) categories.push("external", "network", "read");
-  else if (opaque) categories.push(...OPAQUE_CATEGORIES);
+  if (opaque) categories.push(...OPAQUE_CATEGORIES);
   else if (nativeResource) categories.push("network", "read", "external");
   else if (nativeSearch) categories.push("read", "external");
   else if (toolName === IMAGE_GENERATION_TOOL_NAME) {
@@ -602,11 +593,6 @@ function classify(event, ctx) {
       + (references.needsRead ? "\n读取并上传完整参考/原图文件（包含文件内 metadata），不是只上传预览；读取仍仅限当前项目实际目录。" : "")
       + "\n通过网络生成并写入 PNG；使用 Codex 图片额度，会产生额外账号用量（失败或取消也可能消耗额度）。"
       + "不自动重试或降级，无 API-key/付费 API 回退。";
-  } else if (computerUse) {
-    summary = toolName === COMPUTER_USE_ACT_TOOL ? "ComputerUse · 请求真实桌面输入" : "ComputerUse · 请求观察并外发截图";
-    detail = toolName === COMPUTER_USE_ACT_TOOL
-      ? "真实桌面键鼠有全局焦点风险，不能视为窗口沙箱；仍须独立屏幕/控制许可、可信禁止目标与人工接管检查。此审批不代替执行层安全门。"
-      : "捕获用户通过 Portal 明确选择的窗口，并上传给当前精确模型；截图将保存在 SDK 会话中，可能含敏感可见内容。主进程还会独立核对实际 root 工具来源和本次捕获/上传/SDK 留存许可。";
   } else if (privateInput) {
     summary = "运行工具 " + clip(toolName, 120);
     detail = nativeSearch
@@ -633,8 +619,6 @@ function classify(event, ctx) {
 async function checkpointGate(event, ctx) {
   // Delegated tools re-enter this gate individually with the parent's context.
   if (event.toolName === "pion_subagents" || CHECKPOINT_READ_ONLY.has(event.toolName)) return;
-  // Observation writes no project files; the private broker owns capture/upload approval.
-  if (event.toolName === COMPUTER_USE_OBSERVE_TOOL) return;
   // Native discovery loads schemas, not the discovered tools' side effects.
   if (event.toolName === "tool_search" && isNativeTool(event.toolName)) return;
   if (!ctx.hasUI) return;
@@ -650,11 +634,6 @@ async function gate(event, ctx) {
   const signal = subagentSignal ?? ctx.signal;
   const abortReason = subagentSignal ? "子代理已中止" : "工具调用已中止";
   if (signal?.aborted) return { block: true, reason: abortReason };
-  const computerUse = event.toolName === COMPUTER_USE_OBSERVE_TOOL || event.toolName === COMPUTER_USE_ACT_TOOL;
-  if (computerUse && (event.parentToolCallId !== undefined || subagentSignal
-    || (typeof event.toolCallId === "string" && event.toolCallId.startsWith("subagent-")))) {
-    return { block: true, reason: "ComputerUse 仅允许真实主会话根工具调用" };
-  }
   const internal = PION_INTERNAL_TOOLS.has(event.toolName);
   const request = internal ? undefined : classify(event, ctx);
   const admissionPolicy = readPolicy(ctx.cwd);
@@ -671,18 +650,9 @@ async function gate(event, ctx) {
     return { block: true, reason: "Pion 项目权限策略已拒绝此工具调用" };
   }
 
-  // The factory's model-only SDK roots use Main's explicit capture/control,
-  // exact-model upload and retention approval. Unknown/extension tools retain
-  // this confirmation; Main independently verifies the actual factory/root.
-  if (computerUse) {
-    const tool = getToolInfo(event.toolName);
-    if (tool?.sourceInfo?.source === "sdk" && tool.sourceInfo.path === "<sdk:" + event.toolName + ">"
-      && tool.exposure === "model-only") return undefined;
-  }
-
   // models.* has no inner tool_call event. Disclose billing on every outer
   // codemode admission, including all-allow policies, without new risk flags.
-  const forced = request.risks.length > 0 || request.toolName === "codemode" || computerUse;
+  const forced = request.risks.length > 0 || request.toolName === "codemode";
   const sessionKey = request.policyCategories.slice().sort().join("+") + ":" + request.risks.slice().sort().join("+");
   if (!forced && sessionAllows.has(sessionKey)) return undefined;
   if (!forced && decisions.every((decision) => decision === "allow")) return undefined;

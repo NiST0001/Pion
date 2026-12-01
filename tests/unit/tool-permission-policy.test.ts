@@ -497,86 +497,21 @@ describe('SDK path permission semantics (mock)', () => {
   })
 })
 
-describe('ComputerUse combined execution permission gate (mock)', () => {
-  const allAllow: ToolPermissionRules = { read: 'allow', write: 'allow', shell: 'allow', network: 'allow', external: 'allow' }
-  const sdkRoot = (name: string) => ({ name, sourceInfo: { source: 'sdk', path: `<sdk:${name}>` }, exposure: 'model-only' })
-
-  it.each(['pion_computer_observe', 'pion_computer_act'])('leaves %s approval to Main for exact model-only SDK roots after the checkpoint', async toolName => {
+describe('ordinary permission gate for retired desktop tool names (mock)', () => {
+  it.each(['pion_computer_observe', 'pion_computer_act'])('checks %s as an external tool even with the old SDK metadata', async toolName => {
     const h = extensionRuntime({})
-    h.tools.push(sdkRoot(toolName))
-    expect(await h.gate({ toolName, toolCallId: 'root-cua', input: {} }, h.ctx)).toBeUndefined()
-    expect(h.select.mock.calls.map(([title]) => title)).toEqual(toolName === 'pion_computer_act' ? [RUN_CHECKPOINT_MARKER] : [])
-  })
-
-  it('keeps the generic confirmation for extension, mismatched or incomplete SDK provenance', async () => {
-    const name = 'pion_computer_observe'
-    for (const tool of [
-      { ...sdkRoot(name), sourceInfo: { source: 'extension', path: `<sdk:${name}>` } },
-      { ...sdkRoot(name), sourceInfo: { source: 'sdk', path: '<sdk:other-tool>' } },
-      { ...sdkRoot(name), exposure: 'codemode-only' },
-      { name, sourceInfo: { source: 'sdk' } }
-    ]) {
-      const h = extensionRuntime({ [PROJECT]: allAllow })
-      h.tools.push(tool)
-      expect(await h.gate({ toolName: name, toolCallId: 'unverified-cua', input: {} }, h.ctx)).toBeUndefined()
-      expect(h.select).toHaveBeenCalledTimes(1)
-      expect(h.select.mock.calls[0][0]).toContain(TOOL_PERMISSION_MARKER)
-      expect(h.select.mock.calls[0][1]).toEqual(['allow-once', 'deny'])
-    }
-  })
-
-  it('keeps checkpoint-time deny and cancellation authoritative for exact SDK roots', async () => {
-    for (const transition of ['deny', 'abort']) {
-      const rules = { ...allAllow }
-      const h = extensionRuntime({ [PROJECT]: rules })
-      h.tools.push(sdkRoot('pion_computer_act'))
-      const controller = new AbortController()
-      h.ctx.signal = controller.signal
-      const checkpoint = deferred<string | undefined>()
-      h.select.mockReturnValueOnce(checkpoint.promise)
-      const pending = h.gate({ toolName: 'pion_computer_act', toolCallId: 'root-cua', input: {} }, h.ctx)
-      expect(h.select.mock.calls[0][0]).toBe(RUN_CHECKPOINT_MARKER)
-      if (transition === 'deny') rules.network = 'deny'
-      else controller.abort()
-      checkpoint.resolve('ready')
-      expect(await pending).toMatchObject({ block: true })
-      expect(h.select).toHaveBeenCalledTimes(1)
-    }
-  })
-  it.each([
-    ['pion_computer_observe', 'read'], ['pion_computer_observe', 'external'], ['pion_computer_observe', 'network'],
-    ['pion_computer_act', 'read'], ['pion_computer_act', 'write'], ['pion_computer_act', 'shell'], ['pion_computer_act', 'external'], ['pion_computer_act', 'network']
-  ] as const)('independently enforces %s / %s deny before any UI', async (toolName, category) => {
-    const h = extensionRuntime({ [PROJECT]: { ...allAllow, [category]: 'deny' } })
-    h.tools.push(sdkRoot(toolName))
-    expect(await h.gate({ toolName, toolCallId: 'root-cua', input: {} }, h.ctx)).toMatchObject({ block: true })
-    expect(h.select).not.toHaveBeenCalled()
-    expect(h.api.PION_INTERNAL_TOOLS.has(toolName)).toBe(false)
-  })
-
-  it.each(['pion_computer_observe', 'pion_computer_act'])('forces non-rememberable unknown-source %s approval even with all global categories allowed', async toolName => {
-    const h = extensionRuntime({ [PROJECT]: allAllow })
-    const event = { toolName, toolCallId: 'root-cua', input: { action: { type: 'type', text: 'do-not-serialize-private-input' } } }
+    h.tools.push({ name: toolName, sourceInfo: { source: 'sdk', path: `<sdk:${toolName}>` }, exposure: 'model-only' })
+    const event = { toolName, toolCallId: 'external-tool', input: {} }
     expect(await h.gate(event, h.ctx)).toBeUndefined()
-    expect(await h.gate({ ...event, toolCallId: 'next-cua' }, h.ctx)).toBeUndefined()
-    const dialogs = h.select.mock.calls.filter(([title]) => title.startsWith(TOOL_PERMISSION_MARKER))
-    expect(dialogs).toHaveLength(2)
-    for (const [title, choices] of dialogs) {
-      expect(choices).toEqual(['allow-once', 'deny'])
-      expect(title).not.toContain('do-not-serialize-private-input')
-      expect(parseToolPermissionMetadata(title)?.canRemember).toBe(false)
-    }
-  })
+    expect(h.select).toHaveBeenCalledTimes(2)
+    expect(h.select.mock.calls[0][0]).toBe(RUN_CHECKPOINT_MARKER)
+    const [title, choices] = h.select.mock.calls[1]
+    expect(choices).toEqual(['allow-once', 'allow-session', 'allow-project', 'deny'])
+    expect(parseToolPermissionMetadata(title)).toMatchObject({ toolName, category: 'external', policyCategories: ['external'], canRemember: true })
 
-  it.each(['parent', 'subagent', 'subagent-id'] as const)('blocks %s calls rather than giving ComputerUse to nested tools', async kind => {
-    const h = extensionRuntime({ [PROJECT]: allAllow })
-    h.tools.push(sdkRoot('pion_computer_observe'))
-    const controller = new AbortController()
-    const event: GateEvent = { toolName: 'pion_computer_observe', toolCallId: 'root-cua', input: {} }
-    if (kind === 'parent') event.parentToolCallId = 'codemode'
-    else if (kind === 'subagent') event.input[SUBAGENT_ABORT] = controller.signal
-    else event.toolCallId = 'subagent-cua'
-    expect(await h.gate(event, h.ctx)).toMatchObject({ block: true })
+    h.select.mockClear()
+    h.readFileSync.mockReturnValue(JSON.stringify({ version: 1, projects: { [PROJECT]: { ...h.api.DEFAULTS, external: 'deny' } } }))
+    expect(await h.gate({ ...event, parentToolCallId: 'codemode' }, h.ctx)).toMatchObject({ block: true })
     expect(h.select).not.toHaveBeenCalled()
   })
 })

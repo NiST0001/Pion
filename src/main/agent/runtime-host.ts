@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import {
   createAgentSessionFromServices, createAgentSessionRuntime, createAgentSessionServices,
   getAgentDir, resolveModelScopeWithDiagnostics, SessionManager, SettingsManager,
-  type CreateAgentSessionRuntimeFactory, type AgentSession, type ModelRuntime
+  type CreateAgentSessionRuntimeFactory, type AgentSession
 } from '@earendil-works/pi-coding-agent'
 import { createAskUserTool } from './ask-user'
 import { createConversationTiming } from './conversation-timing'
@@ -13,8 +13,7 @@ import { readCapabilityResources } from '../capability-catalogue'
 import { applyCapabilityMcpRegistrations, capabilityMcpRegistrationItems, loadCapabilityMcpConfiguration } from './capability-mcp'
 import { capabilityResourceSettings, createCapabilityPolicy, immutableCapabilityPreferences } from './capability-policy'
 import { createImageGenerationTool } from './image-generation'
-import { createComputerUseAgentChannel, createComputerUseTools } from './computer-use'
-import { createComputerUseModelGate, type ComputerUseModelGate } from './computer-use-model-gate'
+import { createLegacyDesktopHistoryBoundary } from './legacy-desktop-history'
 import { createMcpStatusObserver, type McpStatusReadSlot } from './mcp-status-observer'
 import { createSubagentControl, createSubagentRunner } from './subagents'
 import { createSubagentSessionPublisher, type SubagentSessionPublisher } from './subagent-session-observer'
@@ -47,14 +46,14 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
   // keeps its slot until it really settles, without blocking ordinary startup.
   const mcpReadSlot: McpStatusReadSlot = { busy: false }
   let previousSubagentPublisher: SubagentSessionPublisher | undefined
-  let previousComputerUseGate: ComputerUseModelGate | undefined
+  let retireHistoryBoundary: (() => void) | undefined
   let previousNativeClose: ReturnType<typeof createPionNativeMcpCloseBarrier> | undefined
   let previousCapabilityPolicy: ReturnType<typeof createCapabilityPolicy> | undefined
   const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
     // Each backend belongs to one project. Cross-project switches must go
     // through AgentBridge, which checks the target project's trust first.
     if (relative(root, resolve(cwd)) !== '' || relative(root, resolve(sessionManager.getCwd())) !== '') throw new Error('跨项目会话切换必须由 Pion 工作台发起')
-    previousComputerUseGate?.retire()
+    retireHistoryBoundary?.()
     previousSubagentPublisher?.halt()
     previousCapabilityPolicy?.retire()
     // SDK swallows lifecycle-handler errors. Check the previous native MCP's
@@ -66,16 +65,11 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
       cwd, agentDir, projectTrusted: options.approved, preferences
     }) : undefined
     let parent: AgentSession
-    let models: ModelRuntime
+    let historyBoundary: ReturnType<typeof createLegacyDesktopHistoryBoundary>
     let capabilityPolicy: ReturnType<typeof createCapabilityPolicy> | undefined
     const runtimeId = randomUUID()
     const timing = createConversationTiming(runtimeId)
-    const computerUseNonce = process.env.PION_COMPUTER_USE_AGENT_NONCE
-    let computerUseGate: ComputerUseModelGate
-    let computerUse: ReturnType<typeof createComputerUseTools>
-    const computerUseCurrent = () => previousComputerUseGate === computerUseGate && !!parent
-    const computerUseChannel = createComputerUseAgentChannel({ runtimeId, nonce: computerUseNonce,
-      createContext: () => parent?.extensionRunner?.createCommandContext(), isCurrent: computerUseCurrent })
+
     // SDK replacement fences every old display callback before creating the
     // next runtime. Capture the real RPC command context only at tool execute.
     const subagentPublisher = createSubagentSessionPublisher({
@@ -83,9 +77,11 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
       createContext: () => parent?.extensionRunner?.createCommandContext()
     })
     previousSubagentPublisher = subagentPublisher
-    const subagents = createSubagentControl(createSubagentRunner(() => parent, () => models, cwd, agentDir), undefined, subagentPublisher,
+    const runSubagent = createSubagentRunner(() => parent, () => historyBoundary.models, cwd, agentDir,
+      (manager) => historyBoundary.createChild(manager))
+    const subagents = createSubagentControl(runSubagent, undefined, subagentPublisher,
       // Read only this existing runtime's snapshot. No refresh, login or auth lookup.
-      () => models.getAvailableSnapshot().slice(0, 4096).map(({ provider, id }) => ({ provider, id })),
+      () => historyBoundary.models.getAvailableSnapshot().slice(0, 4096).map(({ provider, id }) => ({ provider, id })),
       () => capabilityPolicy?.isToolEnabled('pion_subagents') ?? true, () => capabilityPolicy?.refreshNotice())
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: options.approved })
     // Capture raw and resolved tools together: ResourceLoader.reload may reread
@@ -128,32 +124,12 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
     // Only the resource loader keeps the read-only resource-list facade. Model,
     // session and user settings retain their original public manager/receiver.
     services.settingsManager = settingsManager
-    // Install at the actual runtime boundary before AgentSession constructs its
-    // streamFn, ModelRegistry, compaction/summaries and idle cache warmer. Keep
-    // the gate even when development tools are disabled: restored screenshot
-    // history must not silently regain ordinary model egress.
-    // Keep only the compiled image tool's delayed Codex OAuth resolver outside
-    // the history facade. Its independent Images request carries no SDK history;
-    // ordinary model/summary/compaction services below must retain the gate.
-    const imageModelRuntime = services.modelRuntime
-    computerUseGate = createComputerUseModelGate(imageModelRuntime, {
-      runtimeId, sessionManager, settingsManager,
-      isCurrent: computerUseCurrent,
-      authorize: (model, signal) => computerUse.authorizeEgress(model, signal),
-      assertObservation: computerUseChannel.assertObservation,
-      watch: (model, signal) => {
-        const request = computerUseChannel.watch(model, signal)
-        return { watchRequestId: request.watchRequestId, isAcknowledged: request.isAcknowledged,
-          result: request.result.then(response => ({ scopeRevision: response.scopeRevision! })) }
-      },
-      unwatch: async (model, watchRequestId) => { await computerUseChannel('unwatch', model, { watchRequestId }) }
-    })
-    previousComputerUseGate = computerUseGate
-    services.modelRuntime = computerUseGate.models
-    computerUse = createComputerUseTools({ runtimeId, nonce: computerUseNonce,
-      enabled: process.env.PION_COMPUTER_USE_AGENT_DEVELOPMENT === '1' && !!computerUseNonce,
-      sessionManager, getSession: () => parent, getModels: () => services.modelRuntime,
-      channel: computerUseChannel, gate: computerUseGate, isCurrent: computerUseCurrent })
+    // Pinned SDK stream, ModelRegistry, summaries and cache warming share this
+    // runtime. The independent built-in Images API receives no session history.
+    const rawModelRuntime = services.modelRuntime
+    historyBoundary = createLegacyDesktopHistoryBoundary(rawModelRuntime, sessionManager)
+    retireHistoryBoundary = historyBoundary.retire
+    services.modelRuntime = historyBoundary.models
     const patterns = settingsManager.getEnabledModels()
     const scope = patterns?.length
       ? await resolveModelScopeWithDiagnostics(patterns, services.modelRuntime, { signal: AbortSignal.timeout(15_000) })
@@ -167,8 +143,8 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
       cwd,
       // Resolve only this backend's OAuth after the tool's existing permission
       // and input gates; do not expose the raw runtime to SDK/extensions.
-      getAuth: (overrides) => imageModelRuntime.getAuth('openai-codex', overrides)
-    }), ...computerUse.tools]
+      getAuth: (overrides) => rawModelRuntime.getAuth('openai-codex', overrides)
+    })]
     const toolOptions = capabilityPolicy?.initialize(customTools, defaultTools,
       () => services.resourceLoader.getSkills().skills)
     const created = await createAgentSessionFromServices({
@@ -182,9 +158,12 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
     // SDK initial subset before RPC session_start can auto-activate MCP helpers.
     if (!capabilityPolicy) loadout.initialize(created.session.getActiveToolNames())
     parent = created.session
-    models = services.modelRuntime
     timing.attach(parent)
-    computerUse.attach(parent)
+    const dispose = parent.dispose.bind(parent)
+    parent.dispose = () => {
+      historyBoundary.retire()
+      dispose()
+    }
     return { ...created, services, diagnostics: [...services.diagnostics, ...scope.diagnostics] }
   }
   return createAgentSessionRuntime(createRuntime, { cwd: root, agentDir, sessionManager })

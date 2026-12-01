@@ -28,20 +28,18 @@ describe('reclaimCompletedToolReceipts', () => {
     expect(receipts.size).toBe(0)
   })
 
-  it('protects running, unconsumed and ComputerUse receipts plus their parent/root ancestors', () => {
+  it('protects running and unconsumed receipts plus their parent/root ancestors', () => {
     const receipts: Receipts = new Map()
-    for (const id of ['running', 'unconsumed', 'cua']) {
+    for (const id of ['running', 'unconsumed']) {
       receipts.set(`${id}-root`, receipt(`${id}-root`))
       receipts.set(`${id}-parent`, receipt(`${id}-parent`, { rootId: `${id}-root` }))
       receipts.set(id, receipt(id, { parentId: `${id}-parent`, rootId: `${id}-root`,
-        ...(id === 'running' ? { state: 'running' } : id === 'unconsumed' ? { usageConsumed: false } : {
-          computerUseSource: { version: 1, runtimeId: 'runtime', runtimeNonce: 'nonce' }
-        }) }))
+        ...(id === 'running' ? { state: 'running' } : { usageConsumed: false }) }))
     }
-    receipts.set('free', receipt('free'))
+    receipts.set('free', receipt('free', { name: 'pion_computer_observe' }))
     const index = archive()
     expect(reclaimCompletedToolReceipts(receipts, 'scope', index)).toBe(1)
-    expect([...receipts.keys()]).toHaveLength(9)
+    expect([...receipts.keys()]).toHaveLength(6)
     expect(index.remember).toHaveBeenCalledWith('scope', ['free'])
   })
 

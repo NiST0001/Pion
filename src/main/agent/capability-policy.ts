@@ -15,7 +15,7 @@ import { sessionMode } from './wire'
 const CORE = new Set<string>(PI_CORE_TOOL_NAMES)
 const PLAN_READ_ONLY = new Set<string>(PLAN_READ_ONLY_BUILTIN_TOOL_NAMES)
 const DEFAULT_TOOLS = ['read', 'bash', 'edit', 'write']
-const PION_TOOLS = new Set(['pion_task', 'pion_ask_user', 'pion_subagents', 'pion_generate_image', 'pion_computer_observe', 'pion_computer_act'])
+const PION_TOOLS = new Set(['pion_task', 'pion_ask_user', 'pion_subagents', 'pion_generate_image'])
 const RESOURCE_KEYS = ['packages', 'extensions', 'skills', 'prompts', 'themes'] as const
 const TOOL_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/
 type Loadout = ReturnType<typeof createPionNativeLoadoutBoundary>

@@ -141,7 +141,7 @@ it('minimal keeps only real Pi core sources, rejects impersonation and defaults 
   const overrides = Object.fromEntries(PI_CORE_TOOL_NAMES.map((name) => [`tool:${name}`, true]))
   const host = await fixture(preferences({ tool: false, extension: false, mcp: false, skill: false }, overrides), {
     extensions: [(api) => { pi = api; api.registerTool(tool('read')); api.registerTool(tool('codemode')); api.registerTool(tool('pion_task')); api.on('session_start', restoreHistory) }],
-    customTools: ['pion_ask_user', 'pion_subagents', 'pion_generate_image', 'pion_computer_observe', 'pion_computer_act'].map((name) => tool(name))
+    customTools: ['pion_ask_user', 'pion_subagents', 'pion_generate_image'].map((name) => tool(name))
   })
   expect(host.session.getActiveToolNames().sort()).toEqual([...PI_CORE_TOOL_NAMES].sort())
   expect(restoreHistory).toHaveBeenCalledOnce()
