@@ -1,6 +1,5 @@
-/** Transitional owner view matching only the identity/liveness facts used by
- * AgentBridge. The composition root owns this object and its frame identity;
- * it must never be constructed from an untrusted RPC payload.
+/** Plain Node owner view used by AgentBridge. The composition root creates
+ * this object and its frame identity independently of all RPC payloads.
  */
 export interface AgentHostWindow {
   isDestroyed(): boolean
@@ -13,8 +12,8 @@ export interface AgentHostWindow {
 }
 
 /** Explicit services supplied by the composition root, without a fallback profile.
- * Electron keeps its synchronous port; native composition retains the original
- * async operation until a genuine interface ACK or actual document closure.
+ * The native clipboard composition retains the original async operation until
+ * a genuine interface ACK or actual document closure.
  */
 export interface AgentHostServices {
   /** Host-owned opt-in for scoped events from already-owned inactive backends. */

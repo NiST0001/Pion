@@ -26,7 +26,7 @@ import { DOCK_PANELS, normalizeDockLayout } from '../native-layout-migration'
 
 export const AGENT_METHODS = ['display.read', 'display.collections', 'display.favorite.set', 'display.layout.set', 'clipboard.ack', 'business.request', 'control.status', 'agent.start', 'agent.stop', 'agent.send', 'agent.abort', 'agent.queue', 'agent.mode.set', 'agent.yolo.set',
   'resources.preview', 'resources.open', 'generated.list', 'generated.preview', 'generated.reference', 'references.list', 'references.prepare', 'references.release', 'references.preview', 'attachments.prepare', 'attachments.importClipboard', 'attachments.release', 'attachments.preview', 'queue.remove', 'queue.edit', 'queue.send',
-  'project.list', 'project.worktrees', 'project.add', 'project.remove', 'project.select', 'conversation.select', 'conversation.start', 'conversation.resume', 'conversation.send', 'conversation.abort', 'reading.get', 'reading.set', 'drafts.load', 'drafts.bind', 'drafts.save', 'drafts.clear', 'drafts.list',
+  'project.list', 'project.worktrees', 'project.catalog', 'project.add', 'project.remove', 'project.select', 'conversation.select', 'conversation.start', 'conversation.resume', 'conversation.send', 'conversation.abort', 'reading.get', 'reading.set', 'drafts.load', 'drafts.bind', 'drafts.save', 'drafts.clear', 'drafts.discardLocal', 'drafts.list',
   ...NATIVE_TEXT_METHODS,
   'session.state', 'session.list', 'session.switch', 'session.new', 'session.entries', 'session.history.page', 'session.history.index',
   'pending.target', 'permission.pending', 'permission.resolve', 'permission.policy.get', 'permission.policy.set', 'project.trust.get', 'project.trust.set',
@@ -46,6 +46,7 @@ export interface AgentDomainParameters extends NativeHistoryParameters, NativeWo
   'resources.preview': NativeRemoteResourceParams
   'resources.open': NativeRemoteResourceParams
   'drafts.list': NativeDraftListParams
+  'drafts.discardLocal': NativeDraftParameters['drafts.discardLocal']
   'drafts.bind': NativeDraftParameters['drafts.bind'] & { target: NativeConversationParameters['conversation.select']['target'] }
   'drafts.load': NativeDraftParameters['drafts.load'] & { target: NativeConversationParameters['conversation.select']['target'] }
   'drafts.save': NativeDraftParameters['drafts.save'] & { target: NativeConversationParameters['conversation.select']['target'] }
@@ -165,6 +166,7 @@ export function parseAgentRequest(input: string): AgentRequest {
     case 'generated.list': case 'generated.preview': case 'generated.reference':
       parseNativeGeneratedImageParams(v.method, JSON.stringify(p)); valid = true; break
     case 'drafts.list': parseNativeDraftListParams(JSON.stringify(p)); valid = true; break
+    case 'drafts.discardLocal': parseNativeDraftParams(v.method, JSON.stringify(p)); valid = true; break
     case 'drafts.load': case 'drafts.bind': case 'drafts.save': case 'drafts.clear': {
       if (!p || typeof p !== 'object' || Array.isArray(p) || !Object.hasOwn(p, 'target')) break
       const { target: rawTarget, ...data } = p as Record<string, unknown>
@@ -194,7 +196,7 @@ export function parseAgentRequest(input: string): AgentRequest {
     case 'attachments.preview': parseNativeAttachmentPreviewParams(JSON.stringify(p)); valid = true; break
     case 'attachments.prepare': case 'attachments.importClipboard': case 'attachments.release': parseNativeAttachmentParams(v.method, JSON.stringify(p)); valid = true; break
     case 'queue.remove': case 'queue.edit': case 'queue.send': parseNativeQueueParams(v.method, JSON.stringify(p)); valid = true; break
-    case 'project.list': case 'project.worktrees': parseNativeWorkspaceParams(v.method, JSON.stringify(p)); valid = true; break
+    case 'project.list': case 'project.worktrees': case 'project.catalog': parseNativeWorkspaceParams(v.method, JSON.stringify(p)); valid = true; break
     case 'project.add': case 'project.remove': parseProjectMutation(JSON.stringify(p)); valid = true; break
     case 'project.select': parseProjectSelection(JSON.stringify(p)); valid = true; break
     case 'conversation.select': case 'conversation.start': case 'conversation.resume': case 'conversation.send': case 'conversation.abort':

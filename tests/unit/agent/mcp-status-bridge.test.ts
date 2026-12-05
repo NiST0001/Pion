@@ -9,17 +9,7 @@ import {
   MCP_STATUS_WIDGET_KEY
 } from '../../../src/shared/mcp'
 import type { McpStatusNotice, McpStatusSnapshot, McpStatusTarget } from '../../../src/shared/mcp'
-import { IPC, IPC_EVENTS } from '../../../src/shared/ipc'
-import type { PionApi } from '../../../src/shared/pion-api'
-
-const electron = vi.hoisted(() => ({
-  exposeInMainWorld: vi.fn(), invoke: vi.fn(), on: vi.fn(), off: vi.fn(), send: vi.fn()
-}))
-vi.mock('electron', () => ({
-  BrowserWindow: {},
-  contextBridge: { exposeInMainWorld: electron.exposeInMainWorld },
-  ipcRenderer: { invoke: electron.invoke, on: electron.on, off: electron.off, send: electron.send }
-}))
+import { IPC_EVENTS } from '../../../src/shared/ipc'
 
 const NOW = 1_700_000_000_000
 const cwd = '/project/worktree'
@@ -410,28 +400,4 @@ describe('private MCP notifications', () => {
     expect(h.backend.liveState!.revision).toBe(0)
   })
 
-})
-
-describe('typed preload MCP channel', () => {
-  beforeEach(mockClock)
-  it('invokes only the read channel and subscribes/unsubscribes only the dedicated event', async () => {
-    await import('../../../src/preload/index')
-    const api = electron.exposeInMainWorld.mock.calls[0][1] as Pick<PionApi, 'getMcpStatus' | 'onMcpStatus'>
-    const target = { cwd, sessionPath, backendId: 'selected-backend' }
-    const snapshot: McpStatusSnapshot = { availability: 'native', phase: 'ready', servers: [],
-      diagnosticsOmitted: false, ...target, revision: 1, receivedAt: NOW }
-    const result = Promise.resolve(snapshot)
-    electron.invoke.mockReturnValueOnce(result)
-    expect(api.getMcpStatus(target)).toBe(result)
-    expect(electron.invoke).toHaveBeenCalledExactlyOnceWith(IPC.AgentMcpStatus, target)
-    const listener = vi.fn()
-    const unsubscribe = api.onMcpStatus(listener)
-    const wrapped = electron.on.mock.calls[0][1] as (event: unknown, snapshot: McpStatusSnapshot) => void
-    expect(electron.on).toHaveBeenCalledExactlyOnceWith(IPC_EVENTS.AgentMcpStatus, wrapped)
-    wrapped({ rawIpcEvent: true }, snapshot)
-    expect(listener).toHaveBeenCalledExactlyOnceWith(snapshot)
-    unsubscribe()
-    expect(electron.off).toHaveBeenCalledExactlyOnceWith(IPC_EVENTS.AgentMcpStatus, wrapped)
-    expect(electron.send).not.toHaveBeenCalled()
-  })
 })

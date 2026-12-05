@@ -2,11 +2,12 @@
 
 use std::ops::Range;
 
-use gpui::{AvailableSpace, Div, KeyDownEvent, MouseButton, Point, ScrollHandle, size};
+use gpui::{AvailableSpace, Div, KeyDownEvent, MouseButton, Point, Rgba, ScrollHandle, size};
 use pion_native_dev::conversation_state::{desktop_command_name, retired_slash_command};
 
 use super::*;
-use crate::{chat_view::{OverlayGlass, overlay_glass_layer}, slash_catalog::{self, Command, Trigger}};
+use crate::{chat_view::{OverlayGlass, overlay_glass_layer}, glass_window::popup_replay_barrier,
+    slash_catalog::{self, Command, Trigger}};
 
 const LABEL: &str = "斜杠命令 · 仅本地补全";
 const LABEL_HEIGHT: f32 = 30.;
@@ -28,6 +29,13 @@ struct Press {
 }
 
 #[derive(Default)]
+struct HoverFade {
+    curve: ScalarTransition,
+    hovered: bool,
+    displayed: f32,
+}
+
+#[derive(Default)]
 pub(super) struct SlashState {
     armed: bool,
     skip_completion_change: bool,
@@ -40,6 +48,8 @@ pub(super) struct SlashState {
     glass: Option<OverlayGlass>,
     press: Option<Press>,
     held_confirm: Option<Confirm>,
+    hovered: Option<&'static str>,
+    hover_fades: HashMap<&'static str, HoverFade>,
 }
 
 impl SlashState {
@@ -47,6 +57,8 @@ impl SlashState {
         self.generation = self.generation.wrapping_add(1);
         self.mounted.set(None);
         self.press = None;
+        self.hovered = None;
+        self.hover_fades.clear();
         if let Some(glass) = &self.glass { glass.set(None); }
     }
 
@@ -166,6 +178,20 @@ fn step(selected: usize, count: usize, down: bool) -> usize {
     if down { (selected + 1) % count } else { (selected + count - 1) % count }
 }
 
+fn row_fill(ink: Rgba, forced: bool, selected: bool, gain: f32) -> Rgba {
+    if forced {
+        // High contrast uses static fills; the selected title stays underlined.
+        rgb(match (selected, gain > 0.) {
+            (true, true) => 0x505050,
+            (true, false) => 0x383838,
+            (false, true) => 0x242424,
+            (false, false) => 0x000000,
+        })
+    } else {
+        ink.opacity(if selected { 0.18 + gain * 0.14 } else { gain * 0.18 })
+    }
+}
+
 impl MainView {
     pub(crate) fn with_slash_glass(mut self, glass: OverlayGlass) -> Self {
         self.slash_glass = Some(glass);
@@ -239,33 +265,74 @@ impl MainView {
 
     pub(super) fn slash_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<SlashOverlay> {
         if let Some(glass) = &self.slash_glass { glass.set(None); }
-        let (generation, rows, selected, scroll, mounted, label) = self.composer.update(cx, |view, cx| {
+        let forced = self.forced_colors;
+        let immediate = forced || cx.reduce_motion();
+        let now = self.started.elapsed().as_secs_f64();
+        let (generation, rows, selected, scroll, mounted, label, animating) = self.composer.update(cx, |view, cx| {
             view.slash.glass = self.slash_glass.clone();
             view.sync_slash(false, window, cx);
-            let slash = &view.slash;
+            let slash = &mut view.slash;
             slash.trigger.as_ref()?;
+            let mounted = slash.mounted.get().is_some();
+            if !mounted { slash.hovered = None; }
+            if immediate || !mounted { slash.hover_fades.clear(); }
+            let (mut rows, mut animating) = (Vec::with_capacity(slash.rows.len()), false);
+            for &command in &slash.rows {
+                let hovered = slash.hovered == Some(command.name);
+                let gain = if immediate { if hovered { 1. } else { 0. } }
+                    else if hovered || slash.hover_fades.contains_key(command.name) {
+                        let fade = slash.hover_fades.entry(command.name).or_default();
+                        if hovered != fade.hovered {
+                            fade.hovered = hovered;
+                            fade.curve = ScalarTransition::new(fade.displayed);
+                            fade.curve.retarget(now, if hovered { 1. } else { 0. }, if hovered { 0.160 } else { 0.220 });
+                        }
+                        let gain = fade.curve.sample(now);
+                        fade.displayed = gain;
+                        let moving = fade.curve.active(now);
+                        animating |= moving;
+                        if !moving && !hovered { slash.hover_fades.remove(command.name); }
+                        gain
+                    } else { 0. };
+                rows.push((command, gain));
+            }
             let label = if view.backend_command_admitted { "斜杠命令" } else { LABEL };
-            Some((slash.generation, slash.rows.clone(), slash.selected, slash.scroll.clone(), slash.mounted.clone(), label))
+            Some((slash.generation, rows, slash.selected, slash.scroll.clone(), slash.mounted.clone(), label, animating))
         })?;
-        let ink = rgb(if self.forced_colors { 0xffffff } else { 0xe8f4f5 });
-        let soft = rgb(if self.forced_colors { 0xffffff } else { 0xc1d1d4 });
-        let forced = self.forced_colors;
+        let ink = rgb(if forced { 0xffffff } else { 0xe8f4f5 });
+        let soft = rgb(if forced { 0xffffff } else { 0xc1d1d4 });
         let num_rows = rows.len().max(1);
+        let glass = self.slash_glass.as_ref().filter(|_| !forced);
         let panel = div().id("slash-panel").relative().size_full().rounded(px(CORNER)).overflow_hidden().occlude()
             .flex().flex_col().text_color(ink)
             .when(forced, |panel| panel.bg(rgb(0x000000)).border_1().border_color(ink))
-            .children(self.slash_glass.as_ref().filter(|_| !forced).map(|glass| overlay_glass_layer(glass, CORNER)))
+            .children(glass.map(|glass| overlay_glass_layer(glass, CORNER)))
             .child(div().h(px(LABEL_HEIGHT)).flex_none().flex().items_center().px(px(14.))
                 .text_size(px(12.)).truncate().child(label))
             .child(div().id("slash-list").min_h(px(0.)).flex_1().overflow_y_scroll().track_scroll(&scroll)
                 .when(rows.is_empty(), |list| list.child(
                     div().px(px(14.)).h(px(ROW_HEIGHT)).flex().items_center().text_size(px(14.))
                         .text_color(soft).child("没有匹配的命令")))
-                .children(rows.into_iter().enumerate().map(|(i, Command { name, description, source })| {
-                    div().id((ElementId::from("slash-row"), name)).h(px(ROW_HEIGHT)).flex_none().flex().flex_col().justify_center()
-                        .mx(px(6.)).px(px(8.)).rounded(px(8.)).border_1().border_color(gpui::transparent_black())
-                        .when(i == selected, |d| d.border_color(ink)).hover(|d| d.border_color(soft))
+                .children(rows.into_iter().enumerate().map(|(i, (Command { name, description, source }, gain))| {
+                    let selected = i == selected;
+                    let id = (ElementId::from(("slash-row", generation)), name);
+                    div().id(id).h(px(ROW_HEIGHT)).flex_none().flex().flex_col().justify_center()
+                        .mx(px(6.)).px(px(8.)).rounded(px(8.))
+                        .when(selected || gain > 0., |row| row.bg(row_fill(ink, forced, selected, gain)))
                         .cursor_pointer()
+                        .on_hover(cx.listener(move |this, over: &bool, window, cx| {
+                            let changed = this.composer.update(cx, |view, _| {
+                                let slash = &mut view.slash;
+                                if slash.generation != generation || slash.mounted.get().is_none() { return false; }
+                                if *over && window.is_window_active() && slash.hovered != Some(name) {
+                                    slash.hovered = Some(name);
+                                } else if !*over && slash.hovered == Some(name) {
+                                    slash.hovered = None;
+                                } else { return false; }
+                                true
+                            });
+                            if changed { cx.notify(); }
+                        }))
                         .capture_any_mouse_down(cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                             window.prevent_default(); // Keep Textarea as the caret and IME owner.
                             this.composer.update(cx, |view, cx| {
@@ -288,20 +355,24 @@ impl MainView {
                             });
                         }))
                         .child(div().flex().items_center().justify_between().gap(px(6.))
-                            .child(div().min_w(px(0.)).truncate().text_size(px(15.)).child(format!("/{name}")))
+                            .child(div().min_w(px(0.)).truncate().text_size(px(15.))
+                                .when(selected, |title| title.underline()).child(format!("/{name}")))
                             .child(div().flex_none().text_size(px(11.)).text_color(soft)
                                 .child(if source == "pion" { "Pion" } else { "内置" })))
                         .child(div().truncate().text_size(px(12.)).text_color(soft).child(description))
                 })));
-        Some(SlashOverlay { panel, generation, num_rows, mounted })
+        let replay_glass = glass.filter(|_| self.oneiron).cloned();
+        Some(SlashOverlay { panel, replay_glass, generation, num_rows, mounted, animating })
     }
 }
 
 pub(super) struct SlashOverlay {
     panel: DivWithId,
+    replay_glass: Option<OverlayGlass>,
     generation: u64,
     num_rows: usize,
     mounted: Rc<Cell<Option<Mounted>>>,
+    animating: bool,
 }
 
 type DivWithId = gpui::Stateful<Div>;
@@ -311,10 +382,19 @@ impl SlashOverlay {
         let bounds = shell.and_then(|shell| panel_bounds(shell, window.content_mask().bounds, self.num_rows));
         self.mounted.set(bounds.map(|bounds| Mounted { generation: self.generation, bounds }));
         let bounds = bounds?;
+        if self.animating { window.request_animation_frame(); }
         let exact = |length| AvailableSpace::Definite(length);
-        let mut panel = self.panel.w(bounds.size.width).h(bounds.size.height).into_any_element();
-        panel.prepaint_as_root(bounds.origin, size(exact(bounds.size.width), exact(bounds.size.height)), window, cx);
-        Some(panel)
+        let panel = self.panel.w(bounds.size.width).h(bounds.size.height);
+        let mut overlay = if let Some(glass) = self.replay_glass {
+            // Close the captured span before painting any part of the panel.
+            // The marker uses the pane mask, outside the panel's own overflow clip.
+            div().relative().w(bounds.size.width).h(bounds.size.height)
+                .child(popup_replay_barrier([&glass], true)).child(panel).into_any_element()
+        } else {
+            panel.into_any_element()
+        };
+        overlay.prepaint_as_root(bounds.origin, size(exact(bounds.size.width), exact(bounds.size.height)), window, cx);
+        Some(overlay)
     }
 }
 
@@ -341,6 +421,16 @@ mod tests {
         assert_eq!(to_utf16(draft, 3..7), Some(1..5));
         assert_eq!(to_utf16(draft, 1..7), None);
         assert_eq!(to_utf16(draft, 3..9), None);
+    }
+
+    #[test]
+    fn row_feedback_uses_background_gain_and_keeps_selection_distinct() {
+        let ink = rgb(0xe8f4f5);
+        let opacity = |gain| row_fill(ink, false, false, gain).a;
+        assert_eq!(opacity(0.), 0.);
+        assert!(opacity(0.) < opacity(0.5) && opacity(0.5) < opacity(1.));
+        assert!(row_fill(ink, false, true, 1.).a > opacity(1.));
+        assert_ne!(row_fill(ink, true, true, 0.), row_fill(ink, true, false, 1.));
     }
 
     #[test]

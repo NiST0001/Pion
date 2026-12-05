@@ -1,12 +1,13 @@
 import { expect, it } from 'vitest'
 import { ConnectionOwner } from '../../../../src/host/connection-owner'
 
-it('registers before re-entry and shares a real drain while rejecting stale publication', async () => {
+it.each(['promise', 'thenable'] as const)('registers before re-entry and drains an actual %s while rejecting stale publication', async kind => {
   const owner = new ConnectionOwner()
   let finish!: (value: string) => void
   const result = owner.run(() => {
     expect(owner.pendingCount).toBe(1)
-    return new Promise<string>(resolve => { finish = resolve })
+    const actual = new Promise<string>(resolve => { finish = resolve })
+    return kind === 'thenable' ? { then: actual.then.bind(actual) } : actual
   })
   const rejected = result.catch(error => error)
   const drain = owner.drain()

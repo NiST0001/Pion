@@ -9,6 +9,9 @@ const W: u32 = 128;
 const H: u32 = 64;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
+#[cfg(target_os = "linux")]
+mod lamp_cache_gpu_tests { include!("lamp_cache_gpu_tests.rs"); }
+include!("composer_corner_pixels.rs");
 include!("lens_front_core_gpu_tests.rs");
 include!("lens_rear_reflection_gpu_tests.rs");
 include!("lens_lamp_bevel_gpu_tests.rs");
@@ -222,6 +225,81 @@ fn idx(x: u32, y: u32) -> usize { (y * W + x) as usize }
 fn code(frame: &Frame, x: u32, y: u32) -> u8 { frame.rgba[4*idx(x,y)] }
 fn energy(p: [f32; 4]) -> f32 { 0.2126*p[0] + 0.7152*p[1] + 0.0722*p[2] }
 fn close_code(actual: u8, expected: u8) -> bool { actual.abs_diff(expected) <= 2 }
+
+#[test]
+#[ignore = "explicit headless readback on a hardware Vulkan GPU"]
+fn glass_reflection_recipe_keeps_transmission_and_direct_lights() {
+    use crate::glass_surface::ChatGlassSurface;
+    use super::{lens_hardware_fixture_with_options, RenderOptions};
+
+    let viewport = [W as f32, H as f32];
+    let surface = |x, y, width, height, corner_radius| GlassSurface {
+        x, y, width, height, corner_radius, viewport_width: viewport[0], viewport_height: viewport[1],
+    };
+    let patch = |surface| ChatGlassSurface { surface, clip: [0.0, 0.0, viewport[0], viewport[1]] };
+    let light = |id, center| UiLight { id, center, viewport, power: 0.4, color: [1.0, 0.26, 0.02],
+        shape: UiLightShape::Segment { end: [center[0] + 4.0, center[1]], stroke: 2.0 } };
+    let centers = [[25.5, 20.5], [65.5, 19.5], [104.5, 31.5], [69.5, 43.5]];
+    // >8 emitters exercise the optical tile mask in the full recipe. The
+    // unchanged resolve must keep the direct cores in either recipe.
+    let lamps: Vec<_> = centers.into_iter().chain((0..5).map(|i| [8.5 + 9.0 * i as f32, 59.5]))
+        .enumerate().map(|(i, xy)| light(i as u64 + 1, xy)).collect();
+    let pixels = media(|x, y| [35 + 10 * (x % 7) as u8, 80 + 5 * (y % 7) as u8, 98, 255]);
+    let run = |glass_reflections| {
+        let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
+            RenderOptions { glass_reflections, ..Default::default() });
+        r.set_glass_panels(None, None).unwrap();
+        r.set_oneiron_ui(true).unwrap();
+        r.set_glass_surface(surface(44.0, 28.25, 47.0, 26.0, 0.0)).unwrap();
+        r.set_oneiron_layout_glass(&[patch(surface(51.0, 8.0, 31.0, 23.0, 3.0))],
+            &[(patch(surface(91.0, 19.0, 31.0, 28.0, 3.0)), 0.40)],
+            &[patch(surface(6.0, 8.0, 38.0, 25.0, 0.0))]).unwrap();
+        for (c, v) in [(Control::ReflectionStrength, 0.8), (Control::ReflectionRoughness, 0.1),
+            (Control::EdgeWidth, 0.07), (Control::Opacity, 0.55), (Control::BackgroundBlur, 0.4)] {
+            edit(&mut r, c, v);
+        }
+        r.update_media_background(1, 1, W, H, &pixels).unwrap();
+        let probe = Probe::new(&r);
+        let unlit = probe.draw(&mut r, "no direct lamp source");
+        r.set_ui_lights(&lamps).unwrap();
+        let lit = probe.draw(&mut r, "finite orange lamps");
+        r.set_layout_glass(&[], Some(patch(surface(61.0, 34.0, 20.0, 20.0, 10.0)))).unwrap();
+        let mounted = probe.draw(&mut r, "mounted disc over structural glass");
+        finish_hardware_fixture(&r, &errors);
+        (unlit, lit, mounted)
+    };
+    let (off_unlit, off_lit, off_mounted) = run(false);
+    no_reflection(&off_unlit, "off rear W");
+    no_reflection(&off_lit, "off lamp R and rear W");
+    no_reflection(&off_mounted, "off mounted lamp R and rear W");
+    assert!(off_lit.hdr == off_unlit.hdr, "direct lamp altered raw T");
+    for (xy, owner) in centers.into_iter().zip([3100.0, 3101.0, 3102.0, 3000.0]) {
+        let (x, y) = (xy[0] as u32 + 1, xy[1] as u32);
+        assert_eq!(off_lit.guide[idx(x, y)][3], owner);
+        assert!(energy(off_lit.hdr[idx(x, y)]) > 0.01, "missing glass transmission at {x},{y}");
+        let direct = linear_pixel(&off_lit, W, x, y)[0] - linear_pixel(&off_unlit, W, x, y)[0];
+        assert!(direct > 0.25, "missing direct orange core over receiver {owner}: {direct}");
+    }
+    let (on_unlit, on_lit, on_mounted) = run(RenderOptions::default().glass_reflections);
+    let peak = |frame: &Frame| frame.reflected.iter().copied().map(energy).fold(0.0, f32::max);
+    eprintln!("LENS recipe raw peaks: off={} on-W={} on-R+W={} mounted-on={}",
+        peak(&off_lit), peak(&on_unlit), peak(&on_lit), peak(&on_mounted));
+    assert!(peak(&on_unlit) > 0.001, "lit wallpaper must produce external W in the full recipe");
+    for xy in centers {
+        let i = idx(xy[0] as u32 + 1, xy[1] as u32);
+        assert!(energy(on_lit.reflected[i]) - energy(on_unlit.reflected[i]) > 0.001,
+            "finite lamp must contribute R in the full recipe at {xy:?}");
+    }
+    let mount = idx(70, 43);
+    assert_eq!(off_mounted.guide[mount][3], 3100.0);
+    assert!(energy(on_mounted.reflected[mount]) > 0.001, "mounted disc must reflect its lamp");
+    for (on, off) in [(&on_unlit, &off_unlit), (&on_lit, &off_lit), (&on_mounted, &off_mounted)] {
+        check_additive_hdr(on, off);
+        assert!(on.guide == off.guide, "coverage or geometry changed across recipes");
+        assert!(on.hdr.iter().zip(&off.hdr).all(|(a, b)| a[3] == b[3]), "AA guide keys changed");
+        assert!(on.reflected.iter().zip(&off.reflected).all(|(a, b)| a[3] == b[3]), "transient coverage changed");
+    }
+}
 
 fn no_reflection(frame: &Frame, label: &str) {
     for (i, p) in frame.reflected.iter().enumerate() {
@@ -600,6 +678,62 @@ fn composer_occultation_restores_chat_without_stale_glass_or_core() {
     assert!(!r.needs_frame(false), "identical chat layout must stay idle");
     assert!(Probe::new(&r).draw(&mut r, "idle repaint into a fresh target").bytes == restored.bytes);
     assert_eq!(r.settings_snapshot(false), settings);
+    finish_hardware_fixture(&r, &errors);
+}
+
+#[test]
+#[ignore = "explicit headless readback on a hardware Vulkan GPU"]
+fn glass_dispersion_separates_red_and_blue_without_moving_green() {
+    use crate::glass_surface::ChatGlassSurface;
+    use Control::*;
+    let (_, mut r, errors) = lens_hardware_fixture(FORMAT);
+    let strength = r.panel_values(false).glass_dispersion;
+    let slab = GlassSurface { x: 12.0, y: 12.0, width: 42.0, height: 40.0, corner_radius: 6.0,
+        viewport_width: W as f32, viewport_height: H as f32 };
+    r.set_glass_surface(slab).unwrap();
+    r.set_chat_glass(&[ChatGlassSurface { surface: GlassSurface { x: 72.0, ..slab },
+        clip: [0.0, 0.0, W as f32, H as f32] }]).unwrap();
+    let rgba = media(|x, y| {
+        let gray = if (x / 3 + y / 4) % 2 == 0 { 40 } else { 224 };
+        [gray, gray, gray, if (x / 7 + y / 9) % 2 == 0 { 255 } else { 96 }]
+    });
+    r.update_media_background(1, 1, W, H, &rgba).unwrap();
+    for (control, value) in [(Glass, 1.0), (EdgeWidth, 0.070), (AntiAlias, 0.0), (Sharpen, 0.0)] {
+        edit(&mut r, control, value);
+    }
+    let probe = Probe::new(&r);
+    for blur in [0.0, 0.4] {
+        edit(&mut r, BackgroundBlur, blur);
+        edit(&mut r, GlassDispersion, 0.0);
+        let mono = probe.draw(&mut r, "dispersion off");
+        edit(&mut r, GlassDispersion, strength);
+        let rgb = probe.draw(&mut r, "default dispersion");
+        assert_eq!(r.last_optical_passes, [false, false, true]);
+        assert_eq!(mono.guide, rgb.guide);
+        assert_eq!(mono.reflected, rgb.reflected);
+        assert!(mono.hdr.iter().zip(&rgb.hdr).all(|(a, b)| a[1] == b[1] && a[3] == b[3]));
+        for (x, y) in [(6, 6), (32, 32), (94, 32)] {
+            assert_eq!(mono.hdr[idx(x, y)], rgb.hdr[idx(x, y)], "air or flat {x},{y}");
+        }
+        for id in [3000.0, 3100.0] {
+            for channel in [0, 2] {
+                assert!(mono.hdr.iter().zip(&rgb.hdr).zip(&rgb.guide).any(|((a, b), g)|
+                    g[3] == id && (a[channel] - b[channel]).abs() > 0.001), "{id}/{channel} Frost {blur}");
+            }
+        }
+        edit(&mut r, Target, 1.0);
+        edit(&mut r, GlassDispersion, 0.0); // affects only 3000
+        let local = probe.draw(&mut r, "local achromatic override");
+        for (i, g) in rgb.guide.iter().enumerate() {
+            if g[3] == 3000.0 { assert_eq!(local.hdr[i], mono.hdr[i]); }
+            if g[3] == 3100.0 { assert_eq!(local.hdr[i], rgb.hdr[i]); }
+        }
+        r.apply_panel_edit(PanelEdit::inherit(GlassDispersion)).unwrap();
+        assert_eq!(probe.draw(&mut r, "local inheritance restored").bytes, rgb.bytes);
+        edit(&mut r, Target, 0.0);
+        edit(&mut r, GlassDispersion, 0.0);
+        assert_eq!(probe.draw(&mut r, "achromatic frame restored").bytes, mono.bytes);
+    }
     finish_hardware_fixture(&r, &errors);
 }
 

@@ -27,14 +27,36 @@ fn explicit_limits_require_four_in_range_values_and_a_matching_receipt() {
 }
 
 #[test]
-fn later_page_exact_identity_and_full_thinking_levels() {
-    let snapshot = fixture();
-    assert!(valid_snapshot(&snapshot));
-    assert_eq!(hint_index(&snapshot, Picker::Model, "exact-provider/family/model"), Some(0));
-    assert_eq!(hint_index(&snapshot, Picker::Model, "family/model"), None);
-    assert!(command_hint("thinking", " max").is_none());
-    for (i, level) in LEVELS.iter().enumerate() {
-        assert_eq!(hint_index(&snapshot, Picker::Thinking, level), Some(i));
+fn provider_visibility_requires_a_fresh_matching_off_first_page_receipt() {
+    let mut snapshot = fixture();
+    snapshot.availability = "unavailable".into();
+    snapshot.backend_id = None;
+    snapshot.selected = None;
+    snapshot.thinking = None;
+    snapshot.thinking_levels.clear();
+    snapshot.models.clear();
+    snapshot.pagination.model_total = 0;
+    snapshot.pagination.runtime_model_total = 0;
+    snapshot.pagination.model_offset = 0;
+    snapshot.pagination.provider_total = 3;
+    snapshot.pagination.provider_offset = 2;
+    snapshot.providers_availability = "available".into();
+    snapshot.providers.push(Provider { id: "third".into(), name: "Third Provider".into(), visible: false, configured: json!("unknown") });
+    let request = BusinessRequest { ticket: 3, method: AgentMethod::BusinessRequest,
+        params: json!({"domain":"models", "operation":"setProviderVisible", "target":null,
+            "args":{"provider":"third", "visible":false, "snapshotId":"old-page", "providerOffset":2}}) };
+    assert!(valid_snapshot(&snapshot) && confirms(&request, &snapshot));
+    for field in ["snapshot", "offset", "id", "visible", "model-offset", "filter"] {
+        let mut wrong = snapshot.clone();
+        match field {
+            "snapshot" => wrong.pagination.snapshot_id = "old-page".into(),
+            "offset" => wrong.pagination.provider_offset = 0,
+            "id" => wrong.providers[0].id = "other".into(),
+            "visible" => wrong.providers[0].visible = true,
+            "model-offset" => wrong.pagination.model_offset = 1,
+            _ => wrong.pagination.provider = Some("third".into()),
+        }
+        assert!(!confirms(&request, &wrong), "{field}");
     }
 }
 
@@ -88,7 +110,6 @@ fn unavailable_subagent_settings_preserve_runtime_and_reject_default_confirmatio
     snapshot.subagents = serde_json::from_value(Value::Null).unwrap();
     assert!(valid_snapshot(&snapshot));
     assert_eq!(snapshot.availability, "available");
-    assert_eq!(hint_index(&snapshot, Picker::Model, "exact-provider/family/model"), Some(0));
     let mut request = BusinessRequest { ticket: 3, method: AgentMethod::BusinessRequest,
         params: json!({"operation":"setSubagentDefaults","args":{"model":null,"thinking":null}}) };
     assert!(!confirms(&request, &snapshot));

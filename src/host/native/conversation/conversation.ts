@@ -43,8 +43,8 @@ export interface NativeConversationDependencies {
   }>
   /** Explicit existing-session activation; mark the first mutation boundary. */
   prepareResume?(target: NativeExistingConversationTarget, assertCurrent: () => void, markInvoked: () => void, expectedLeafId?: string | null): Promise<SessionInfo>
-  /** Existing targets require authoritative no-follow history header validation
-   * before any SDK switch/create/start. Null new-session intent skips this hook. */
+  /** Saved-source identity check before Resume or unbound Send. Keep this port
+   * preflight even though production Resume rechecks identity and the leaf at admission. */
   validateTarget(target: NativeConversationTarget, assertCurrent: () => void): Promise<void>
   resolveAttachments?(ids: string[], logical: NativeConversationTarget, actual: NativeConversationTarget, guard: () => void, messageLength: number): ImageContent[]
   resolveReferences?(ids: string[], logical: NativeConversationTarget, actual: NativeConversationTarget, guard: () => void, message: string): string
@@ -79,6 +79,7 @@ const idle = (info: SessionInfo): boolean => {
  * Lexical absolute paths are correlation, not filesystem/sandbox authority. */
 export function createNativeConversationService({ invoke, tracksSendInvocation = false, assertCurrent, prepare, captureSend, prepareNew, prepareResume, validateTarget, resolveAttachments, resolveReferences, rebindReferences, consumeReferences, preparedTarget, attachmentsAccepted, executeCommand }: NativeConversationDependencies) {
   let selected: Selection | undefined
+  const selectionChecks = new WeakMap<Selection, { generation: number; check: () => void }>()
   let revision = 0
   let sending = false
   let aborting = false
@@ -161,6 +162,25 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       || (backendId !== undefined && live.backendId !== backendId)) throw new Rejected('scope-unverified')
     if (!allowQuarantined && quarantined.has(live.backendId)) throw new Rejected('backend-quarantined')
     return info
+  }
+  function select(target: NativeConversationTarget, check?: () => void): NativeConversationResponse {
+    // Same revision is idempotent only for the identical frozen intent.
+    // High-water never decreases, so A -> B -> A cannot revive an old lease.
+    if (target.selectionRevision < revision || (target.selectionRevision === revision
+      && (check || !selected || !same(selected.intent, target)))) return response(target, 'not-sent', 'stale-selection')
+    if (check) {
+      check()
+      // A catalog click may only replace pure intent. In particular a staged
+      // Start owns a discard callback which can stop a writer/SDK process.
+      if (sending || aborting || externalMutation || discarded.size || selected?.modelRecovery?.discard) {
+        return response(target, 'not-sent', 'operation-pending')
+      }
+    }
+    if (target.selectionRevision > revision) {
+      revision = target.selectionRevision
+      replaceSelection({ intent: target, generation: 0 })
+    }
+    return response(selected?.bound ?? target, 'accepted')
   }
   const failure = (error: unknown): NativeConversationErrorCode => error instanceof Rejected ? error.code
     : error instanceof SdkHostPatchError ? 'sdk-host-patch-required' : 'preparation-failed'
@@ -558,6 +578,24 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
     retire(): void { retired = true; replaceSelection() },
     /** Bridge stop must begin before waiting for work that may be blocked on SDK RPC. */
     async shutdownExternalMutations(): Promise<void> { await Promise.allSettled([externalMutation, ...discarded]) },
+    /** Capture even the initially blank selection and any generation/binding changes. */
+    captureSelection() {
+      owner()
+      const original = selected, generation = selected?.generation, bound = selected?.bound
+      return () => {
+        owner()
+        if (original !== selected || generation !== selected?.generation || bound !== selected?.bound) throw new Rejected('stale-selection')
+      }
+    },
+    /** Private synchronous invocation of the same select after catalog verification. */
+    selectVerifiedCatalog(rawParams: string, check: () => void): NativeConversationResponse {
+      owner()
+      const p = parseNativeConversationParams('conversation.select', rawParams)
+      if (p.catalogSource || !p.viewEpoch || !p.target.sessionPath) throw new Rejected('scope-unverified')
+      const target = normalize(p.target)
+      if (!same(target, p.target)) throw new Rejected('scope-unverified')
+      return select(target, check)
+    },
     /** Host-only selected identity; never metadata-create a client. */
     selectedTarget(): NativeConversationTarget | null { owner(); return selected ? { ...(selected.bound ?? selected.intent) } : null },
     /** Model-only access to a verified allocation. It leaves the draft and other scopes unbound. */
@@ -574,7 +612,13 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
     assertSelected(target: NativeConversationTarget): () => void {
       const selection = match(normalize(target))
       const generation = selection.generation
-      return () => current(selection, generation)
+      // Reuse the check, never its result. A new selection or an Abort gets a
+      // distinct capture even when the peer repeats its previous target.
+      const cached = selectionChecks.get(selection)
+      if (cached?.generation === generation) return cached.check
+      const check = () => current(selection, generation)
+      selectionChecks.set(selection, { generation, check })
+      return check
     },
     diagnostics(target: NativeConversationTarget): Pick<NativeCommandDiagnostics, 'activity' | 'recent'> & { runtimeTarget: NativeConversationTarget } {
       const selection = match(normalize(target))
@@ -592,15 +636,8 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
         const p = parseNativeConversationParams(method, rawParams)
         const target = normalize(p.target)
         if (method === 'conversation.select') {
-          // Same revision is idempotent only for the identical frozen intent.
-          // High-water never decreases, so A -> B -> A cannot revive an old lease.
-          if (target.selectionRevision < revision || (target.selectionRevision === revision
-            && (!selected || !same(selected.intent, target)))) return Promise.resolve(response(target, 'not-sent', 'stale-selection'))
-          if (target.selectionRevision > revision) {
-            revision = target.selectionRevision
-            replaceSelection({ intent: target, generation: 0 })
-          }
-          return Promise.resolve(response(selected?.bound ?? target, 'accepted'))
+          if ((p as NativeConversationParameters['conversation.select']).catalogSource) throw new Rejected('scope-unverified')
+          return Promise.resolve(select(target))
         }
         if (method === 'conversation.start') {
           if (!same(target, p.target)) return Promise.resolve(response(p.target, 'not-sent', 'scope-unverified'))

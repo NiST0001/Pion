@@ -1,37 +1,82 @@
 import { createHash } from 'node:crypto'
-import type { FileEntry, SessionEntry } from '@earendil-works/pi-coding-agent'
+import type { SessionEntry } from '@earendil-works/pi-coding-agent'
 import type { TurnTiming } from '../../../shared/conversation-timing'
-import { COMPUTER_USE_AGENT_SOURCE_FIELD, COMPUTER_USE_OBSERVE_TOOL, COMPUTER_USE_ACT_TOOL } from '../../../shared/computer-use-agent'
 import type { HistoryToolLink } from './history-file-changes'
+import type { HistoryImageSource } from './history-user-images'
 
-const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
-const computerTool = (v: unknown) => v === COMPUTER_USE_OBSERVE_TOOL || v === COMPUTER_USE_ACT_TOOL
-const computerContent = (v: unknown) => Array.isArray(v) && v.some(part => record(part)
-  && (Object.hasOwn(part, COMPUTER_USE_AGENT_SOURCE_FIELD) || (part.type === 'toolCall' && computerTool(part.name))))
+/** The same host check within one lifetime needs one publication witness,
+ * however many pages use it. Never key this by a path or peer revision. */
+export function scopedHistoryGuards(scope: () => void): (source: () => void) => () => void {
+  const known = new WeakMap<() => void, () => void>()
+  return source => {
+    let check = known.get(source)
+    if (!check) {
+      check = () => { scope(); source() }
+      known.set(source, check)
+    }
+    return check
+  }
+}
+
+/** Private evidence for a fixed projection, including pages with no image slots.
+ * Keep only scope checks here: never a reader, projection, codec or SDK entry. */
+export class HistoryPublication {
+  canReuse = true
+  private readonly guards = new Set<() => void>()
+  private base?: HistoryPublication
+
+  accept(owner: () => void, selected?: () => void): void {
+    this.guards.add(owner)
+    if (selected) this.guards.add(selected)
+  }
+  borrow(base: HistoryPublication): void { this.base = base }
+  publishedLast(): void { this.base = undefined }
+
+  current(): void {
+    if (this.base) {
+      if (!this.base.canReuse) throw new Error('History base unavailable')
+      this.base.current()
+    }
+    for (const guard of this.guards) guard()
+  }
+
+  reusable(): boolean {
+    // Never chain speculative media renewals behind an unpublished renewal.
+    if (!this.canReuse || this.base) return false
+    try { this.current(); return true } catch { return false }
+  }
+}
+
+export const historyPublications = new WeakMap<object, HistoryPublication>()
+
+const fingerprint = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
 /** Include the full-tree provenance and selected context-edit gates consumed by
  * history-user-images, plus real timing/tool dependencies. Raw originals remain
  * private; these hashes are comparison evidence, never SDK IDs or clocks. */
-export function historyTransferFingerprints(entries: readonly FileEntry[], branch: readonly SessionEntry[],
-  timings: ReadonlyMap<string, TurnTiming | null>, tools: ReadonlyMap<string, HistoryToolLink>): string[] {
-  const header: unknown = entries[0]
-  const imagesBlocked = !record(header) || header.parentSession != null || entries.some(entry => {
-    if (Object.hasOwn(entry, COMPUTER_USE_AGENT_SOURCE_FIELD)) return true
-    switch (entry.type) {
-      case 'custom': return entry.customType === 'pion.computer-use.retained.v1'
-      case 'custom_message': return computerContent(entry.content)
-      case 'context_edit': return computerContent(entry.replacement?.content)
-      case 'message': return Object.hasOwn(entry.message, COMPUTER_USE_AGENT_SOURCE_FIELD)
-        || ('toolName' in entry.message && computerTool(entry.message.toolName))
-        || ('content' in entry.message && computerContent(entry.message.content))
-      default: return false
+export function historyTransferFingerprints(branch: readonly SessionEntry[],
+  timings: ReadonlyMap<string, TurnTiming | null>, tools: ReadonlyMap<string, HistoryToolLink>,
+  { blocked: imagesBlocked, edited }: HistoryImageSource): string[] {
+  // Shared assistant payloads are hashed once per pinned pass. Keep the raw
+  // entry and every other resolved link field in the row fingerprint.
+  const assistants = new WeakMap<HistoryToolLink['assistant'], string>()
+  const assistantDigest = (assistant: HistoryToolLink['assistant']): string => {
+    let digest = assistants.get(assistant)
+    if (digest === undefined) {
+      digest = fingerprint(assistant)
+      assistants.set(assistant, digest)
     }
-  })
-  const edited = new Set(branch.flatMap(entry => entry.type === 'context_edit' ? [entry.targetId] : []))
+    return digest
+  }
   return branch.map(entry => {
     const link = tools.get(entry.id)
-    return createHash('sha256').update(JSON.stringify([entry.id, entry, timings.has(entry.id), timings.get(entry.id), link,
-      imagesBlocked, edited.has(entry.id), link ? edited.has(link.assistantEntryId) : false])).digest('hex')
+    // The usual link points at this very row's message. Hash that full body
+    // (which can include original image bytes) once, via the entry. Preserve
+    // exact association and hash a distinct linked result in full if present.
+    const dependency = link && { ...link, assistant: assistantDigest(link.assistant),
+      result: entry.type === 'message' && Object.is(entry.message, link.result) ? ['row'] : ['linked', link.result] }
+    return fingerprint([entry.id, entry, timings.has(entry.id), timings.get(entry.id), dependency,
+      imagesBlocked, edited.has(entry.id), link ? edited.has(link.assistantEntryId) : false])
   })
 }
 

@@ -27,7 +27,7 @@ keys! {
     AntiAlias => "anti_alias", AaStrength => "aa_strength", AaThreshold => "aa_threshold", AaRadius => "aa_radius",
     Glass => "glass", EdgeWidth => "edge_width", GlassRed => "glass_red", GlassGreen => "glass_green", GlassBlue => "glass_blue", Opacity => "opacity",
     ReflectionStrength => "reflection_strength", ReflectionRoughness => "reflection_roughness", BackgroundBlur => "background_blur",
-    Exposure => "exposure", Sharpen => "sharpen",
+    Exposure => "exposure", Sharpen => "sharpen", GlassDispersion => "glass_dispersion",
     UiBrightness => "ui_brightness", UiRed => "ui_red", UiGreen => "ui_green", UiBlue => "ui_blue", GlassBrightness => "glass_brightness",
 }
 
@@ -35,7 +35,7 @@ pub fn supported(id: u64, control: Control) -> bool {
     if id == 0 { return persistent_controls().contains(&control); }
     if !UI_TARGETS.iter().any(|(target,_)| *target == id) { return false; }
     if (3000..=3003).contains(&id) {
-        return matches!(control, Glass | EdgeWidth | GlassRed | GlassGreen | GlassBlue | Opacity | ReflectionStrength | ReflectionRoughness | BackgroundBlur | GlassBrightness)
+        return matches!(control, Glass | EdgeWidth | GlassRed | GlassGreen | GlassBlue | Opacity | ReflectionStrength | ReflectionRoughness | BackgroundBlur | GlassBrightness | GlassDispersion)
             || (id == 3001 && matches!(control, UiBrightness | UiRed | UiGreen | UiBlue));
     }
     matches!(control, UiBrightness | UiRed | UiGreen | UiBlue)
@@ -43,6 +43,22 @@ pub fn supported(id: u64, control: Control) -> bool {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SettingsSnapshot { pub globals: Vec<PanelEdit>, pub instances: Vec<(u64, Vec<PanelEdit>)> }
+
+impl PanelValues {
+    /// Set the scalar part of a validated appearance edit; the caller owns its source mask.
+    pub(crate) fn set_appearance(&mut self, c: Control, x: f32) {
+        match c {
+            Glass => self.glass = x != 0.0, EdgeWidth => self.glass_edge_width = x,
+            GlassRed => self.glass_color[0] = x, GlassGreen => self.glass_color[1] = x, GlassBlue => self.glass_color[2] = x,
+            Opacity => self.glass_opacity = x, ReflectionStrength => self.reflection_strength = x,
+            ReflectionRoughness => self.reflection_roughness = x, BackgroundBlur => self.background_blur = x,
+            GlassDispersion => self.glass_dispersion = x,
+            UiBrightness => self.ui_brightness = x, GlassBrightness => self.glass_brightness = x,
+            UiRed => self.ui_color[0] = x, UiGreen => self.ui_color[1] = x, UiBlue => self.ui_color[2] = x,
+            _ => unreachable!("validated appearance control"),
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UiOverrides { values: BTreeMap<u64, BTreeMap<u32, f32>> }
@@ -55,6 +71,7 @@ impl UiOverrides {
             GlassRed | GlassGreen | GlassBlue | UiRed | UiGreen | UiBlue | Opacity | BackgroundBlur => (0.0..=1.0).contains(&value),
             ReflectionStrength | UiBrightness | GlassBrightness => (0.0..=4.0).contains(&value),
             ReflectionRoughness => (0.0..=0.35).contains(&value),
+            GlassDispersion => Control::GLASS_DISPERSION_RANGE.contains(&value),
             _ => false,
         };
         if !value.is_finite() || !valid { return Err("invalid override value".into()); }
@@ -77,16 +94,8 @@ impl UiOverrides {
         if let Some(values) = self.values.get(&id) {
             for &c in persistent_controls() {
                 let Some(&x) = values.get(&(c as u32)) else { continue; };
-                v.override_mask |= 1u64 << c as u32;
-                match c {
-                    Glass => v.glass = x != 0.0, EdgeWidth => v.glass_edge_width = x,
-                    GlassRed => v.glass_color[0] = x, GlassGreen => v.glass_color[1] = x, GlassBlue => v.glass_color[2] = x,
-                    Opacity => v.glass_opacity = x, ReflectionStrength => v.reflection_strength = x,
-                    ReflectionRoughness => v.reflection_roughness = x, BackgroundBlur => v.background_blur = x,
-                    UiBrightness => v.ui_brightness = x, GlassBrightness => v.glass_brightness = x,
-                    UiRed => v.ui_color[0] = x, UiGreen => v.ui_color[1] = x, UiBlue => v.ui_color[2] = x,
-                    _ => {}
-                }
+                v.override_mask |= c.bit();
+                v.set_appearance(c, x);
             }
         }
         v

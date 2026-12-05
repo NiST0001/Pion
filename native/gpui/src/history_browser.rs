@@ -47,8 +47,12 @@ pub struct HistoryBrowser {
     source_refresh: bool,
     complete: bool,
     complete_cache: Option<CompleteCache>,
+    /// Revision we can offer for producer comparison. A root takes it at begin:
+    /// Node can replace its comparison snapshot before Rust accepts the final.
+    complete_base: Option<String>,
     transfer: Option<CompleteTransfer>,
     accepted_prefix: u64,
+    last_complete_reused: bool,
 }
 fn text(value: &str, limit: usize) -> bool {
     !value.is_empty() && !value.contains('\0') && value.encode_utf16().count() <= limit
@@ -71,7 +75,7 @@ impl HistoryBrowser {
             tool_calls: Vec::new(), ambiguous_tool_calls: BTreeSet::new(),
             turn_file_changes: Vec::new(), user_images: BTreeMap::new(), tool_images: BTreeMap::new(), image_page_ticket: None,
             error: None, live: None, source_refresh: false, complete: false,
-            complete_cache: None, transfer: None, accepted_prefix: 0 })
+            complete_cache: None, complete_base: None, transfer: None, accepted_prefix: 0, last_complete_reused: false })
     }
     pub fn new_complete(target: HistoryTarget, epoch: u64, selection: u64) -> Result<Self, &'static str> {
         let mut browser = Self::new(target, epoch, selection)?;
@@ -84,10 +88,16 @@ impl HistoryBrowser {
     }
     pub fn has_continuation(&self) -> bool { self.transfer.is_some() && self.pending.is_none() && self.active && !self.closed }
     pub fn accepted_prefix(&self) -> u64 { self.accepted_prefix }
+    /// Read after a successful complete root commit. Only the disk projection
+    /// was reused; the new read, index and image tickets still take effect.
+    pub fn last_complete_reused(&self) -> bool { self.last_complete_reused }
     /// Accepted logical read identity. Complete transfers keep their first wire
     /// ticket across all chunks; legacy pages keep their own page ticket.
     pub fn completed_read_ticket(&self) -> Option<u64> { self.image_page_ticket }
-    pub fn physical_position(&self, entry_id: &str) -> Option<u64> { self.physical_positions.get(entry_id).copied() }
+    pub fn physical_position(&self, entry_id: &str) -> Option<u64> {
+        if let Some(cache) = &self.complete_cache { cache.physical_position(entry_id) }
+        else { self.physical_positions.get(entry_id).copied() }
+    }
     /// Caller supplies a monotonically increasing selection even for A→B→A.
     /// Retiring a display intent retains its actual request slot until reply/Closed.
     pub fn activate(&mut self, epoch: u64, selection: u64) -> Result<(), &'static str> {
@@ -95,8 +105,10 @@ impl HistoryBrowser {
         let current = self.chat.scope();
         if epoch < current.connection || selection <= current.selection
             || (self.closed && epoch == current.connection) { return Err("stale history selection"); }
+        let new_producer = epoch != current.connection;
         self.retire_idle_transfer();
         self.chat.rebind(scope(&self.target, epoch, selection))?;
+        if new_producer { self.complete_base = None; }
         if self.complete {
             // A cached body remains readable; this selection needs its own
             // fixed-source receipt before adopting the cached branch leaf.
@@ -191,6 +203,12 @@ impl HistoryBrowser {
     pub fn admission_failed(&mut self, ticket: u64) {
         if self.pending.as_ref().is_some_and(|p| p.request.ticket == ticket) {
             let pending = self.pending.take().unwrap();
+            // A continuation may be unsent after earlier chunks were dispatched.
+            // Only an unsent root can return its original comparison base.
+            if pending.scope == *self.chat.scope()
+                && let Some(root) = self.transfer.as_mut().filter(|t| t.origin_wire_ticket == ticket) {
+                self.complete_base = root.base.take();
+            }
             self.finish_failed(&pending, "history admission failed");
         }
     }
@@ -232,9 +250,7 @@ impl HistoryBrowser {
         {
             if let Some(ticket) = &pending.display { let _ = self.chat.finish_history(ticket, Err(HistoryError::ReadFailed)); }
             self.transfer = None;
-            self.index = None;
-            self.index_ticket = None;
-            self.index_pager = None;
+            self.invalidate_index();
             self.source_refresh = pending.revision.is_some();
             self.error = pending.revision.is_none().then_some("history anchor unavailable");
             return false;
@@ -338,6 +354,7 @@ impl HistoryBrowser {
             self.finish_failed(&pending, "history connection closed");
         }
         if self.chat.scope().connection == epoch {
+            self.complete_base = None;
             self.retire_idle_transfer();
             self.index_pager = None;
             self.closed = true;
@@ -389,6 +406,7 @@ impl HistoryBrowser {
         self.user_images.clear();
         self.tool_images.clear();
         self.image_page_ticket = None;
+        if self.complete { self.invalidate_index(); }
     }
     pub fn image_page_ticket(&self) -> Option<u64> { self.image_page_ticket }
     /// Move the accepted page's rasters into the UI adapter, without retaining
@@ -406,16 +424,22 @@ impl HistoryBrowser {
         if self.active && !self.closed && self.error.is_none() {
             self.source_refresh = true;
             self.retire_idle_transfer();
-            self.index_pager = None;
-            self.index = None;
-            self.index_ticket = None;
+            self.invalidate_index();
             // Keep the real request slot until its reply/Closed, while retiring
             // both its publication and any late failure from the old source.
             if self.loaded() && let Some(pending) = &mut self.pending { pending.retired = true; }
         }
     }
     pub fn needs_source_refresh(&self) -> bool { self.source_refresh && self.error.is_none() }
-    pub fn index(&self) -> Option<&HistoryIndex> { self.index.as_ref() }
+    fn invalidate_index(&mut self) {
+        // Keep the complete baseline private. Its controls stay retired until
+        // a real root either certifies the entire prefix or replaces the index.
+        if !self.complete { self.index = None; }
+        self.index_ticket = None;
+        self.index_pager = None;
+        self.last_complete_reused = false;
+    }
+    pub fn index(&self) -> Option<&HistoryIndex> { self.index_ticket.and(self.index.as_ref()) }
     /// Incarnation of the accepted index, for rejecting stale rendered controls.
     /// A failed read leaves the previously accepted index/incarnation intact.
     pub fn index_ticket(&self) -> Option<u64> { self.index_ticket }

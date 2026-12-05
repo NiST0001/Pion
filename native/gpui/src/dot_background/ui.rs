@@ -1,38 +1,40 @@
 //! Appearance editor: drafts and explicit intents only; Root owns preparation and persistence.
 use std::time::Instant;
-use gpui::{prelude::*, div, px, rgb, App, Context, ElementId, Entity, EventEmitter, Render, Window};
-use gpui_base::Button;
+use gpui::{prelude::*, div, px, rgb, App, Context, ElementId, Entity, EntityInputHandler, EventEmitter, Render, Window};
+use gpui_base::{Button, input::InputState};
+use pion_native_dev::p4_models::panel_style;
 use pion_ui::animation::ScalarTransition;
-use gpui_base::input::{Input, InputState};
-use crate::{theme::NativePalette, workbench_controls::button};
-use super::{DotSettings, ANIMATIONS};
+use crate::{controls::content_glass::{SurfaceLevel, surface}, theme::NativePalette, workbench_controls::button};
+use super::{WallpaperSettings, WallpaperSource, DEFAULT_DAWN_SEED};
 
-pub(crate) struct DotEditor {
-    text: Entity<InputState>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Choice { Dawn, Svg }
+
+const CHOICES: [(Choice, &str); 2] = [(Choice::Dawn, "黎明海面（程序生成）"), (Choice::Svg, "SVG 背景")];
+const APPLY_BUTTON: usize = CHOICES.len();
+const RESET_BUTTON: usize = APPLY_BUTTON + 1;
+
+fn parse_dawn_seed(raw: &str) -> Result<u32, String> {
+    raw.trim().parse().map_err(|_| "方块种子请填写 0–4294967295 范围内的整数".into())
+}
+
+pub(crate) struct WallpaperEditor {
     svg: Entity<InputState>,
-    brightness: Entity<InputState>,
-    bloom: Entity<InputState>,
-    gradient_direction: Entity<InputState>,
-    gradient_animated: bool,
-    animation: String,
+    dawn_seed: Entity<InputState>,
+    choice: Choice,
     active: bool,
     status: Option<String>,
     palette: NativePalette,
     started: Instant,
-    hover: [ScalarTransition; 10],
+    hover: [ScalarTransition; RESET_BUTTON + 1],
 }
-impl EventEmitter<DotSettings> for DotEditor {}
-impl DotEditor {
+impl EventEmitter<WallpaperSettings> for WallpaperEditor {}
+impl WallpaperEditor {
     pub(crate) fn new(window: &mut Window, forced_colors: bool, cx: &mut Context<Self>) -> Self {
-        let defaults = DotSettings::default();
         Self {
-            text: cx.new(|cx| InputState::new(window, cx).default_value(defaults.text).placeholder("点阵文字")),
-            svg: cx.new(|cx| InputState::new(window, cx).placeholder("可选：/完整/本机图形.svg（留空使用文字）")),
-            brightness: cx.new(|cx| InputState::new(window, cx).default_value(defaults.brightness.to_string()).placeholder("0–400")),
-            bloom: cx.new(|cx| InputState::new(window, cx).default_value(defaults.bloom.to_string()).placeholder("0–300")),
-            gradient_direction: cx.new(|cx| InputState::new(window, cx).default_value(defaults.gradient_direction.to_string()).placeholder("0–359")),
-            gradient_animated: defaults.gradient_animated,
-            animation: defaults.animation, active: false, status: None,
+            svg: cx.new(|cx| InputState::new(window, cx).placeholder("/完整/本机风景.svg")),
+            dawn_seed: cx.new(|cx| InputState::new(window, cx).default_value(DEFAULT_DAWN_SEED.to_string())),
+            choice: Choice::Dawn, active: false, status: None,
             palette: if forced_colors { NativePalette::Contrast } else { NativePalette::Tidal },
             started: Instant::now(), hover: std::array::from_fn(|_| ScalarTransition::new(0.)),
         }
@@ -50,8 +52,9 @@ impl DotEditor {
         }
         let level = self.hover[index].sample(now);
         if self.hover[index].active(now) { window.request_animation_frame(); }
-        let colors = self.palette.colors();
-        button(id, label, self.palette).bg(rgb(colors.accent).opacity(level * 0.16))
+        let tint = if self.palette == NativePalette::Contrast { rgb(0xffffff).opacity(level * 0.16).into() }
+            else { panel_style::hover_tint(level * 0.20) };
+        button(id, label, self.palette).bg(tint)
             .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
                 if !this.active || !window.is_window_active() || !window.is_visible() {
                     this.hover[index] = ScalarTransition::new(0.);
@@ -63,14 +66,14 @@ impl DotEditor {
                 cx.notify();
             }))
     }
-    pub(crate) fn set_settings(&mut self, settings: &DotSettings, window: &mut Window, cx: &mut Context<Self>) {
-        self.text.update(cx, |input, cx| input.set_value(settings.text.clone(), window, cx));
-        self.svg.update(cx, |input, cx| input.set_value(settings.svg_path.as_ref().and_then(|p| p.to_str()).unwrap_or("").to_owned(), window, cx));
-        self.brightness.update(cx, |input, cx| input.set_value(settings.brightness.to_string(), window, cx));
-        self.bloom.update(cx, |input, cx| input.set_value(settings.bloom.to_string(), window, cx));
-        self.gradient_direction.update(cx, |input, cx| input.set_value(settings.gradient_direction.to_string(), window, cx));
-        self.gradient_animated = settings.gradient_animated;
-        self.animation = settings.animation.clone();
+    pub(crate) fn set_settings(&mut self, settings: &WallpaperSettings, window: &mut Window, cx: &mut Context<Self>) {
+        let (choice, path) = match &settings.source {
+            WallpaperSource::DawnProcedural => (Choice::Dawn, ""),
+            WallpaperSource::Svg(path) => (Choice::Svg, path.to_str().unwrap_or("")),
+        };
+        self.svg.update(cx, |input, cx| input.set_value(path.to_owned(), window, cx));
+        self.dawn_seed.update(cx, |input, cx| input.set_value(settings.dawn_seed.to_string(), window, cx));
+        self.choice = choice;
         self.status = None;
         cx.notify();
     }
@@ -78,80 +81,86 @@ impl DotEditor {
         self.status = status;
         cx.notify();
     }
-    fn settings(&self, cx: &App) -> Result<DotSettings, String> {
-        let path = self.svg.read(cx).value().to_string();
-        let number = |input: &Entity<InputState>, label: &str| -> Result<u16, String> {
-            input.read(cx).value().trim().parse::<u16>().map_err(|_| format!("{label}请填写非负整数"))
-        };
-        let settings = DotSettings {
-            text: self.text.read(cx).value().to_string(),
-            svg_path: (!path.is_empty()).then(|| path.into()), animation: self.animation.clone(),
-            brightness: number(&self.brightness, "亮度")?,
-            bloom: number(&self.bloom, "Bloom")?,
-            gradient_direction: number(&self.gradient_direction, "渐变方向")?,
-            gradient_animated: self.gradient_animated,
+    fn is_composing(&self, window: &mut Window, cx: &mut App) -> bool {
+        [&self.svg, &self.dawn_seed].into_iter()
+            .any(|input| input.update(cx, |input, cx| input.marked_text_range(window, cx).is_some()))
+    }
+    fn settings(&self, cx: &App) -> Result<WallpaperSettings, String> {
+        let settings = match self.choice {
+            Choice::Dawn => WallpaperSettings {
+                source: WallpaperSource::DawnProcedural,
+                dawn_seed: parse_dawn_seed(self.dawn_seed.read(cx).value().as_ref())?,
+            },
+            Choice::Svg => WallpaperSettings {
+                source: WallpaperSource::Svg(self.svg.read(cx).value().to_string().into()),
+                // Root keeps the last applied seed independent of the Dawn draft.
+                ..Default::default()
+            },
         };
         settings.validate()?;
         Ok(settings)
     }
 }
-impl Render for DotEditor {
+impl Render for WallpaperEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut choices = div().flex().flex_wrap().gap_2();
-        for (index, (key, label)) in ANIMATIONS.into_iter().enumerate() {
-            let selected = self.animation == key;
-            choices = choices.child(self.button(("dot-animation", index), if selected { format!("● {label}") } else { label.to_owned() }, index, window, cx).selected(selected)
+        for (index, (choice, label)) in CHOICES.into_iter().enumerate() {
+            let selected = self.choice == choice;
+            choices = choices.child(self.button(("wallpaper-source", index), if selected { format!("● {label}") } else { label.to_owned() }, index, window, cx).selected(selected)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    if !this.active || !window.is_window_active() { return; }
-                    this.animation = key.to_owned();
+                    if !this.active || !window.is_window_active() || this.choice == choice || this.is_composing(window, cx) { return; }
+                    this.choice = choice;
                     cx.notify();
                 })));
         }
-        let mut gradient_choices = div().flex().flex_wrap().gap_2();
-        for (index, enabled, label) in [(8, true, "启用渐变动画"), (9, false, "停用渐变动画")] {
-            let selected = self.gradient_animated == enabled;
-            gradient_choices = gradient_choices.child(self.button(("dot-gradient", index), label, index, window, cx).selected(selected)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if !this.active || !window.is_window_active() { return; }
-                    this.gradient_animated = enabled;
-                    cx.notify();
-                })));
-        }
-        div().id("dot-background-editor").w_full().h_full().overflow_y_scroll().flex().flex_col().gap_3().pr(px(24.))
+        let field = |state: &Entity<InputState>| panel_style::input_with(state, self.palette,
+            Some(|radius| surface(SurfaceLevel::Raised, radius).into_any_element()));
+        let input = field(if self.choice == Choice::Dawn { &self.dawn_seed } else { &self.svg });
+        div().id("wallpaper-editor").w_full().h_full().overflow_y_scroll().flex().flex_col().gap_3().pr(px(24.))
             .child("主题（暂未开放）")
-            .child(div().mt(px(12.)).text_size(px(20.)).child("动态点阵"))
-            .child("自定义文字")
-            .child(Input::new(&self.text))
-            .child("本机 SVG（可选，优先使用）")
-            .child(Input::new(&self.svg))
-            .child("文件仅在应用时读取；支持独立 SVG 矢量与系统字体文字。")
-            .child("点阵亮度（%，0–400）")
-            .child(Input::new(&self.brightness))
-            .child("点阵 Bloom（%，0–300）")
-            .child(Input::new(&self.bloom))
-            .child("渐变移动方向（°，0–359）")
-            .child(Input::new(&self.gradient_direction))
-            .child("0° 向右 · 90° 向下 · 180° 向左 · 270° 向上；45° 右下，315° 右上。")
-            .child(gradient_choices)
-            .child("动画只改变固定点阵的亮暗与颜色；点的位置和大小保持固定。静态冻结全部动画。")
+            .child(div().mt(px(12.)).text_size(px(20.)).child("背景"))
             .child(choices)
+            .when(self.choice == Choice::Dawn, |body| body
+                .child("着色器绘制全窗风景，应用新种子可改变方块排列。")
+                .child("方块种子（0–4294967295）"))
+            .when(self.choice == Choice::Svg, |body| body
+                .child("保留本机 SVG 的原色、完整构图和支持的动画。玻璃与直视画面共用同一帧。")
+                .child("本机 SVG 完整路径"))
+            .child(input)
+            .when(self.choice == Choice::Svg, |body| body
+                .child("文件限 1 MiB。动画支持内联 animate 与 animateTransform 的基本用法，脚本和外部资源关闭。"))
             .child(div().flex().gap_2()
-                .child(self.button("dot-background-apply", "应用", 6, window, cx)
+                .child(self.button("wallpaper-apply", "应用", APPLY_BUTTON, window, cx)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if !this.active || !window.is_window_active() { return; }
+                        if !this.active || !window.is_window_active() || this.is_composing(window, cx) { return; }
                         match this.settings(cx) {
                             Ok(settings) => { this.status = None; cx.emit(settings); }
                             Err(error) => this.status = Some(error),
                         }
                         cx.notify();
                     })))
-                .child(self.button("dot-background-reset", "恢复默认", 7, window, cx)
+                .child(self.button("wallpaper-reset", "恢复默认", RESET_BUTTON, window, cx)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if !this.active || !window.is_window_active() { return; }
-                        let settings = DotSettings::default();
+                        if !this.active || !window.is_window_active() || this.is_composing(window, cx) { return; }
+                        let settings = WallpaperSettings::default();
                         this.set_settings(&settings, window, cx);
                         cx.emit(settings);
                     }))))
             .when_some(self.status.clone(), |body, status| body.child(status))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_dawn_seed;
+
+    #[test]
+    fn dawn_seed_accepts_the_u32_range() {
+        assert_eq!(parse_dawn_seed(" 619 ").unwrap(), 619);
+        assert_eq!(parse_dawn_seed("0").unwrap(), 0);
+        assert_eq!(parse_dawn_seed("4294967295").unwrap(), u32::MAX);
+        for invalid in ["", "-1", "4294967296", "6.19", "组合中"] {
+            assert!(parse_dawn_seed(invalid).is_err());
+        }
     }
 }

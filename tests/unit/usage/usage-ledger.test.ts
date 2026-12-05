@@ -53,12 +53,13 @@ function deferred() {
 function backgroundClock() {
   const timeout = globalThis.setTimeout
   const pending: { delay: number; fire: () => void }[] = []
-  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void, delay: number, ...args: unknown[]) => {
-    if (delay < 30_000) return timeout(callback, delay, ...args)
-    const timer = timeout(callback, 1_000_000_000, ...args)
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation((...args: Parameters<typeof timeout>) => {
+    const [callback, delay] = args
+    if (delay === undefined || delay < 30_000) return timeout(...args)
+    const timer = timeout(callback, 1_000_000_000)
     pending.push({ delay, fire: () => { clearTimeout(timer); callback() } })
     return timer
-  }) as typeof setTimeout)
+  })
   return pending
 }
 

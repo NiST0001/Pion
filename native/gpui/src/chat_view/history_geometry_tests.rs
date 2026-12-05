@@ -1,0 +1,667 @@
+use super::*;
+use super::history_scroll_bench::fixture;
+use gpui::{point, size};
+
+fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+    Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+}
+
+// The former dense Bounds vector and linear receipt scans, kept as an oracle.
+fn dense_receipts(history: &BackendHistoryRows, rows: &[Bounds<Pixels>], exact: &[bool],
+    viewport: Bounds<Pixels>, clip: Bounds<Pixels>, collect_merge: bool,
+) -> MeasuredRows {
+    let (mut top, mut bottom, mut user) = (None, None, None);
+    let (mut any_visible, mut tied) = (false, false);
+    let mut merge_rows = Vec::new();
+    for (i, entry) in history.rows.iter().enumerate() {
+        let row = rows[i];
+        let id = entry.sdk_id.as_deref().filter(|id| !id.is_empty());
+        if let Some(y) = history_row_relative_y(row, viewport, clip).filter(|_| exact[i]) {
+            any_visible = true;
+            if let Some(id) = id {
+                top.get_or_insert((id, y));
+                bottom = Some((id, y));
+            }
+            if collect_merge && f32::from(y).is_finite()
+                && let Some(key) = entry.merge_key() && history.merge_index.unique(key).is_some()
+            { merge_rows.push((key, y)); }
+        }
+        let y = row.top() - viewport.top();
+        if entry.user && y <= px(0.) {
+            match user {
+                Some((_, best)) if y == best => tied = true,
+                Some((_, best)) if y < best => {},
+                _ => { user = Some((id, y)); tied = false; }
+            }
+        }
+    }
+    let mut anchor_pending = false;
+    let anchor = if any_visible && !tied {
+        user.and_then(|(id, y)| {
+            let id = id?;
+            let i = history.unique_sdk_user(id)?;
+            let end = rows.iter().take_while(|row| row.top() <= viewport.top()).count().max(i + 1);
+            anchor_pending = exact[i..end].iter().any(|exact| !*exact);
+            (!anchor_pending).then_some((id, y))
+        })
+    } else { None };
+    let owned = |(id, y): (&str, Pixels)| (id.to_owned(), y);
+    MeasuredRows { top: top.map(owned), bottom: bottom.map(owned), anchor: anchor.map(owned),
+        anchor_pending, any_visible, merge_rows }
+}
+
+fn compare(history: &BackendHistoryRows, rows_at: HistoryRowsAt<'_>, viewport: Bounds<Pixels>,
+    clip: Bounds<Pixels>, collect_merge: bool,
+) -> MeasuredRows {
+    let ms = rows_at.measurements;
+    let dense: Vec<_> = ms.tops.iter().zip(&ms.heights).map(|(&top, &height)| {
+        let mut bounds = Bounds::new(rows_at.origin + point(px(0.), top), size(rows_at.width, height));
+        bounds.origin += rows_at.delta;
+        bounds
+    }).collect();
+    for (i, expected) in dense.iter().enumerate() {
+        let actual = rows_at.bounds(i);
+        for (a, e) in [(actual.origin.x, expected.origin.x), (actual.origin.y, expected.origin.y),
+            (actual.size.width, expected.size.width), (actual.size.height, expected.size.height)]
+        { assert_eq!(f32::from(a).to_bits(), f32::from(e).to_bits()); }
+    }
+    let actual = history.measure_rows(rows_at, viewport, clip, collect_merge);
+    let expected = dense_receipts(history, &dense, &ms.exact, viewport, clip, collect_merge);
+    assert_eq!(actual, expected, "viewport={viewport:?} clip={clip:?}");
+    actual
+}
+
+fn row(i: usize, user: bool, id: Option<String>) -> BackendRow {
+    BackendRow { text: String::new(), user, sdk_id: id, latest_page: true, render_key: Some(i as u64),
+        message_time: None, turn_time: None, turn_files: None, user_images: None, tool_group: None, reasoning_summary: None }
+}
+
+#[test]
+fn streaming_long_row_keeps_its_scroll_extent_and_remeasures_in_place() {
+    let mut user = row(0, true, Some("user".into()));
+    user.text = "Question".into();
+    let mut reply = row(1, false, None);
+    let mut ms = HistoryMeasurements::default();
+    let mut state = HistoryViewport { input_enabled: true, latest_page: true, latest_layout: true, ..Default::default() };
+    let publish = |ms: &mut HistoryMeasurements, reply: &BackendRow| {
+        let rows: TranscriptRows = vec![user.clone(), reply.clone()].into();
+        ms.sync(&rows, &MergeRowIndex::new(&rows));
+    };
+    let range = |height: Pixels| (height - px(500.)).max(px(0.));
+    publish(&mut ms, &reply);
+    ms.set_measured(0, px(74.));
+    ms.set_measured(1, px(5000.));
+    let scope = state.gesture.scope;
+    assert!(state.record_input(scope));
+    state.wheel_to_bottom = true;
+    assert!(state.wheel_owns_scroll());
+    let mut old_tail = -range(ms.extent());
+    assert!(state.follow_from_input(true, old_tail, -old_tail));
+    assert!(!state.wheel_to_bottom && !state.wheel_owns_scroll());
+    for i in 1..=32 {
+        reply.text.push_str("more stream text\n");
+        if i == 32 { reply.sdk_id = Some("saved-assistant".into()); }
+        publish(&mut ms, &reply);
+        assert_eq!(ms.next_gap(0..=1), Some(1));
+        let admitted = ms.extent();
+        let max = range(admitted);
+        assert_eq!(-max, old_tail, "publication cannot clamp a long bubble back to its cold height");
+        ms.set_measured(1, px(5000. + 18. * i as f32));
+        let actual = ms.extent();
+        assert_eq!(follow_offset(max, admitted, actual), old_tail);
+        old_tail = follow_offset(range(actual), actual, actual);
+        assert!(state.following && !state.wheel_owns_scroll());
+    }
+    // An adopted height above the tail changes the parent's range once. A
+    // same-frame shrink may tighten it, without a second trip to the old max.
+    ms.invalidate_exact();
+    let mut preload = [(0, px(274.))];
+    ms.adopt_preload(&mut preload);
+    let admitted = ms.extent();
+    assert_eq!(follow_offset(range(admitted), admitted, admitted), old_tail - px(200.));
+    ms.set_measured(1, px(5046.));
+    let actual = ms.extent();
+    assert_eq!(follow_offset(range(admitted), admitted, actual), -range(actual));
+}
+
+#[test]
+fn transcript_input_rearms_follow_only_at_the_verified_tail() {
+    let mut chat = ChatView::default();
+    chat.set_route(false, "route");
+    let latest = row(0, true, Some("user".into()));
+    chat.set_backend_chat(false, "route", vec![latest.clone()], BackendHistory::Ready, String::new(), true);
+    let clip = rect(0., 0., 600., 400.);
+    let scope = chat.history_viewport.borrow().gesture.scope;
+    {
+        let mut state = chat.history_viewport.borrow_mut();
+        state.input_enabled = true;
+        state.latest_page = true;
+        state.latest_layout = true;
+        state.bottom_clip = Some(clip);
+        state.enter_follow();
+    }
+    assert!(chat.history_bottom_clip("route", false).is_none());
+    assert_eq!(chat.history_bottom_clip("route", true).map(|(clip, _)| clip), Some(clip));
+    {
+        let mut state = chat.history_viewport.borrow_mut();
+        assert!(state.record_input(scope));
+        assert!(state.wheel_owns_scroll());
+        // The pagination threshold and passive layout clamping do not follow.
+        assert!(!state.follow_from_input(true, px(-960.), px(1000.)));
+        assert!(!state.follow_from_input(false, px(-970.), px(970.)));
+        assert!(!state.following);
+    }
+    assert!(chat.history_reading_measurement("route").is_none());
+    assert_eq!(chat.history_bottom_clip("route", false).map(|(clip, _)| clip), Some(clip));
+    {
+        let mut state = chat.history_viewport.borrow_mut();
+        assert!(state.follow_from_input(true, px(-970.), px(970.)));
+        assert!(!state.wheel_owns_scroll());
+    }
+    chat.set_backend_chat(false, "route", vec![BackendRow { latest_page: false, ..latest }], BackendHistory::Ready, String::new(), false);
+    let mut state = chat.history_viewport.borrow_mut();
+    assert!(!state.following);
+    assert!(!state.follow_from_input(true, px(-970.), px(970.)), "a page tail is not the conversation tail");
+}
+
+#[test]
+fn latest_end_and_no_motion_down_survive_measurement_and_live_growth() {
+    for end in [true, false] {
+        let mut chat = ChatView::default();
+        chat.set_route(false, "route");
+        let mut reply = row(0, false, None);
+        chat.set_backend_chat(false, "route", vec![reply.clone()], BackendHistory::Ready, String::new(), true);
+        {
+            let mut state = chat.history_viewport.borrow_mut();
+            state.selection = Some(1);
+            state.measuring_visible = true;
+            state.latest_page = true;
+            // A short transcript: both the admitted and newly measured range
+            // fit the viewport while the height itself still needs readmission.
+            state.measuring_tail_max = (!end).then_some(history_scroll_max(px(320.), px(400.)));
+            let scope = state.gesture.scope;
+            assert!(state.record_input(scope));
+            if end {
+                assert!(!state.request_bottom_follow(true, px(0.)));
+            } else {
+                assert!(!state.follow_from_input(true, px(0.), px(0.)));
+            }
+            assert!(!state.settle_bottom_input(px(0.), px(0.)) && !state.following);
+        }
+        reply.text = "live output now overflows".into();
+        chat.set_backend_chat(false, "route", vec![reply], BackendHistory::Ready, String::new(), true);
+        let mut state = chat.history_viewport.borrow_mut();
+        let max = history_scroll_max(px(550.), px(400.));
+        assert!(!state.settle_bottom_input(px(0.), max));
+        state.input_enabled = true;
+        state.measuring_visible = false;
+        state.latest_layout = true;
+        assert!(state.settle_bottom_input(px(0.), max));
+        assert!(state.following && !state.wheel_owns_scroll());
+        assert!(!state.settle_bottom_input(-max, max), "the input is consumed once");
+    }
+}
+
+#[test]
+fn downward_input_prefers_measured_tail_over_parent_max() {
+    for (toward_bottom, y, retains_intent) in [(true, -1000., true), (true, -960., false),
+        (false, -1000., false), (true, -1200., false)]
+    {
+        let mut state = HistoryViewport { selection: Some(7), measuring_visible: true, latest_page: true,
+            measuring_tail_max: Some(px(1000.)), ..Default::default() };
+        let scope = state.gesture.scope;
+        assert!(state.record_input(scope));
+        assert!(!state.follow_from_input(toward_bottom, px(y), px(1200.)));
+        assert_eq!(matches!(state.current_bottom_input(), Some(BottomInput::Seek)), retains_intent);
+        state.invalidate();
+        state.latest_layout = true;
+        assert_eq!(state.settle_bottom_input(px(y), px(1040.)), retains_intent, "tail can grow before readmission");
+    }
+}
+
+#[test]
+fn deferred_tail_input_rejects_provisional_edges_new_gestures_and_old_pages() {
+    let latest = || HistoryViewport { selection: Some(2), measuring_visible: true, latest_page: true, ..Default::default() };
+    let (top, end, max) = (px(0.), px(-100.), px(100.));
+    let mut state = latest();
+    assert!(!state.follow_from_input(true, top, top)); // Provisional zero max.
+    state.latest_layout = true;
+    assert!(!state.settle_bottom_input(top, max));
+
+    let mut state = latest();
+    state.request_bottom_follow(true, end);
+    let scope = state.gesture.scope;
+    assert!(state.record_input(scope)); // Up, even if the native handle cannot move yet.
+    state.latest_layout = true;
+    assert!(!state.settle_bottom_input(end, max));
+
+    let mut chat = ChatView::default();
+    chat.set_route(false, "route");
+    let reply = row(0, false, None);
+    chat.set_backend_chat(false, "route", vec![reply.clone()], BackendHistory::Ready, String::new(), true);
+    *chat.history_viewport.borrow_mut() = latest();
+    chat.history_viewport.borrow_mut().request_bottom_follow(true, end);
+    chat.set_backend_chat(false, "route", vec![BackendRow { latest_page: false, ..reply.clone() }],
+        BackendHistory::Ready, String::new(), false);
+    {
+        let mut state = chat.history_viewport.borrow_mut();
+        assert!(!state.request_bottom_follow(true, end));
+        assert!(state.pending_bottom_input.is_none());
+    }
+    chat.set_backend_chat(false, "route", vec![reply], BackendHistory::Ready, String::new(), true);
+    let mut state = chat.history_viewport.borrow_mut();
+    state.latest_page = true;
+    state.latest_layout = true;
+    assert!(!state.settle_bottom_input(end, max) && !state.following);
+}
+
+#[test]
+fn pending_end_paints_the_physical_view_until_bounded_tail_measurement_settles() {
+    struct Probe;
+    impl gpui::Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            canvas(|_, window, cx| {
+                const LAST: usize = 159;
+                let history = fixture((0..=LAST).map(|i| {
+                    let mut row = row(i, true, Some(i.to_string()));
+                    row.text = if i == LAST { "The new tail is much taller. ".repeat(150) } else { "Body".into() };
+                    row
+                }).collect::<Vec<_>>().into());
+                // Headless stays hidden; pass synthetic viewport visibility to the layout adapter.
+                history.scroll.showed_rows.set(true);
+                let viewport = rect(0., 0., 600., 200.);
+                let mut ms = HistoryMeasurements::default();
+                ms.sync(&history.rows, &history.merge_index);
+                ms.width = px(588.);
+                ms.scale = window.scale_factor();
+                ms.oneiron = true;
+                let height = history.measure_row(0, ms.width, window, cx);
+                for i in 0..32 { ms.set_measured(i, height); }
+                let physical = -ms.tops()[4];
+                // End already reached the parent's old max; the new tail is many screens away.
+                {
+                    let mut state = history.viewport.borrow_mut();
+                    state.latest_page = true;
+                    state.measuring_visible = true;
+                    let scope = state.gesture.scope;
+                    assert!(state.record_input(scope));
+                    assert!(!state.request_bottom_follow(true, physical));
+                }
+                let mut admitted = viewport.size.height - physical;
+                assert!(ms.extent() - admitted > viewport.size.height * 10.);
+                let offset = point(px(0.), physical);
+                let mut waiting_frames = 0;
+                window.with_absolute_element_offset(offset, |window| {
+                    for _ in 0..12 {
+                        let before = ms.exact[32..].iter().filter(|&&exact| exact).count();
+                        let bounds = Bounds::new(window.pixel_snap_point(offset), size(viewport.size.width, admitted));
+                        let (layouts, elements, settled, occupied) = history.layout_visible(bounds,
+                            window.pixel_snap_point(offset), viewport, viewport, viewport, px(0.), &mut ms, true, window, cx);
+                        let max = history_scroll_max(occupied, viewport.size.height);
+                        let mut state = history.viewport.borrow_mut();
+                        state.latest_layout = settled;
+                        if settled {
+                            assert!(waiting_frames > 0);
+                            assert!(state.settle_bottom_input(physical, max));
+                            window.with_element_offset(point(px(0.), -max - physical), |window| {
+                                assert!(elements.iter().any(|(i, _)| *i == LAST
+                                    && history_row_relative_y(layouts.bounds(*i, window), viewport, viewport).is_some()));
+                            });
+                            return;
+                        }
+                        assert!(!state.settle_bottom_input(physical, max));
+                        assert!(elements.iter().any(|(i, _)| *i < 32
+                            && history_row_relative_y(layouts.bounds(*i, window), viewport, viewport).is_some()));
+                        let after = layouts.measurements.exact[32..].iter().filter(|&&exact| exact).count();
+                        assert!(after <= before + 1, "at most one offscreen tail measurement per waiting frame");
+                        admitted = occupied;
+                        waiting_frames += 1;
+                    }
+                    panic!("End never settled");
+                });
+            }, |_, _, _, _| {}).size_full()
+        }
+    }
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        cx.open_window(gpui::WindowOptions::default(), |_, cx| cx.new(|_| Probe)).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
+fn pending_end_settles_during_consecutive_same_height_tail_deltas() {
+    struct Probe;
+    impl gpui::Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            canvas(|_, window, cx| {
+                const LAST: usize = 159;
+                let mut rows: Vec<_> = (0..=LAST).map(|i| {
+                    let mut row = row(i, i != LAST, (i != LAST).then(|| i.to_string()));
+                    row.text = if i == LAST { "Streaming" } else { "Body" }.into();
+                    row
+                }).collect();
+                let mut history = fixture(rows.clone().into());
+                // Exercise visible geometry without changing the headless platform's hidden state.
+                history.scroll.showed_rows.set(true);
+                let viewport = rect(0., 0., 600., 240.);
+                let mut ms = HistoryMeasurements::default();
+                ms.sync(&history.rows, &history.merge_index);
+                ms.width = px(588.);
+                ms.scale = window.scale_factor();
+                ms.oneiron = true;
+                let body_height = history.measure_row(0, ms.width, window, cx);
+                for i in (0..32).chain(LAST - 16..LAST) { ms.set_measured(i, body_height); }
+                let tail_height = history.measure_row(LAST, ms.width, window, cx);
+                ms.set_measured(LAST, tail_height);
+                let mut admitted = ms.extent();
+                let mut physical = -ms.tops()[4];
+                {
+                    let mut state = history.viewport.borrow_mut();
+                    state.latest_page = true;
+                    state.measuring_visible = true;
+                    let scope = state.gesture.scope;
+                    assert!(state.record_input(scope));
+                    assert!(!state.request_bottom_follow(true, physical));
+                }
+                for frame in 0..5 {
+                    if frame == 0 { rows[LAST].text.push_str("\n\nSecond paragraph"); }
+                    else { rows[LAST].text.push_str(" x"); }
+                    // One earlier gap must also progress despite the recurring tail delta.
+                    if frame == 1 { rows[LAST - 1].text.push('.'); }
+                    history.rows = rows.clone().into();
+                    history.merge_index = Rc::new(MergeRowIndex::new(&history.rows));
+                    history.generation = history.viewport.borrow_mut().invalidate();
+                    assert!(ms.sync(&history.rows, &history.merge_index));
+                    assert!(!ms.exact[LAST]);
+                    assert_eq!(ms.extent(), admitted);
+                    let offset = point(px(0.), physical);
+                    window.with_absolute_element_offset(offset, |window| {
+                        let snapped = window.pixel_snap_point(offset);
+                        let bounds = Bounds::new(snapped, size(viewport.size.width, admitted));
+                        let (layouts, elements, settled, occupied) = history.layout_visible(bounds,
+                            snapped, viewport, viewport, viewport, px(0.), &mut ms, true, window, cx);
+                        if frame == 0 { assert!(occupied > admitted, "the new paragraph must change extent"); }
+                        else { assert_eq!(occupied, admitted, "subsequent deltas keep the same height"); }
+                        let max = history_scroll_max(occupied, viewport.size.height);
+                        let mut state = history.viewport.borrow_mut();
+                        state.latest_layout = settled;
+                        assert_eq!(settled, frame >= 2, "End must settle while deltas are still arriving");
+                        assert_eq!(state.settle_bottom_input(physical, max), frame == 2);
+                        assert_eq!(state.following, frame >= 2);
+                        if settled {
+                            window.with_element_offset(point(px(0.), -max - physical), |window| {
+                                for target in [LAST - 1, LAST] {
+                                    assert!(elements.iter().any(|(i, _)| *i == target
+                                        && history_row_relative_y(layouts.bounds(*i, window), viewport, viewport).is_some()));
+                                }
+                            });
+                            physical = -max;
+                        } else {
+                            assert!(elements.iter().all(|(i, _)| *i < 32));
+                            assert!(elements.iter().any(|(i, _)|
+                                history_row_relative_y(layouts.bounds(*i, window), viewport, viewport).is_some()));
+                        }
+                        assert!(layouts.measurements.exact[32..LAST - 16].iter().all(|&exact| !exact));
+                        admitted = occupied;
+                    });
+                }
+            }, |_, _, _, _| {}).size_full()
+        }
+    }
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        cx.open_window(gpui::WindowOptions::default(), |_, cx| cx.new(|_| Probe)).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
+fn preload_batches_take_nearest_unknown_rows_from_each_side() {
+    let mut ms = HistoryMeasurements::default();
+    assert!(ms.preload_candidates(px(0.), px(456.), 0..0, true).is_empty());
+
+    let history = fixture((0..32).map(|i| row(i, false, None)).collect::<Vec<_>>().into());
+    ms.sync(&history.rows, &history.merge_index);
+    // Four 114 px slots are visible, with four more in the band on each side.
+    let (top, height) = (ms.tops()[10], px(456.));
+    assert!(ms.preload_candidates(top, px(0.), 10..10, true).is_empty());
+    assert_eq!(ms.preload_candidates(top, height, 10..14, false), [14, 15]);
+    for expected in [[9, 14, 8, 15], [7, 16, 6, 17]] {
+        let batch = ms.preload_candidates(top, height, 10..14, true);
+        assert_eq!(batch, expected);
+        for i in batch {
+            ms.set_measured(i, px(96.));
+        }
+    }
+    assert!(ms.preload_candidates(top, height, 10..14, true).is_empty());
+
+    // The 240 px floor still reaches two rows at either end of a 100 px viewport.
+    let edge_height = px(100.);
+    assert_eq!(ms.preload_candidates(px(0.), edge_height, 0..1, true), [1, 2]);
+    let end_top = ms.extent() - edge_height;
+    assert_eq!(ms.preload_candidates(end_top, edge_height, 31..32, true), [30, 29]);
+}
+
+#[test]
+fn preload_band_keeps_overlapping_long_rows_and_caps_tall_viewports() {
+    let history = fixture((0..36).map(|i| row(i, false, None)).collect::<Vec<_>>().into());
+    let mut ms = HistoryMeasurements::default();
+    ms.sync(&history.rows, &history.merge_index);
+    ms.set_measured(4, px(1600.));
+    ms.invalidate_exact(); // Keep the long height as a hint while requiring fresh layout.
+    for i in [5].into_iter().chain(10..13).chain(22..32) {
+        ms.set_measured(i, px(96.));
+    }
+
+    // Row 4 starts 1732 px above the viewport and overlaps both upper bands.
+    let top = ms.tops()[6];
+    // The next unknown below is exactly 456 px from the normal viewport's bottom.
+    assert_eq!(ms.preload_candidates(top, px(456.), 6..10, true), [4, 13]);
+    // The tall viewport admits row 32 at 1140 px and leaves row 33 at 1254 px out.
+    assert_eq!(ms.preload_candidates(top, px(1824.), 6..22, true), [4, 32]);
+}
+
+#[test]
+fn staged_heights_preserve_geometry_until_adoption_and_use_a_row_beyond_the_gutter() {
+    let mut rows: Vec<_> = (0..6).map(|i| row(i, false, None)).collect();
+    rows[4].render_key = rows[2].render_key; // Row 2 intersects the clip but has no unique key.
+    let history = fixture(rows.into());
+    let mut ms = HistoryMeasurements::default();
+    ms.sync(&history.rows, &history.merge_index);
+    for i in 1..=3 { ms.set_measured(i, px(96.)); }
+    let extent = ms.extent();
+    let viewport = rect(0., 235., 100., 200.);
+    let mut pending = [(0, px(196.)), (4, px(72.))];
+    let receipts = |ms: &HistoryMeasurements, dy| history.measure_rows(HistoryRowsAt { measurements: ms,
+        origin: point(px(0.), px(0.)), width: px(100.), delta: point(px(0.), px(dy)) }, viewport, viewport, true);
+    assert_eq!(ms.index_at(viewport.top()), 1); // Row 1 ends at 228; the clip begins in its trailing gap.
+    assert_eq!(receipts(&ms, 0.).merge_rows, [(MergeRowKey::Message(3), px(125.))]);
+    assert_eq!(ms.extent(), extent);
+    assert_eq!(ms.next_gap(0..=5), Some(0));
+
+    ms.adopt_preload(&mut pending);
+    assert_eq!(ms.extent(), extent + px(76.));
+    assert_eq!(receipts(&ms, -100.).merge_rows, [(MergeRowKey::Message(3), px(125.))]);
+    assert_eq!(ms.next_gap(0..=5), Some(5));
+
+    ms.rollback_preload(pending.into());
+    assert_eq!(ms.extent(), extent);
+    assert_eq!(ms.next_gap(0..=5), Some(0));
+    assert_eq!(ms.next_gap(1..=5), Some(4));
+    assert_eq!(receipts(&ms, 0.).merge_rows, [(MergeRowKey::Message(3), px(125.))]);
+}
+
+#[test]
+fn preload_rollback_restores_the_reachable_offset_after_viewport_growth() {
+    let history = fixture(vec![row(0, true, Some("user".into())), row(1, false, None), row(2, false, None)].into());
+    let mut ms = HistoryMeasurements::default();
+    ms.sync(&history.rows, &history.merge_index);
+    ms.set_measured(2, px(100.));
+    ms.invalidate_exact();
+    ms.set_measured(0, px(1190.));
+    ms.set_measured(1, px(42.));
+    let old_viewport = rect(0., 0., 600., 400.);
+    let offset = point(px(0.), px(-850.));
+    let mut state = HistoryViewport { input_enabled: true, selection: Some(7), ..Default::default() };
+    let mut preload = HistoryPreload { heights: vec![(2, px(0.))], merge: None, generation: 0,
+        gesture: state.gesture, selection: state.selection, following: false, viewport: old_viewport, clip: old_viewport,
+        offset, max_y: history_scroll_max(ms.extent(), old_viewport.size.height), window_size: size(px(800.), px(600.)),
+        clearance: px(0.), copy_code: false };
+    ms.adopt_preload(&mut preload.heights);
+    let admitted_height = ms.extent();
+    assert_eq!(preload.max_y, px(1000.));
+    assert!(offset.y >= -history_scroll_max(admitted_height, old_viewport.size.height));
+    ms.rollback_preload(std::mem::take(&mut preload.heights));
+    let restored_height = ms.extent();
+    assert_eq!(ms.next_gap(0..=2), Some(2));
+
+    // GPUI's parent already clamped using the warm extent and larger viewport.
+    let trial = |state: &HistoryViewport, height: f32| {
+        let max = history_scroll_max(admitted_height, px(height));
+        let physical = point(offset.x, offset.y.max(-max));
+        preload.rollback_y(state, physical, max, history_scroll_max(restored_height, px(height)))
+    };
+    assert_eq!(trial(&state, 400.), None);
+    let restored_y = trial(&state, 500.).unwrap();
+    assert_eq!(restored_y, px(-850.)); // -800 with preload, -900 after rollback.
+    assert_eq!(clamp_preload_rollback(restored_y, restored_height, px(500.)), restored_y);
+    // In the same frame, the trial exposes row 2 and its real height shrinks the range again.
+    ms.set_measured(2, px(0.));
+    let final_height = ms.extent();
+    assert_eq!(history_scroll_max(final_height, px(500.)), px(800.));
+    assert_eq!(clamp_preload_rollback(restored_y, final_height, px(500.)), px(-800.));
+    assert_eq!(trial(&state, 570.), Some(px(-830.))); // A genuine geometry clamp remains.
+    assert_eq!(trial(&state, 1350.), Some(px(-50.))); // The admitted range lost all overflow.
+    assert_eq!(preload.rollback_y(&state, point(px(0.), px(-790.)), px(800.), px(900.)), None);
+    state.following = true;
+    assert_eq!(trial(&state, 500.), None);
+    state.following = false;
+    state.selection = Some(8);
+    assert_eq!(trial(&state, 500.), None);
+    state.selection = preload.selection;
+    let scope = state.gesture.scope;
+    assert!(state.record_input(scope));
+    assert_eq!(trial(&state, 500.), None, "newer input wins even at the same clamped offset");
+}
+
+#[test]
+fn indexed_receipts_match_dense_geometry_through_reflow_and_shifted_trials() {
+    let history = fixture((0..257).map(|i| {
+        let id = match i % 23 { 0 => None, 1 => Some(String::new()), 2 => Some("ambiguous".into()), _ => Some(i.to_string()) };
+        let mut row = row(i, i % 7 == 0, id);
+        if i % 31 == 0 { row.render_key = Some(0); }
+        row
+    }).collect::<Vec<_>>().into());
+    let mut ms = HistoryMeasurements::default();
+    ms.sync(&history.rows, &history.merge_index);
+    for pass in 0..3 {
+        for i in 0..history.rows.len() {
+            if pass != 0 || i % 11 != 2 {
+                let height = match i % 9 { 0 => 0., 1 => 489.375, _ => (i % 80) as f32 + 0.125 };
+                ms.set_measured(i, px(height));
+            }
+        }
+        if pass == 2 { ms.invalidate_exact(); ms.set_measured(200, px(300.125)); }
+        ms.extent();
+        let origin = point(px(5.375), px(-8142.125));
+        for scale in [1., 1.25, 1.5, 2.] {
+            let snap = |y: f32| (y * scale).round() / scale;
+            for step in 0..128 {
+                let dy = snap(300.3125 - step as f32 * 113.25) - snap(-711.375);
+                let at = HistoryRowsAt { measurements: &ms, origin, width: px(173.25), delta: point(px(0.5), px(dy)) };
+                let viewport = rect(0., -0.375, 170.75, 279.625);
+                let clip = rect(2., if step % 3 == 0 { 18.375 } else { -0.375 }, 170.75, 247.75);
+                let clip = history_reading_clip(viewport, clip, px([0., 82.375, 259.125][step % 3]));
+                compare(&history, at, viewport, clip, step % 2 == 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn receipt_keeps_same_top_ties_and_never_falls_back_past_unpersisted_or_inexact_user() {
+    let history = fixture(vec![row(0, true, Some("saved".into())), row(1, true, Some("next".into())),
+        row(2, false, Some("reply".into())), row(3, true, None), row(4, false, Some("live-reply".into()))].into());
+    let mut ms = HistoryMeasurements::default();
+    ms.sync(&history.rows, &history.merge_index);
+    for (i, height) in [64., 53., 0., 50., 80.].into_iter().enumerate() { ms.set_measured(i, px(height)); }
+    ms.extent();
+    let at = HistoryRowsAt { measurements: &ms, origin: point(px(0.), px(2_f32.powi(30))), width: px(100.),
+        delta: point(px(0.), px(-2_f32.powi(30))) };
+    let viewport = rect(0., 8., 100., 350.);
+    // Raise the origin farther so the first two user tops collapse to zero,
+    // while the live user still falls below the reference.
+    let at = HistoryRowsAt { origin: point(px(0.), px(2_f32.powi(31))), delta: point(px(0.), px(-2_f32.powi(31))), ..at };
+    assert_eq!(at.top(0), at.top(1));
+    let receipt = compare(&history, at, viewport, viewport, true);
+    assert!(receipt.any_visible && receipt.anchor.is_none());
+    assert_eq!(receipt.top, Some(("saved".into(), px(-8.))));
+    let viewport = rect(0., 260., 100., 200.);
+    assert!(compare(&history, at, viewport, viewport, true).anchor.is_none());
+
+    ms.invalidate_exact();
+    ms.set_measured(0, px(64.));
+    ms.set_measured(2, px(56.));
+    ms.extent();
+    let at = HistoryRowsAt { measurements: &ms, origin: point(px(0.), px(-122.)), width: px(100.), delta: point(px(0.), px(0.)) };
+    let viewport = rect(0., 0., 100., 86.);
+    let receipt = compare(&history, at, viewport, viewport, true);
+    assert!(receipt.any_visible && receipt.anchor.is_none(), "estimated newer user shadows older measured user");
+}
+
+#[test]
+fn restore_trials_keep_geometry_frozen_and_use_the_correct_clearance_reference() {
+    use HistoryReadingPlacementResult::*;
+    struct Probe;
+    impl gpui::Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            canvas(|_, window, _| {
+                let history = fixture(vec![row(0, true, Some("user".into())), row(1, false, Some("reply".into())),
+                    row(2, false, Some("later".into())), row(3, true, None)].into());
+                let mut ms = HistoryMeasurements::default();
+                ms.sync(&history.rows, &history.merge_index);
+                for i in [0, 1, 3] { ms.set_measured(i, px(82.)); }
+                ms.extent();
+                let viewport = rect(0., 0., 200., 200.);
+                let clip = history_reading_clip(viewport, viewport, px(70.));
+                let live = Rc::new(Cell::new(true));
+                let restore = |y, legacy, relay| HistoryPlacement::Restore(ReadingRestore {
+                    live: live.clone(), anchor: Some(ReadingRestoreAnchor { user: "user".into(), relative_y: px(y), legacy, relay }),
+                });
+                let old = point(px(0.), px(-5.25));
+                window.with_absolute_element_offset(old, |window| {
+                    let layouts = HistoryLayouts { measurements: &ms, origin: point(px(0.), window.pixel_snap(old.y)),
+                        width: px(100.), snapped_offset: window.pixel_snap_point(old) };
+                    let frozen = layouts.bounds(0, window);
+                    let resolve = |target, clip, max, window: &mut Window| history.resolve_reading_placement(
+                        &target, &layouts, viewport, clip, old, px(max), window);
+                    assert_eq!(resolve(restore(-20., false, None), clip, 300., window), (Some(px(-38.)), Applied));
+                    let legacy_reference = 0.38 * 130.;
+                    assert_eq!(resolve(restore(-100., true, None), clip, 300., window),
+                        (Some(px(legacy_reference - 100. - 18.)), Applied));
+                    assert_eq!(layouts.bounds(0, window), frozen);
+                    let clipped = rect(0., 5., 200., 125.);
+                    assert_eq!(resolve(restore(-20., false, None), clipped, 300., window), (None, Pending));
+                    assert_eq!(resolve(restore(-201., false, None), clip, 300., window), (None, Pending));
+                    let relay = ReadingRelay { entry: "reply".into(), relative_y: px(80.), height: px(82.),
+                        viewport, clip, scale: window.scale_factor() };
+                    assert_eq!(resolve(restore(-20., false, Some(relay.clone())), clip, 300., window), (Some(px(-38.)), Applied));
+                    assert_eq!(resolve(restore(-20., false, Some(relay)), history_reading_clip(viewport, viewport, px(71.)), 300., window),
+                        (None, Unattainable));
+                    let (None, Extend(HistoryEdge::Bottom, candidates)) = resolve(restore(-125., false, None), clip, 50., window)
+                        else { panic!("expected forward relay"); };
+                    assert_eq!(candidates.iter().map(|relay| (relay.entry.as_str(), relay.relative_y)).collect::<Vec<_>>(),
+                        vec![("user", px(-125.)), ("reply", px(-25.))]);
+                    live.set(false);
+                    assert_eq!(resolve(restore(-20., false, None), clip, 300., window), (None, Retired));
+                    assert_eq!(layouts.bounds(0, window), frozen);
+                });
+            }, |_, _, _, _| {}).size_full()
+        }
+    }
+    gpui_platform::headless().run(|cx| {
+        cx.open_window(gpui::WindowOptions::default(), |_, cx| cx.new(|_| Probe)).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}

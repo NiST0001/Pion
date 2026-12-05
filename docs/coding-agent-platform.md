@@ -1,7 +1,6 @@
 # Coding-agent platform upgrades
 
-This document defines the ownership and safety boundaries for Pion's verification,
-Git workflow, run recovery, observability, and the former isolated multi-agent workflow.
+This design records Pion's verification, Git workflow, run recovery and observability at the Electron-era snapshot. The service ownership rules carry forward where the current [feature contracts](feature-contracts.md) say so; the only desktop front end is GPUI, which uses a private Node sidecar. Electron main/preload, Playwright and legacy packaging below are historical. See the [transition ledger](native/gpui-transition-ledger.md).
 
 > **#86 retirement:** Electron and GPUI have removed Pion’s isolated `/agents` workflow. Workflow-specific design below describes the pre-retirement snapshot only. Ordinary subagents, task history, and `/verify` remain; legacy workflow files and worktrees stay in place. See the [current contract](feature-contracts.md#86-独立多-agent-工作流退役).
 

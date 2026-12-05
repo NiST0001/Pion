@@ -1,5 +1,7 @@
 # Pion ComputerUse 自研规划
 
+旧 Electron 界面、打包与许可记录保留各自范围；当前 GPUI 的 ComputerUse 默认关闭。见[切换台账](native/gpui-transition-ledger.md)。
+
 > 状态：总体控制闭环未交付，用户已另行明确批准 EGL/DMA-BUF route，默认仍 CPU。**两轮旧 unknown marker 各自独立维护退役，不补旧 stopped/released；#10 核心真实观察、owner 文档/来源 Closed 撤权、多实例与 normal release 已完成。** 同 capture-only Input0/Agent0/DMA1：scope5 一次原 PNG/独立预览/同帧四色及正常 Stop 至 scope6，scope7 同账户第二进程 before-open 拒绝且不干扰 A，主文档真实 reload 至 scope8，scope9 关闭自建 target 触发真实 SessionClosed 先于自有 client 断连并自动收尾至 scope10。两种撤权后均 released/pendingfalse，直接 IPC capture 被拒绝且状态/预算不变；Portal 独立按钮未单独点击，不混成手动 Stop/伪造事件。图片外发、SDK 图留存、模型调用与键鼠仍零，不是全功能可用/已安装发布。
 > 上述 scope5→10 均为旧全账户排他与旧 GPU 行为的历史证据。新只读跨实例并发、accounting 必需握手、统计/关闭分离及 GPU 初始化失败分支尚无新实机验收。当前实现及证据见 [实施说明](computer-use-implementation.md)。总体授权与单独 GPU 路线批准不代替用户选择真实 Portal 来源、独立风险许可和执行 gate；不走 VM、不复制凭据、不安装/发布。#22 GPU 源码/fake/定向 types/build 已完成，完整项目 types 最近一次被用户并行 capability 等范围外错误阻塞，不计通过；#10 核心实机验收完成；#8 真实模型接线验收进行中，认证方案待用户选择、尚未登录/请求/交图；#21 未完成；#23 无 heartbeat 静态来源 fresh frame pending/尚未执行。带 3 px CSS heartbeat 的单帧不外推静态无 damage、所有缩放/GPU/应用；source/fake/mock/定向 types/build 与实机/网络证据分层，本次仅文档/静态 diff，未重跑检查。
 > 原始规划源码核对基线为 `488af9d`；以下总体架构与候选 API 不能当当前功能清单。实际模块与限制以实施说明/源码为准。

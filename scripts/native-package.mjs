@@ -3,28 +3,27 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readdir, realpath, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { builtinModules } from 'node:module'
+import { isBuiltin } from 'node:module'
+import { pathToFileURL } from 'node:url'
+import { NATIVE_ENTRIES, NATIVE_ENTRY_EXPORTS, NATIVE_NODE_ONLY_ENTRIES, nativeLocalDependency, nativeNodeSupportsSdk,
+  nativeRuntimePackage, retiredUiSource } from './native-dev-runtime.mjs'
 import { checkSdkPatch, isSupportedSdkVersion } from './apply-sdk-patches.mjs'
 import { checkSdkCatalog } from '../src/host/native/business/sdk-catalog-pins.mjs'
 import { verifyNativeLicenseEvidence } from './native-license.mjs'
 import { checkNativeNodePty, validateNodePtyIdentity } from './native-node-pty.mjs'
 
-export const NATIVE_ENTRIES = Object.freeze({
-  'agent-sidecar': 'src/host/agent-sidecar.ts',
-  'profile-sidecar': 'src/host/profile-sidecar.ts',
-  'agent-runtime': 'src/main/agent-runtime.ts',
-  'policy-client': 'src/host/policy-client.ts',
-  'data-migration': 'src/host/native-data-migration-entry.ts',
-  'diagnostic-sidecar': 'src/host/dev-sidecar.mjs'
-})
+export { NATIVE_ENTRIES }
+const servicePath = name => `service/${name}.mjs`
 const SDK_ROOT = 'service/node_modules/@earendil-works/pi-coding-agent'
 const AI_ROOT = 'service/node_modules/@earendil-works/pi-ai'
 const TYPEBOX_ROOT = 'service/node_modules/typebox'
 // Pinned package entry points, Pi cold catalog sources, and files read at runtime.
 // This is the known minimum, not a transitive/dynamic loader inventory.
 export const REQUIRED_SDK_FILES = Object.freeze([
-  ...['package.json', 'CHANGELOG.md', 'dist/index.js', 'dist/cli.js', 'dist/bundle/cli.js',
+  ...['package.json', 'CHANGELOG.md', 'dist/index.js', 'dist/config.js', 'dist/cli.js', 'dist/bundle/cli.js',
     'dist/bundle/rpc-entry.js', 'dist/modes/rpc/rpc-client.js', 'dist/modes/rpc/rpc-client.d.ts',
+    'dist/extensions/mcp/config.js', 'dist/utils/image-resize-worker.js', 'dist/bundle/chunks/image-resize-worker.js',
+    'dist/bundle/chunks/codemode-worker.js',
     'dist/core/model-config.js', 'dist/core/provider-composer.js', 'dist/utils/json.js', 'dist/utils/text.js',
     ...['template.html', 'template.css', 'template.js', 'vendor/marked.min.js',
       'vendor/marked-cjk-friendly.min.js', 'vendor/highlight.min.js'].map(name => `dist/core/export-html/${name}`)
@@ -95,6 +94,7 @@ export function inspectNativePlan(plan) {
   if (plan.output !== resolve(plan.output)) fail('Normalized candidate output required')
   if (excludedHostPath(plan.output)) fail('Output overlaps excluded staging/profile path')
   validateNodePtyIdentity(plan.node)
+  if (!nativeNodeSupportsSdk(plan.node.version)) fail('Candidate requires Node >= 22.19 for the Pi SDK')
   if (plan.node.platform !== plan.platform || plan.node.arch !== plan.arch) fail('Node target mismatch')
   checkSdkManifest(plan.sdk)
   const sdkFiles = requiredSdkFiles(plan.sdk.version)
@@ -130,7 +130,7 @@ export function inspectNativePlan(plan) {
   }
   const required = ['bin/' + (plan.platform === 'win32' ? 'pion-native.exe' : 'pion-native'),
     plan.platform === 'win32' ? 'node/node.exe' : 'node/bin/node',
-    ...Object.keys(NATIVE_ENTRIES).map(name => `service/${name}.mjs`),
+    ...Object.keys(NATIVE_ENTRIES).map(servicePath),
     ...sdkFiles,
     'metadata/node-probe.json', 'metadata/bundle-receipt.json', 'metadata/production-dependencies.json',
     'metadata/rust-dependencies.json', 'metadata/license-evidence.json']
@@ -138,6 +138,7 @@ export function inspectNativePlan(plan) {
     if (!paths.get(path)?.size) fail(`Missing explicit candidate entry/receipt/SDK file: ${path}`)
   }
   if (paths.get(required[0]).component !== 'gpui' || !paths.get(required[0]).executable ||
+    Object.keys(NATIVE_ENTRIES).some(name => paths.get(servicePath(name)).component !== 'service') ||
     sdkFiles.some(path => paths.get(path).component !== 'sdk')) fail('Required runtime component identity mismatch')
   const nodeFile = paths.get(required[1])
   if (nodeFile.component !== 'node' || nodeFile.sha256 !== plan.node.sha256 || nodeFile.version !== plan.node.version || !nodeFile.executable) fail('Supplied Node identity mismatch')
@@ -191,19 +192,23 @@ export async function verifySdkPatch(snapshots, sdk) {
 }
 
 export function verifyNativeBundle(snapshots) {
-  const receipt = JSON.parse(snapshots.get('metadata/bundle-receipt.json').toString('utf8'))
-  if (receipt.schemaVersion !== 2 || receipt.mode !== 'single-batch-esm-splitting' || !receipt.metafile?.outputs ||
-    !receipt.metafile?.inputs || !Array.isArray(receipt.outputs)) fail('Single-batch shared-module bundle receipt required')
+  const bytes = snapshots.get('metadata/bundle-receipt.json')
+  if (!bytes) fail('Bundle receipt required')
+  const receipt = JSON.parse(bytes.toString('utf8'))
+  if (receipt?.schemaVersion !== 2 || receipt.mode !== 'single-batch-esm-splitting' || !receipt.metafile?.outputs ||
+    !receipt.metafile?.inputs || !Array.isArray(receipt.outputs) || !Array.isArray(receipt.externalDependencies)) fail('Single-batch shared-module bundle receipt required')
   for (const [name, source] of Object.entries(NATIVE_ENTRIES)) {
     const output = receipt.outputs.find(item => item.path === `${name}.mjs`)
-    const meta = receipt.metafile.outputs[`service/${name}.mjs`]
+    const meta = receipt.metafile.outputs[servicePath(name)]
     if (!output || meta?.entryPoint !== source) fail('Bundle entry identity mismatch')
+    const required = NATIVE_ENTRY_EXPORTS[name]
+    if (required && (!Array.isArray(meta.exports) || required.some(exported => !meta.exports.includes(exported)))) fail(`${name} exports stripped`)
   }
   const outputPaths = new Set()
   for (const output of receipt.outputs) {
     packagePath(output.path)
     if (!Object.keys(NATIVE_ENTRIES).some(name => output.path === `${name}.mjs`) &&
-      !/^chunks\/chunk-[A-Z0-9]+\.mjs$/.test(output.path)) fail('Unexpected bundle output path')
+      !/^chunk-[A-Z0-9]+\.mjs$/.test(output.path)) fail('Unexpected bundle output path; chunks must be alongside entries')
     const bytes = snapshots.get(`service/${output.path}`)
     if (!bytes || sha256(bytes) !== output.sha256 || outputPaths.has(output.path)) fail('Bundle output hash/identity mismatch')
     outputPaths.add(output.path)
@@ -211,22 +216,37 @@ export function verifyNativeBundle(snapshots) {
   for (const path of snapshots.keys()) {
     if (path.startsWith('service/') && !path.startsWith('service/node_modules/') && !outputPaths.has(path.slice(8))) fail('Service code outside shared batch')
   }
-  const migration = receipt.metafile.outputs['service/data-migration.mjs']
-  if (!Array.isArray(migration?.exports) || ['createMigrationTool', 'createNativeDataMigration'].some(name => !migration.exports.includes(name))) fail('Migration factory exports stripped')
-  const policy = receipt.metafile.outputs['service/policy-client.mjs']
-  if (!Array.isArray(policy?.exports) || ['recordPermissionIntent', 'takePermissionIntent'].some(name => !policy.exports.includes(name))) fail('policy-client exports stripped')
-  if (Object.keys(receipt.metafile.outputs).length !== outputPaths.size) fail('Bundle receipt output set mismatch')
-  for (const [path, meta] of Object.entries(receipt.metafile.outputs)) {
+  const metas = new Map(Object.entries(receipt.metafile.outputs))
+  if (metas.size !== outputPaths.size) fail('Bundle receipt output set mismatch')
+  const externals = new Set()
+  for (const [path, meta] of metas) {
     if (!path.startsWith('service/') || !outputPaths.has(path.slice(8))) fail('Unlisted build output')
-    for (const imported of meta.imports ?? []) {
-      if (!imported.external && !receipt.metafile.outputs[imported.path]) fail('Missing shared chunk')
-      if (forbiddenComponent(imported.path)) fail('Forbidden bundle dependency')
+    if (!Array.isArray(meta.imports)) fail('Bundle import inventory required')
+    for (const imported of meta.imports) {
+      if (!text(imported?.path) || forbiddenComponent(imported.path) || retiredUiSource(imported.path)) fail('Forbidden bundle dependency')
+      if (!imported.external && !metas.has(imported.path)) fail('Missing shared chunk')
+      if (imported.external && !isBuiltin(imported.path)) {
+        if (!nativeRuntimePackage(imported.path)) fail(`Unexpected external bundle dependency: ${imported.path}`)
+        externals.add(imported.path)
+      }
+    }
+  }
+  if (new Set(receipt.externalDependencies).size !== receipt.externalDependencies.length ||
+      externals.size !== receipt.externalDependencies.length || !receipt.externalDependencies.every(id => externals.has(id))) fail('External bundle dependency inventory mismatch')
+  for (const entry of NATIVE_NODE_ONLY_ENTRIES) {
+    const reachable = new Set([servicePath(entry)])
+    for (const path of reachable) {
+      for (const dependency of metas.get(path).imports) {
+        if (!dependency.external) reachable.add(dependency.path)
+        else if (!isBuiltin(dependency.path)) fail(`${entry} must remain independent of ${dependency.path}`)
+      }
     }
   }
   // Metafile records one output owner per input across entry bundles and shared chunks.
   const owners = new Map()
   for (const [path, meta] of Object.entries(receipt.metafile.outputs)) {
     for (const [input, usage] of Object.entries(meta.inputs ?? {})) {
+      if (retiredUiSource(input) || /(?:^|[\\/])node_modules[\\/]/.test(input)) fail(`Unexpected bundled native Node module: ${input}`)
       if (usage.bytesInOutput > 0 && owners.has(input)) fail(`Duplicated private module identity: ${input}`)
       if (usage.bytesInOutput > 0) owners.set(input, path)
     }
@@ -262,10 +282,17 @@ async function snapshotPlan(plan) {
   const probe = JSON.parse(snapshots.get('metadata/node-probe.json').toString('utf8'))
   validateNodePtyIdentity(probe, plan.node)
   await verifySdkPatch(snapshots, plan.sdk)
-  verifyNativeBundle(snapshots)
+  const bundle = verifyNativeBundle(snapshots)
   verifyNativeLicenseEvidence(plan, snapshots, { sha256, packagePath })
   const deps = JSON.parse(snapshots.get('metadata/production-dependencies.json').toString('utf8'))
-  if (!Array.isArray(deps) || !deps.length || deps.some(item => !text(item.name) || !actual(item.version) || !actual(item.license) || forbiddenComponent(item.name))) fail('Production dependency identity/license inventory required')
+  const rust = JSON.parse(snapshots.get('metadata/rust-dependencies.json').toString('utf8'))
+  if (!deps.length || [...deps, ...rust].some(item => !actual(item.version) || !actual(item.license) || forbiddenComponent(item.name))) fail('Production dependency identity/license inventory required')
+  // A reported SDK external must be staged as a local, licensed package. PTY is
+  // optional and the explicit private addon root, when supplied, is checked separately.
+  for (const id of bundle.externalDependencies) {
+    const name = nativeRuntimePackage(id)
+    if (name !== 'node-pty' && !snapshots.has(`service/node_modules/${name}/package.json`)) fail(`Missing external bundle package: ${name}`)
+  }
   return snapshots
 }
 
@@ -367,7 +394,8 @@ export async function checkNativeCandidate(root, { expectedManifestSha256 } = {}
   await walk(root)
   if (actual.size !== listed.size + 1 || !(await readCandidateFile(manifestPath)).equals(bytes)) fail('Candidate tree/manifest changed during check')
   return { status: 'candidate-bytes-checked', release: 'blocked', root, manifestSha256, manifest,
-    uncovered: ['supplied probe authenticity/actual ABI', 'dynamic/packed modules', 'platform execution', 'full G7 receipt'] }
+    uncovered: ['supplied probe and bundle graph provenance', 'dynamic/packed modules and worker payload closure',
+      'actual ABI / platform execution', 'full G7 receipt'] }
 }
 
 /** One controlled build call for ALL entries; packages remain external in a private service tree.
@@ -379,29 +407,31 @@ export async function buildNativeService({ sourceRoot, output, node, authorizeBu
   absolutePath(sourceRoot); absolutePath(output)
   const source = await realpath(sourceRoot)
   const parent = await realpath(dirname(output))
-  if (inside(source, join(parent, output.split(/[\\/]/).at(-1)))) fail('Build output must exclude source tree')
-  await mkdir(output, { recursive: false })
-  const { build } = await import('esbuild')
-  const builtins = new Set([...builtinModules, ...builtinModules.map(name => `node:${name}`)])
+  if (output !== resolve(output) || parent !== dirname(output) || inside(source, output)) fail('Canonical build output must exclude source tree')
+  if (!nativeNodeSupportsSdk(node.version)) fail('Candidate requires Node >= 22.19 for the Pi SDK')
+  const { build } = await import(pathToFileURL(nativeLocalDependency(source, 'node_modules/esbuild/lib/main.js')))
   const result = await build({ absWorkingDir: source, entryPoints: NATIVE_ENTRIES, outdir: 'service',
     bundle: true, splitting: true, format: 'esm', platform: 'node', packages: 'external',
-    target: `node${node.version.slice(1)}`, outExtension: { '.js': '.mjs' }, chunkNames: 'chunks/[name]-[hash]',
-    metafile: true, write: false, sourcemap: false, plugins: [{ name: 'native-boundary', setup(api) {
-      api.onResolve({ filter: /^(?:electron|react(?:-dom)?|@xterm\/)/ }, args => ({ errors: [{ text: `Excluded native dependency: ${args.path}` }] }))
-    } }] })
-  const outputs = []
-  for (const file of result.outputFiles) {
-    const path = relative(join(source, 'service'), file.path).replaceAll('\\', '/')
-    packagePath(path)
-    await mkdir(dirname(join(output, path)), { recursive: true })
-    await writeFile(join(output, path), file.contents, { flag: 'wx' })
-    outputs.push({ path, sha256: sha256(file.contents) })
-  }
+    // pi-runtime.ts resolves agent-runtime.mjs from the importing module's URL.
+    // External SDK packages keep their own URL-relative workers and loaders.
+    target: `node${node.version.slice(1)}`, outExtension: { '.js': '.mjs' }, chunkNames: 'chunk-[hash]',
+    metafile: true, write: false, sourcemap: false })
+  const snapshots = new Map()
+  const outputs = result.outputFiles.map(file => {
+    const path = packagePath(relative(join(source, 'service'), file.path).replaceAll('\\', '/'))
+    snapshots.set(`service/${path}`, Buffer.from(file.contents))
+    return { path, sha256: sha256(file.contents) }
+  })
   const externalDependencies = [...new Set(Object.values(result.metafile.outputs).flatMap(meta =>
-    meta.imports.filter(item => item.external && !builtins.has(item.path)).map(item => item.path)))]
+    meta.imports.filter(item => item.external && !isBuiltin(item.path)).map(item => item.path)))].sort()
   const receipt = { schemaVersion: 2, mode: 'single-batch-esm-splitting', outputs,
     metafile: result.metafile, externalDependencies, release: 'blocked',
-    uncovered: ['computed imports/SDK dynamic loaders', 'production dependency closure', 'all target execution'] }
-  await writeFile(join(output, 'bundle-receipt.json'), JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx' })
+    uncovered: ['computed imports/SDK dynamic loaders and worker payload closure', 'production dependency closure', 'all target execution'] }
+  const receiptBytes = Buffer.from(JSON.stringify(receipt, null, 2) + '\n')
+  snapshots.set('metadata/bundle-receipt.json', receiptBytes)
+  verifyNativeBundle(snapshots)
+  await mkdir(output, { recursive: false })
+  for (const { path } of outputs) await writeFile(join(output, path), snapshots.get(`service/${path}`), { flag: 'wx' })
+  await writeFile(join(output, 'bundle-receipt.json'), receiptBytes, { flag: 'wx' })
   return receipt
 }

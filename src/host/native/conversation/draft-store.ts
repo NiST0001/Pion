@@ -461,11 +461,20 @@ export class NativeDraftStore {
     })
   }
   clear(raw: unknown, guard: NativeDraftGuard): Promise<NativeDraftWriteReceipt> {
-    const params = parseNativeDraftParams('drafts.clear', raw)
+    return this.clearRecord(parseNativeDraftParams('drafts.clear', raw), guard, false)
+  }
+  /** Explicit, selection-free removal. An absent draft needs no disk write. */
+  discardLocal(raw: unknown, guard: NativeDraftGuard): Promise<NativeDraftWriteReceipt> {
+    return this.clearRecord(parseNativeDraftParams('drafts.discardLocal', raw), guard, true)
+  }
+  private clearRecord(params: { key: NativeDraftKey; expectedRevision: number }, guard: NativeDraftGuard, absentNoop: boolean): Promise<NativeDraftWriteReceipt> {
     return this.enqueue(guard, async current => {
       const data = await this.journal(current); current()
       const previous = this.record(data, params.key)
-      if ((previous?.revision ?? 0) !== params.expectedRevision || params.expectedRevision >= Number.MAX_SAFE_INTEGER) fail()
+      const revisionBefore = previous?.revision ?? 0
+      if (revisionBefore !== params.expectedRevision) fail()
+      if (absentNoop && !previous?.snapshot) return { key: params.key, revision: revisionBefore, present: false }
+      if (revisionBefore >= Number.MAX_SAFE_INTEGER) fail()
       if (this.unreadSnapshots.has(nativeDraftKeyId(params.key))) throw this.unreadSnapshots.get(nativeDraftKeyId(params.key))
       await this.ensureDirectory(current)
       const revision = params.expectedRevision + 1

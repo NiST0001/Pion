@@ -115,6 +115,7 @@ pub struct EditorUpdate {
 
 pub enum DraftEvent {
     Restore(EditorUpdate),
+    DiscardLocal { cwd: String, route: String, result: Result<(), &'static str> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,11 +126,14 @@ struct AcceptedClear {
     allocated: Option<ConversationTarget>,
 }
 impl AcceptedClear {
-    fn wire_target(&self, selection: &Selection) -> Value {
-        match &self.allocated {
-            Some(target) => target.wire(self.sent.selection),
-            None => selection.target.wire(selection.revision),
+    fn wire_target(&self, source: &Selection, selection: Option<(&Selection, bool)>) -> Option<Value> {
+        let Some(target) = &self.allocated else { return Some(source.target.wire(source.revision)); };
+        if let Some((next, confirmed)) = selection.filter(|(next, _)| next.target == *target && next.revision > self.sent.selection) {
+            // Node advances the accepted clear target before sending the ACK.
+            // Wait for that exact ACK; the old revision might already be stale.
+            return confirmed.then(|| target.wire(next.revision));
         }
+        Some(target.wire(self.sent.selection))
     }
 }
 
@@ -246,6 +250,8 @@ fn rewind_publication(guard: &RewindStatusGuard, payload: &Value) -> bool {
 
 struct Pending { source: SourceId, selection: Selection, view: u64 }
 
+struct LocalDiscard { ticket: u64, key: DraftKey, route: String, cas: u64, present: bool }
+
 /// One instance per actual interactive owner. A single RPC lane spans routes;
 /// owner faults retire admission immediately but the in-flight RPC is held until
 /// an exact response/rejection or actual owner Closed. Unknown writes lock their
@@ -260,13 +266,14 @@ pub struct BackendDrafts {
     latest: Option<Selection>,
     sources: BTreeMap<SourceId, Source>,
     pending: Option<Pending>,
+    discard: Option<LocalDiscard>,
 }
 
 impl BackendDrafts {
     pub fn new(epoch: u64) -> Self {
         Self { discard_owner: DiscardOwner(Arc::new(())), epoch,
             stopped: !(1..=SAFE).contains(&epoch), view: 0, visible: None, latest: None,
-            sources: BTreeMap::new(), pending: None }
+            sources: BTreeMap::new(), pending: None, discard: None }
     }
 
     fn source(&self, s: &Selection) -> Option<&Source> {
@@ -276,7 +283,7 @@ impl BackendDrafts {
     /// Exact same-key absence, including a known absent tombstone CAS. An
     /// existing empty record, dirty editor, or unverified slot grants nothing.
     pub(crate) fn rewind_vacancy(&self, s: &Selection, editor: &DraftReceipt) -> Option<u64> {
-        if self.stopped || self.pending.is_some() || self.visible.as_ref() != Some(s)
+        if self.stopped || self.is_pending() || self.visible.as_ref() != Some(s)
             || Self::scope(s) != Some(DraftScope::Persisted) || self.original_local(s).is_some()
             || !(1..=SAFE).contains(&editor.revision) || !editor.text.is_empty() || !media_empty(editor) { return None; }
         let a = self.source(s)?;
@@ -303,7 +310,7 @@ impl BackendDrafts {
         let (cas, ticket) = match &a.rewind {
             None => (self.rewind_vacancy(s, editor)?, None),
             Some(r) if matches!(r.phase, RewindPhase::Unknown { .. }) => {
-                if self.stopped || self.visible.as_ref() != Some(s) || self.pending.is_some()
+                if self.stopped || self.visible.as_ref() != Some(s) || self.is_pending()
                     || a.error != Some(REWIND_UNKNOWN) || a.present || a.staged.is_some()
                     || a.editor_update.is_some() || a.sending.is_some() || a.accepted_clear.is_some()
                     || p.uncertain.is_some() || p.flight.is_some() || p.clear.is_some() || !p.loaded
@@ -452,7 +459,79 @@ impl BackendDrafts {
 
     /// Actual journal RPC, independent of UI visibility. The parent still owns
     /// its Send and final owner-close barriers.
-    pub fn is_pending(&self) -> bool { self.pending.is_some() }
+    pub fn is_pending(&self) -> bool { self.pending.is_some() || self.discard.is_some() }
+
+    pub(crate) fn discarding(&self, cwd: &str, route: &str) -> bool {
+        self.discard.as_ref().is_some_and(|f| f.key.cwd == cwd && f.route == route)
+    }
+
+    pub(crate) fn discard_local(&mut self, owner: &mut ReadOnlyOwner, tickets: &Cell<u64>, cwd: &str,
+        route: &str, listed_cas: Option<u64>) -> Result<(), &'static str>
+    {
+        if !self.owns_transport(owner) { return Err(NOT_DISPATCHED); }
+        self.discard_local_via(tickets, cwd, route, listed_cas, |method, params, ticket| owner.request(method, params, ticket))
+    }
+
+    fn discard_local_via(&mut self, tickets: &Cell<u64>, cwd: &str, route: &str, listed_cas: Option<u64>,
+        dispatch: impl FnOnce(Method, Value, u64) -> Result<(), &'static str>) -> Result<(), &'static str>
+    {
+        if self.stopped || self.is_pending() { return Err(NOT_DISPATCHED); }
+        let id = local_id(route).ok_or(INVALID)?;
+        let key = DraftKey { cwd: cwd.to_owned(), session_path: None, session_id: None, local_draft_id: Some(id.to_owned()) };
+        let source = self.sources.get(&SourceId::Local(id.to_owned()));
+        if source.is_some_and(|s| s.journal.key.as_ref() != Some(&key) || s.sending.is_some()
+            || s.accepted_clear.is_some() || s.journal.uncertain.is_some() || s.error == Some(SEND_UNKNOWN)) {
+            return Err(NOT_DISPATCHED);
+        }
+        // Prefer live load/save facts, even if editor adoption was retired.
+        // The initial listing is metadata-only; an unknown slot requires CAS 0.
+        let (cas, present) = source.filter(|s| s.journal.loaded_target.is_some())
+            .map_or((listed_cas.unwrap_or(0), listed_cas.is_some()), |s| (s.journal.revision, s.present));
+        let params = json!({"key": key.wire(), "expectedRevision": cas});
+        let method = Method::DraftsDiscardLocal;
+        if !valid_params(method, &params) { return Err(INVALID); }
+        let ticket = tickets.get().checked_add(1).filter(|t| *t <= SAFE).ok_or(NOT_DISPATCHED)?;
+        tickets.set(ticket);
+        dispatch(method, params, ticket)?;
+        self.discard = Some(LocalDiscard { ticket, key, route: route.to_owned(), cas, present });
+        Ok(())
+    }
+
+    fn discard_event(&mut self, event: &OwnerEvent) -> Option<DraftEvent> {
+        let f = self.discard.as_ref()?;
+        let result = match event {
+            OwnerEvent::Rejected { ticket } if *ticket == f.ticket => Err(NOT_DISPATCHED),
+            OwnerEvent::Response(r) if r.connection_epoch == self.epoch && r.ticket == f.ticket && r.method == Method::DraftsDiscardLocal => {
+                match &r.result {
+                    Ok(value) if value.as_object().is_some_and(|o| o.len() == 3)
+                        && DraftKey::parse(&value["key"]).as_ref() == Some(&f.key)
+                        && value["present"] == false
+                        && value["revision"].as_u64().is_some_and(|n| n <= SAFE && f.cas.checked_add(u64::from(f.present)) == Some(n)) => Ok(()),
+                    Err(code) if code == "operation-busy" => Err(NOT_DISPATCHED),
+                    _ => Err(UNKNOWN),
+                }
+            }
+            _ => return None,
+        };
+        let f = self.discard.take().unwrap();
+        if result.is_ok() {
+            self.sources.remove(&SourceId::Local(f.key.local_draft_id.unwrap()));
+            if self.visible.as_ref().is_some_and(|s| s.route == f.route && s.target.cwd == f.key.cwd) {
+                self.visible = None;
+            }
+        }
+        Some(DraftEvent::DiscardLocal { cwd: f.key.cwd, route: f.route, result })
+    }
+
+    /// A plain journal read owns its request slot, but may not hold sidebar
+    /// navigation. A restore still needs the original editor and selection.
+    /// Bind/save/clear and an unclassified flight keep their write barrier.
+    pub(crate) fn navigation_write_pending(&self) -> bool {
+        self.pending.as_ref().is_some_and(|pending| self.sources.get(&pending.source)
+            .and_then(|source| source.journal.flight.as_ref())
+            .is_none_or(|flight| flight.method != Method::DraftsLoad))
+    }
+
     pub fn error(&self, s: &Selection) -> Option<&'static str> {
         self.source(s).or_else(|| self.original_local(s))?.error
     }
@@ -472,7 +551,7 @@ impl BackendDrafts {
     }
 
     pub fn can_retry(&self, s: &Selection, editor: &DraftReceipt) -> bool {
-        !self.stopped && self.pending.is_none() && self.visible.as_ref() == Some(s)
+        !self.stopped && !self.is_pending() && self.visible.as_ref() == Some(s)
             && text_ok(&editor.text) && self.source(s).is_some_and(|a|
                 matches!(a.error, Some(NOT_DISPATCHED | READ_FAILED)) && a.journal.uncertain.is_none()
                 && a.journal.clear.is_none() && a.accepted_clear.is_none() && a.sending.is_none()
@@ -520,7 +599,8 @@ impl BackendDrafts {
     /// Parent can hold editing on a first selection until adopt_editor succeeds.
     /// Subsequent bind/save flights need no editor freeze.
     pub fn editor_ready(&self, s: &Selection) -> bool {
-        !self.stopped && self.source(s).is_some_and(|a| a.rewind.is_none() && a.staged.is_none()
+        !self.stopped && !self.discarding(&s.target.cwd, &s.route)
+            && self.source(s).is_some_and(|a| a.rewind.is_none() && a.staged.is_none()
             && a.editor_update.is_none() && a.error != Some(SEND_UNKNOWN))
     }
 
@@ -590,7 +670,7 @@ impl BackendDrafts {
     fn request_source_via(&mut self, tickets: &Cell<u64>, s: &Selection, editor: Option<&DraftReceipt>,
         dispatch: impl FnOnce(Method, Value, u64) -> Result<(), &'static str>) -> Result<Option<u64>, &'static str>
     {
-        if self.pending.is_some() || self.visible.as_ref() != Some(s) { return Ok(None); }
+        if self.is_pending() || self.visible.as_ref() != Some(s) { return Ok(None); }
         let Some(a) = self.source(s) else { return Ok(None); };
         let p = &a.journal;
         if a.sending.is_some() || p.clear.is_some() || a.editor_update.is_some() { return Ok(None); }
@@ -641,7 +721,7 @@ impl BackendDrafts {
     fn flush_via(&mut self, tickets: &Cell<u64>, s: &Selection, editor: &DraftReceipt, owned: bool,
         dispatch: impl FnOnce(Method, Value, u64) -> Result<(), &'static str>) -> Result<Option<u64>, &'static str>
     {
-        if self.pending.is_some() { return Ok(None); }
+        if self.is_pending() { return Ok(None); }
         let Some(a) = self.source(s) else { return Ok(None); };
         let p = &a.journal;
         if a.rewind.is_some() || !p.loaded || p.failed || p.needs_bind || p.clear.is_some() || a.sending.is_some()
@@ -662,7 +742,7 @@ impl BackendDrafts {
     }
 
     pub fn can_send(&self, s: &Selection, draft: &DraftReceipt) -> bool {
-        !self.stopped && self.visible.as_ref() == Some(s)
+        !self.stopped && !self.discarding(&s.target.cwd, &s.route) && self.visible.as_ref() == Some(s)
             && text_ok(&draft.text) && (!draft.text.trim().is_empty() || !media_empty(draft)) && self.source(s).is_some_and(|a| {
                 a.rewind.is_none() && a.staged.is_none() && a.editor_update.is_none() && a.sending.is_none()
                     && a.error != Some(SEND_UNKNOWN)
@@ -727,18 +807,28 @@ impl BackendDrafts {
         }
     }
 
-    /// The host's accepted-Send receipt supplies clear-only authority. A fresh
-    /// persisted same-key selection after ACK can retarget that authority. For
-    /// first Send, hold host selection: the old UUID key and CAS are paired with
-    /// the allocated target at the original revision until the true reply.
+    /// A first Send may renew selection for the same allocated conversation.
+    /// Only its confirmed revision replaces the clear target; the UUID/CAS
+    /// and any already submitted flight stay on the original source.
     pub fn flush_clear(&mut self, owner: &mut ReadOnlyOwner, tickets: &Cell<u64>,
-        s: &Selection) -> Result<Option<u64>, &'static str>
+        s: &Selection, selection: Option<(&Selection, bool)>) -> Result<Option<u64>, &'static str>
     {
-        if self.pending.is_some() { return Ok(None); }
+        let owned = self.owns_transport(owner);
+        self.flush_clear_via(tickets, s, selection, |method, params, ticket| {
+            if !owned { return Err("draft requires its interactive owner"); }
+            owner.request(method, params, ticket)
+        })
+    }
+
+    fn flush_clear_via(&mut self, tickets: &Cell<u64>, s: &Selection, selection: Option<(&Selection, bool)>,
+        dispatch: impl FnOnce(Method, Value, u64) -> Result<(), &'static str>) -> Result<Option<u64>, &'static str>
+    {
+        if self.is_pending() { return Ok(None); }
         let Some(a) = self.source(s) else { return Ok(None); };
         let Some(clear) = a.accepted_clear.as_ref().filter(|_| !a.journal.failed && a.journal.clear.is_some())
             else { return Ok(None); };
-        self.submit(owner, tickets, s, Method::DraftsClear, clear.wire_target(s), content(&clear.sent.draft)).map(Some)
+        let Some(target) = clear.wire_target(s, selection) else { return Ok(None); };
+        self.submit_via(tickets, s, Method::DraftsClear, target, content(&clear.sent.draft), dispatch).map(Some)
     }
 
     /// Parent passes the exact cached entity's live, IME-free receipt (None
@@ -790,13 +880,6 @@ impl BackendDrafts {
         !self.stopped && owner.mode() == AgentMode::Interactive && owner.connection_epoch() == self.epoch
     }
 
-    fn submit(&mut self, owner: &mut ReadOnlyOwner, tickets: &Cell<u64>, s: &Selection,
-        method: Method, target: Value, captured: Content) -> Result<u64, &'static str>
-    {
-        if !self.owns_transport(owner) { return Err("draft requires its interactive owner"); }
-        self.submit_via(tickets, s, method, target, captured, |method, params, ticket| owner.request(method, params, ticket))
-    }
-
     fn submit_via(&mut self, tickets: &Cell<u64>, s: &Selection,
         method: Method, target: Value, captured: Content,
         dispatch: impl FnOnce(Method, Value, u64) -> Result<(), &'static str>) -> Result<u64, &'static str>
@@ -840,11 +923,13 @@ impl BackendDrafts {
                         if a.journal.uncertain.is_some() || a.journal.clear.is_some() { a.lock(UNKNOWN); }
                     }
                     self.pending = None;
+                    self.discard = None;
                 }
                 return None;
             }
             _ => {}
         }
+        if self.discard.is_some() { return self.discard_event(event); }
         let pending = self.pending.as_ref()?;
         let f = self.sources.get(&pending.source)?.journal.flight.as_ref()?;
         let reply = match event {
@@ -970,6 +1055,39 @@ mod tests {
         Selection { route: "a".into(), revision: 1, target: ConversationTarget {
             cwd: "/workspace".into(), session_path: Some("/sdk/a.jsonl".into()), session_id: Some("a".into()),
         } }
+    }
+
+    #[test]
+    fn cold_discard_correlates_actual_receipt_without_selecting_or_retiring_current_draft() {
+        let mut drafts = BackendDrafts::new(1);
+        let current = selection();
+        drafts.set_selection(Some(&current)).unwrap();
+        let route = "local-draft:d80d353f-08d4-44f4-9c17-06f376b33c45";
+        let tickets = Cell::new(0);
+        let mut key = Value::Null;
+        drafts.discard_local_via(&tickets, "/workspace", route, Some(7), |method, p, ticket| {
+            assert_eq!(method, Method::DraftsDiscardLocal);
+            assert_eq!(p["expectedRevision"], 7);
+            assert!(p.get("target").is_none());
+            assert_eq!(ticket, 1);
+            key = p["key"].clone();
+            Ok(())
+        }).unwrap();
+        assert!(drafts.is_pending());
+        let response = |connection_epoch, ticket, key| OwnerEvent::Response(Response {
+            connection_epoch, ticket, id: ticket, method: Method::DraftsDiscardLocal,
+            result: Ok(json!({"key":key,"revision":8,"present":false})),
+        });
+        assert!(drafts.handle_event(2, &response(1, 1, key.clone())).is_none());
+        assert!(drafts.handle_event(1, &response(2, 1, key.clone())).is_none());
+        assert!(drafts.handle_event(1, &response(1, 2, key.clone())).is_none());
+        assert!(drafts.discarding("/workspace", route));
+        assert!(matches!(drafts.handle_event(1, &response(1, 1, key)), Some(DraftEvent::DiscardLocal {
+            cwd, route: actual, result: Ok(())
+        }) if cwd == "/workspace" && actual == route));
+        assert!(!drafts.is_pending());
+        assert_eq!(drafts.visible.as_ref(), Some(&current));
+        assert!(drafts.source(&current).is_some());
     }
 
     fn stage_effect(drafts: &mut BackendDrafts, s: &Selection, editor: &DraftReceipt) -> Response {
@@ -1128,7 +1246,16 @@ mod tests {
     }
 
     #[test]
-    fn first_send_clears_hidden_uuid_source_before_persisted_handoff() {
+    fn first_send_clear_waits_for_exact_allocated_selection_ack_and_uses_its_revision() {
+        first_send_clears_uuid_source(true);
+    }
+
+    #[test]
+    fn first_send_clear_submitted_before_ack_keeps_original_flight() {
+        first_send_clears_uuid_source(false);
+    }
+
+    fn first_send_clears_uuid_source(ack_first: bool) {
         let allocated = selection().target;
         let local = Selection { route: "local-draft:d80d353f-08d4-44f4-9c17-06f376b33c45".into(),
             revision: 1, target: ConversationTarget::new_session(allocated.cwd.clone()) };
@@ -1142,7 +1269,6 @@ mod tests {
             reference_ids: vec![REFERENCE.into(), SECOND_REFERENCE.into()] };
         let mut drafts = BackendDrafts::new(1);
         drafts.set_selection(Some(&local)).unwrap();
-        let id = source_id(&local).unwrap();
         let tickets = Cell::new(7);
         let empty = DraftReceipt { revision: 41, attachment_ids: vec![], reference_ids: vec![], ..draft.clone() };
         let load = drafts.request_source_via(&tickets, &local, Some(&empty), |method, params, _| {
@@ -1170,29 +1296,37 @@ mod tests {
         assert_eq!(drafts.acknowledge_send(&local.route, &sent, &SendOutcome::NotSent, Some(&draft)), SendAck::NotSent);
         drafts.send(&local, &draft, || Ok(11)).unwrap();
         let sent = drafts.source(&local).unwrap().sending.clone().unwrap();
+        tickets.set(sent.ticket);
         drafts.set_selection(Some(&other)).unwrap();
         assert_eq!(drafts.acknowledge_send(&local.route, &sent, &SendOutcome::Accepted(Some(allocated.clone())), Some(&draft)), SendAck::ClearPending);
         assert!(!drafts.transaction_pending());
         assert_eq!(drafts.pending_clears(), vec![local.clone()]);
 
-        // Model the submitted flight without opening an owner transport.
-        let a = drafts.sources.get_mut(&id).unwrap();
-        let target = a.accepted_clear.as_ref().unwrap().wire_target(&persisted);
-        assert_eq!(target, allocated.wire(local.revision));
-        let (key, expected_revision) = a.journal.clear.clone().unwrap();
-        assert_eq!(key, key_for(&local).unwrap());
-        let params = json!({"key": key.wire(), "target": target, "expectedRevision": expected_revision});
-        assert!(valid_params(Method::DraftsClear, &params));
-        a.journal.flight = Some(Flight { ticket: 12, epoch: 1, selection: local.revision, method: Method::DraftsClear,
-            key: key.clone(), target: target.clone(), expected_revision, captured: content(&draft) });
-        drafts.pending = Some(Pending { source: id, selection: local.clone(), view: drafts.view });
-        assert!(drafts.handle_event(1, &OwnerEvent::Rejected { ticket: 11 }).is_none());
-        assert!(!drafts.transaction_pending());
-        let reply = OwnerEvent::Response(Response { ticket: 12, connection_epoch: 1, id: 12, method: Method::DraftsClear,
+        let key = key_for(&local).unwrap();
+        let target = allocated.wire(if ack_first { persisted.revision } else { local.revision });
+        let selection = if ack_first {
+            assert_eq!(drafts.flush_clear_via(&tickets, &local, Some((&persisted, false)), |_, _, _| panic!("no selection ACK")), Ok(None));
+            assert!(!drafts.is_pending());
+            drafts.set_selection(Some(&persisted)).unwrap();
+            &persisted
+        } else { &other };
+        let clear = drafts.flush_clear_via(&tickets, &local, Some((selection, true)), |method, params, _| {
+            assert_eq!(method, Method::DraftsClear);
+            assert_eq!(params, json!({"key": key.wire(), "target": target, "expectedRevision": 1}));
+            Ok(())
+        }).unwrap().unwrap();
+        drafts.set_selection(Some(&persisted)).unwrap();
+        assert!(drafts.is_pending());
+        assert!(drafts.handle_event(1, &OwnerEvent::Rejected { ticket: clear - 1 }).is_none());
+        assert_eq!(drafts.flush_clear_via(&tickets, &local, Some((&persisted, true)), |_, _, _| panic!("clear still pending")), Ok(None));
+        let reply = OwnerEvent::Response(Response { ticket: clear, connection_epoch: 1, id: clear, method: Method::DraftsClear,
             result: Ok(json!({"key": key.wire(), "target": target, "revision": 2, "present": false})) });
         assert!(drafts.handle_event(1, &reply).is_none());
-        assert!(!drafts.transaction_pending());
-        drafts.set_selection(Some(&persisted)).unwrap();
+        assert!(!drafts.is_pending());
+        assert!(drafts.pending_clears().is_empty());
+        let original = drafts.source(&local).unwrap();
+        assert_eq!(original.journal.revision, 2);
+        assert!(!original.present && original.error.is_none());
         assert!(drafts.source(&other).is_some());
         assert!(drafts.editor_ready(&persisted));
     }
@@ -1253,27 +1387,70 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_navigation_does_not_release_or_wait_for_a_pure_draft_read() {
+        let s = selection();
+        let id = source_id(&s).unwrap();
+        let mut drafts = BackendDrafts::new(1);
+        drafts.set_selection(Some(&s)).unwrap();
+        drafts.pending = Some(Pending { source: source_id(&s).unwrap(), selection: s.clone(), view: drafts.view });
+        assert!(drafts.navigation_write_pending()); // Missing evidence keeps the barrier.
+        let source = drafts.sources.get_mut(&id).unwrap();
+        source.journal.flight = Some(Flight { ticket: 11, epoch: 1, selection: s.revision,
+            method: Method::DraftsLoad, key: key_for(&s).unwrap(), target: s.target.wire(s.revision),
+            expected_revision: 0, captured: content(&DraftReceipt { revision: 0, text: String::new(),
+                attachment_ids: vec![], reference_ids: vec![] }) });
+        assert!(!drafts.navigation_write_pending());
+        assert!(drafts.is_pending());
+        drafts.sources.get_mut(&id).unwrap().journal.flight.as_mut().unwrap().method = Method::DraftsClear;
+        assert!(drafts.navigation_write_pending());
+    }
+
+    #[test]
     fn retry_reopens_only_known_journal_failures_for_the_active_editor() {
         let s = selection();
         let mut drafts = BackendDrafts::new(1);
         drafts.set_selection(Some(&s)).unwrap();
-        let id = source_id(&s).unwrap();
+        let tickets = Cell::new(0);
         let empty = DraftReceipt { revision: 1, text: String::new(), attachment_ids: vec![], reference_ids: vec![] };
-        let edited = DraftReceipt { text: "keep this".into(), ..empty.clone() };
-        drafts.sources.get_mut(&id).unwrap().lock(READ_FAILED);
-        assert!(!drafts.can_retry(&s, &edited)); // A first load must not overwrite an edit.
+        let edited = DraftReceipt { revision: 2, text: "keep this".into(), ..empty.clone() };
+        let load = drafts.request_source_via(&tickets, &s, Some(&empty), |method, _, _| {
+            assert_eq!(method, Method::DraftsLoad); Ok(())
+        }).unwrap().unwrap();
+        assert!(drafts.is_pending() && !drafts.navigation_write_pending());
+        drafts.handle_event(1, &OwnerEvent::Response(Response { ticket: load, connection_epoch: 1, id: load,
+            method: Method::DraftsLoad, result: Err("settled read failure".into()) }));
+        assert_eq!(drafts.error(&s), Some(READ_FAILED));
+        drafts.set_selection(None).unwrap();
+        assert!(!drafts.can_retry(&s, &edited));
+        drafts.set_selection(Some(&s)).unwrap();
         assert!(drafts.can_retry(&s, &empty));
-        assert!(drafts.retry(&s, &empty).is_ok());
-        assert_eq!(drafts.error(&s), None);
-        assert!(drafts.editor_ready(&s)); // Journal loading stays independent of editing.
+        drafts.retry(&s, &edited).unwrap();
+        assert_eq!(tickets.get(), load); // Retry only reopens the lane; the next cycle checks the editor.
+        let bind = drafts.request_source_via(&tickets, &s, Some(&edited), |method, _, _| {
+            assert_eq!(method, Method::DraftsBind); Ok(())
+        }).unwrap().unwrap();
+        assert!(drafts.is_pending() && drafts.navigation_write_pending());
+        assert!(drafts.handle_event(1, &journal_reply(&s, Method::DraftsBind, bind, 4, true)).is_none());
+        assert!(drafts.editor_ready(&s) && drafts.needs_save(&s, &edited));
 
-        let src = drafts.sources.get_mut(&id).unwrap();
-        src.journal.loaded = true;
-        src.lock(NOT_DISPATCHED);
-        assert!(drafts.can_retry(&s, &edited));
-        drafts.sources.get_mut(&id).unwrap().lock(UNKNOWN);
+        // Exercise save retry on an already adopted journal with a known editor baseline.
+        let mut drafts = loaded_journal(&s, &empty);
+        let save = drafts.flush_via(&tickets, &s, &edited, true, |_, _, _| Ok(())).unwrap().unwrap();
+        drafts.handle_event(1, &OwnerEvent::Rejected { ticket: save });
+        assert_eq!(drafts.error(&s), Some(NOT_DISPATCHED));
+        drafts.retry(&s, &edited).unwrap();
+        let save = drafts.flush_via(&tickets, &s, &edited, true, |_, _, _| Ok(())).unwrap().unwrap();
+        drafts.handle_event(1, &OwnerEvent::Rejected { ticket: save - 1 });
+        assert!(drafts.is_pending() && drafts.navigation_write_pending());
+        assert!(drafts.retry(&s, &edited).is_err());
+        drafts.handle_event(1, &OwnerEvent::Response(Response { ticket: save, connection_epoch: 1, id: save,
+            method: Method::DraftsSave, result: Err("write outcome unknown".into()) }));
+        assert!(!drafts.is_pending());
         assert!(drafts.retry(&s, &edited).is_err());
         assert_eq!(drafts.error(&s), Some(UNKNOWN));
+        let uncertain = drafts.source(&s).unwrap().journal.uncertain.as_ref().unwrap();
+        assert_eq!((uncertain.ticket, uncertain.expected_revision), (save, 4));
+        assert_eq!(uncertain.captured, content(&edited));
     }
 
     fn loaded_journal(s: &Selection, saved: &DraftReceipt) -> BackendDrafts {
@@ -1373,6 +1550,8 @@ mod tests {
             assert!(drafts.rewind_frozen(&s));
             assert_eq!(drafts.error(&s), Some(REWIND_UNKNOWN));
             assert!(drafts.rewind_status_guard(&s, Some(entity), Some(&empty)).is_none());
+            // Quit once the event loop is running; a launch-time quit is reset on entry.
+            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
         });
     }
 

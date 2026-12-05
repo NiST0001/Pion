@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MIT
-// Scene-only pyramid for transmission. No optics or foreground light output
-// feeds these passes.
+// Backdrop pyramid for transmission (also used for wallpaper-only rear W).
+// Neither optics nor foreground light output feeds these passes.
 struct FrostUniforms {
     viewport: vec4u, look: vec4f, background: vec4f, counts: vec4u,
     reserved0: array<vec4u,2>, quality: vec4f, reserved1: vec4u,
-    post: vec4f, fog_min: vec4f, fog_size: vec4f,
+    post: vec4f, glass_optics: vec4f, reserved2: vec4f,
 }
+struct LensInput { base: vec4u, crop: vec4u }
 @group(0) @binding(0) var<uniform> u: FrostUniforms;
-@group(0) @binding(1) var<uniform> lens_input: vec4u;
+@group(0) @binding(1) var<uniform> lens_source: LensInput;
 @group(0) @binding(2) var raster_background: texture_2d<f32>;
 @group(0) @binding(3) var out_scene: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(4) var composer_crop: texture_2d<f32>;
 @group(0) @binding(5) var in_scene: texture_2d<f32>;
 @group(0) @binding(7) var frost_linear: sampler;
 
@@ -66,7 +68,7 @@ fn frost_cover_box(pixel: vec2i, view: vec2f, source: vec2f, span: f32) -> vec3f
 }
 
 fn frost_source_pixel(pixel: vec2i, view: vec2f, dimensions: vec2u, cover_scale: f32) -> vec3f {
-    if (lens_input.w == 0u) {
+    if (lens_source.base.w == 0u) {
         return textureLoad(raster_background, pixel, 0).rgb;
     }
     if (all(dimensions == vec2u(view))) {
@@ -155,10 +157,26 @@ fn frost_seed(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) 
     let lo = max(vec2i(0), vec2i(floor((vec2f(origin) + 0.5) * ratio - 0.5)) - halo);
     let hi = min(vec2i(src) - 1, vec2i(floor((vec2f(last) + 0.5) * ratio - 0.5)) + 2 * halo);
     let extent = vec2u(hi - lo + 1);
+    // Host admission supplies a viewport-matched opaque Oneiron backdrop.
+    // The wallpaper-only group binds the wallpaper itself at composer_crop;
+    // a viewport-sized crop aliases only the identical opaque source there.
+    let crop = lens_source.crop;
+    let use_composer = all(crop.zw > vec2u(0u)) && lens_source.base.w != 0u &&
+        all(dimensions == src) && all(crop.xy <= src) && all(crop.zw <= src - crop.xy) &&
+        all(vec2u(hi) >= crop.xy) && all(vec2u(lo) < crop.xy + crop.zw) &&
+        all(textureDimensions(composer_crop) == crop.zw);
     for (var n = lane; n < extent.x * extent.y; n += 32u) {
         let xy = vec2u(n % extent.x, n / extent.x);
         let p = lo + vec2i(xy);
-        frost_tile[xy.y * 18u + xy.x] = frost_source_pixel(p, view, dimensions, cover_scale);
+        let site = xy.y * 18u + xy.x;
+        if (use_composer) {
+            let q = p - vec2i(crop.xy);
+            if (all(q >= vec2i(0)) && all(q < vec2i(crop.zw))) {
+                frost_tile[site] = textureLoad(composer_crop, q, 0).rgb;
+                continue;
+            }
+        }
+        frost_tile[site] = frost_source_pixel(p, view, dimensions, cover_scale);
     }
     workgroupBarrier();
     if (any(gid.xy >= dst)) { return; }

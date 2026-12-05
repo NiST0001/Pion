@@ -81,11 +81,12 @@ impl Controls {
         state: &Rc<RefCell<State>>, action: Action) -> Button {
         let this = self.clone();
         let state = state.clone();
-        let border = if self.forced || selected { 0xffffff } else { 0x8b9eac };
         let label: SharedString = label.into();
         Button::new(id).accessibility_label(label).disabled(!self.enabled).tab_stop(self.enabled)
-            .px_2().min_h(px(24.)).text_size(px(12.)).border_1().rounded(px(5.))
-            .border_color(rgb(border)).focus_visible(|style| style.border_color(rgb(0xffffff)))
+            .px_2().min_h(px(24.)).text_size(px(12.)).border_0().rounded(px(5.))
+            .when(self.forced, |b| b.border_1().border_color(rgb(0xffffff)))
+            .when(selected, |b| b.bg(if self.forced { rgb(0x383838) } else { gpui::rgba(0xe8f4f529) }))
+            .focus_visible(|style| style.underline())
             .on_click(move |event, window: &mut Window, cx: &mut App| {
                 if !this.enabled || !primary_activation(event) || !(this.current)()
                     || !window.is_visible() || !window.is_window_active() { return; }

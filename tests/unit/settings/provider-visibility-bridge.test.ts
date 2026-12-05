@@ -1,15 +1,11 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { AgentBridge as Bridge } from '../../../src/main/agent/agent-bridge'
-import type { PionApi } from '../../../src/shared/pion-api'
-import { IPC } from '../../../src/shared/ipc'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProviderVisibilityStore } from '../../../src/main/provider-visibility'
 
-let AgentBridge: typeof import('../../../src/main/agent/agent-bridge').AgentBridge
-let api: PionApi
-const invoke = vi.fn()
+import { AgentBridge } from '../../../src/main/agent/agent-bridge'
+
 const roots: string[] = []
 const model = { provider: 'openai', id: 'shared', contextWindow: 8192, reasoning: true }
 const otherModel = { ...model, provider: 'other' }
@@ -40,7 +36,7 @@ function fixture(store: ProviderVisibilityStore) {
     providerVisibility: store, providerAuthService: auth, providerMutationInFlight: false,
     sessionModelPreferences, backendPool: new Map([[backend.key, backend]]), activeKey: backend.key,
     win, waitForActiveBackend, stopBackend, beginProviderMutation, reloadBackendsAfterProviderMutation
-  }) as Bridge
+  }) as AgentBridge
   const assertNoMutation = () => {
     for (const fn of [client.setModel, client.stop, client.start, client.prompt, auth.login, auth.logout,
       sessionModelPreferences.setSessionModelPreference, stopBackend, beginProviderMutation, reloadBackendsAfterProviderMutation]) {
@@ -62,23 +58,10 @@ async function temporaryStore() {
 }
 
 describe('provider visibility bridge (display preferences, no real SDK/auth access)', () => {
-  beforeAll(async () => {
-    vi.resetModules()
-    vi.doMock('electron', () => ({
-      BrowserWindow: {},
-      contextBridge: { exposeInMainWorld: (_name: string, value: PionApi) => { api = value } },
-      ipcRenderer: { invoke, on: vi.fn(), removeListener: vi.fn(), send: vi.fn() }
-    }))
-    ;({ AgentBridge } = await import('../../../src/main/agent/agent-bridge'))
-    await import('../../../src/preload/index')
-  })
   afterEach(async () => {
     vi.restoreAllMocks()
-    invoke.mockReset()
     await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
   })
-  afterAll(() => { vi.doUnmock('electron'); vi.resetModules() })
-
   it('hides only the picker provider while busy, retaining the actual model and same-ID other provider', async () => {
     const { store, file } = await temporaryStore()
     const h = fixture(store)
@@ -211,16 +194,4 @@ describe('provider visibility bridge (display preferences, no real SDK/auth acce
     h.assertNoMutation()
   })
 
-  it('preload forwards invalid runtime input unchanged for main-process validation', async () => {
-    invoke.mockResolvedValueOnce([])
-    await api.setModelProviderEnabled('openai', 'false' as unknown as boolean)
-    expect(invoke).toHaveBeenCalledExactlyOnceWith(IPC.AgentSetModelProviderEnabled, 'openai', 'false')
-  })
-
-  it.each([true, false])('preload forwards typed display boolean %s without coercion', async (enabled) => {
-    const result = [{ ...providers[0], enabled }]
-    invoke.mockResolvedValueOnce(result)
-    await expect(api.setModelProviderEnabled('openai', enabled)).resolves.toBe(result)
-    expect(invoke).toHaveBeenCalledExactlyOnceWith(IPC.AgentSetModelProviderEnabled, 'openai', enabled)
-  })
 })

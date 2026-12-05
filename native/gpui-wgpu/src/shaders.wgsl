@@ -80,7 +80,7 @@ fn apply_contrast_and_gamma_correction3(sample: vec3<f32>, color: vec3<f32>, enh
 struct GlobalParams {
     viewport_size: vec2<f32>,
     premultiplied_alpha: u32,
-    pad: u32,
+    decode_source_srgb: u32,
 }
 
 struct GammaParams {
@@ -386,12 +386,17 @@ fn quad_sdf_impl(corner_center_to_point: vec2<f32>, corner_radius: f32) -> f32 {
     }
 }
 
-// Abstract away the final color transformation based on the
-// target alpha compositing mode.
+// A raw UNORM window blends sRGB codes. Its replay instead decodes the
+// foreground for linear blending; coverage and the normal window are unchanged.
+fn attachment_rgb(rgb: vec3f) -> vec3f {
+    if globals.decode_source_srgb != 0u { return srgb_to_linear(rgb); }
+    return rgb;
+}
+
 fn blend_color(color: vec4<f32>, alpha_factor: f32) -> vec4<f32> {
     let alpha = color.a * alpha_factor;
     let multiplier = select(1.0, alpha, globals.premultiplied_alpha != 0u);
-    return vec4<f32>(color.rgb * multiplier, alpha);
+    return vec4<f32>(attachment_rgb(color.rgb) * multiplier, alpha);
 }
 
 
@@ -1141,6 +1146,11 @@ fn vs_path(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
 @fragment
 fn fs_path(input: PathVarying) -> @location(0) vec4<f32> {
     let sample = textureSample(t_sprite, s_sprite, input.texture_coords);
+    // The original screen-format intermediate already stores premultiplied RGB.
+    // Decode the straight foreground, then reassociate it for the path blend.
+    if globals.decode_source_srgb != 0u && sample.a > 0.0 {
+        return vec4f(srgb_to_linear(sample.rgb / sample.a) * sample.a, sample.a);
+    }
     return sample;
 }
 

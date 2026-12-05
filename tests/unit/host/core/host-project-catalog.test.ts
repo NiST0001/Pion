@@ -1,0 +1,441 @@
+import { execFileSync } from 'node:child_process'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { PassThrough } from 'node:stream'
+import { expect, it, vi } from 'vitest'
+import { AGENT_FRAME_BYTES, serveAgentPipe } from '../../../../src/host/agent-pipe'
+import { openAgentService } from '../../../../src/host/agent-service'
+import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
+import { createNativeProjectCatalog, type CatalogPublication } from '../../../../src/host/native/conversation/project-catalog'
+import { AgentBridge } from '../../../../src/main/agent/agent-bridge'
+import { sessionDiscoveryDirectory } from '../../../../src/main/agent/session-discovery'
+import { AGENT_HELLO, parseAgentRequest, type AgentRequest } from '../../../../src/shared/desktop-protocol/agent'
+import { NATIVE_PROJECT_CATALOG_WIRE_BYTES, type NativeProjectCatalogItem, type NativeProjectCatalogPage } from '../../../../src/shared/desktop-protocol/native-workspace'
+import { ProfilePipePeer } from '../../support/profile-pipe-peer'
+
+const request = (generation: number, offset: number, id = 1) => ({
+  kind: 'request' as const, method: 'project.catalog' as const, id, params: { generation, offset }
+})
+const raw = (generation: number, offset: number) => JSON.stringify(request(generation, offset).params)
+const record = (cwd: string, name = '项目') => ({ cwd, name, addedAt: 1, lastUsedAt: 2 })
+const timestamp = '2025-01-01T00:00:00.000Z'
+const open = () => {}
+
+it('parses only the exact project.catalog cursor and canonical safe integer tokens', () => {
+  expect(parseAgentRequest(JSON.stringify(request(Number.MAX_SAFE_INTEGER, 0)))).toEqual(request(Number.MAX_SAFE_INTEGER, 0))
+  for (const params of ['null', '{}', '{"generation":1}', '{"generation":0,"offset":0}',
+    '{"generation":1,"offset":-0}', '{"generation":1,"offset":9007199254740992}',
+    '{"generation":1.0,"offset":0}', '{"generation":1,"offset":0,"offset":1}',
+    '{"generation":1,"offset":0,"cwd":"/other"}']) {
+    expect(() => parseAgentRequest(`{"kind":"request","id":1,"method":"project.catalog","params":${params}}`)).toThrow()
+  }
+})
+
+it('accepts the exact catalog select extension and preserves ordinary select', () => {
+  const target = { cwd: '/b', sessionPath: '/file.jsonl', sessionId: 'file', selectionRevision: 1 }
+  const select = (params: unknown) => parseAgentRequest(JSON.stringify({ kind: 'request', method: 'conversation.select', id: 1, params }))
+  const catalogSource = { cwd: '/a', selectionRevision: 0, target: null, generation: 1 }
+  expect(select({ target }).params).toEqual({ target })
+  expect(select({ target, viewEpoch: 1, catalogSource }).params).toEqual({ target, viewEpoch: 1, catalogSource })
+  expect(() => select({ target, catalogSource })).toThrow()
+  for (const generation of [undefined, null, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    expect(() => select({ target, viewEpoch: 1, catalogSource: { ...catalogSource, generation } })).toThrow()
+  }
+})
+
+it('pages exact identities in grouped order, isolating cursors and settled source failures', async () => {
+  const main = resolve('/project'), linked = resolve('/external topic'), empty = resolve('/empty'), fallback = resolve('/fallback')
+  const sessions = Array.from({ length: 1700 }, (_, index) => ({
+    projectCwd: linked, path: join(linked, '宽'.repeat(175), `session-${index}.jsonl`), id: `s-${index}`,
+    name: '标题🙂'.repeat(500), preview: 'BODY', mtime: index, timestamp, messageCount: 12, totalTokens: 23
+  }))
+  const listProjects = vi.fn(async () => [record(main), record(fallback), record(empty)])
+  const readWorktrees = vi.fn(async (cwd: string) => {
+    if (cwd === fallback) throw new Error('PRIVATE GIT ERROR')
+    if (cwd !== main) return null
+    return { cwd, projectCwd: cwd, selectionRevision: 1, worktrees: [
+      { cwd, projectCwd: cwd, isMain: true, isCurrent: true, gitBranch: 'trunk' },
+      { cwd: linked, projectCwd: cwd, isMain: false, isCurrent: false, gitBranch: 'topic' }
+    ] }
+  })
+  let inputRows = sessions
+  const listSessions = vi.fn(async (cwd: string) => {
+    if (cwd === main) throw new Error('PRIVATE DISCOVERY ERROR')
+    if (cwd === fallback) return [{ ...sessions[0], projectCwd: cwd, path: join(cwd, 'mine.jsonl'), name: undefined, preview: '(no messages)' }]
+    return cwd === linked ? inputRows : []
+  })
+  const sources = { listProjects, readWorktrees, listSessions }
+  const catalog = createNativeProjectCatalog(sources), other = createNativeProjectCatalog(sources)
+  try {
+    const heads = await catalog.request(raw(1, 0), open)
+    expect(heads.items).toEqual([main, fallback, empty].map(cwd => ({ kind: 'project', cwd, name: '项目' })))
+    expect(heads.nextOffset).toBe(3)
+    expect(readWorktrees).not.toHaveBeenCalled()
+    expect(listSessions).not.toHaveBeenCalled()
+    await expect(other.request(raw(1, 3), open)).rejects.toThrow()
+    await expect(catalog.request(raw(9, 2), open)).rejects.toThrow()
+    await expect(catalog.request(raw(1, 0), open)).rejects.toThrow()
+    const items: NativeProjectCatalogItem[] = [...heads.items]
+    let offset = heads.nextOffset
+    while (offset !== null) {
+      const page = await catalog.request(raw(1, offset), open)
+      const wire = { kind: 'response', id: Number.MAX_SAFE_INTEGER, ok: true, value: page }
+      expect(nativeDisplayPayload(wire)).toEqual(wire)
+      expect(Buffer.byteLength(JSON.stringify(wire))).toBeLessThanOrEqual(NATIVE_PROJECT_CATALOG_WIRE_BYTES)
+      expect(page.items.length).toBeGreaterThan(0)
+      expect(page).toMatchObject({ generation: 1, offset })
+      if (page.nextOffset !== null) expect(page.nextOffset).toBe(offset + page.items.length)
+      items.push(...page.items)
+      offset = page.nextOffset
+      if (listSessions.mock.calls.some(([cwd]) => cwd === linked)) inputRows = []
+    }
+    expect(items.slice(3, 6)).toEqual([
+      { kind: 'worktree', projectCwd: main, cwd: main, name: 'trunk' }, { kind: 'unavailable', cwd: main },
+      { kind: 'worktree', projectCwd: main, cwd: linked, name: 'topic' }
+    ])
+    expect(items.filter(item => item.kind === 'session' && item.cwd === linked)).toEqual(sessions.map(({ path, id, mtime }) => ({
+      kind: 'session', path, id, mtime, cwd: linked, label: '标题🙂'.repeat(40), totalTokens: 23
+    })))
+    expect(items.slice(-4)).toEqual([
+      { kind: 'topologyUnavailable', cwd: fallback }, { kind: 'worktree', projectCwd: fallback, cwd: fallback, name: '项目' },
+      { kind: 'session', cwd: fallback, path: join(fallback, 'mine.jsonl'), id: 's-0', mtime: 0, totalTokens: 23, label: '未命名' },
+      { kind: 'worktree', projectCwd: empty, cwd: empty, name: '项目' }
+    ])
+    expect(listProjects).toHaveBeenCalledTimes(1)
+    expect(listSessions.mock.calls).toEqual([[main], [linked], [fallback], [empty]])
+    await expect(catalog.request(raw(1, 3), open)).rejects.toThrow()
+    expect((await catalog.request(raw(2, 0), open)).items).toEqual(heads.items)
+    await expect(catalog.request(raw(1, 3), open)).rejects.toThrow()
+  } finally { catalog.retire(); other.retire() }
+})
+
+it('admits one actual read through retirement and quarantines unknown results', async () => {
+  let finish!: (rows: ReturnType<typeof record>[]) => void
+  const read = new Promise<ReturnType<typeof record>[]>(resolve => { finish = resolve })
+  const listProjects = vi.fn(() => read)
+  const readWorktrees = vi.fn(async () => null), listSessions = vi.fn(async () => [])
+  const source = createNativeProjectCatalog({ listProjects, readWorktrees, listSessions })
+  const pending = source.request(raw(3, 0), open)
+  void pending.catch(() => {})
+  await expect(source.request(raw(4, 0), open)).rejects.toThrow('pending')
+  source.retire()
+  expect(() => source.assertClosed()).toThrow('pending')
+  finish([record(resolve('/old'))])
+  await expect(pending).rejects.toThrow()
+  expect(() => source.assertClosed()).not.toThrow()
+  expect(listProjects).toHaveBeenCalledTimes(1)
+  expect(readWorktrees).not.toHaveBeenCalled()
+  expect(listSessions).not.toHaveBeenCalled()
+  const unknown = Object.assign(new Error('close unknown'), { closeUnknown: true })
+  const quarantined = createNativeProjectCatalog({ listProjects: async () => { throw unknown }, readWorktrees, listSessions })
+  await expect(quarantined.request(raw(1, 0), open)).rejects.toBe(unknown)
+  await expect(quarantined.request(raw(2, 0), open)).rejects.toThrow()
+  expect(() => quarantined.assertClosed()).toThrow('close unknown')
+})
+
+it('authorizes only fully published rows and retires verification on concurrent refresh', async () => {
+  const cwd = resolve('/fixture'), sessionPath = join(cwd, 'saved.jsonl')
+  const target = { cwd, sessionPath, sessionId: 'id', selectionRevision: 1 }
+  let deliver!: (published: boolean) => void, finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const commit = vi.fn(() => 'selected')
+  const catalog = createNativeProjectCatalog({
+    listProjects: async () => [record(cwd)], readWorktrees: async () => null,
+    listSessions: async () => [{ path: sessionPath, projectCwd: cwd, id: 'id', timestamp, mtime: 1, preview: '', messageCount: 0 }],
+    captureRegistration: async () => ({ registered: new Set([cwd]), verify: async () => {} }),
+    captureWorktree: async () => () => pending,
+    captureSession: () => async () => {}
+  })
+  try {
+    const head = await catalog.request(raw(1, 0), open)
+    const lastPage = await catalog.request(raw(1, head.nextOffset!), open, settle => { deliver = settle })
+    expect(lastPage.nextOffset).toBeNull()
+    await expect(catalog.verifySelection(1, target, open, commit)).rejects.toThrow()
+    deliver(true)
+    const click = catalog.verifySelection(1, target, open, commit)
+    const checked = expect(click).rejects.toThrow('retired')
+    await expect(catalog.verifySelection(1, target, open, commit)).rejects.toThrow()
+    const refresh = await catalog.request(raw(2, 0), open)
+    await catalog.request(raw(2, refresh.nextOffset!), open, settle => settle(false))
+    finish()
+    await checked
+    await expect(catalog.verifySelection(2, target, open, commit)).rejects.toThrow()
+    expect(commit).not.toHaveBeenCalled()
+  } finally { finish(); catalog.retire() }
+})
+
+async function handshake(peer: ProfilePipePeer) {
+  await peer.text(AGENT_HELLO)
+  expect((await peer.next()).kind).toBe('desktop-hello')
+  expect((await peer.next()).kind).toBe('desktop-selected')
+  await peer.send({ kind: 'desktop-accept', major: 1, minor: 0, families: ['agent', 'control'] })
+  return peer.next()
+}
+
+it('lists persisted exact-cwd rows from real discovery on G1 without runtime, writes or whole-list pushes', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pion-project-catalog-')))
+  const cwd = join(root, 'regular-project'), missing = join(root, 'missing-project')
+  const userData = join(root, 'profile'), sdkAgentDir = join(root, 'sdk')
+  const paths = { userData, sdkAgentDir, nodeExecutable: join(root, 'forbidden-node'), runtimeEntry: join(root, 'forbidden-entry') }
+  const bucket = sessionDiscoveryDirectory(cwd, sdkAgentDir)
+  const input = new PassThrough(), output = new PassThrough(), peer = new ProfilePipePeer(output, input)
+  let server: Promise<void> | undefined
+  const fixture = (id: string, owner: string) => [
+    { type: 'session', version: 3, id, cwd: owner, timestamp },
+    { type: 'message', message: { role: 'user', content: '会话🙂', timestamp: Date.parse(timestamp) } },
+    { type: 'message', message: { role: 'assistant', content: 'PRIVATE BODY' } },
+    { type: 'session_info', name: '' }
+  ].map(row => JSON.stringify(row)).join('\n') + '\n'
+  const projects = JSON.stringify({ projects: [record(cwd), record(missing, '失联')] })
+  try {
+    await mkdir(bucket, { recursive: true }); await mkdir(cwd); await mkdir(userData)
+    await writeFile(join(userData, 'projects.json'), projects)
+    const saved = join(bucket, 'saved.jsonl')
+    await writeFile(saved, fixture('saved', cwd))
+    await writeFile(join(bucket, 'wrong.jsonl'), fixture('wrong', missing))
+    // A bad bucket is unknown; a genuinely missing bucket would be known empty.
+    await writeFile(sessionDiscoveryDirectory(missing, sdkAgentDir), 'invalid source')
+    server = serveAgentPipe(input, output, paths)
+    void server.catch(() => {})
+    expect(await handshake(peer)).toEqual({ kind: 'ready', agentEnabled: true })
+    let offset: number | null = 0, id = 0
+    const rows: NativeProjectCatalogItem[] = []
+    while (offset !== null) {
+      await peer.send(request(1, offset, ++id))
+      const response = await peer.next()
+      expect(response).toMatchObject({ kind: 'response', ok: true, id }) // events would fail the read
+      const page = response.value as NativeProjectCatalogPage
+      rows.push(...page.items)
+      offset = page.nextOffset
+    }
+    expect(rows).toEqual([
+      { kind: 'project', cwd, name: '项目' }, { kind: 'project', cwd: missing, name: '失联' },
+      { kind: 'worktree', cwd, projectCwd: cwd, name: '项目' },
+      { kind: 'session', cwd, path: saved, id: 'saved', label: '会话🙂', mtime: Date.parse(timestamp) },
+      { kind: 'topologyUnavailable', cwd: missing }, { kind: 'worktree', cwd: missing, projectCwd: missing, name: '失联' },
+      { kind: 'unavailable', cwd: missing }
+    ])
+    await peer.send({ kind: 'request', id: ++id, method: 'control.status', params: { startupProject: true } })
+    expect(await peer.next()).toMatchObject({ ok: true, value: { startupCwd: cwd } })
+    const target = { cwd, sessionPath: saved, sessionId: 'saved', selectionRevision: 1 }
+    await peer.send({ kind: 'request', id: ++id, method: 'conversation.select', params: { target, viewEpoch: 5,
+      catalogSource: { cwd, selectionRevision: 0, target: null, generation: 1 } } })
+    expect(await peer.next()).toEqual({ kind: 'response', id, ok: true, value: { phase: 'accepted', target } })
+    await peer.send({ kind: 'shutdown' })
+    expect(await peer.next()).toEqual({ kind: 'stopped' })
+    await server
+    expect(await readFile(saved, 'utf8')).toBe(fixture('saved', cwd))
+    expect(await readFile(join(userData, 'projects.json'), 'utf8')).toBe(projects)
+  } finally { input.destroy(); output.destroy(); await server?.catch(() => {}); await rm(root, { recursive: true, force: true }) }
+})
+
+it('selects an exact cross-project catalog row and keeps the original history path', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pion-catalog-select-')))
+  const a = join(root, 'a'), b = join(root, 'b'), userData = join(root, 'profile'), sdkAgentDir = join(root, 'sdk')
+  const paths = { userData, sdkAgentDir, nodeExecutable: join(root, 'forbidden-node'), runtimeEntry: join(root, 'forbidden-entry') }
+  const session = (cwd: string, selectionRevision: number) => ({ cwd, sessionId: 'same-id', selectionRevision,
+    sessionPath: join(sessionDiscoveryDirectory(cwd, sdkAgentDir), 'same.jsonl') })
+  const start = session(a, 1), dest = session(b, 1)
+  const entry = { type: 'message', id: 'entry-1', parentId: null, timestamp,
+    message: { role: 'user', content: '内容只来自 B', timestamp: Date.parse(timestamp) } }
+  const projects = JSON.stringify({ projects: [record(a), record(b)] })
+  const projectFile = join(userData, 'projects.json')
+  const fixture = (cwd: string) => `${JSON.stringify({ type: 'session', version: 3, id: dest.sessionId, cwd, timestamp })}\n${JSON.stringify(entry)}\n`
+  const history = vi.spyOn(AgentBridge.prototype, 'getSessionHistorySnapshot').mockImplementation(async path => {
+    const [header, message] = (await readFile(path, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    return { sessionId: header.id, sourceRevision: 'fixture', entries: [header, message], branch: [message], leafId: message.id }
+  })
+  let service: Awaited<ReturnType<typeof openAgentService>> | undefined, foreign: typeof service
+  try {
+    await Promise.all([a, b, userData, sessionDiscoveryDirectory(a, sdkAgentDir), sessionDiscoveryDirectory(b, sdkAgentDir)]
+      .map(dir => mkdir(dir, { recursive: true })))
+    await writeFile(projectFile, projects)
+    await writeFile(start.sessionPath, fixture(a)); await writeFile(dest.sessionPath, fixture(b))
+    service = await openAgentService(paths, open)
+    foreign = await openAgentService(paths, open)
+    const viewEpoch = 11
+    const ask = (method: string, params: unknown, host = service!) => host.request({ kind: 'request', method, params, id: 1 } as Parameters<typeof host.request>[0])
+    const startup = () => ask('control.status', { startupProject: true })
+    const catalog = async (generation: number) => {
+      let offset: number | null = 0
+      while (offset !== null) offset = (await ask('project.catalog', { generation, offset }) as NativeProjectCatalogPage).nextOffset
+    }
+    const source = (target: typeof start | { cwd: string; sessionPath: null; sessionId: null; selectionRevision: number } | null,
+      generation = 1, cwd = target?.cwd ?? a, revision = target?.selectionRevision ?? 0) => ({ target, cwd, generation, selectionRevision: revision })
+    const click = (catalogSource = source(null), target = dest, epoch = viewEpoch, host = service!) =>
+      ask('conversation.select', { target, viewEpoch: epoch, catalogSource }, host)
+    const select = (target: unknown) => ask('conversation.select', { target, viewEpoch })
+    const denied = { phase: 'not-sent' }
+    await catalog(1)
+    await expect(click()).resolves.toMatchObject(denied) // no startup receipt
+    await expect(startup()).resolves.toEqual({ startupCwd: a })
+    await ask('control.status', { startupProject: true }, foreign)
+    await expect(click(source(null), dest, viewEpoch, foreign)).resolves.toMatchObject(denied)
+    await expect(click(source(null, 2))).resolves.toMatchObject(denied)
+    await expect(click(source(null, 1, b))).resolves.toMatchObject(denied)
+    await expect(click(source(null), { ...dest, cwd: a })).resolves.toMatchObject(denied)
+    await expect(click(source(null), { ...dest, sessionId: 'forged' })).resolves.toMatchObject(denied)
+    await expect(click(source(null), { ...dest, sessionPath: dest.sessionPath.replace('/same.jsonl', '/./same.jsonl') })).resolves.toMatchObject(denied)
+    await expect(click()).resolves.toEqual({ phase: 'accepted', target: dest })
+    expect(history).not.toHaveBeenCalled()
+    const page = await ask('session.history.page', { target: dest, before: null, limit: 20, sourceRevision: null })
+    expect(JSON.stringify(page)).toContain('内容只来自 B')
+    expect(history).toHaveBeenCalledWith(dest.sessionPath)
+    const draft = { cwd: a, sessionPath: null, sessionId: null, selectionRevision: 2 } as const
+    await select(draft)
+    const next = { ...dest, selectionRevision: 3 }
+    await expect(click(source(draft), next, viewEpoch + 1)).resolves.toMatchObject(denied)
+    await expect(click(source(draft), next)).resolves.toEqual({ phase: 'accepted', target: next })
+    const retired = { ...draft, selectionRevision: 4 }
+    await select(retired)
+    const reopen = { ...start, selectionRevision: 5 }
+    await expect(click(source(null, 1, a, 4), reopen)).resolves.toEqual({ phase: 'accepted', target: reopen })
+    const later = { ...dest, selectionRevision: 12 }
+    const stale = click(source(reopen), later)
+    await select({ ...dest, selectionRevision: 6 }); await select({ ...start, selectionRevision: 7 })
+    await expect(stale).resolves.toMatchObject(denied) // A -> B -> A, even with a newer destination revision
+    const current = { ...start, selectionRevision: 7 }
+    await writeFile(dest.sessionPath, fixture(b) + '\n')
+    await expect(click(source(current), later)).resolves.toMatchObject(denied)
+    await catalog(2)
+    await writeFile(projectFile, JSON.stringify({ projects: [record(a)] }))
+    await expect(click(source(current, 2), later)).resolves.toMatchObject(denied)
+    expect(await readFile(dest.sessionPath, 'utf8')).toBe(fixture(b) + '\n')
+    expect(await readFile(start.sessionPath, 'utf8')).toBe(fixture(a))
+  } finally {
+    history.mockRestore()
+    await Promise.all([service?.shutdown(), foreign?.shutdown()])
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('reopens exact registered projects and healthy Git worktrees after local source loss', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pion-catalog-reopen-')))
+  const main = join(root, 'repo'), linked = join(root, 'linked'), lost = join(root, 'lost')
+  const nested = join(main, 'client'), plain = join(root, 'plain')
+  const userData = join(root, 'profile'), sdkAgentDir = join(root, 'sdk')
+  const paths = { userData, sdkAgentDir, nodeExecutable: join(root, 'forbidden-node'), runtimeEntry: join(root, 'forbidden-entry') }
+  const git = (...args: string[]) => execFileSync('git', ['-C', main,
+    '-c', `core.hooksPath=${join(root, 'no-hooks')}`, '-c', 'commit.gpgSign=false', ...args], {
+    stdio: 'pipe', env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+      HOME: root, XDG_CONFIG_HOME: root, GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: '' }
+  })
+  const projectFile = join(userData, 'projects.json')
+  const projects = JSON.stringify({ projects: [{ ...record(plain), lastUsedAt: 3 }, record(nested), record(lost), record(linked)] })
+  const fixtures = new Map<string, string>()
+  const save = async (cwd: string, filename: string, version?: number) => {
+    const bucket = sessionDiscoveryDirectory(cwd, sdkAgentDir)
+    await mkdir(bucket, { recursive: true })
+    const path = join(bucket, `${filename}.jsonl`)
+    const content = `${JSON.stringify({ type: 'session', id: 'same-id', version, cwd, timestamp })}\n`
+      + `${JSON.stringify({ type: 'session_info', name: '同名会话' })}\n`
+    await writeFile(path, content)
+    fixtures.set(path, content)
+    return path
+  }
+  type Ask = (method: string, params: unknown) => Promise<unknown>
+  const withPipe = async (run: (ask: Ask) => Promise<void>) => {
+    const input = new PassThrough(), output = new PassThrough(), peer = new ProfilePipePeer(output, input)
+    const server = serveAgentPipe(input, output, paths)
+    void server.catch(() => {})
+    let id = 0
+    try {
+      expect(await handshake(peer)).toEqual({ kind: 'ready', agentEnabled: true })
+      await run(async (method, params) => {
+        await peer.send({ kind: 'request', id: ++id, method, params })
+        const response = await peer.next()
+        expect(response).toMatchObject({ kind: 'response', id, ok: true })
+        return response.value
+      })
+      await peer.send({ kind: 'shutdown' })
+      expect(await peer.next()).toEqual({ kind: 'stopped' })
+      await server
+    } finally { input.destroy(); output.destroy(); await server.catch(() => {}) }
+  }
+  const pages = async (ask: Ask, generation: number) => {
+    const rows: NativeProjectCatalogItem[] = []
+    let offset: number | null = 0
+    while (offset !== null) {
+      const page = await ask('project.catalog', { generation, offset }) as NativeProjectCatalogPage
+      rows.push(...page.items)
+      offset = page.nextOffset
+    }
+    return rows
+  }
+  const target = (cwd: string, sessionPath: string, selectionRevision = 1) => ({ cwd, sessionPath, sessionId: 'same-id', selectionRevision })
+  const click = (ask: Ask, destination: ReturnType<typeof target>, generation: number, from?: ReturnType<typeof target>) =>
+    ask('conversation.select', { target: destination, viewEpoch: 1, catalogSource: { generation, cwd: from?.cwd ?? plain,
+      selectionRevision: from?.selectionRevision ?? 0, target: from ?? null } })
+  try {
+    await Promise.all([main, plain, userData].map(dir => mkdir(dir)))
+    git('init', '--template=', '-b', 'trunk')
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'fixture')
+    git('worktree', 'add', '-b', 'linked', linked); git('worktree', 'add', '-b', 'lost', lost)
+    await mkdir(nested)
+    await writeFile(projectFile, projects)
+    const old = await save(linked, 'legacy', 1), unversioned = await save(linked, 'unversioned')
+    const nestedPath = await save(nested, 'nested', 3), mainPath = await save(main, 'main', 3)
+    const broken = await save(lost, 'broken', 3)
+    await save(plain, 'plain', 2)
+    await withPipe(async ask => {
+      expect(await ask('control.status', { startupProject: true })).toEqual({ startupCwd: plain })
+      await pages(ask, 1)
+      const rows = await pages(ask, 2) // metadata cache hits, each path has its own proof
+      expect(rows.filter(row => row.kind === 'session' && row.cwd === linked)).toEqual(expect.arrayContaining(
+        [old, unversioned].map(path => expect.objectContaining({ path, id: 'same-id', label: '同名会话' }))))
+      const first = target(linked, old)
+      expect(await click(ask, first, 2)).toEqual({ phase: 'accepted', target: first })
+      const second = target(linked, unversioned, 2)
+      expect(await click(ask, second, 2, first)).toEqual({ phase: 'accepted', target: second })
+    })
+    // Leave a stale Git registry member and a partially unreadable session bucket.
+    await rm(lost, { recursive: true })
+    await writeFile(broken, 'invalid JSONL')
+    fixtures.set(broken, 'invalid JSONL')
+    await writeFile(join(sessionDiscoveryDirectory(linked, sdkAgentDir), 'bad.jsonl'), 'invalid JSONL')
+    await withPipe(async ask => {
+      expect(await ask('control.status', { startupProject: true })).toEqual({ startupCwd: plain })
+      const exactNested = target(nested, nestedPath)
+      expect(await click(ask, exactNested, 2)).toMatchObject({ phase: 'not-sent' }) // old connection's generation
+      const rows = await pages(ask, 1)
+      expect(rows).toContainEqual({ kind: 'unavailable', cwd: lost })
+      expect(rows).toContainEqual({ kind: 'worktree', projectCwd: main, cwd: linked, name: 'linked' })
+      expect(rows).not.toContainEqual({ kind: 'topologyUnavailable', cwd: nested })
+      expect(await click(ask, exactNested, 1)).toEqual({ phase: 'accepted', target: exactNested })
+      const next = target(main, mainPath, 2)
+      expect(await click(ask, next, 1, exactNested)).toEqual({ phase: 'accepted', target: next })
+      const healthy = target(linked, old, 3)
+      expect(await click(ask, healthy, 1, next)).toEqual({ phase: 'accepted', target: healthy })
+    })
+    expect(await readFile(projectFile, 'utf8')).toBe(projects)
+    for (const [path, content] of fixtures) expect(await readFile(path, 'utf8')).toBe(content)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+it.each([true, false])('keeps bounded catalog errors on the pipe and preserves the mode gate (readOnly=%s)', async readOnly => {
+  const input = new PassThrough(), output = new PassThrough(), peer = new ProfilePipePeer(output, input)
+  const settle = vi.fn()
+  const service = { request: vi.fn(async (req: AgentRequest, publication?: CatalogPublication) => {
+    if (req.method !== 'project.catalog') return 'still-open'
+    publication?.(settle)
+    return 'x'.repeat(AGENT_FRAME_BYTES)
+  }), retire: vi.fn(), shutdown: vi.fn(async () => {}) }
+  const paths = { userData: '/fixture/profile', sdkAgentDir: '/fixture/sdk', nodeExecutable: '/fixture/node', runtimeEntry: '/fixture/entry', readOnly }
+  const open = vi.fn<typeof openAgentService>().mockResolvedValue(service as never)
+  const server = serveAgentPipe(input, output, paths, open)
+  void server.catch(() => {})
+  try {
+    await handshake(peer)
+    await peer.send(request(1, 0))
+    expect(await peer.next()).toEqual({ kind: 'response', id: 1, ok: false, error: readOnly ? 'operation-read-only' : 'operation-failed' })
+    expect(service.request).toHaveBeenCalledTimes(readOnly ? 0 : 1)
+    await peer.send({ kind: 'request', method: 'control.status', params: null, id: 2 })
+    expect(await peer.next()).toEqual({ kind: 'response', id: 2, ok: true, value: 'still-open' })
+    if (readOnly) expect(settle).not.toHaveBeenCalled()
+    else expect(settle).toHaveBeenCalledExactlyOnceWith(false)
+    await peer.send({ kind: 'shutdown' })
+    expect(await peer.next()).toEqual({ kind: 'stopped' })
+    await server
+  } finally { input.destroy(); output.destroy(); await server.catch(() => {}) }
+})

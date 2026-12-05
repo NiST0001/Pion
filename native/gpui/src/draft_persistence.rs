@@ -119,6 +119,11 @@ impl ListPages {
 pub fn valid_params(method: AgentMethod, p: &Value) -> bool {
     if method == AgentMethod::DraftsList { return p.is_null() || p.as_object().is_some_and(|o|
         o.len() == 1 && p["cursor"].as_str().is_some_and(list_cursor)); }
+    if method == AgentMethod::DraftsDiscardLocal {
+        return p.as_object().is_some_and(|o| o.len() == 2)
+            && DraftKey::parse(&p["key"]).is_some_and(|key| key.local_draft_id.is_some())
+            && p["expectedRevision"].as_u64().is_some_and(|n| n <= SAFE);
+    }
     let fields: &[&str] = match method { AgentMethod::DraftsLoad | AgentMethod::DraftsBind => &["key", "target"], AgentMethod::DraftsClear => &["key", "target", "expectedRevision"], AgentMethod::DraftsSave => &["key", "target", "expectedRevision", "text", "attachmentIds", "referenceIds"], _ => return false };
     if !p.as_object().is_some_and(|o| o.len() == fields.len() && fields.iter().all(|f| o.contains_key(*f))) { return false; }
     let Some(key) = DraftKey::parse(&p["key"]) else { return false; };

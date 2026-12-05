@@ -7,31 +7,68 @@ fn mode_change(shown: Option<ConversationMode>, current: Option<ConversationMode
     shown == current && current != Some(target)
 }
 
+enum PickerAdmission { Reuse, Open }
+
+fn picker_navigation(control: SessionControl) -> CommandNavigation {
+    match control {
+        SessionControl::Model => CommandNavigation::Model { provider_id: None },
+        SessionControl::Thinking => CommandNavigation::Thinking { level: None },
+        _ => unreachable!("only Model and Thinking have picker pages"),
+    }
+}
+
 impl Workspace {
-    fn status_selection(&self, content: &Entity<MainView>, cx: &App) -> Option<&Selection> {
-        self.model_read_selection(cx).filter(|selection| {
-            selection.revision == self.chat.selection_revision()
-                && content.read(cx).active_backend_media_route(cx) == Some(selection.route.as_str())
+    fn status_selection(&self, route: &str, cx: &App) -> Option<&Selection> {
+        self.model_read_context_selection(cx).filter(|selection| {
+            selection.route == route && selection.revision == self.chat.selection_revision()
                 && !self.slash_modes.busy() && !self.workbench_preclose_pending()
                 && !self.rewind_holds_selection() && self.removed.is_none()
+                && !self.chat.current_queue_edit_pending()
         })
+    }
+
+    fn status_picker_admission(&self, selection: &Selection, navigation: &CommandNavigation) -> Option<PickerAdmission> {
+        if self.model_scope.as_ref() == Some(selection) && self.models.can_reuse_picker(selection, navigation) {
+            // Local presentation may follow an existing flight. Only an idle
+            // lane may fall through to runtime preparation or a new snapshot.
+            Some(PickerAdmission::Reuse)
+        } else if !self.models.pending() && (matches!(navigation, CommandNavigation::Model { .. })
+            || self.can_choose_thinking(selection)) {
+            Some(PickerAdmission::Open)
+        } else { None }
+    }
+
+    pub(super) fn status_control_admission(&self, route: &str, freeze_draft: bool, cx: &App) -> (bool, bool, bool) {
+        let Some(selection) = self.status_selection(route, cx).filter(|_| !freeze_draft) else {
+            return (false, false, false);
+        };
+        let can_mode = !self.models.pending() && self.chat.status_can_mode()
+            && (selection.target.session_path.is_none() || self.slash_idle_saved_session(selection, cx));
+        let can_model = self.status_picker_admission(selection, &picker_navigation(SessionControl::Model)).is_some();
+        let can_think = self.status_picker_admission(selection, &picker_navigation(SessionControl::Thinking)).is_some();
+        (can_mode, can_model, can_think)
     }
 
     pub(crate) fn session_control(&mut self, request: &SessionControlRequest, content: &Entity<MainView>,
         window: &mut Window, cx: &mut App,
     ) {
         if !window.is_visible() || !window.is_window_active() { return; }
-        let Some(selection) = self.status_selection(content, cx).filter(|selection| {
-            selection.route == request.route && selection.revision == request.revision
+        self.handle_session_control(request, content, window, cx);
+    }
+
+    fn handle_session_control(&mut self, request: &SessionControlRequest, content: &Entity<MainView>,
+        window: &mut Window, cx: &mut App,
+    ) {
+        let Some(selection) = self.status_selection(&request.route, cx).filter(|selection| {
+            selection.revision == request.revision
+                && content.read(cx).active_backend_media_route(cx) == Some(selection.route.as_str())
         }).cloned() else { return; };
         let navigation = match request.control {
-            SessionControl::Model => CommandNavigation::Model { provider_id: None },
-            SessionControl::Thinking if self.can_choose_thinking(&selection) => CommandNavigation::Thinking { level: None },
-            SessionControl::Thinking => return,
+            SessionControl::Model | SessionControl::Thinking => picker_navigation(request.control),
             SessionControl::Build | SessionControl::Plan => {
                 let target = if request.control == SessionControl::Plan { ConversationMode::Plan } else { ConversationMode::Build };
                 let current = self.chat.current_mode();
-                if !self.chat.status_can_mode() || !mode_change(request.mode, current, target) { return; }
+                if self.models.pending() || !self.chat.status_can_mode() || !mode_change(request.mode, current, target) { return; }
                 let live = if selection.target.session_path.is_some() {
                     let Some(current) = current.filter(|_| self.slash_idle_saved_session(&selection, cx)) else { return; };
                     Some(current)
@@ -50,7 +87,15 @@ impl Workspace {
                 return;
             }
         };
+        let Some(admission) = self.status_picker_admission(&selection, &navigation) else { return; };
         if content.update(cx, |view, cx| view.navigation_blocked(window, cx, true)) { return; }
+        if let PickerAdmission::Reuse = admission {
+            if self.models.reuse_picker(&selection, &navigation) {
+                content.update(cx, |view, cx| { view.show_model_picker_page(&selection.route, cx); });
+                self.dirty = true;
+            }
+            return;
+        }
         self.retire_command_display();
         self.retire_inline_references(cx);
         // The shared picker admits this explicit start/resume intent without
@@ -62,16 +107,5 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{mode_change, ConversationMode::{Build, Plan}};
-
-    #[test]
-    fn mode_change_requires_a_current_receipt_and_a_distinct_target() {
-        assert!(mode_change(Some(Build), Some(Build), Plan));
-        assert!(mode_change(Some(Plan), Some(Plan), Build));
-        assert!(!mode_change(Some(Build), Some(Build), Build));
-        assert!(!mode_change(Some(Plan), Some(Plan), Plan));
-        assert!(!mode_change(Some(Build), Some(Plan), Build));
-        assert!(!mode_change(None, Some(Plan), Build));
-    }
-}
+#[path = "status_controls_tests.rs"]
+mod tests;

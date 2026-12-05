@@ -1,16 +1,22 @@
 //! Explicit, non-blocking GPU pass timing. The renderer owns device polling.
+use std::fmt::Write;
 use std::sync::{mpsc, Arc, Weak, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
 
-const STAGES: usize = Stage::Resolve as usize + 1;
+const STAGES: usize = Stage::TranscriptFrost as usize + 1;
 const STRIDE: u64 = 256;
 const SIZE: u64 = STAGES as u64 * STRIDE;
-const LABELS: [&str; STAGES] = ["fog_advect", "fog_compose", "fog_prefix", "background_raster", "frost_pyramid", "lens_optics", "resolve"];
+const LABELS: [&str; STAGES] = [
+    "frost_pyramid", "lens_optics", "resolve", "dot_background", "transcript_frost",
+];
+const REPORT_INTERVAL: Duration = Duration::from_secs(5);
+const MAX_GROUPS: usize = 8;
+const MAX_PERCENTILE_SAMPLES: usize = 1024;
 
 #[derive(Clone, Copy)]
 #[repr(u32)]
 pub(crate) enum Stage {
-    FogAdvect, FogCompose, FogPrefix, BackgroundRaster, FrostPyramid, LensOptics, Resolve,
+    FrostPyramid, LensOptics, Resolve, DotBackground, TranscriptFrost,
 }
 
 #[derive(Clone, Copy)]
@@ -66,56 +72,124 @@ struct Slot {
     reservation: Weak<Reservation>,
     state: State,
 }
-#[derive(Default, Clone, Copy)]
-struct PassStats { count: u64, sum_ms: f64, max_ms: f64, invalid: u64 }
 #[derive(Default)]
-struct Aggregate {
-    since: Option<Instant>,
-    first: Option<FrameInfo>,
-    last: Option<FrameInfo>,
+struct PassStats {
+    count: u64,
+    sum_ms: f64,
+    max_ms: f64,
+    invalid: u64,
+    samples: Vec<f64>,
+}
+impl PassStats {
+    fn record(&mut self, ms: Option<f64>) {
+        if let Some(ms) = ms {
+            self.count += 1;
+            self.sum_ms += ms;
+            self.max_ms = self.max_ms.max(ms);
+            // Keep the first valid observations for percentiles; mean/max use all valid samples.
+            if self.samples.is_empty() { self.samples.reserve_exact(MAX_PERCENTILE_SAMPLES); }
+            if self.samples.len() < MAX_PERCENTILE_SAMPLES { self.samples.push(ms); }
+        } else {
+            self.invalid += 1;
+        }
+    }
+    fn percentiles(&mut self) -> Option<(f64, f64)> {
+        let n = self.samples.len();
+        if n == 0 { return None; }
+        self.samples.sort_unstable_by(f64::total_cmp);
+        let nearest_rank = |p: usize| self.samples[(n * p).div_ceil(100) - 1];
+        Some((nearest_rank(50), nearest_rank(95)))
+    }
+}
+
+// Use the encoded pass mask, not a prediction from the viewport or motion flag.
+#[derive(PartialEq, Eq)]
+struct Workload { viewport: (u32, u32), moving: bool, mask: u16 }
+struct Group {
+    key: Workload,
     seq_min: u64,
     seq_max: u64,
     frames: u64,
-    moving: u64,
-    mixed_viewport: bool,
     passes: [PassStats; STAGES],
 }
-impl Aggregate {
-    fn record(&mut self, info: FrameInfo, mask: u16, bytes: &[u8], period: f32) {
-        self.since.get_or_insert_with(Instant::now);
-        if self.frames == 0 {
-            self.first = Some(info);
-            self.seq_min = info.sequence; self.seq_max = info.sequence;
-        } else {
-            self.mixed_viewport |= self.first.unwrap().viewport != info.viewport;
-            self.seq_min = self.seq_min.min(info.sequence); self.seq_max = self.seq_max.max(info.sequence);
-        }
-        self.last = Some(info); self.frames += 1;
-        self.moving += u64::from(info.moving);
+impl Group {
+    fn record(&mut self, sequence: u64, bytes: &[u8], period: f32) {
+        self.seq_min = self.seq_min.min(sequence);
+        self.seq_max = self.seq_max.max(sequence);
+        self.frames += 1;
         for (i, stats) in self.passes.iter_mut().enumerate() {
-            if mask & (1u16 << i) == 0 { continue; }
+            if self.key.mask & (1u16 << i) == 0 { continue; }
             let offset = i * STRIDE as usize;
             let start = u64::from_ne_bytes(bytes[offset..offset + 8].try_into().unwrap());
             let end = u64::from_ne_bytes(bytes[offset + 8..offset + 16].try_into().unwrap());
-            if let Some(ms) = duration_ms(start, end, period) {
-                stats.count += 1; stats.sum_ms += ms; stats.max_ms = stats.max_ms.max(ms);
-            } else { stats.invalid += 1; }
+            stats.record(duration_ms(start, end, period));
         }
     }
-    fn report_if_due(&mut self, static_idle: bool) {
-        if self.frames == 0 || (!static_idle && !self.since.is_some_and(|since| since.elapsed() >= Duration::from_secs(5))) { return; }
-        let info = self.last.unwrap();
+    fn report(&mut self, static_idle: bool) {
         let mut phases = String::new();
-        for (label, s) in LABELS.into_iter().zip(self.passes) {
-            use std::fmt::Write;
+        for (label, s) in LABELS.into_iter().zip(&self.passes) {
             if s.count == 0 {
                 let _ = write!(phases, " {label}=unmeasured(count=0,invalid={})", s.invalid);
             } else {
                 let _ = write!(phases, " {label}_ms(count={},mean={:.3},max={:.3},invalid={})", s.count, s.sum_ms / s.count as f64, s.max_ms, s.invalid);
             }
         }
-        eprintln!("[pion-raytrace] gpu pass_intervals_only static_idle={} frames={} viewport={}x{}{} seq_min/max={}/{} moving={}/{}{}", static_idle, self.frames, info.viewport.0, info.viewport.1, if self.mixed_viewport { "(mixed)" } else { "" }, self.seq_min, self.seq_max, self.moving, self.frames, phases);
-        *self = Self::default();
+        let _ = write!(phases, " pass_mask=0x{:03x}", self.key.mask);
+        for (label, s) in LABELS.into_iter().zip(&mut self.passes) {
+            if let Some((p50, p95)) = s.percentiles() {
+                let _ = write!(phases, " {label}_ms_p50/p95={p50:.3}/{p95:.3}(n={})", s.samples.len());
+            } else {
+                let status = if s.invalid == 0 { "not_run" } else { "invalid" };
+                let _ = write!(phases, " {label}_ms_p50/p95={status}");
+            }
+        }
+        let (width, height) = self.key.viewport;
+        let moving = if self.key.moving { self.frames } else { 0 };
+        eprintln!("[pion-raytrace] gpu pass_intervals_only static_idle={static_idle} frames={} viewport={width}x{height} seq_min/max={}/{} moving={moving}/{}{}", self.frames, self.seq_min, self.seq_max, self.frames, phases);
+    }
+}
+
+#[derive(Default)]
+struct Aggregate {
+    since: Option<Instant>,
+    last_report: Option<Instant>,
+    groups: Vec<Group>,
+    no_slot_attempts: u64,
+    group_overflow_frames: u64,
+}
+impl Aggregate {
+    fn record(&mut self, info: FrameInfo, mask: u16, bytes: &[u8], period: f32) {
+        self.since.get_or_insert_with(Instant::now);
+        let key = Workload { viewport: info.viewport, moving: info.moving, mask };
+        let i = if let Some(i) = self.groups.iter().position(|g| g.key == key) {
+            i
+        } else {
+            if self.groups.len() == MAX_GROUPS {
+                self.group_overflow_frames += 1;
+                return;
+            }
+            self.groups.push(Group { key, seq_min: info.sequence, seq_max: info.sequence, frames: 0, passes: Default::default() });
+            self.groups.len() - 1
+        };
+        self.groups[i].record(info.sequence, bytes, period);
+    }
+    fn miss_slot(&mut self) {
+        self.since.get_or_insert_with(Instant::now);
+        self.no_slot_attempts += 1;
+    }
+    fn report_if_due(&mut self, static_idle: bool) {
+        let Some(since) = self.since else { return; };
+        // Static completion may report a short batch; repeated idle calls share the rate limit.
+        let idle_due = static_idle && self.last_report.is_none_or(|last| last.elapsed() >= REPORT_INTERVAL);
+        if !idle_due && since.elapsed() < REPORT_INTERVAL { return; }
+        for mut group in self.groups.drain(..) { group.report(static_idle); }
+        if self.no_slot_attempts != 0 || self.group_overflow_frames != 0 {
+            eprintln!("[pion-raytrace] gpu timing_coverage no_slot_attempts={} group_overflow_frames={}", self.no_slot_attempts, self.group_overflow_frames);
+        }
+        self.since = None;
+        self.last_report = Some(Instant::now());
+        self.no_slot_attempts = 0;
+        self.group_overflow_frames = 0;
     }
 }
 fn duration_ms(start: u64, end: u64, period: f32) -> Option<f64> {
@@ -143,7 +217,11 @@ impl GpuTimings {
         Self { slots, period, aggregate: Aggregate::default() }
     }
     pub(crate) fn begin(&mut self, info: FrameInfo) -> Option<GpuFrame> {
-        let (slot, entry) = self.slots.iter_mut().enumerate().find(|(_, s)| matches!(s.state, State::Free) && s.reservation.upgrade().is_none())?;
+        let Some((slot, entry)) = self.slots.iter_mut().enumerate().find(|(_, s)| matches!(s.state, State::Free) && s.reservation.upgrade().is_none()) else {
+            // Timing may be skipped before we know the pass mask or acceptance result.
+            self.aggregate.miss_slot();
+            return None;
+        };
         let reservation = Arc::new(Reservation::default());
         entry.reservation = Arc::downgrade(&reservation);
         Some(GpuFrame { queries: entry.queries.clone(), slot, info, mask: 0, _reservation: reservation })
@@ -202,7 +280,7 @@ impl GpuTimings {
         }
         self.aggregate.report_if_due(false);
     }
-    /// Flush already-observed samples at static completion; no polling or redraw.
+    /// Report already-observed samples at static completion if due; no polling or redraw.
     pub(crate) fn flush_idle(&mut self) { self.aggregate.report_if_due(true); }
 }
 
@@ -228,31 +306,55 @@ mod tests {
         assert_eq!(duration_ms(0, 1, f32::NAN), None);
     }
     #[test]
-    fn stride_and_mask_only_count_written_pairs() {
-        assert_eq!(STAGES * 2, 14);
-        assert_eq!(SIZE, 1792);
-        assert_eq!(SIZE * 3 * 2, 10752);
+    fn stride_and_mask_only_count_written_pairs_per_workload() {
+        assert_eq!(STAGES * 2, 10);
+        assert_eq!(SIZE, 1280);
+        assert_eq!(SIZE * 3 * 2, 7680);
         assert!(STAGES <= u16::BITS as usize);
         let frost = Stage::FrostPyramid as usize;
         let resolve = Stage::Resolve as usize;
-        assert_eq!(LABELS[frost], "frost_pyramid");
-        assert_eq!(LABELS[resolve], "resolve");
+        let transcript = Stage::TranscriptFrost as usize;
+        assert_eq!((frost, resolve, transcript), (0, 2, 4));
+        assert_eq!(LABELS[3..], ["dot_background", "transcript_frost"]);
         let mut bytes = vec![0; SIZE as usize];
-        for (i, end) in [(frost, 21u64), (resolve, 11u64)] {
+        for (i, end) in [(frost, 21u64), (resolve, 1u64), (transcript, 0u64)] {
             let offset = i * STRIDE as usize;
             bytes[offset..offset + 8].copy_from_slice(&1u64.to_ne_bytes());
             bytes[offset + 8..offset + 16].copy_from_slice(&end.to_ne_bytes());
         }
         let mut a = Aggregate::default();
         let frame = FrameInfo { viewport: (1, 1), sequence: 7, moving: true };
-        a.record(frame, (1 << frost) | (1 << resolve), &bytes, 1.0);
-        // Cached frost writes no new pair. Ignore its stale bytes even if the slot is reused.
-        a.record(FrameInfo { sequence: 4, moving: false, ..frame }, 1 << resolve, &bytes, 1.0);
-        assert_eq!((a.seq_min, a.seq_max, a.frames, a.moving), (4, 7, 2, 1));
-        assert_eq!(a.passes[frost].count, 1);
-        assert_eq!(a.passes[frost].sum_ms, 0.00002);
-        assert_eq!(a.passes[frost].invalid, 0);
-        assert_eq!(a.passes[resolve].count, 2);
-        assert_eq!(a.passes[Stage::LensOptics as usize].count, 0);
+        let mask = (1 << frost) | (1 << resolve) | (1 << transcript);
+        a.record(frame, mask, &bytes, 1.0);
+        // Ignore stale pairs for cache hits even when the slot is reused.
+        a.record(frame, 1 << resolve, &bytes, 1.0);
+        a.record(FrameInfo { moving: false, ..frame }, mask, &bytes, 1.0);
+        a.record(FrameInfo { viewport: (2, 1), ..frame }, mask, &bytes, 1.0);
+        a.record(FrameInfo { sequence: 4, ..frame }, mask, &bytes, 1.0);
+        assert_eq!(a.groups.len(), 4);
+        let full = &mut a.groups[0];
+        assert_eq!((full.seq_min, full.seq_max, full.frames), (4, 7, 2));
+        assert_eq!(full.passes[frost].sum_ms, 0.00004);
+        assert_eq!(full.passes[resolve].count, 2);
+        assert_eq!(full.passes[resolve].percentiles(), Some((0.0, 0.0)));
+        assert_eq!((full.passes[transcript].count, full.passes[transcript].invalid), (0, 2));
+        let cached = &a.groups[1];
+        assert_eq!((cached.passes[frost].count, cached.passes[frost].invalid), (0, 0));
+        assert_eq!((cached.passes[transcript].count, cached.passes[transcript].invalid), (0, 0));
+        for width in 3..=(MAX_GROUPS as u32 - 1) {
+            a.record(FrameInfo { viewport: (width, 1), ..frame }, mask, &bytes, 1.0);
+        }
+        assert_eq!((a.groups.len(), a.group_overflow_frames), (MAX_GROUPS, 1));
+    }
+    #[test]
+    fn percentiles_use_bounded_valid_samples_and_nearest_rank() {
+        let mut stats = PassStats::default();
+        stats.record(None);
+        assert_eq!(stats.percentiles(), None);
+        for i in (0..MAX_PERCENTILE_SAMPLES).rev() { stats.record(Some(i as f64)); }
+        stats.record(Some(2048.0));
+        assert_eq!(stats.percentiles(), Some((511.0, 972.0)));
+        assert_eq!(stats.samples.len(), MAX_PERCENTILE_SAMPLES);
+        assert_eq!((stats.count, stats.invalid, stats.max_ms), (1025, 1, 2048.0));
     }
 }

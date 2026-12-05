@@ -2,13 +2,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { AgentBridge } from '../../../../src/main/agent/agent-bridge'
 import { BackendPool } from '../../../../src/main/agent/backend-pool'
 import type { BackendRecord } from '../../../../src/main/agent/types'
-import { createNativeConversationService } from '../../../../src/host/native/conversation/conversation'
+import { createNativeConversationService, type NativeConversationDependencies } from '../../../../src/host/native/conversation/conversation'
 import type { NativeConversationTarget } from '../../../../src/shared/desktop-protocol/native-conversation'
 import type { SessionInfo } from '../../../../src/shared/types'
 
-vi.mock('electron', async (original) => ({
-  ...await original<typeof import('electron')>(), app: { getPath: () => '/fixture/profile' }
-}))
 
 function deferred() {
   let resolve!: () => void
@@ -55,11 +52,12 @@ function recoveryHarness() {
     liveState: { backendId, cwd: actual.cwd, sessionPath: actual.sessionPath, revision: 1, events: [] },
     isStreaming: false, isCompacting: false, messageCount: 0, pendingMessageCount: 0,
     provider: undefined, model: undefined, modelId: undefined }
-  const invoke = vi.fn(async (method: string, _params: unknown): Promise<unknown> => {
+  const invoke = vi.fn<NativeConversationDependencies['invoke']>(async (method, _params, onAccepted, onInvoked) => {
     if (method === 'project.trust.get') return { decision: 'trusted' }
     if (method === 'session.state') return state
+    if (method === 'agent.send') { onInvoked?.(); onAccepted?.() }
   })
-  const prepare = vi.fn(async (_target: NativeConversationTarget, guard: () => void) => { guard(); return state })
+  const prepare = vi.fn<NativeConversationDependencies['prepare']>(async (_target, guard) => { guard(); return state })
   const discard = vi.fn(async () => {})
   const prepareNew = vi.fn(async (_target: NativeConversationTarget, _mode: 'build' | 'plan', guard: () => void) => {
     guard(); return { info: state, discard }
@@ -68,7 +66,7 @@ function recoveryHarness() {
   const preparedTarget = vi.fn()
   const attachmentsAccepted = vi.fn()
   const consumeReferences = vi.fn()
-  const service = createNativeConversationService({ invoke, prepare, prepareNew, validateTarget, assertCurrent: () => {},
+  const service = createNativeConversationService({ invoke, tracksSendInvocation: true, prepare, prepareNew, validateTarget, assertCurrent: () => {},
     preparedTarget, attachmentsAccepted, consumeReferences, resolveAttachments: () => [],
     resolveReferences: (_ids, _logical, _actual, _guard, message) => message })
   const select = (target: NativeConversationTarget = draft) => service.request('conversation.select', JSON.stringify({ target }))
@@ -95,24 +93,35 @@ describe('explicit draft runtime start', () => {
     expect(h.service.modelBackendId(h.draft)).toBe(h.backendId)
     expect(await h.start()).toMatchObject({ phase: 'accepted', target: h.draft })
     expect(h.prepareNew).toHaveBeenCalledTimes(1)
-    expect(h.prepare).toHaveBeenCalledWith(h.actual, expect.any(Function), h.backendId)
+    expect(h.prepare).toHaveBeenCalledExactlyOnceWith(h.actual, expect.any(Function), h.backendId)
     expect(h.preparedTarget).not.toHaveBeenCalled()
     const invoked = deferred(), accepted = deferred()
     h.setModel()
-    h.invoke.mockImplementation(async method => {
-      if (method === 'project.trust.get') return { decision: 'trusted' }
-      if (method === 'session.state') return h.state()
-      if (method === 'agent.send') { invoked.resolve(); await accepted.promise }
+    const original = h.invoke.getMockImplementation()!
+    h.invoke.mockImplementation(async (method, params, onAccepted, onInvoked) => {
+      if (method !== 'agent.send') return original(method, params, onAccepted, onInvoked)
+      onInvoked?.()
+      invoked.resolve()
+      await accepted.promise
+      onAccepted?.()
+      throw new Error('metadata sync failed after acceptance')
     })
     const sending = h.send()
     await invoked.promise
     expect(h.service.selectedTarget()).toEqual(h.draft)
     expect(h.preparedTarget).not.toHaveBeenCalled()
-    expect(h.invoke).toHaveBeenCalledWith('agent.send', expect.objectContaining({ target: h.actual, expectedBackendId: h.backendId }))
+    expect(h.attachmentsAccepted).not.toHaveBeenCalled()
+    expect(h.prepare).toHaveBeenNthCalledWith(2, h.actual, expect.any(Function), h.backendId)
+    expect(h.prepare).toHaveBeenCalledTimes(2)
+    expect(h.invoke.mock.calls.filter(([method]) => method === 'agent.send')).toEqual([
+      ['agent.send', { message: 'draft text', target: h.actual, expectedBackendId: h.backendId }, expect.any(Function), expect.any(Function)]
+    ])
     expect(h.methods()).not.toContain('session.new')
     accepted.resolve()
     expect(await sending).toMatchObject({ phase: 'accepted', target: h.actual })
-    expect(h.preparedTarget).toHaveBeenCalledOnce()
+    expect(h.preparedTarget).toHaveBeenCalledExactlyOnceWith(h.draft, h.actual, expect.any(Function), h.media)
+    expect(h.attachmentsAccepted).toHaveBeenCalledExactlyOnceWith(h.media.attachmentIds, h.actual)
+    expect(h.consumeReferences).toHaveBeenCalledExactlyOnceWith(h.media.referenceIds)
     h.service.retire()
     await h.service.shutdownExternalMutations()
     expect(h.discard).not.toHaveBeenCalled()
@@ -172,10 +181,11 @@ describe('explicit draft runtime start', () => {
     await h.select()
     await h.start()
     h.setModel()
-    h.invoke.mockImplementation(async method => {
-      if (method === 'project.trust.get') return { decision: 'trusted' }
-      if (method === 'session.state') return h.state()
-      if (method === 'agent.send') throw new Error('acceptance unknown')
+    const original = h.invoke.getMockImplementation()!
+    h.invoke.mockImplementation(async (method, params, onAccepted, onInvoked) => {
+      if (method !== 'agent.send') return original(method, params, onAccepted, onInvoked)
+      onInvoked?.()
+      throw new Error('acceptance unknown')
     })
     expect(await h.send()).toMatchObject({ phase: 'unknown', target: h.actual })
     expect(h.service.canonicalTarget(h.draft)).toEqual(h.draft)
@@ -236,7 +246,9 @@ describe('verified fresh draft model recovery', () => {
     expect(h.preparedTarget).not.toHaveBeenCalled()
     expect(await h.send()).toMatchObject({ target: h.actual, phase: 'accepted' })
     expect(h.invoke).toHaveBeenCalledWith('session.state', { target: h.actual })
-    expect(h.prepare).toHaveBeenLastCalledWith(h.actual, expect.any(Function))
+    expect(h.prepare.mock.calls).toEqual([
+      [h.draft, expect.any(Function)], [h.actual, expect.any(Function), h.backendId]
+    ])
     expect(h.validateTarget).not.toHaveBeenCalled()
     expect(h.methods()).toEqual(['project.trust.get', 'session.state', 'agent.yolo.set', 'project.trust.get', 'session.state', 'agent.send'])
     expect(h.preparedTarget).toHaveBeenCalledExactlyOnceWith(h.draft, h.actual, expect.any(Function), h.media)
@@ -297,8 +309,11 @@ describe('verified fresh draft model recovery', () => {
     expect(set).not.toHaveBeenCalled()
     h.setModel()
     const original = h.invoke.getMockImplementation()!
-    h.invoke.mockImplementation((method, params) => method === 'agent.send'
-      ? Promise.reject(new Error(error)) : original(method, params))
+    h.invoke.mockImplementation(async (method, params, onAccepted, onInvoked) => {
+      if (method !== 'agent.send') return original(method, params, onAccepted, onInvoked)
+      onInvoked?.()
+      throw new Error(error)
+    })
     expect(await h.send()).toMatchObject({ target: h.actual, phase: 'unknown', errorCode: 'dispatch-unknown' })
     expect(h.service.modelTarget(h.draft)).toBeUndefined()
     expect(h.service.selectedTarget()).toEqual(h.actual)
@@ -426,6 +441,7 @@ describe('explicit native Send Bridge preparation', () => {
       getNativeConversationState: vi.fn(async () => ({ sessionId: 'sdk-session', sessionFile: h.sessionPath,
         liveState: { cwd: h.target.cwd, sessionPath: h.sessionPath, backendId: 'real-backend' } })),
       openCurrentSessionManager: vi.fn(async () => ({ getSessionFile: () => h.sessionPath,
+        getHeader: () => ({ id: 'sdk-session' }),
         getSessionId: () => 'sdk-session', getCwd: () => h.target.cwd, getBranch: () => [] })) })
     const markInvoked = vi.fn()
     const pending = h.bridge.prepareNativeConversation(h.target, () => {}, { markInvoked })
@@ -433,6 +449,10 @@ describe('explicit native Send Bridge preparation', () => {
     expect(await pending).toMatchObject({ sessionId: 'sdk-session', sessionFile: h.sessionPath })
     expect(markInvoked).toHaveBeenCalledOnce()
     expect(getEntries).toHaveBeenCalledOnce()
+    expect(h.bridge.listSessions).not.toHaveBeenCalled()
+    // The next actual session lifecycle can still discover/publish rows.
+    await h.bridge.syncBackendSession(h.backend)
+    expect(h.bridge.listSessions).toHaveBeenCalledExactlyOnceWith(h.target.cwd)
     expect((h.backend as unknown as BackendRecord).modePrimed).toBe(expected === 'unknown' ? undefined : expected)
     expect(h.client.prompt).not.toHaveBeenCalled()
     expect(h.bridge.readPersistedSessionInfo).not.toHaveBeenCalled()
@@ -441,6 +461,7 @@ describe('explicit native Send Bridge preparation', () => {
   it('rejects a saved branch other than the selected historical branch before activation', async () => {
     const h = harness()
     Object.assign(h.bridge, { openCurrentSessionManager: vi.fn(async () => ({ getSessionFile: () => h.sessionPath,
+      getHeader: () => ({ id: 'sdk-session' }),
       getSessionId: () => 'sdk-session', getCwd: () => h.target.cwd, getLeafId: () => 'changed' })) })
     const markInvoked = vi.fn()
     await expect(h.bridge.prepareNativeConversation(h.target, () => {}, { markInvoked, expectedLeafId: 'displayed' }))
@@ -449,6 +470,45 @@ describe('explicit native Send Bridge preparation', () => {
     expect(h.client.getState).not.toHaveBeenCalled()
     expect(h.client.prompt).not.toHaveBeenCalled()
   })
+
+  it.each(['missing header', 'header id', 'manager id', 'path', 'cwd'] as const)(
+    'rejects changed saved source identity (%s) before activation', async mismatch => {
+      const h = harness()
+      const manager = {
+        getHeader: () => mismatch === 'missing header' ? null : { id: mismatch === 'header id' ? 'other-session' : h.target.sessionId },
+        getSessionFile: () => mismatch === 'path' ? `${h.sessionPath}.other` : h.sessionPath,
+        getSessionId: () => mismatch === 'manager id' ? 'other-session' : h.target.sessionId,
+        getCwd: () => mismatch === 'cwd' ? `${h.target.cwd}-other` : h.target.cwd,
+        getLeafId: vi.fn(() => 'leaf')
+      }
+      h.bridge.openCurrentSessionManager = vi.fn(async () => manager)
+      const markInvoked = vi.fn()
+      await expect(h.bridge.prepareNativeConversation(h.target, () => {}, { markInvoked, expectedLeafId: 'leaf' }))
+        .rejects.toThrow('history identity changed')
+      expect(manager.getLeafId).not.toHaveBeenCalled()
+      expect(markInvoked).not.toHaveBeenCalled()
+      expect(h.client.getState).not.toHaveBeenCalled()
+    })
+
+  it.each(['owner', 'selection', 'quarantine', 'trust'] as const)(
+    'rechecks %s after SDK open and before reading identity', async retired => {
+      const h = harness()
+      const ready = deferred()
+      const getHeader = vi.fn()
+      h.bridge.openCurrentSessionManager = vi.fn(async () => { await ready.promise; return { getHeader } })
+      const markInvoked = vi.fn()
+      let current = true
+      const pending = h.bridge.prepareNativeConversation(h.target, () => { if (!current) throw new Error('retired') }, { markInvoked })
+      if (retired === 'owner') current = false
+      if (retired === 'selection') h.bridge.sessionSelectionGeneration++
+      if (retired === 'quarantine') h.bridge.assertSessionNotQuarantined.mockImplementation(() => { throw new Error('quarantined') })
+      if (retired === 'trust') h.bridge.getProjectTrust.mockReturnValue({ decision: 'ask' })
+      ready.resolve()
+      await expect(pending).rejects.toThrow()
+      expect(getHeader).not.toHaveBeenCalled()
+      expect(markInvoked).not.toHaveBeenCalled()
+      expect(h.client.getState).not.toHaveBeenCalled()
+    })
 
   it('rejects mismatching real session id without issuing a prompt', async () => {
     const h = harness(); h.start.resolve()

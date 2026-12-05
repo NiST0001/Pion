@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{Context, EventEmitter};
+use pion_native_dev::conversation_state::ConversationTarget;
 
 use super::SidebarView;
 
@@ -16,6 +17,22 @@ pub(crate) struct OrganizerIntent {
     pub page: OrganizerPage,
     /// Exact saved-session path for SelectedSession, never a draft or a route guess.
     pub path: Option<String>,
+    pub row: Option<RowOrganizerIntent>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowOrganizerAction { Archive, Move, Rename, Copy, Fork, Delete }
+
+impl RowOrganizerAction {
+    pub(crate) fn needs_selection(self) -> bool { !matches!(self, Self::Archive | Self::Move) }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RowOrganizerIntent {
+    pub route: String,
+    pub target: ConversationTarget,
+    pub action: RowOrganizerAction,
+    pub selection: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,15 +65,37 @@ pub(crate) struct SidebarOrganizerProjection {
     pub layout: OrganizerLayout,
 }
 
+/// A right-click action carries both the captured row and the source view
+/// lease. The display label is only used by the ordinary catalog open UI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionMenuOperation { Favorite(Option<bool>), Organize(RowOrganizerAction), DiscardLocalDraft }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SessionMenuIntent {
+    pub epoch: u64,
+    pub cwd: String,
+    pub selection: Option<(u64, ConversationTarget)>,
+    pub route: String,
+    pub target: ConversationTarget,
+    pub label: String,
+    pub operation: SessionMenuOperation,
+}
+
 impl EventEmitter<OrganizerIntent> for SidebarView {}
+impl EventEmitter<SessionMenuIntent> for SidebarView {}
 
 impl SidebarView {
     /// Set this after `set_backend_sessions` and before applying organizer data.
     /// Readiness gates new UI intents separately from the last valid display.
     pub(crate) fn set_organizer_owner(&mut self, epoch: u64, cwd: &str, ready: bool) -> bool {
+        let previous_epoch = self.tree.organizer_epoch();
         let changed = self.tree.set_organizer_owner(epoch, cwd, ready);
-        if changed { self.project.retire_press(); }
+        if changed && previous_epoch != Some(epoch) { self.project.retire_press(); }
         changed
+    }
+
+    pub(crate) fn needs_organizer_projection(&self) -> bool {
+        self.tree.archive_count().is_none()
     }
 
     /// Exact-cwd catalog receipts, including allocated drafts with retained route
@@ -66,8 +105,8 @@ impl SidebarView {
     }
 
     pub(crate) fn project_organizer(&mut self, projection: SidebarOrganizerProjection) -> bool {
-        let changed = self.tree.project_organizer(projection);
-        if changed {
+        let (changed, layout_changed) = self.tree.project_organizer_update(projection);
+        if layout_changed {
             self.project.retire_press();
             self.session_scroll.cancel();
         }
@@ -79,7 +118,7 @@ impl SidebarView {
         let path = if page == OrganizerPage::SelectedSession {
             Some(self.tree.organizer_path(self.tree.selected()?)?.to_owned())
         } else { None };
-        Some(OrganizerIntent { epoch, cwd: cwd.to_owned(), page, path })
+        Some(OrganizerIntent { epoch, cwd: cwd.to_owned(), page, path, row: None })
     }
 
     pub(super) fn emit_organizer(&self, intent: &OrganizerIntent, cx: &mut Context<Self>) {

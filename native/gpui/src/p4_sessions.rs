@@ -2,7 +2,8 @@
 //! SessionView/composer entities, selection, SDK history and service lifetimes.
 use std::{cell::Cell, collections::{BTreeMap, BTreeSet}, rc::Rc, time::{SystemTime, UNIX_EPOCH}};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, EntityInputHandler, EventEmitter, Focusable, Window};
-use gpui_base::{Button, input::{Input, InputBase, InputEvent, InputState, Textarea, TextareaState}};
+use gpui_base::{Button, input::{InputBase, InputEvent, InputState, Textarea, TextareaState}};
+use pion_native_dev::p4_models::panel_style;
 use serde_json::{json, Value};
 use pion_native_dev::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRequest, BusinessScope}, conversation_state::ConversationTarget, theme::NativePalette};
 
@@ -11,8 +12,9 @@ fn button(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, 
     let c = palette.colors();
     let label = label.into();
     Button::new(id).accessibility_label(label.clone()).h(px(30.)).px_2().rounded(px(8.))
-        .border_1().border_color(rgb(c.border)).bg(rgb(c.panel)).text_color(rgb(c.text))
-        .focus_visible(move |style| style.border_color(rgb(c.accent))).child(label)
+        .border_0().when(palette == NativePalette::Contrast, |b| b.border_1().border_color(rgb(c.border)))
+        .when(palette == NativePalette::Contrast, |b| b.bg(rgb(c.panel))).text_color(rgb(c.text))
+        .focus_visible(move |style| style.border_1().border_color(rgb(c.accent)).underline()).child(label)
 }
 
 #[path = "session_drag.rs"]
@@ -21,7 +23,7 @@ mod session_drag;
 pub mod takeover;
 use session_drag::{DragState, Landing, SessionDrag};
 
-use crate::{controls::primary_activation, sidebar::organizer::{OrganizerFolder, OrganizerLayout, OrganizerPlacement}};
+use crate::{controls::primary_activation, sidebar::organizer::{OrganizerFolder, OrganizerLayout, OrganizerPlacement, RowOrganizerAction, RowOrganizerIntent}};
 
 const SAFE: u64 = 9_007_199_254_740_991;
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,6 +281,7 @@ pub struct RustSessionsPanel {
     fork_points: Option<ForkPoints>, selected_entry: Option<String>, mutation_unknown: bool,
     drag: DragState,
     organizer_selection: Option<ConversationTarget>,
+    organizer_row: Option<(u64, RowOrganizerIntent)>,
 }
 impl EventEmitter<BusinessRequest> for RustSessionsPanel {}
 impl EventEmitter<SessionOperationReceipt> for RustSessionsPanel {}
@@ -299,7 +302,7 @@ impl RustSessionsPanel {
             archive_query, archive_search: String::new(), _archive_subscription: subscription,
             writable: false, source_scope: None, result: None, result_scope: None, open_pending: false, slash_clone: None, clone_flight: None, rewind: None,
             selected: None, destination: None, migration_destination: None, confirmation: None, show_archived: false, notice: None, pending_ticket: None,
-            fork_points: None, selected_entry: None, mutation_unknown: false, drag: DragState::default(), organizer_selection: None }
+            fork_points: None, selected_entry: None, mutation_unknown: false, drag: DragState::default(), organizer_selection: None, organizer_row: None }
     }
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
         let old = self.state.scope();
@@ -307,6 +310,7 @@ impl RustSessionsPanel {
             let same_tree = old.epoch == scope.epoch && old.target.as_ref().map(|t| &t.cwd) == scope.target.as_ref().map(|t| &t.cwd);
             if !same_tree { self.selected = None; self.destination = None; self.writable = false; }
             self.organizer_selection = None;
+            self.organizer_row = None;
             self.slash_clone = None;
             self.rewind = None;
             self.drag.retire(); self.migration_destination = None; self.confirmation = None;
@@ -351,6 +355,54 @@ impl RustSessionsPanel {
         }
         cx.notify();
     }
+    pub(crate) fn open_row_organizer(&mut self, intent: &RowOrganizerIntent, window: &mut Window, cx: &mut Context<Self>) {
+        if !row_organizer_scope(intent, self.state.scope()) { return; }
+        self.confirmation = None;
+        self.organizer_selection = None;
+        if let Some(ticket) = self.command_snapshot(cx) {
+            self.selected = None;
+            self.destination = None;
+            self.organizer_row = Some((ticket, intent.clone()));
+            if intent.action == RowOrganizerAction::Rename { self.input.focus_handle(cx).focus(window, cx); }
+        }
+    }
+
+    fn apply_row_organizer(&mut self, intent: RowOrganizerIntent, cx: &mut Context<Self>) {
+        if !row_organizer_scope(&intent, self.state.scope()) || !self.select_organizer_target(&intent.target) {
+            self.notice = Some("目标会话已变化；请从侧栏重新打开菜单。");
+            return;
+        }
+        let Some(snapshot) = self.current() else { return; };
+        let Some(row) = snapshot.sessions.iter().find(|row| Some(&row.path) == intent.target.session_path.as_ref()) else { return; };
+        use RowOrganizerAction::*;
+        if row.archived {
+            self.notice = Some("目标会话已归档；原设置已保留。");
+            return;
+        }
+        let operation = match intent.action {
+            Archive => {
+                let mut change = json!({"type":"setSession","cwd":snapshot.cwd,"path":row.path,"archived":true});
+                if !row.title.is_empty() { change["title"] = json!(row.title.chars().take(120).collect::<String>()); }
+                self.patch(change, false, cx);
+                return;
+            },
+            Move => return, // Existing explicit root/folder destination controls.
+            Rename => "rename",
+            Copy => "copy",
+            Fork => "fork",
+            Delete => "delete",
+        };
+        if !snapshot.mutations.contains(operation) || self.mutation_unknown {
+            self.notice = Some("当前会话的源操作暂不可用；原会话与草稿保留。");
+            return;
+        }
+        match intent.action {
+            Copy | Delete => self.source_confirm(operation, None, cx),
+            Fork => self.source_request("forkPoints", json!({}), cx),
+            Rename | Archive | Move => {},
+        }
+    }
+
     fn select_organizer_target(&mut self, target: &ConversationTarget) -> bool {
         let Some(path) = target.session_path.as_ref() else { return false; };
         let Some(archived) = self.current().and_then(|snapshot| snapshot.sessions.iter()
@@ -526,6 +578,7 @@ impl RustSessionsPanel {
             return;
         }
         self.pending_ticket = None;
+        let row = self.organizer_row.take().filter(|(ticket, _)| *ticket == response.ticket);
         if ["copy", "fork", "rename", "delete", "migrate"].contains(&reply.operation.as_str()) {
             let phase = reply.payload["phase"].as_str();
             let accepted = phase == Some("accepted"); let unknown = phase == Some("unknown");
@@ -582,6 +635,7 @@ impl RustSessionsPanel {
                     if !self.select_organizer_target(&target) { self.notice = Some("当前会话尚未出现在已核验列表中。"); }
                 }
                 self.source_scope = Some(self.state.scope().clone());
+                if let Some((_, row)) = row { self.apply_row_organizer(row, cx); }
             },
             _ => self.notice = Some("整理回执无效；原列表保留。"),
         }
@@ -600,6 +654,7 @@ impl RustSessionsPanel {
         }
         if self.pending_ticket.is_none_or(|(own, _)| own != ticket) { return; }
         self.state.rejected(ticket); self.pending_ticket = None;
+        if self.organizer_row.as_ref().is_some_and(|(own, _)| *own == ticket) { self.organizer_row = None; }
         self.notice = Some("请求未提交；原列表保留。"); cx.notify();
     }
     pub fn closed(&mut self, epoch: u64, cx: &mut Context<Self>) {
@@ -607,7 +662,7 @@ impl RustSessionsPanel {
         if self.pending_ticket.is_some_and(|(_, own_epoch)| own_epoch == epoch) { self.pending_ticket = None; }
         if self.state.scope().epoch == epoch {
             let mut scope = self.state.scope().clone(); scope.active = false; self.state.set_scope(scope);
-            self.confirmation = None; self.drag.retire();
+            self.confirmation = None; self.organizer_row = None; self.drag.retire();
             self.clone_flight = None; self.slash_clone = None;
         }
         cx.notify();
@@ -704,7 +759,8 @@ impl RustSessionsPanel {
             "copy" => format!("将当前会话的活动分支复制为新会话？原会话保持不变。\n{}",
                 confirmation.scope.target.as_ref().and_then(|t| t.session_path.as_deref()).unwrap_or_default()),
             "patch" => "确认修改所选显示分类？".to_owned(),
-            "delete" => format!("确认删除当前会话历史？实际项目：{}。项目文件保持原状，草稿由根 owner 保护。", snapshot.cwd),
+            "delete" => format!("确认永久删除会话历史：{}？项目文件保持原状。",
+                confirmation.scope.target.as_ref().and_then(|t| t.session_path.as_deref()).unwrap_or_default()),
             "migrate" => format!("确认迁移会话历史？{} → {}。原历史移除，项目文件保持原状。", snapshot.cwd, confirmation.change["destinationCwd"].as_str().unwrap_or("未知")),
             _ => "确认源会话变更？撤销保留旧分支；项目文件保持原状，草稿由根 owner 保护。".to_owned(),
         };
@@ -714,7 +770,7 @@ impl RustSessionsPanel {
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.confirmation.as_ref() != Some(&confirmation) || this.state.scope() != &confirmation.scope
                     || this.current().is_none_or(|s| s.revision != confirmation.revision) { return; }
-                if copying && !this.current().is_some_and(|s| s.mutations.contains("copy")
+                if confirmation.operation != "patch" && !this.current().is_some_and(|s| s.mutations.contains(confirmation.operation)
                     && confirmation.scope.target.as_ref().is_some_and(|t| s.active_source(this.selected.as_ref(), t))) { return; }
                 if confirmation.operation == "patch" { this.patch(confirmation.change.clone(), false, cx); }
                 else { this.source_request(confirmation.operation, confirmation.change.clone(), cx); }
@@ -724,6 +780,11 @@ impl RustSessionsPanel {
         confirmation_controls(prompt, confirm, cancel, copying)
     }
 }
+fn row_organizer_scope(intent: &RowOrganizerIntent, scope: &BusinessScope) -> bool {
+    scope.active && scope.selection == intent.selection && scope.target.as_ref().is_some_and(|target|
+        target.cwd == intent.target.cwd && (!intent.action.needs_selection() || target == &intent.target))
+}
+
 fn confirmation_controls(prompt: String, confirm: Button, cancel: Button, stacked: bool) -> gpui::Div {
     let row = div().flex().gap_2().child(prompt);
     if stacked { row.flex_col().child(div().flex().gap_2().child(confirm).child(cancel)) }
@@ -732,8 +793,10 @@ fn confirmation_controls(prompt: String, confirm: Button, cancel: Button, stacke
 impl Render for RustSessionsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.palette.colors();
-        let mut panel = div().w_full().flex().flex_col().gap_2().p_2().rounded(px(CARD_RADIUS)).border_1().border_color(rgb(c.border))
-            .text_size(px(12.)).text_color(rgb(c.text)).bg(rgb(c.panel))
+        let high_contrast = self.palette == NativePalette::Contrast;
+        let mut panel = div().w_full().flex().flex_col().gap_2().p_2().rounded(px(CARD_RADIUS))
+            .text_size(px(12.)).text_color(rgb(c.text))
+            .when(high_contrast, |d| d.bg(rgb(c.panel)).border_1().border_color(rgb(c.border)))
             .child(div().flex().justify_between().child("会话文件夹与归档")
                 .child(button("sessions-refresh", "刷新", self.palette)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))));
@@ -762,7 +825,11 @@ impl Render for RustSessionsPanel {
         if !self.state.scope().active { return panel.child("选择会话后可整理显示元数据。"); }
         // Keep the requested focus target mounted while the first read is pending.
         let focused = self.input.focus_handle(cx).is_focused(window);
-        panel = panel.child(InputBase::new("sessions-name").w_full().p_2().border_1().border_color(rgb(c.border)).focused(focused)
+        panel = panel.child(panel_style::raised(InputBase::new("sessions-name").w_full().p_2(), self.palette, c.surface, 8., cx).focused(focused)
+            .when(high_contrast, |d| d.border_1().border_color(rgb(c.border)))
+            .when(focused && window.is_window_active() && window.last_input_was_keyboard(), |d| {
+                d.border_1().border_color(rgb(c.accent)).when(high_contrast, |d| d.border_2())
+            })
             .accessibility_label("文件夹或会话显示名称").child(Textarea::new(&self.input)));
         let Some(snapshot) = self.current() else { return panel.child("请刷新读取整理元数据；读取失败时保留原数据。"); };
         let disabled = self.state.busy() || !self.writable;
@@ -770,7 +837,8 @@ impl Render for RustSessionsPanel {
             .on_click(cx.listener(|this, _, window, cx| this.name(true, window, cx))));
         let root_scope = self.state.scope().clone();
         let root_revision = snapshot.revision;
-        panel = panel.child(div().id("sessions-worktree-title").p_1().border_1().border_color(rgb(c.border))
+        panel = panel.child(div().id("sessions-worktree-title").p_1()
+            .when(high_contrast, |d| d.border_1().border_color(rgb(c.border)))
             .child(format!("{} · revision {} · 拖到此处归回根级", snapshot.cwd, snapshot.revision))
             .on_drop(cx.listener(move |this, drag: &SessionDrag, _, cx| {
                 if this.state.scope() == &root_scope && this.current().is_some_and(|s| s.revision == root_revision) {
@@ -792,12 +860,14 @@ impl Render for RustSessionsPanel {
             let hover_item = item.clone(); let drop_item = item.clone();
             let hover_scope = self.state.scope().clone(); let drop_scope = hover_scope.clone();
             let hover_landing = self.drag.hover.as_ref().filter(|(_, target, _)| target == &item).map(|(_, _, landing)| landing.clone());
-            // Constant border/handle slots retain row geometry during pending and hover.
+            // Keep the measured row and insertion slots stable across visual states.
             let mut row = div().id(gpui::SharedString::from(format!("sessions-row-{key}"))).relative().flex().items_center().gap_1()
-                .border_t_1().border_b_1().border_color(rgb(c.border))
+                .border_t_1().border_b_1().border_color(if high_contrast { rgb(c.border) } else { gpui::rgba(0) })
                 .when(matches!(hover_landing, Some(Landing::Before(_))), |row| row.child(div().absolute().top_0().left_0().w_full().h(px(1.)).bg(rgb(c.accent))))
                 .when(matches!(hover_landing, Some(Landing::After(_))), |row| row.child(div().absolute().bottom_0().left_0().w_full().h(px(1.)).bg(rgb(c.accent))))
-                .when(matches!(hover_landing, Some(Landing::Into(_))), |row| row.bg(rgb(c.border)))
+                .when(matches!(hover_landing, Some(Landing::Into(_))), |row| {
+                    if high_contrast { row.bg(rgb(c.border)) } else { row.bg(panel_style::hover_tint(0.24)) }
+                })
                 .pl(px((depth.min(12) * 12) as f32))
                 .child(gpui::canvas(move |actual, _, _| measured_bounds.set(Some(actual)), |_, _, _, _| {}).absolute().size_full())
                 .on_drag_move(cx.listener(move |this, event: &gpui::DragMoveEvent<SessionDrag>, _, cx| {
@@ -852,7 +922,7 @@ impl Render for RustSessionsPanel {
         panel = panel.child(button("sessions-archive-toggle", if self.show_archived { "收起归档" } else { "显示归档" }, self.palette)
             .on_click(cx.listener(|this, _, _, cx| { this.show_archived = !this.show_archived; cx.notify(); })));
         if self.show_archived {
-            panel = panel.child(div().p_1().border_1().border_color(rgb(c.border)).child(Input::new(&self.archive_query)));
+            panel = panel.child(panel_style::input(&self.archive_query, self.palette, cx));
             for session in snapshot.sessions.iter().filter(|s| s.archived && (self.archive_search.is_empty()
                 || s.title.to_lowercase().contains(&self.archive_search) || s.path.to_lowercase().contains(&self.archive_search))) {
                 let path = session.path.clone(); let item = Item::Session(path.clone()); let scope = self.state.scope().clone();
@@ -960,6 +1030,24 @@ impl Render for RustSessionsPanel {
 mod tests {
     use super::*;
     fn payload() -> Value { json!({"cwd":"/work","organization":{"version":1,"revision":4,"folders":[{"cwd":"/work","id":"f","name":"Folder"}],"sessions":[{"cwd":"/work","path":"/real-a.jsonl","folderId":"f","archived":true}]},"sessions":[{"cwd":"/work","path":"/real-a.jsonl","title":"A"},{"cwd":"/work","path":"/real-b.jsonl","title":"B"}],"unsupported":["copy","fork","revert","rename","delete","migrate"]}) }
+    #[test]
+    fn row_organizer_metadata_does_not_require_the_target_selected_but_delete_does() {
+        let a = ConversationTarget { cwd: "/work".into(), session_path: Some("/saved/a.jsonl".into()), session_id: Some("a".into()) };
+        let b = ConversationTarget { cwd: "/work".into(), session_path: Some("/saved/b.jsonl".into()), session_id: Some("b".into()) };
+        let mut scope = BusinessScope { target: Some(a), epoch: 9, selection: 4, active: true };
+        let mut intent = RowOrganizerIntent { route: "b".into(), target: b.clone(), selection: 4, action: RowOrganizerAction::Archive };
+        assert!(row_organizer_scope(&intent, &scope));
+        intent.action = RowOrganizerAction::Delete;
+        assert!(!row_organizer_scope(&intent, &scope));
+        scope.target = Some(b);
+        assert!(row_organizer_scope(&intent, &scope));
+        intent.target.session_id = Some("replacement-at-the-same-path".into());
+        assert!(!row_organizer_scope(&intent, &scope));
+        intent.action = RowOrganizerAction::Archive;
+        scope.selection += 1;
+        assert!(!row_organizer_scope(&intent, &scope));
+    }
+
     #[test]
     fn takeover_candidate_requires_current_accepted_exact_scope_and_a_fresh_reserved_revision() {
         let mut scope = BusinessScope { target: Some(ConversationTarget {

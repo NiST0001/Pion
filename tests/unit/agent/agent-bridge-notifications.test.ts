@@ -11,6 +11,8 @@ import { TOOL_PERMISSION_MARKER } from '../../../src/main/tool-permissions'
 import { QUESTION_WAIT_WIDGET_KEY } from '../../../src/shared/question-settings'
 import { SUBAGENT_SESSION_WIDGET_KEY } from '../../../src/shared/subagent-sessions'
 import type { RunOperation } from '../../../src/shared/operations'
+import { IPC_EVENTS } from '../../../src/shared/ipc'
+import { nativeDisplayPayload } from '../../../src/host/native/conversation/display-payload'
 
 const retainedBackends: BackendRecord[] = []
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(10_000) })
@@ -19,10 +21,13 @@ afterEach(async () => {
   vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks()
 })
 
-async function fixture() {
+async function fixture(native = false) {
   const store = new RunStore(join(tmpdir(), `pion-notification-${randomUUID()}.json`))
   await store.load()
-  const bridge = new AgentBridge(store)
+  const bridge = new AgentBridge(store, undefined, undefined, undefined, undefined, native ? {
+    nativeScopedEvents: true, userDataPath: () => tmpdir(), sdkAgentDirPath: () => tmpdir(),
+    writeClipboardText: vi.fn(), openExternal: vi.fn(async () => {})
+  } : undefined)
   const internal = bridge as unknown as {
     backendPool: { add(backend: BackendRecord): void }
     activeKey: string
@@ -85,7 +90,10 @@ async function fixture() {
   const permission = vi.fn()
   bridge.onSessionCompleted(completed)
   bridge.onToolPermissionRequested(permission)
-  return { bridge, store, internal, background, active, completed, permission }
+  const send = vi.fn<(channel: string, value: unknown) => void>()
+  if (native) bridge.bind({ isDestroyed: () => false,
+    webContents: { id: 1, mainFrame: { detached: false }, isDestroyed: () => false, send } })
+  return { bridge, store, internal, background, active, completed, permission, send }
 }
 
 const assistant = (content: unknown = [{ type: 'text', text: 'Completed safely' }]) =>
@@ -117,6 +125,33 @@ describe('AgentBridge notification payloads', () => {
     expect(h.background.getState).not.toHaveBeenCalled()
     expect(h.active.getState).not.toHaveBeenCalled()
     expect(JSON.stringify(h.completed.mock.calls)).not.toMatch(/active name|private/)
+  })
+
+  it('projects only admitted root finals on G1 and drops preview text on the next unread failure', async () => {
+    const h = await fixture(true)
+    const channel = IPC_EVENTS.AgentUnreadSessions
+    const snapshots = () => h.send.mock.calls.filter(([name]) => name === channel).map(([, value]) => value)
+    const run = h.background.start()
+    h.background.record.localFollowUps = [{ runId: 'queued', text: 'next', images: [] }]
+    const final = assistant([{ type: 'text', text: '完成。下一步' }, { type: 'thinking', thinking: 'private' }])
+    h.background.emit({ type: 'message_end', message: final })
+    h.background.emit({ type: 'message_end', parentToolCallId: 'child', message: assistant() })
+    end(h, final)
+    expect(h.completed).not.toHaveBeenCalled() // Local queue suppression affects OS notices only.
+    const identity = { cwd: h.background.record.cwd, sessionPath: h.background.record.sessionPath,
+      sessionId: 'background-id', title: 'background name', firstGeneration: 1 }
+    const envelope = { kind: 'event', sequence: 1, channel, value: snapshots().at(-1) }
+    expect(nativeDisplayPayload(envelope)).toEqual({ ...envelope, value: { entries: [{ ...identity,
+      generation: 1, completionCount: 1, completionPreview: { runId: run.id, text: '完成。下一步' } }] } })
+
+    h.background.start()
+    end(h, { ...assistant(), stopReason: 'error' })
+    expect(nativeDisplayPayload({ ...envelope, value: snapshots().at(-1) })).toEqual({ ...envelope,
+      value: { entries: [{ ...identity, generation: 2, completionCount: 2 }] } })
+    end(h) // No owned run for a late/duplicate terminal pair.
+    expect(snapshots()).toHaveLength(3) // Initial empty snapshot plus two admitted completions.
+    expect(h.background.getState).not.toHaveBeenCalled()
+    expect(h.active.getState).not.toHaveBeenCalled()
   })
 
   it('cleans root final text before the notification formatter without leaving escape or media fragments', async () => {

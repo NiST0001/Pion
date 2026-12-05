@@ -10,7 +10,7 @@
 - **计算与发布**：相同工具 partial 保引用，旧 edit/write 投影弱缓存；目录树、账本及计时使用所属快照索引；分栏 RAF 合帧并合并保存；侧栏慢查询仍持真实槽并接纳所属迟到成功；账本未变后台采集省去重复 overview 聚合，dirty 提交前和显式总览仍保聚合校验/投影。
 - **开发原生模块与工程**：ComputerUse 固定诊断矩阵对齐；紧密 RGB identity 编码借用输入，PNG 由 `BoundedOutput` 按实际编码字节限额，原始布局、像素与内存预算独立。安装入口绑定实际 XDG 路径，质量流程复用已有构建产物。固定包 changelog 轻量读取后检查字节预算；设置导出与 `/export` 共用真实 target 和无覆盖发布链，旧 IPC 已移除。导出暂存只核 metadata/sync/close，无全文读取；非 Windows 保严格 flags，Windows 用可用 flags 与继承访问控制、省去 Unix mode 强制检查，实机待验。HTML 明确 RPC 否定允许后续显式导出，丢 ACK/未知 writer 仍隔离；参考图严格 flags 保持。
 
-具体行为以 [功能约束](feature-contracts.md) 和当前源码为准。
+具体行为以 [功能约束](feature-contracts.md) 和当前源码为准。下文 React、DOM、旧安装与 Electron CI/发布优化限切换前快照；当前入口与待验项见[切换台账](native/gpui-transition-ledger.md)。
 
 ## 已接入的第二批优化
 
@@ -32,7 +32,7 @@
 - 工具 diff 以非空行边界索引替代全文行对象解析，只解析当前页；普通追加复用已提交边界，替换/缩短重新索引。
 - 字符调度维护实际待准入与 IO 屏外候选索引，保相关变更失效、观察时间、断开重连和无 IO 回退；筛选真实几何后排序，按所属 root 字符预算分帧并保留批次绝对上限。行渐显用祖先索引消除行与容器成对查找。
 - Git/工具 diff 的不换行长代码行显式采用粗块，保存完整普通文字、进入窗口后才交接原细块，复用同一准入管线、保选区和真实几何；自动换行正文保原细块路径。同 root 合并范围到期清理，原 fade 期限保持。
-- 隔离 Electron production 组件采样入口与离线分析器见 [渲染性能采样](renderer-performance.md)。受控软件合成测量与完整业务窗口、硬件 GPU 或实际用户数据验收分别记录，继续保留渐入、身份和阅读位置约束。
+- 切换前 Electron production 采样及离线分析器留档见 [渲染性能采样](renderer-performance.md)；现行 GPUI 测量说明见[开发文档](development.md#渲染性能采样)。受控软件合成测量与完整业务窗口、硬件 GPU 或实际用户数据验收分别记录，继续保留渐入、身份和阅读位置约束。
 
 ## 后续待实施
 

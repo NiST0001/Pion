@@ -1,8 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import { plannedSubagentBatch, projectSubagentBatchResult, type SubagentBatchTask } from '../../../src/shared/subagent-batches'
-import { reducer } from '../../../src/renderer/src/agent/reducer'
-import { initialState, type AgentState } from '../../../src/renderer/src/agent/types'
-import type { WireEventInput } from '../../../src/shared/types'
 
 const args = { tasks: ['one', 'same', 'same', 'four'].map((name) => ({ name, task: 'PRIVATE INSTRUCTIONS' })) }
 const planned = plannedSubagentBatch(args)!
@@ -10,14 +7,6 @@ const tasks: SubagentBatchTask[] = planned.tasks.map((task, i) => ({ ...task,
   status: (['completed', 'failed', 'aborted', 'running'] as const)[i], summary: `summary ${i}` }))
 const payload = (rows = tasks) => ({ content: [{ type: 'text', text: 'same aggregate' }],
   details: { subagentBatch: { version: 1, tasks: rows } } })
-function event(state: AgentState, input: WireEventInput) { return reducer(state, { type: 'event', event: input }) }
-function row(state: AgentState) {
-  const item = state.timeline.find((item) => item.kind === 'tool')
-  if (item?.kind !== 'tool') throw new Error('missing batch')
-  return item
-}
-const start = () => event(initialState, { type: 'tool_execution_start', toolCallId: 'batch', toolName: 'pion_subagents', args })
-
 describe('bounded parent subagent batches', () => {
   it('projects 100 real indices with fair bounded summaries and rejects 101', () => {
     const tasks = Array.from({ length: 100 }, (_, index) => ({ name: `task-${index}`, task: 'private instruction' }))
@@ -99,153 +88,4 @@ describe('bounded parent subagent batches', () => {
     expect(projectSubagentBatchResult(undefined, planned, true)!.tasks.every((task) => task.status === 'unknown')).toBe(true)
   })
 
-  it('live pending→mixed→final keeps mounted IDs, exact no-change references and final priority', () => {
-    let state = start()
-    const mounted = row(state).id
-    expect(row(state).tool.subagentBatch!.tasks).toHaveLength(4)
-    const partial: WireEventInput = { type: 'tool_execution_update', toolCallId: 'batch', toolName: 'pion_subagents', partialResult: payload() }
-    state = event(state, partial)
-    expect(row(state).tool.subagentBatch!.tasks).toEqual(tasks)
-    expect(event(state, partial)).toBe(state)
-    const final = payload(tasks.map((task) => ({ ...task, status: 'completed' })))
-    const finalEvent: WireEventInput = { type: 'message_end', message: { role: 'toolResult', toolCallId: 'batch', toolName: 'pion_subagents', ...final } }
-    state = event(state, finalEvent)
-    expect(row(state).id).toBe(mounted)
-    expect(row(state).tool.resultSource).toBe('message')
-    expect(event(state, finalEvent)).toBe(state)
-    expect(event(state, partial)).toBe(state)
-    expect(event(state, { type: 'tool_execution_end', toolCallId: 'batch', toolName: 'pion_subagents', result: payload(), isError: true })).toBe(state)
-    const previous = row(state).tool
-    state = event(state, { type: 'message_end', message: { role: 'toolResult', toolCallId: 'batch', ...payload(tasks.map((task) => ({ ...task, status: 'completed', summary: 'new per-child summary' }))) } })
-    expect(row(state).tool).not.toBe(previous)
-    expect(row(state).tool.subagentBatch!.tasks[0].summary).toBe('new per-child summary')
-  })
-
-  it.each([false, true])('full replay preserves metadata and unchanged objects (missed start=%s)', (missedStart) => {
-    const first: WireEventInput = missedStart
-      ? { type: 'message_end', message: { role: 'assistant', content: [
-        { type: 'toolCall', id: 'batch', name: 'pion_subagents', arguments: args }
-      ] } }
-      : { type: 'tool_execution_start', toolCallId: 'batch', toolName: 'pion_subagents', args }
-    const events: WireEventInput[] = [
-      first,
-      { type: 'tool_execution_update', toolCallId: 'batch', toolName: 'pion_subagents', partialResult: payload() },
-      { type: 'message_end', message: { role: 'toolResult', toolCallId: 'batch', ...payload() } }
-    ]
-    const session = { sessionId: 'parent', sessionFile: '/parent.jsonl', isStreaming: true, messageCount: 1,
-      liveState: { backendId: 'backend', revision: 1, cwd: '/project', sessionPath: '/parent.jsonl', events } }
-    let state = reducer({ ...initialState, status: { phase: 'running', cwd: '/project' },
-      liveSessionOwnerPath: '/parent.jsonl' }, { type: 'session', session })
-    const original = row(state)
-    expect(original.tool.subagentBatch!.tasks).toEqual(tasks)
-    state = reducer(state, { type: 'session', session: { ...session, liveState: { ...session.liveState, revision: 2 } } })
-    expect(row(state)).toBe(original)
-    const cache = state.timeline.map((item) => item.kind === 'tool'
-      ? { ...item, tool: { ...item.tool, subagentBatch: planned, resultReceived: false } } : item)
-    state = reducer(state, { type: 'loadEntries', items: cache, replayHistory: true,
-      preserveToolState: { revision: state.timelineScopeRevision, cwd: '/project', sessionPath: '/parent.jsonl' },
-      cachedBackendId: 'backend' })
-    expect(row(state).id).toBe(original.id)
-    expect(row(state).tool.subagentBatch).toBe(original.tool.subagentBatch)
-  })
-
-  const terminalTasks = tasks.map((task) => ({ ...task, status: 'completed' as const }))
-  function snapshot(state: AgentState, rows: SubagentBatchTask[] | undefined, marked = false, revision = 1, backendId = 'backend') {
-    return reducer(state, { type: 'session', session: {
-      sessionId: 'parent', sessionFile: '/parent.jsonl', isStreaming: false, messageCount: 1,
-      liveState: { backendId, revision, cwd: '/project', sessionPath: '/parent.jsonl', events: [
-        { type: 'tool_execution_start', toolCallId: 'batch', toolName: 'pion_subagents', args },
-        { type: 'message_end', message: { role: 'toolResult', toolCallId: 'batch',
-          content: [{ type: 'text', text: 'same aggregate' }],
-          ...(rows ? { details: { subagentBatch: { version: 1, tasks: rows } } } : {}),
-          ...(marked ? { _pionLiveTruncatedFields: ['subagentBatch'] } : {}) } }
-      ] }
-    } })
-  }
-  const owned = () => ({ ...initialState, status: { phase: 'running' as const, cwd: '/project' },
-    liveSessionOwnerPath: '/parent.jsonl' })
-
-  it('keeps all four accepted summaries on marked STATE loss while applying fresh terminal statuses', () => {
-    let state = snapshot(owned(), tasks)
-    const mounted = row(state).id
-    const cropped = terminalTasks.map(({ summary: _summary, ...task }) => ({ ...task, summaryTruncated: true }))
-    state = snapshot(state, cropped, true, 2)
-    expect(row(state).id).toBe(mounted)
-    expect(row(state).tool.subagentBatch!.tasks).toEqual(terminalTasks)
-    expect(row(state).tool.resultSource).toBe('message')
-    const original = row(state)
-    state = snapshot(state, cropped, true, 3)
-    expect(row(state)).toBe(original)
-    expect(row(snapshot(state, tasks, true, 1))).toBe(original)
-    expect(event(state, { type: 'tool_execution_update', toolCallId: 'batch', partialResult: payload() })).toBe(state)
-  })
-
-  it('marked fully omitted batch preserves only previously accepted terminal children', () => {
-    const state = snapshot(snapshot(owned(), tasks), undefined, true, 2)
-    expect(row(state).tool.subagentBatch!.tasks).toEqual(tasks.map((task) => task.status === 'running'
-      ? { index: task.index, name: task.name, status: 'unknown' } : task))
-    const running = snapshot(snapshot(owned(), planned.tasks), undefined, true, 2)
-    expect(row(running).tool.subagentBatch!.tasks.every((task) => task.status === 'unknown' && task.summary === undefined)).toBe(true)
-  })
-
-  it.each(['missing', 'absent-summary', 'empty-summary'] as const)('unmarked final clears old summaries (%s)', (mode) => {
-    const missing = mode === 'missing'
-    const state = snapshot(snapshot(owned(), terminalTasks), missing ? undefined
-      : terminalTasks.map(({ summary: _summary, ...task }) => ({ ...task, ...(mode === 'empty-summary' ? { summary: '' } : {}) })), false, 2)
-    expect(row(state).tool.subagentBatch!.tasks.every((task) => task.summary === (mode === 'empty-summary' ? '' : undefined))).toBe(true)
-    expect(row(state).tool.subagentBatch!.tasks.map((task) => task.status)).toEqual(
-      Array(4).fill(missing ? 'unknown' : 'completed'))
-  })
-
-  it.each(['name', 'index', 'backend'] as const)('never supplements a changed %s identity', (changed) => {
-    const cropped = terminalTasks.map(({ summary: _summary, ...task }, index) => ({ ...task,
-      name: changed === 'name' ? `new-${index}` : task.name,
-      index: changed === 'index' ? 0 : task.index, summaryTruncated: true }))
-    const state = snapshot(snapshot(owned(), terminalTasks), changed === 'backend' ? undefined : cropped,
-      true, 2, changed === 'backend' ? 'new-backend' : 'backend')
-    expect(row(state).tool.subagentBatch!.tasks.every((task) => task.status === 'unknown' && task.summary === undefined)).toBe(true)
-  })
-
-  it('same accepted cropped STATE may fill summaries from a later cache without replacing fresh status', () => {
-    const complete = snapshot(owned(), terminalTasks)
-    const cached = complete.timeline
-    const cropped = tasks.map(({ summary: _summary, ...task }) => ({ ...task, summaryTruncated: true }))
-    let state = snapshot(owned(), cropped, true)
-    const mounted = row(state).id
-    state = reducer(state, { type: 'loadEntries', items: cached, replayHistory: true,
-      preserveToolState: { revision: state.timelineScopeRevision, cwd: '/project', sessionPath: '/parent.jsonl' },
-      cachedBackendId: 'backend' })
-    expect(row(state).tool.subagentBatch!.tasks).toEqual(tasks)
-    expect(row(state).id).toBe(mounted)
-    const cleared = snapshot(state, undefined, false, 2)
-    const restored = reducer(cleared, { type: 'loadEntries', items: cached, replayHistory: true,
-      preserveToolState: { revision: cleared.timelineScopeRevision, cwd: '/project', sessionPath: '/parent.jsonl' },
-      cachedBackendId: 'backend' })
-    expect(row(restored).tool.subagentBatch!.tasks.every((task) => task.status === 'unknown' && task.summary === undefined)).toBe(true)
-  })
-
-  it('late marked progress in STATE cannot revive a real unknown final or lend it cache supplementation', () => {
-    const complete = snapshot(owned(), terminalTasks)
-    const cleared = snapshot(complete, undefined, false, 2)
-    const session = cleared.session!
-    const live = session.liveState!
-    let state = reducer(cleared, { type: 'session', session: { ...session, liveState: { ...live,
-      revision: 3, events: [...live.events, { type: 'tool_execution_update', toolCallId: 'batch',
-        partialResult: { ...payload(), _pionLiveTruncatedFields: ['subagentBatch'] } }] } } })
-    state = reducer(state, { type: 'loadEntries', items: complete.timeline, replayHistory: true,
-      preserveToolState: { revision: state.timelineScopeRevision, cwd: '/project', sessionPath: '/parent.jsonl' },
-      cachedBackendId: 'backend' })
-    expect(row(state).tool.subagentBatch!.tasks.every((task) => task.status === 'unknown' && task.summary === undefined)).toBe(true)
-    expect(row(state).tool.resultSource).toBe('message')
-  })
-
-  it('recovers a missed execution start from assistant calls and marks pre-run error unknown', () => {
-    let state = event(initialState, { type: 'message_end', message: { role: 'assistant', content: [
-      { type: 'toolCall', id: 'batch', name: 'pion_subagents', arguments: args }
-    ] } })
-    expect(row(state).tool.subagentBatch!.tasks).toHaveLength(4)
-    state = event(state, { type: 'message_end', message: { role: 'toolResult', toolCallId: 'batch', isError: true,
-      content: [{ type: 'text', text: 'FinalCallError: not executed' }] } })
-    expect(row(state).tool.subagentBatch!.tasks.every((task) => task.status === 'unknown')).toBe(true)
-  })
 })

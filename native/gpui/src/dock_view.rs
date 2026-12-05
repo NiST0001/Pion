@@ -119,6 +119,7 @@ impl DockCloseLights {
 #[derive(Clone, Copy)]
 pub(crate) struct WorkspaceStyle {
     pub settings: bool,
+    pub oneiron: bool,
     pub forced: bool,
     pub visible: bool,
     pub enabled: bool,
@@ -190,7 +191,7 @@ pub(crate) fn workspace(
         }
         let element = match tab {
             TabId::Chat => Some(content.clone().into_any_element()),
-            TabId::Memory | TabId::Status => Some(empty_page(tab, split, fg, forced).into_any_element()),
+            TabId::Memory | TabId::Status => Some(empty_page(tab, split, fg, forced, style.oneiron).into_any_element()),
             TabId::Projects => unreachable!("projects are shell chrome"),
             TabId::Review | TabId::Terminal | TabId::GitTree => surfaces.render(tab, cx),
         };
@@ -250,7 +251,7 @@ fn body() -> Div {
         .flex().flex_col().overflow_hidden()
 }
 
-fn empty_page(tab: TabId, split: bool, fg: Rgba, forced: bool) -> Div {
+fn empty_page(tab: TabId, split: bool, fg: Rgba, forced: bool, oneiron: bool) -> Div {
     let message = match tab {
         TabId::Memory => "暂无本地记忆。",
         TabId::Status => "暂无本地状态记录。",
@@ -259,8 +260,9 @@ fn empty_page(tab: TabId, split: bool, fg: Rgba, forced: bool) -> Div {
     div().w_full().px(px(24.)).pt(px(if split { 14. } else { 24. })).flex().flex_col()
         .gap(px(8.)).text_color(fg)
         .when(forced, |d| d.bg(rgb(0x000000)))
-        .when(!split, |d| d.child(div().text_size(px(24.)).child(tab.title())))
-        .child(div().text_size(px(15.)).child(message))
+        .when(oneiron, |d| d.items_center().text_center())
+        .when(!split, |d| d.child(div().text_size(px(if oneiron { 30. } else { 24. })).child(tab.title())))
+        .child(div().text_size(px(if oneiron { 19. } else { 15. })).child(message))
 }
 
 fn close_slot(axis: Axis, center_offset: f32) -> Div {
@@ -460,10 +462,11 @@ fn preview(rect: Rect, edge: Edge, forced: bool) -> Div {
         Edge::Center => "↔ 交换分区",
     };
     let ink = rgb(if forced { 0xffffff } else { 0xd4d4d4 });
-    // Passive foreground selection; the preview leaves the drop target and its glass alone.
+    // A light wash identifies the full drop region without a decorative rim.
     place(rect).overflow_hidden().flex().items_center().justify_center()
-        .border_1().border_color(if forced { ink } else { rgba(0xb0b0b080) })
-        .child(div().max_w(relative(1.)).truncate().border_1().border_color(ink)
+        .when(forced, |region| region.border_1().border_color(ink))
+        .when(!forced, |region| region.bg(rgba(0xb0b0b018)))
+        .child(div().max_w(relative(1.)).truncate().when(forced, |label| label.border_1().border_color(ink))
             .bg(rgb(0x000000)).text_color(ink).text_size(px(15.))
             .px(px(6.)).py(px(3.)).child(title))
 }

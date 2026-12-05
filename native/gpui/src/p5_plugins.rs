@@ -2,8 +2,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{ClickEvent, Context, ElementId, Entity, EventEmitter, ScrollHandle, Window, div, prelude::*, rgb};
-use gpui_base::{Button, input::{Input, InputState}};
-use pion_native_dev::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRequest, BusinessScope}, theme::NativePalette};
+use gpui_base::{Button, input::InputState};
+use pion_native_dev::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRequest, BusinessScope}, p4_models::panel_style, theme::NativePalette};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -455,7 +455,7 @@ impl Render for PluginsPanel {
         match state.view {
             View::Manual => return root.child(body.child("仅修改当前 Agent 用户级包配置。")
                 .when(available.is_some_and(|a| !a.mutation), |e| e.child("包变更当前不可用。"))
-                .child(Input::new(&self.manual)).child(controls().children([Action::Install, Action::Uninstall].map(|action| {
+                .child(panel_style::input(&self.manual, self.palette, cx)).child(controls().children([Action::Install, Action::Uninstall].map(|action| {
                     self.button(("plugins-manual", action as usize), action.label(), !state.mutation_allowed(), cx, move |p, cx| {
                         let value = p.manual.read(cx).value().to_string();
                         p.apply_state(cx, |s| s.prepare(action, value));
@@ -472,7 +472,7 @@ impl Render for PluginsPanel {
                 }
                 if catalog_state.is_some_and(|s| s.stale) { body = body.child("目录缓存已过期。"); }
                 if state.catalog.is_none() { body = body.child("尚未显示目录。可读取已有缓存，或显式刷新官方目录。"); }
-                body = body.child(Input::new(&self.query)).child(controls()
+                body = body.child(panel_style::input(&self.query, self.palette, cx)).child(controls()
                     .child(self.button("plugins-search", "读取 / 搜索缓存", !can_cache, cx, |p, cx| {
                         let query = p.query.read(cx).value().to_string();
                         p.apply_state(cx, |s| s.catalog_request(false, 0, s.filter, query));
@@ -507,7 +507,8 @@ impl Render for PluginsPanel {
             }
             for (index, item) in page.items.iter().enumerate() {
                 let installed = item.installed.filter(|_| badges);
-                let mut row = div().flex().flex_col().gap_2().p_2().border_1().border_color(rgb(self.palette.colors().border))
+                let mut row = div().flex().flex_col().gap_2().p_2()
+                    .when(self.palette == NativePalette::Contrast, |d| d.border_1().border_color(rgb(self.palette.colors().border)))
                     .child(item.name.clone()).child(item.description.clone()).child(format!("{} · {}", item.r#type, item.source))
                     .child(match installed { Some(true) => "已安装", Some(false) => "未安装", None => "安装状态未知" });
                 if let Some(downloads) = item.downloads { row = row.child(format!("下载量：{downloads}")); }

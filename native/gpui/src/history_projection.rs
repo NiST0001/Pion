@@ -184,6 +184,7 @@ fn tool_detail_checks_preview_and_preserves_legacy_fallback() {
 /// The producer keeps original SDK content[].id and toolResult.toolCallId.
 /// `toolResults` sidecars have no independent call/entry placement authority.
 pub fn tool_receipts(envelope: &Value) -> Result<Vec<ToolCallReceipt>> {
+    check_frame_budget(envelope)?;
     let Some(entries) = envelope["page"]["entries"].as_array() else { return Ok(Vec::new()); };
     Ok(collect_tool_receipts(entries, true)?.0)
 }
@@ -191,21 +192,24 @@ pub fn tool_receipts(envelope: &Value) -> Result<Vec<ToolCallReceipt>> {
 /// Within a physical page, only results following their assistant in the same
 /// run of slots can join. Live append notices are not a physical branch slice.
 pub(crate) fn collect_tool_receipts(entries: &[Value], physical: bool) -> Result<(Vec<ToolCallReceipt>, BTreeSet<String>)> {
-    collect_tool_receipts_bounded(entries, physical, TOOL_LIMIT)
+    collect_tool_receipts_bounded(entries, physical, TOOL_LIMIT, false, true)
 }
 
-/// Every chunk has already passed its frame and per-page structural limits.
-/// Cross-chunk joins keep original call/result IDs and physical branch order.
+/// The assembled transfer has already rejected duplicate physical entry IDs
+/// within and across chunks. Cross-chunk joins still check tool ID ambiguity.
 pub(crate) fn collect_complete_tool_receipts(entries: &[Value]) -> Result<(Vec<ToolCallReceipt>, BTreeSet<String>)> {
-    collect_tool_receipts_bounded(entries, true, usize::MAX)
+    collect_tool_receipts_bounded(entries, true, usize::MAX, true, true)
 }
 
-fn collect_tool_receipts_bounded(entries: &[Value], physical: bool, limit: usize) -> Result<(Vec<ToolCallReceipt>, BTreeSet<String>)> {
-    let mut entry_ids = BTreeSet::new();
+fn collect_tool_receipts_bounded(entries: &[Value], physical: bool, limit: usize,
+    unique_entries: bool, include_detail: bool) -> Result<(Vec<ToolCallReceipt>, BTreeSet<String>)> {
     let mut repeated_entries = BTreeSet::new();
-    for entry in entries {
-        if let Some(id) = tool_id(&entry["id"]) {
-            if !entry_ids.insert(id) { repeated_entries.insert(id); }
+    if !unique_entries {
+        let mut entry_ids = BTreeSet::new();
+        for entry in entries {
+            if let Some(id) = tool_id(&entry["id"]) {
+                if !entry_ids.insert(id) { repeated_entries.insert(id); }
+            }
         }
     }
     let mut calls = Vec::new();
@@ -232,7 +236,7 @@ fn collect_tool_receipts_bounded(entries: &[Value], physical: bool, limit: usize
                     if repeated_entries.contains(id) { ambiguous.insert(call.to_owned()); continue; }
                     // Only this narrow path field (or the original SDK path in a
                     // verified receipt) is allowed through; arguments stay opaque.
-                    let path = tool_path(part, name).map(str::to_owned);
+                    let path = include_detail.then(|| tool_path(part, name).map(str::to_owned)).flatten();
                     calls.push(ToolCallReceipt { entry_id: id.to_owned(), call_id: call.to_owned(), name: name.to_owned(),
                         result_entry_id: None, result: None, is_error: None, path, result_truncated: false });
                     if calls.len() > limit { return Err(ProjectionError::Budget); }
@@ -259,7 +263,7 @@ fn collect_tool_receipts_bounded(entries: &[Value], physical: bool, limit: usize
                 return false;
             }
             call.result_entry_id = id.map(str::to_owned);
-            (call.result, call.result_truncated) = tool_detail(message);
+            if include_detail { (call.result, call.result_truncated) = tool_detail(message); }
             call.is_error = message["isError"].as_bool();
         }
         true
@@ -482,6 +486,43 @@ pub(crate) fn assistant_error(message: &Value) -> Option<&'static str> {
     })
 }
 
+/// Count the same compact JSON payload as G1 encode, including escapes and UTF-8,
+/// without allocating a payload or its length-prefixed frame.
+fn check_frame_budget(value: &Value) -> Result<()> {
+    use std::io::{self, Write};
+    struct Remaining(usize);
+    impl Write for Remaining {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self.0.checked_sub(bytes.len()).ok_or(io::ErrorKind::WriteZero)?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+    let mut remaining = Remaining(crate::agent_wire::FRAME_BYTES);
+    serde_json::to_writer(&mut remaining, value).map_err(|_| ProjectionError::Budget)?;
+    if remaining.0 == crate::agent_wire::FRAME_BYTES { return Err(ProjectionError::Budget); }
+    Ok(())
+}
+
+/// Immutable remainder of a transfer whose *entire* response value fit one frame.
+/// The browser still verifies the separated receipt against its pending request.
+pub(crate) struct TransferPage(Value);
+impl TransferPage {
+    pub(crate) fn split(mut value: Value) -> std::result::Result<(Value, Self), &'static str> {
+        check_frame_budget(&value).map_err(|_| "history transfer frame budget")?;
+        let receipt = value.as_object_mut().and_then(|map| map.remove("transfer"))
+            .ok_or("missing history transfer")?;
+        Ok((receipt, Self(value)))
+    }
+    pub(crate) fn page(&self) -> &Value { &self.0["page"] }
+    pub(crate) fn project(&self, scope: &ChatScope, session_id: &str, revision: Option<&str>, next: u64)
+        -> Result<ProjectedHistory> {
+        project_page(scope, session_id, scope.selection, revision, Some(next), 200, PageInput::Transfer(self))
+    }
+}
+
+enum PageInput<'a> { Direct(&'a Value), Transfer(&'a TransferPage) }
+
 /// Explicit cursors require every physical slot. Legacy latest pages may omit a
 /// metadata suffix. The caller owns the request bounds, revision and scope.
 pub fn project_history(
@@ -493,6 +534,15 @@ pub fn project_history(
     expected_limit: u64,
     value: &Value,
 ) -> Result<ProjectedHistory> {
+    project_page(expected, expected_session_id, selection_revision, expected_source_revision,
+        expected_before, expected_limit, PageInput::Direct(value))
+}
+
+fn project_page(
+    expected: &ChatScope, expected_session_id: &str, selection_revision: u64,
+    expected_source_revision: Option<&str>, expected_before: Option<u64>, expected_limit: u64,
+    input: PageInput<'_>,
+) -> Result<ProjectedHistory> {
     if [expected.connection, expected.selection, expected.backend, expected.branch].contains(&0)
         || !bounded_string(&expected.cwd, 4096) || !bounded_string(&expected.session_path, 4096)
         || !bounded_string(expected_session_id, 512) || selection_revision == 0 || selection_revision > SAFE_INTEGER
@@ -501,8 +551,10 @@ pub fn project_history(
         || !(1..=200).contains(&expected_limit) {
         return Err(ProjectionError::InvalidExpectation);
     }
-    // Reuse the wire frame byte ceiling even for callers supplying a Value.
-    crate::agent_wire::encode(value).map_err(|_| ProjectionError::Budget)?;
+    let (value, transfer) = match input {
+        PageInput::Direct(value) => { check_frame_budget(value)?; (value, false) }
+        PageInput::Transfer(bounded) => (&bounded.0, true),
+    };
     let envelope = value.as_object().ok_or(ProjectionError::InvalidEnvelope)?;
     let target = envelope.get("target").and_then(Value::as_object).ok_or(ProjectionError::InvalidEnvelope)?;
     if target.len() != 4 || target.get("cwd").and_then(Value::as_str) != Some(expected.cwd.as_str())
@@ -553,6 +605,7 @@ pub fn project_history(
     let mut image_budget = ImageBudget::default();
     let exact_page = entries.len() as u64 == end - start;
     let mut bytes = 0usize;
+    let mut has_tool_images = false;
     for (index, raw) in entries.iter().enumerate() {
         // Even non-displayable entries participate in actual-ID collision checks.
         let id = match raw.get("id").and_then(Value::as_str).filter(|s| bounded_string(s, 512)) {
@@ -574,7 +627,11 @@ pub fn project_history(
         let role = match message["role"].as_str() {
             Some("user") => Role::User,
             Some("assistant") => Role::Assistant,
-            _ => { notice(&mut notices, Some(index), Unsupported::MessageRole); continue; }
+            role => {
+                has_tool_images |= role == Some("toolResult") && message.get("_pionToolImages").is_some();
+                notice(&mut notices, Some(index), Unsupported::MessageRole);
+                continue;
+            }
         };
         // The descriptor is neither a content block nor a live identity hint.
         // Legacy shortened slices lack exact page membership evidence.
@@ -650,13 +707,18 @@ pub fn project_history(
         if let Some(error) = error { assistant_errors.insert(entry_id.clone(), error); }
         projected.push(Entry { id: entry_id, role, text, final_body, truncated });
     }
-    let (tool_calls, ambiguous_tool_calls) = collect_tool_receipts(entries, true)?;
+    // The entry loop already checked valid IDs. A transfer still enforces the
+    // per-chunk tool limits and media joins; it projects tool text and file
+    // cards only from the final whole branch, where both ends can be verified.
+    let (tool_calls, ambiguous_tool_calls) = collect_tool_receipts_bounded(entries, true, TOOL_LIMIT, true, !transfer)?;
     // Match the host's user-first allocation with exactly one budget per page.
-    let tool_images = if exact_page { project_tool_images(entries, &ids, &tool_calls, &ambiguous_tool_calls, &mut image_budget, start > 0) }
-        else { BTreeMap::new() };
+    let tool_images = if exact_page && has_tool_images {
+        project_tool_images(entries, &ids, &tool_calls, &ambiguous_tool_calls, &mut image_budget, start > 0)
+    } else { BTreeMap::new() };
     let skipped_entries = entries.len() - projected.len();
-    let turn_file_changes = crate::turn_file_changes::project_history_turns(entries, &projected,
-        end == total && entries.len() as u64 == end - start);
+    let turn_file_changes = if transfer { Vec::new() } else {
+        crate::turn_file_changes::project_history_turns(entries, &projected, end == total && exact_page)
+    };
     Ok(ProjectedHistory {
         window: HistoryWindow { entries: projected, has_newer: end < total }, times, thinking_summaries, assistant_errors, user_images, tool_images, tool_calls, ambiguous_tool_calls, turn_file_changes,
         cursor: HistoryCursor { start, end, total, leaf_id }, source_revision: revision.to_owned(),
@@ -755,6 +817,35 @@ mod tests {
     }
     fn project(value: &Value) -> Result<ProjectedHistory> {
         project_history(&scope(), "actual-session", 7, Some("opaque:branch-a"), None, 200, value)
+    }
+    #[test]
+    fn frame_budget_includes_transfer_even_when_the_page_alone_fits() {
+        let mut value = response(json!([{ "type":"message", "id":"u", "message":{"role":"user","content":"行\n\"\\"} }]));
+        value["transfer"] = json!({"snapshotId":"history-11111111-1111-4111-8111-111111111111","baseRevision":"r",
+            "prefix":0,"offset":0,"next":1,"total":1,"done":true});
+        value["page"]["padding"] = json!("");
+        let padding = crate::agent_wire::FRAME_BYTES - serde_json::to_vec(&value).unwrap().len();
+        value["page"]["padding"] = Value::String("x".repeat(padding));
+        assert_eq!(serde_json::to_vec(&value).unwrap().len(), crate::agent_wire::FRAME_BYTES);
+        let (receipt, bounded) = TransferPage::split(value.clone()).unwrap();
+        assert_eq!(receipt, value["transfer"]);
+        assert_eq!(bounded.page()["entries"], value["page"]["entries"]);
+        let page = bounded.project(&ChatScope { selection: 7, ..scope() }, "actual-session", Some("opaque:branch-a"), 1).unwrap();
+        assert_eq!(page.window.entries[0].text, "行\n\"\\");
+        assert!(!page.notices.iter().any(|n| matches!(n.unsupported, Unsupported::Fields { location: "envelope", .. })));
+
+        // Grow only the valid transfer receipt by one byte. Every raw envelope
+        // entry point rejects the same value; the unchanged page still projects.
+        value["transfer"]["baseRevision"] = json!("rr");
+        assert_eq!(project(&value).unwrap_err(), ProjectionError::Budget);
+        assert_eq!(tool_receipts(&value).unwrap_err(), ProjectionError::Budget);
+        assert!(matches!(TransferPage::split(value.clone()), Err("history transfer frame budget")));
+        value.as_object_mut().unwrap().remove("transfer");
+        assert!(project(&value).is_ok());
+        value["page"]["padding"] = Value::String("x".repeat(crate::agent_wire::FRAME_BYTES));
+        assert_eq!(project(&value).unwrap_err(), ProjectionError::Budget);
+        value["transfer"] = receipt;
+        assert!(matches!(TransferPage::split(value), Err("history transfer frame budget")));
     }
     #[test]
     fn sdk_user_clocks_are_separate_from_entry_and_assistant_clocks() {

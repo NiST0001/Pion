@@ -2,7 +2,6 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createNativeInstaller } from '../../scripts/native-install.mjs'
 import { main } from '../../scripts/native-install-cli.mjs'
-import { spawnSync } from 'node:child_process'
 import { constants } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -204,34 +203,6 @@ async function isolatedFixture(t, { sdkVersion = '1.4.0', ...overrides } = {}) {
 }
 
 const linuxOnly = { skip: process.platform !== 'linux' }
-test('local Electron output sync admits only the build trees and clears stale staging copies', linuxOnly, async t => {
-  // Exercise only the rsync argv on synthetic trees; never execute the installer script.
-  const script = await fs.readFile(new URL('../../scripts/install-local.sh', import.meta.url), 'utf8')
-  const copy = script.replace(/\\\r?\n/g, ' ').match(/^rsync (.+) out\/ "\$APP_DIR\/out\/"$/m)
-  assert.ok(copy, 'expected one bounded output sync command')
-  const args = copy[1].trim().split(/\s+/).map(arg => arg.replaceAll("'", ''))
-  const root = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'pion-local-sync-'))
-  t.after(() => fs.rm(root, { force: true, recursive: true }))
-  const source = join(root, 'source', 'out'), home = join(root, 'home')
-  const target = join(home, '.local/share/pion/app/out')
-  const generated = ['main/index.js', 'preload/index.js', 'renderer/assets/chunk.js']
-  const excluded = ['.pion-native-build-active/main/index.js', 'main/.pion-native-build-nested/data', 'unexpected/asset.js', 'scratch.js']
-  for (const file of [...generated, ...excluded]) await put(join(source, file), file)
-  await put(join(target, '.pion-native-build-stale/main/index.js'), 'old staged build')
-  await put(join(target, 'main/obsolete.js'), 'old generated output')
-  const sibling = join(target, '..', 'unrelated.txt')
-  await put(sibling, 'outside out')
-  const result = spawnSync('rsync', [...args, '--', `${source}/`, `${target}/`], {
-    env: { PATH: process.env.PATH, HOME: home, XDG_DATA_HOME: join(home, '.local/share') }, encoding: 'utf8'
-  })
-  if (result.error?.code === 'ENOENT') return t.skip('rsync unavailable')
-  assert.equal(result.status, 0, result.stderr)
-  for (const file of generated) assert.equal(await fs.readFile(join(target, file), 'utf8'), file)
-  for (const file of [...excluded, '.pion-native-build-stale', 'main/obsolete.js']) await missing(join(target, file))
-  for (const file of excluded) assert.equal(await fs.readFile(join(source, file), 'utf8'), file)
-  assert.equal(await fs.readFile(sibling, 'utf8'), 'outside out')
-})
-
 test('installed interactive launcher preserves an explicit notification helper as one argument without probing it', linuxOnly, async t => {
   const { cfg, cli } = await isolatedFixture(t, { sdkVersion: '1.5.2' })
   const notificationExecutable = '/fixture/notify helper'

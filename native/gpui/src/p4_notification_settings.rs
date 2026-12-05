@@ -99,7 +99,8 @@ impl NotificationSettings {
                     }
                 }))
         };
-        let mut section = div().flex().flex_col().gap_2().border_b_1().border_color(rgb(colors.border)).pb_2()
+        let mut section = div().flex().flex_col().gap_2().pb_2()
+            .when(palette == NativePalette::Contrast, |d| d.border_b_1().border_color(rgb(colors.border)))
             .child("系统通知")
             .child("权限提醒由启动时显式配置的 Linux 通知 helper 启用，需回 Pion 手动确认。通知和回复摘要可能在锁屏或系统通知中心显示敏感信息。")
             .child(action("notifications-refresh", "读取通知设置与状态", None, cx));

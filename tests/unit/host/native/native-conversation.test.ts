@@ -191,12 +191,14 @@ describe('connection-scoped native conversation', () => {
     expect(dispatch).toHaveBeenCalledTimes(2)
   })
 
-  it('admits reassembled long message text without a semantic transport cap', () => {
+  it('admits long text beyond the former semantic limit within the G1 frame budget', () => {
     const message = '界'.repeat(17_000)
     const params = { target: target(), message, kind: 'send', mode: 'plan' }
     expect(parseNativeConversationParams('conversation.send', raw(params)).message).toBe(message)
     expect(parseAgentRequest(raw({ kind: 'request', id: 1, method: 'conversation.send', params })).params).toEqual(params)
-    expect(() => parseNativeConversationParams('conversation.send', raw({ ...params, message: 'x'.repeat(2 * 1024 * 1024) }))).not.toThrow()
+    expect(() => parseNativeConversationParams('conversation.send', raw({ ...params, message: 'x'.repeat(128 * 1024) }))).not.toThrow()
+    // Larger bodies use the existing chunk/reassembly lane, not a single raw G1 frame.
+    expect(() => parseNativeConversationParams('conversation.send', raw({ ...params, message: 'x'.repeat(2 * 1024 * 1024) }))).toThrow()
     expect(() => parseNativeConversationParams('conversation.send', raw({ ...params, message: 'a\0b' }))).toThrow()
   })
 
@@ -455,6 +457,8 @@ describe('connection-scoped native conversation', () => {
   it('retires a captured business guard across selection ABA', async () => {
     const h = harness(); await h.select()
     const guard = h.service.assertSelected(target())
+    expect(h.service.assertSelected(target())).toBe(guard)
+    expect(() => h.service.assertSelected(target(1, '/b'))).toThrow()
     expect(() => guard()).not.toThrow()
     await h.select(target(2, '/b')); await h.select(target(3))
     expect(() => guard()).toThrow()
@@ -482,10 +486,13 @@ describe('connection-scoped native conversation', () => {
 
   it('cancels preparation synchronously while holding its actual pending slot', async () => {
     const h = harness(); await h.select()
+    const guard = h.service.assertSelected(target())
     const wait = deferred()
     h.invoke.mockImplementationOnce(() => wait.promise)
     const first = h.send()
     expect(await h.abort()).toMatchObject({ phase: 'not-sent', errorCode: 'cancelled' })
+    expect(guard).toThrow('cancelled')
+    expect(h.service.assertSelected(target())).not.toBe(guard)
     expect(await h.send()).toMatchObject({ errorCode: 'operation-pending' })
     wait.resolve({ decision: 'trusted' })
     expect(await first).toMatchObject({ phase: 'not-sent', errorCode: 'cancelled' })
@@ -801,7 +808,7 @@ describe('connection-scoped native conversation', () => {
     expect(() => parseNativeConversationParams('conversation.select', raw({ target: { ...target(), sessionId: null } }))).toThrow()
     expect(() => parseNativeConversationParams('conversation.select', raw({ target: target(0) }))).toThrow()
     expect(() => parseNativeConversationParams('conversation.select', '{"target":{},"target":{}}')).toThrow()
-    expect(() => parseNativeConversationParams('conversation.send', raw({ target: target(), message: '😀'.repeat(6001), kind: 'send', mode: 'build' }))).toThrow()
+    expect(() => parseNativeConversationParams('conversation.send', raw({ target: target(), message: '😀'.repeat(6001), kind: 'send', mode: 'build' }))).not.toThrow()
     expect(() => parseNativeConversationParams('conversation.send', raw({ target: target(), message: '😀'.repeat(6000), kind: 'send', mode: 'build' }))).not.toThrow()
   })
 })

@@ -3,9 +3,6 @@ import { AgentBridge } from '../../../../src/main/agent/agent-bridge'
 import { BackendPool } from '../../../../src/main/agent/backend-pool'
 import type { BackendRecord } from '../../../../src/main/agent/types'
 
-vi.mock('electron', async original => ({
-  ...await original<typeof import('electron')>(), app: { getPath: () => '/fixture/profile' }
-}))
 
 function deferred<T>() {
   let resolve!: (value: T) => void

@@ -2,12 +2,6 @@ import { readFile } from 'node:fs/promises'
 import { isThemeId, type ThemeId } from '../shared/theme'
 import { settleJsonQueue, writeAtomicJson } from './atomic-json-file'
 
-export function assertThemeSettingsOwner(event: Electron.IpcMainInvokeEvent, ownerId: number | undefined): void {
-  if (event.sender.id !== ownerId || event.senderFrame !== event.sender.mainFrame) {
-    throw new Error('只允许所属主窗口操作主题设置')
-  }
-}
-
 /** Separate from both Chromium cache and application files replaced by installs.
  * Older application versions cannot erase this key when saving other settings. */
 export class ThemeSettingsStore {

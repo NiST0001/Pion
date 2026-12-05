@@ -41,7 +41,9 @@ export interface NativeP4ModelsSnapshot {
   pagination: NativeP4ModelsPagination
   providersAvailability: 'available' | 'unavailable'
   subagentModelsAvailability: 'available' | 'unavailable'
-  models: NativeP4ModelOption[]
+  /** Full SDK-available runtime rows, including hidden ones. Only explicit
+   * visible:true admits a row to the Composer card/search projection. */
+  models: (NativeP4ModelOption & { visible?: boolean })[]
   providers: NativeP4Provider[]
   thinkingLevels: string[]
   selected: NativeP4ModelIdentity | null
@@ -60,6 +62,10 @@ function object(value: unknown): NativeP4ModelArgs {
 export function nativeModelText(value: unknown, max = 256): string {
   if (typeof value !== 'string' || !value.length || value.length > max || /[\s\u0000-\u001f\u007f]/u.test(value)) throw new Error('Invalid model identity')
   return value
+}
+/** Optional SDK display metadata; spaces are valid and identity is separate. */
+export function nativeModelDisplayName(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.length && value.length <= 256 && !/[\u0000-\u001f\u007f-\u009f]/u.test(value)) return value
 }
 function exact(args: NativeP4ModelArgs, keys: string[]): void {
   if (Reflect.ownKeys(args).length !== keys.length || keys.some(key => !Object.prototype.propertyIsEnumerable.call(args, key))) throw new Error('Invalid models fields')

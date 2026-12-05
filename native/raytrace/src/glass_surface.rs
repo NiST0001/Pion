@@ -1,5 +1,11 @@
 //! Logical UI geometry mapped onto the renderer's orthographic glass plane.
 
+/// Inset along each axis of a session card's four 45° cuts, in logical pixels.
+/// Width and height are the full, unclipped measured bounds.
+pub fn session_card_cut(width: f32, height: f32) -> f32 {
+    9.0_f32.min(height * 0.20).min(width * 0.20)
+}
+
 /// Rectangle and viewport in the same logical coordinate system (origin at top left).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlassSurface {
@@ -13,7 +19,7 @@ pub struct GlassSurface {
 }
 
 /// Measured chat backdrop and its scroller/viewport clip in logical pixels.
-/// The clip trims visibility; it does not change the underlying rounded slab.
+/// The clip trims visibility independently of the authored optical footprint.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChatGlassSurface {
     pub surface: GlassSurface,

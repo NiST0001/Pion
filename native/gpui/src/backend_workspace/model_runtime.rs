@@ -5,7 +5,11 @@ use crate::backend_models::PreparedModelStatus;
 
 impl Workspace {
     pub(super) fn model_read_selection(&self, cx: &App) -> Option<&Selection> {
-        self.model_selection().filter(|_| self.model_controls_idle(cx)
+        self.model_read_context_selection(cx).filter(|_| !self.models.pending())
+    }
+
+    pub(super) fn model_read_context_selection(&self, cx: &App) -> Option<&Selection> {
+        self.model_selection().filter(|_| self.model_controls_context_idle(cx)
             && (!self.chat.mutation_pending() || self.chat.draft_start_pending() || self.chat.resume_pending()))
     }
 

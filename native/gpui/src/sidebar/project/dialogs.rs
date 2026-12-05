@@ -213,7 +213,7 @@ impl SidebarView {
         let press_token = token.clone();
         let forced = self.forced_colors;
         Button::new(id.clone()).h(px(30.)).px(px(9.)).flex_none().rounded(px(5.))
-            .border_1().border_color(rgba(if forced { 0xffffffff } else { 0xdcecf080 }))
+            .border_0().when(forced, |button| button.border_1().border_color(rgba(0xffffffff)))
             .text_color(rgb(if forced { 0xffffff } else { 0xe8f4f5 }))
             .focus_visible(|s| s.underline()).hover(|s| s.underline()).accessibility_label(name)
             .capture_any_mouse_down(cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
@@ -261,7 +261,7 @@ impl SidebarView {
                 window.refresh();
             }).child("恢复");
             rows = rows.child(div().id(SharedString::from(route)).flex_none().flex().items_center().gap(px(8.)).py(px(5.))
-                .child(div().flex_1().min_w(px(0.)).child(label(session.name.to_string().into()))
+                .child(div().flex_1().min_w(px(0.)).child(label(session.name.clone()))
                     .child(div().text_size(px(12.)).child(label(format!("{cwd} · {path}").into()))))
                 .child(open).child(restore));
         }
@@ -269,8 +269,8 @@ impl SidebarView {
             rows = rows.child(note(if archive.query.is_empty() { "暂无归档会话" } else { "没有匹配的归档" }));
         }
         div().flex().flex_col().min_h(px(0.)).gap(px(8.))
-            .child(div().flex_none().border_1().rounded(px(5.))
-                .border_color(rgba(if self.forced_colors { 0xffffffff } else { 0xdcecf080 }))
+            .child(div().flex_none().rounded(px(5.))
+                .when(self.forced_colors, |search| search.border_1().border_color(rgba(0xffffffff)))
                 .px(px(8.)).h(px(ROW)).flex().items_center().child(Input::new(&archive.input)))
             .child(div().flex_none().text_size(px(13.)).child(format!("{} 个本地归档会话", self.tree.demo_archive_count())))
             .child(rows)

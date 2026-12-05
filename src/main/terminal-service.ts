@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, resolve, sep } from 'node:path'
 import { realpath, stat } from 'node:fs/promises'
-import type { BrowserWindow } from 'electron'
 import type { IPty } from 'node-pty'
 import { IPC_EVENTS } from '../shared/ipc'
 import type { TerminalSnapshot, TerminalUpdate } from '../shared/terminal'
@@ -80,13 +79,7 @@ export class TerminalService {
     }
   }
 
-  bind(win: BrowserWindow): void {
-    const owner = win.webContents.id
-    this.bindOwner(owner, win.webContents)
-    win.once('closed', () => { void this.disposeOwner(owner) })
-  }
-
-  /** Composition owns retirement; this port has no Electron runtime dependency. */
+  /** Composition binds the owner and owns retirement. */
   bindOwner(owner: number, port: TerminalOwnerPort): void {
     if (this.closed) throw new Error('终端服务已关闭')
     if (!Number.isSafeInteger(owner) || owner < 0 || this.owners.has(owner) || this.ownerDisposals.has(owner)) throw new Error('终端 owner 已绑定或正在关闭')

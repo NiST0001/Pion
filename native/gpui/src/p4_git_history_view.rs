@@ -1,6 +1,6 @@
 //! Git history paints retained data; only the existing refresh/page buttons request Git.
 use super::{GitPanel, Source, history::{Commit, Cursor, Edge, GraphRow, History, HistoryPage, PAGE_BYTES, RefKind, ViewedHistory}};
-use crate::{activation::primary_activation, theme::NativePalette};
+use crate::{activation::primary_activation, p4_models::panel_style, theme::NativePalette};
 use gpui::{ClickEvent, Context, Div, ElementId, PathBuilder, Stateful, div, point, prelude::*, px, rgb};
 use gpui_base::Button;
 use serde_json::{Value, json};
@@ -47,17 +47,19 @@ impl GitPanel {
     }
 
     pub fn dock_history(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let c = self.palette.colors();
         div().id("dock-git-history").size_full().flex().flex_col().gap(px(6.)).p(px(12.))
-            .overflow_y_scroll().text_color(rgb(self.palette.colors().text))
+            .overflow_y_scroll().text_color(rgb(c.text))
             .child(self.button("dock-history-refresh", "刷新本地提交", self.confirmation.is_some() || self.switch_proposal.is_some(), cx, |this, cx| {
                 this.request("history", json!({"cursor":null}), cx);
-            }))
+            }).border_0().when(self.palette == NativePalette::Contrast, |b| b.border_1().border_color(rgb(c.border))))
             .when_some(self.notice, |body, notice| body.child(notice))
             .child(self.history_rows(true, cx))
     }
 
     pub(super) fn history_rows(&self, dock: bool, cx: &mut Context<Self>) -> Div {
         let c = self.palette.colors();
+        let high_contrast = self.palette == NativePalette::Contrast;
         let mut body = div().flex().flex_col().gap(px(6.)).min_h_0().min_w_0().text_size(px(12.));
         if dock { body = body.flex_1(); }
         if let Some(request) = self.pending.as_ref().filter(|r| r.params["operation"] == "history") {
@@ -101,18 +103,21 @@ impl GitPanel {
                 if head { "，当前 HEAD" } else { "" }, if commit.parents.len() > 1 { "，合并提交" } else { "" });
             let hash = commit.hash.clone();
             let mut title = div().flex().gap(px(5.)).items_center().min_w_0();
-            if head { title = title.child(badge("HEAD", c.accent)); }
+            if head { title = title.child(badge("HEAD", c.accent, high_contrast)); }
             title = title.child(div().min_w_0().truncate().child(subject(commit).to_owned()));
             let mut badges = div().flex().items_center().gap(px(5.)).min_w_0().overflow_hidden();
             if let Some(refs) = refs {
                 for reference in refs.iter().take(3) {
-                    badges = badges.child(badge(format!("{} · {}", reference.kind.label(), reference.name), ref_color(reference.kind, c.text, c.accent)));
+                    badges = badges.child(badge(format!("{} · {}", reference.kind.label(), reference.name),
+                        ref_color(reference.kind, c.text, c.accent), high_contrast));
                 }
-                if refs.len() > 3 { badges = badges.child(badge(format!("+{}", refs.len() - 3), c.text)); }
+                if refs.len() > 3 { badges = badges.child(badge(format!("+{}", refs.len() - 3), c.text, high_contrast)); }
             }
             let row = self.history_control(ElementId::NamedInteger(commit.hash.clone().into(), 0), label, false, cx,
                 move |this, cx| { if this.history.select(&hash).is_some() { cx.notify(); } })
                 .selected(selected).aria_selected(selected).h(px(ROW)).flex_1().min_w_0().justify_start()
+                .styles(|styles| styles.selected(|style| style.bg(panel_style::highlight(self.palette, 0.24))))
+                .when(selected && high_contrast, |b| b.font_weight(gpui::FontWeight::BOLD))
                 .child(div().flex().flex_col().min_w_0().w_full().overflow_hidden().child(title)
                     .child(div().truncate().child(format!("{} · {} · {}", short_hash(&commit.hash), author(commit), commit.authored_at.get(..16).unwrap_or(&commit.authored_at))))
                     .when(refs.is_some(), |body| body.child(badges)));
@@ -126,7 +131,7 @@ impl GitPanel {
             body.child(self.button("git-history-more", "加载更早的本地提交",
                 self.history_stale || self.confirmation.is_some() || self.switch_proposal.is_some(), cx, move |this, cx| {
                 this.request("history", args.clone(), cx);
-            }))
+            }).border_0().when(high_contrast, |b| b.border_1().border_color(rgb(c.border))))
         } else {
             body.child("已到达本地可达历史的末尾。")
         }
@@ -180,7 +185,9 @@ impl GitPanel {
         let active = self.state.scope().active && self.dock.is_none_or(|(_, history)| history) && self.confirmation.is_none() && self.switch_proposal.is_none();
         let c = self.palette.colors();
         Button::new(id).disabled(disabled || !active).accessibility_label(label).text_color(rgb(c.text))
-            .text_size(px(12.)).px_2().rounded(px(5.)).focus_visible(move |style| style.underline().text_color(rgb(c.accent)))
+            .text_size(px(12.)).px_2().rounded(px(5.)).border_0()
+            .when(self.palette == NativePalette::Contrast, |b| b.border_1().border_color(rgb(c.border)))
+            .focus_visible(move |style| style.underline().text_color(rgb(c.accent)))
             .styles(|style| style.disabled(|style| style.opacity(0.5)))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if !disabled && active && this.generation == generation && window.is_window_active()
@@ -193,9 +200,10 @@ fn subject(commit: &Commit) -> &str { if commit.subject.is_empty() { "（无标�
 fn author(commit: &Commit) -> &str { if commit.author.is_empty() { "作者未知" } else { &commit.author } }
 fn short_hash(hash: &str) -> &str { &hash[..8] }
 fn ref_color(kind: RefKind, text: u32, accent: u32) -> u32 { if kind == RefKind::Branch { accent } else { text } }
-fn badge(label: impl Into<gpui::SharedString>, color: u32) -> Div {
+fn badge(label: impl Into<gpui::SharedString>, color: u32, high_contrast: bool) -> Div {
     let label: gpui::SharedString = label.into();
-    div().min_w_0().px_1().rounded(px(3.)).border_1().border_color(rgb(color)).text_color(rgb(color)).truncate().child(label)
+    div().min_w_0().px_1().rounded(px(3.)).text_color(rgb(color)).truncate().child(label)
+        .when(high_contrast, |d| d.border_1().border_color(rgb(color)))
 }
 
 fn draw_lanes(row: GraphRow, width: f32, head: bool, palette: NativePalette) -> impl IntoElement {

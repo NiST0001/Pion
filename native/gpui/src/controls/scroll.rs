@@ -2,8 +2,10 @@
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use gpui::{
-    App, Bounds, DispatchPhase, HitboxBehavior, IntoElement, MouseDownEvent, Pixels, Point,
-    ScrollEvent, ScrollHandle, ScrollSource, Size, Styled, TouchDragEvent, Window, canvas, px,
+    App, Bounds, Canvas, DispatchPhase, Hitbox, HitboxBehavior, HitboxId, IntoElement,
+    MouseDownEvent, Pixels, Point, ScrollEvent, ScrollHandle, ScrollSource, Size, Styled,
+    TouchDragEvent, Window, WindowId,
+    canvas, px,
 };
 use gpui_base::{ScrollbarHandle, input::EditorScrollbarContext};
 use pion_ui::scroll::SmoothScroll;
@@ -112,11 +114,7 @@ impl Motion {
             self.cancel();
             return false;
         }
-        let dy = if !editor && delta.y == px(0.) {
-            delta.x
-        } else {
-            delta.y
-        };
+        let dy = vertical_delta(delta, editor);
         if geometry.range.y <= px(0.) || !dy.as_f32().is_finite() || dy == px(0.) {
             return false;
         }
@@ -129,11 +127,24 @@ impl Motion {
         true
     }
 
+    fn wheel_instant(&mut self, event: &ScrollEvent, line_height: Pixels) -> Option<Point<Pixels>> {
+        self.cancel();
+        let dy = vertical_delta(event.delta.pixel_delta(line_height), false);
+        if !self.spring.scroll_by(f64::from(dy.as_f32()), true) {
+            return None;
+        }
+        self.changed_offset()
+    }
+
     fn tick(&mut self, now: Instant) -> Option<Point<Pixels>> {
         let last = self.last_time.take()?;
         self.spring
             .advance(now.saturating_duration_since(last).as_secs_f64(), true);
         self.last_time = self.spring.is_animating().then_some(now);
+        self.changed_offset()
+    }
+
+    fn changed_offset(&mut self) -> Option<Point<Pixels>> {
         let y = px(self.spring.position() as f32);
         if y == self.expected_offset.y {
             return None;
@@ -143,12 +154,24 @@ impl Motion {
     }
 }
 
+fn vertical_delta(delta: Point<Pixels>, editor: bool) -> Pixels {
+    // Match a native Div with only vertical overflow scrolling enabled.
+    if !editor && delta.y == px(0.) { delta.x } else { delta.y }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WheelHitbox {
+    TargetViewport,
+    Canvas,
+}
+
 struct State {
     target: Target,
     motion: Motion,
     enabled: bool,
     pending: bool,
     host_focus: Option<Option<gpui::FocusHandle>>,
+    editor_hitbox: Option<(WindowId, HitboxId)>,
 }
 impl State {
     fn sync(&mut self, frame: Frame) {
@@ -187,6 +210,15 @@ impl SmoothScrollHandle {
         s.sync(Frame::read(window));
         s.motion.wheel(event, window.line_height(), true, Instant::now())
     }
+    #[cfg(test)]
+    pub(crate) fn stage_host_wheel(&self, event: &ScrollEvent, window: &Window) -> bool {
+        // The headless platform is hidden. Stage only the spring; subsequent
+        // input is dispatched through the real window hit test and listeners.
+        let mut s = self.0.borrow_mut();
+        s.enabled = true;
+        s.sync(Frame::read(window));
+        s.motion.wheel(event, window.line_height(), true, Instant::now())
+    }
     pub fn measure_host(&self, window: &Window, cx: &App) {
         let mut s = self.0.borrow_mut();
         let focus = window.focused(cx);
@@ -222,6 +254,7 @@ impl SmoothScrollHandle {
             enabled: false,
             pending: false,
             host_focus: None,
+            editor_hitbox: None,
         })))
     }
     pub fn measure_editor(&self, context: EditorScrollbarContext, window: &Window) {
@@ -241,6 +274,43 @@ impl SmoothScrollHandle {
         }
     }
 
+    /// First child of the unpadded Textarea slot, behind the Textarea and
+    /// its scrollbar. The slot has the same layout bounds as the editor.
+    /// Use a normal hitbox so the editor's container still sees drag/drop.
+    /// History checks this hitbox in Capture; the Bubble fallback protects any
+    /// other native scrollers behind it when Base declines a packet.
+    pub(crate) fn editor_wheel_boundary(&self) -> impl IntoElement + use<> {
+        let owner = self.clone();
+        canvas(
+            |bounds, window, _| {
+                (bounds.size.width > px(0.) && bounds.size.height > px(0.))
+                    .then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal).id)
+            },
+            move |_, hitbox, window, _| {
+                owner.0.borrow_mut().editor_hitbox =
+                    hitbox.map(|id| (window.window_handle().window_id(), id));
+                if let Some(hitbox) = hitbox {
+                    window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
+                            cx.stop_propagation();
+                        }
+                    });
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    pub(crate) fn editor_owns_scroll(&self, window: &Window) -> bool {
+        // IDs are window-local and stay unique across rendered frames. A
+        // parked editor's last ID is absent from the current hit test; mask
+        // clipping and frontmost occlusion are applied by GPUI itself.
+        self.0.borrow().editor_hitbox.is_some_and(|(id, hitbox)| {
+            id == window.window_handle().window_id() && hitbox.should_handle_scroll(window)
+        })
+    }
+
     /// In a tracked Div, paint as the first child, below nested content but
     /// above the Div's native bubble listener. In the composer, paint just
     /// above the Textarea; deferred popovers still get the first bubble offer.
@@ -251,15 +321,55 @@ impl SmoothScrollHandle {
         blocked: bool,
         line_height: impl Fn(&App) -> Option<Pixels> + 'static,
     ) -> impl IntoElement {
+        self.wheel_canvas(WheelHitbox::TargetViewport, blocked, line_height)
+            .absolute()
+            .size(px(0.))
+    }
+
+    /// Replaces native wheel handling for a tracked vertical Div with hidden
+    /// overflow. Put this first in the positioned, clipped destination page.
+    /// Its own layout and inherited mask define the wheel area; the tracked
+    /// Div still supplies the range and offset, including scrollbar writes.
+    /// Disabling animation (e.g. forced colors) leaves immediate scroll on.
+    /// `blocked` keeps isolation while suppressing offset writes.
+    pub fn wheel_listener_in_bounds(
+        &self,
+        blocked: bool,
+        line_height: impl Fn(&App) -> Option<Pixels> + 'static,
+    ) -> impl IntoElement {
+        self.wheel_canvas(WheelHitbox::Canvas, blocked, line_height)
+            .absolute()
+            .inset_0()
+            .size_full()
+    }
+
+    fn wheel_canvas(
+        &self,
+        area: WheelHitbox,
+        blocked: bool,
+        line_height: impl Fn(&App) -> Option<Pixels> + 'static,
+    ) -> Canvas<Option<Hitbox>> {
         let measure = self.clone();
         let scroll = self.clone();
         canvas(
-            move |_, window, _| {
+            move |bounds, window, _| {
                 let mut s = measure.0.borrow_mut();
                 s.sync(Frame::read(window));
-                s.motion
-                    .geometry
-                    .map(|geometry| window.insert_hitbox(geometry.bounds, HitboxBehavior::Normal))
+                let geometry = s.motion.geometry?;
+                let bounds = match area {
+                    WheelHitbox::TargetViewport => geometry.bounds,
+                    WheelHitbox::Canvas => {
+                        let visible = bounds.intersect(&window.content_mask().bounds);
+                        if blocked || visible.is_empty() {
+                            s.motion.cancel();
+                        }
+                        if visible.is_empty() {
+                            return None;
+                        }
+                        visible
+                    }
+                };
+                Some(window.insert_hitbox(bounds, HitboxBehavior::Normal))
             },
             move |_, hitbox, window, _| {
                 let Some(hitbox) = hitbox else {
@@ -289,25 +399,33 @@ impl SmoothScrollHandle {
                         if blocked {
                             cx.stop_propagation();
                         }
-                    } else if scroll.scroll_event(event, line_height(cx), window) {
-                        cx.stop_propagation();
+                    } else {
+                        let owned = area == WheelHitbox::Canvas;
+                        let handled = scroll.scroll_event(
+                            event, line_height(cx), owned, owned && cx.reduce_motion(), window,
+                        );
+                        // The bounded adapter is the only wheel owner in its
+                        // clip, including no-overflow and outward edge packets.
+                        if handled || owned {
+                            cx.stop_propagation();
+                        }
                     }
                 });
             },
         )
-        .absolute()
-        .size(px(0.))
     }
 
     fn scroll_event(
         &self,
         event: &ScrollEvent,
         line_height: Option<Pixels>,
+        owned: bool,
+        reduced: bool,
         window: &mut Window,
     ) -> bool {
         let handled = {
             let mut s = self.0.borrow_mut();
-            if !s.enabled || !window.is_window_active() || !window.is_visible() {
+            if (!owned && !s.enabled) || !window.is_window_active() || !window.is_visible() {
                 s.motion.cancel();
                 return false;
             }
@@ -321,13 +439,16 @@ impl SmoothScrollHandle {
                 return false;
             }
             s.sync(frame);
+            let line_height = line_height.unwrap_or_else(|| window.line_height());
+            if owned && (!s.enabled || reduced || precise_scroll(event)) {
+                if let Some(offset) = s.motion.wheel_instant(event, line_height) {
+                    s.target.write(offset);
+                    window.refresh();
+                }
+                return true;
+            }
             let editor = matches!(s.target, Target::Editor(_));
-            s.motion.wheel(
-                event,
-                line_height.unwrap_or_else(|| window.line_height()),
-                editor,
-                Instant::now(),
-            )
+            s.motion.wheel(event, line_height, editor, Instant::now())
         };
         if handled {
             Self::schedule(&self.0, window);
@@ -468,6 +589,65 @@ mod tests {
             assert!(motion.last_time.is_none());
             assert_eq!(motion.expected_offset, offset);
         }
+    }
+
+    #[test]
+    fn instant_vertical_wheel_uses_current_offset_and_range_without_easing() {
+        let now = Instant::now();
+        let mut geo = geometry();
+        let mut motion = Motion::default();
+        let x = px(-8.);
+        motion.sync(geo, point(x, px(-50.)));
+        assert!(motion.wheel(&lines(0., -4.), px(20.), false, now));
+        let pixel = ScrollEvent {
+            delta: ScrollDelta::Pixels(point(px(-100.), px(-12.))),
+            ..Default::default()
+        };
+        assert_eq!(motion.wheel_instant(&pixel, px(20.)), Some(point(x, px(-62.))));
+        assert!(motion.tick(now + Duration::from_millis(16)).is_none());
+
+        // A scrollbar placement or relayout can change both retained values.
+        geo.range.y = px(100.);
+        motion.sync(geo, point(x, px(-80.)));
+        let touch = ScrollEvent { source: ScrollSource::Touch, ..lines(-2., 0.) };
+        assert_eq!(motion.wheel_instant(&touch, px(20.)), Some(point(x, px(-100.))));
+        assert_eq!(motion.wheel_instant(&touch, px(20.)), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bounded_listener_claims_only_canvas_intersection_even_without_overflow() {
+        use gpui::{AnyWindowHandle, Context, PlatformInput, Render, WindowBounds, WindowOptions, div, prelude::*};
+
+        struct Probe(SmoothScrollHandle);
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().id("bounded-wheel-viewport").relative().size_full().overflow_hidden().track_scroll(&self.0.native())
+                    .child(div().absolute().left(px(64.)).w(px(100.)).h(px(100.)).overflow_hidden()
+                        .child(div().absolute().left(px(-32.)).w(px(80.)).h_full()
+                            .child(self.0.wheel_listener_in_bounds(false, |_| Some(px(20.))))))
+            }
+        }
+
+        gpui_platform::headless().run(|cx| {
+            let handle = ScrollHandle::new();
+            let smooth = SmoothScrollHandle::new(handle.clone());
+            let win = cx.open_window(WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.), px(0.)), size(px(320.), px(200.))))),
+                ..Default::default()
+            }, |_, cx| cx.new(|_| Probe(smooth))).unwrap();
+            AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                assert_eq!(handle.max_offset().y, px(0.));
+                // Canvas [32, 112) and drawer clip [64, 164) overlap only here.
+                for (x, propagates) in [(48., true), (64., false), (80., false), (112., true), (144., true)] {
+                    let event = ScrollEvent { position: point(px(x), px(50.)), ..lines(0., -1.) };
+                    assert_eq!(window.dispatch_event(PlatformInput::Scroll(event), cx).propagate, propagates);
+                    assert_eq!(handle.offset().y, px(0.));
+                }
+            }).unwrap();
+            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+        });
     }
 
     #[test]

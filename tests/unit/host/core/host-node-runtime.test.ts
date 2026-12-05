@@ -22,7 +22,6 @@ vi.mock('@earendil-works/pi-coding-agent', () => ({
 }))
 import { RpcClient } from '@earendil-works/pi-coding-agent'
 import { createNodeAgentRuntime } from '../../../../src/host/agent-runtime'
-import { selectNodeExecutable } from '../../../../src/host/node-runtime-paths'
 
 beforeEach(() => { mock.starts = 0; mock.stops = 0; mock.hashStream = undefined; (RpcClient as typeof RpcClient & { pionHostVersion?: number }).pionHostVersion = 1 })
 
@@ -65,15 +64,6 @@ it('normalizes only Pi’s no-model sentinel before send admission', async () =>
   const failure = new Error('state receipt missing')
   mock.getState.mockRejectedValueOnce(failure)
   await expect(client.getState()).rejects.toBe(failure)
-})
-
-it('selects explicit development or packaged resources paths without probing', () => {
-  expect(selectNodeExecutable({ packaged: false, developmentExecutable: '/opt/node' })).toBe('/opt/node')
-  expect(() => selectNodeExecutable({ packaged: false })).toThrow('PION_NODE_EXECUTABLE')
-  expect(() => selectNodeExecutable({ packaged: false, developmentExecutable: 'node' })).toThrow()
-  expect(selectNodeExecutable({ packaged: true, resourcesPath: '/resources', developmentExecutable: '/ignored', platform: 'linux' })).toBe(join('/resources', 'node/bin/node'))
-  expect(selectNodeExecutable({ packaged: true, resourcesPath: '/resources', platform: 'win32' })).toBe(join('/resources', 'node/node.exe'))
-  expect(() => selectNodeExecutable({ packaged: true, resourcesPath: 'relative' })).toThrow()
 })
 
 it('verifies an explicitly supplied executable hash only at start', async () => {

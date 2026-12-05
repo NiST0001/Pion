@@ -270,36 +270,6 @@ impl CapabilitiesPanel {
         }
         cx.notify();
     }
-    /// Explicit slash intent reads only the existing backend's mode receipt.
-    pub fn command_snapshot(&mut self, cx: &mut Context<Self>) -> Option<u64> {
-        if self.state.scope().target.is_none() { return None; }
-        let Some(request) = self.state.request("mode.get", json!({})) else {
-            self.error = Some("模式操作仍在进行，请稍后重新执行命令"); cx.notify(); return None;
-        };
-        let ticket = request.ticket; self.mode = None; self.emit_request(request, cx); Some(ticket)
-    }
-    /// Called once after the exact command snapshot, through the existing typed mutation.
-    pub fn command_apply(&mut self, kind: &str, argument: &str, cx: &mut Context<Self>) {
-        if self.state.busy() || !self.state.scope().active || self.error.is_some() { return; }
-        let Some(mode) = &self.mode else { self.error = Some("模式回执待可用"); cx.notify(); return; };
-        if !mode.active { self.error = Some("当前无可用运行时；模式尚未应用"); cx.notify(); return; }
-        let backend_id = mode.backend_id.clone();
-        let lower = argument.to_ascii_lowercase();
-        let argument = match lower.as_str() { "start" => "on", "exit" => "off", value => value };
-        match (kind, argument) {
-            ("plan", "on") => self.request("plan.set", json!({"expectedBackendId":backend_id,"enabled":true}), cx),
-            ("plan", "off") if mode.conversation_mode() == Some(ConversationMode::Plan) => {
-                self.stamp = Rc::new(());
-                self.confirm_plan_exit = true; self.confirm_yolo = false; cx.notify();
-            },
-            ("yolo", "off") => self.request("yolo.set", json!({"expectedBackendId":backend_id,"enabled":false}), cx),
-            ("yolo", "on") if !mode.yolo => {
-                self.stamp = Rc::new(());
-                self.confirm_yolo = true; self.confirm_plan_exit = false; cx.notify();
-            },
-            _ => { self.error = Some("命令参数无精确匹配；请明确选择 on 或 off"); cx.notify(); },
-        }
-    }
     fn request(&mut self, operation: &str, args: Value, cx: &mut Context<Self>) {
         if self.state.scope().target.is_none() { self.error = Some("请先选择精确会话目标"); cx.notify(); return; }
         if operation == "update" && !self.caps_fresh { return; }

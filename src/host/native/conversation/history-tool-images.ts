@@ -11,17 +11,28 @@ const privateKey = /^(?:_?pion.*(?:source|receipt|private|capture)|source|privat
 const privateRecord = (value: Record<string, unknown>) => Object.keys(value).some(key => key === COMPUTER_USE_AGENT_SOURCE_FIELD || privateKey.test(key))
 const excludedTool = /(?:computer[-_ ]?(?:use|act|observe)|screenshot|screen[-_ ]?capture)/i
 
+/** Only the frozen transfer may share this assistant-wide veto across results/pages. */
+export type HistoryAssistantImagePrivacy = WeakMap<HistoryToolLink['assistant'], boolean>
+
+function assistantIsPrivate(assistant: HistoryToolLink['assistant'], cache?: HistoryAssistantImagePrivacy): boolean {
+  const cached = cache?.get(assistant)
+  if (cached !== undefined) return cached
+  const blocked = privateRecord(assistant) || !Array.isArray(assistant.content)
+    || assistant.content.some(part => !record(part) || privateRecord(part))
+  cache?.set(assistant, blocked)
+  return blocked
+}
+
 /** The link is resolved from the original SDK branch, never a peer-supplied
  * display receipt. Ordinary result images carry no privileged source authority. */
-export function historyToolImageCandidates(link: HistoryToolLink): {
+export function historyToolImageCandidates(link: HistoryToolLink, assistantPrivacy?: HistoryAssistantImagePrivacy): {
   receipt: NativeToolImages; candidates: Array<{ item: Extract<NativeToolImages, { kind: 'inline' }>['items'][number]; image: ImageContent }>
 } | undefined {
   const { assistantEntryId, assistant, name, call, result } = link
-  if (result.isError !== false || excludedTool.test(name) || privateRecord(assistant) || privateRecord(call) || privateRecord(result)
-    || !Array.isArray(assistant.content) || assistant.content.some(part => !record(part) || privateRecord(part))
-    || (record(result.details) && privateRecord(result.details))
-    || !Array.isArray(result.content) || result.content.length > 128
-    || result.content.some(part => !record(part) || privateRecord(part))) return
+  if (result.isError !== false || excludedTool.test(name) || !Array.isArray(result.content) || result.content.length > 128
+    || (name !== IMAGE_GENERATION_TOOL_NAME && !result.content.some(part => record(part) && part.type === 'image'))
+    || privateRecord(call) || privateRecord(result) || (record(result.details) && privateRecord(result.details))
+    || result.content.some(part => !record(part) || privateRecord(part)) || assistantIsPrivate(assistant, assistantPrivacy)) return
   const candidates: Array<{ item: Extract<NativeToolImages, { kind: 'inline' }>['items'][number]; image: ImageContent }> = []
   // A name or serialized imageGeneration detail never grants access to the
   // generated-image store. Likewise a copied generated receipt is not inline media.

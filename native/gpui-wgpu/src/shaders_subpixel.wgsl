@@ -99,6 +99,7 @@ fn fs_subpixel_sprite(input: SubpixelSpriteOutput) -> SubpixelSpriteFragmentOutp
         coverage = mix(coverage, vec3f(layers.a), strength);
         out.foreground = vec4f(weighted / max(coverage, vec3f(0.000001)), 1.0);
     }
+    out.foreground = vec4f(attachment_rgb(out.foreground.rgb), out.foreground.a);
     out.alpha = vec4f(color.a * coverage, 1.0);
     return out;
 }

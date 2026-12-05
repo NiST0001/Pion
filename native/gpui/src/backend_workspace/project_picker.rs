@@ -66,9 +66,17 @@ impl Workspace {
     }
 
     pub(crate) fn project_reload(&mut self) {
+        // Opening the picker reads registrations only; its exposed Refresh also
+        // invalidates the sidebar catalog once, independently of the list reply.
+        if self.reload_project_registrations() && self.project_picker.exposed {
+            self.refresh_project_catalog();
+        }
+    }
+
+    fn reload_project_registrations(&mut self) -> bool {
         // The list is profile-wide; this value only correlates its receipt.
         let revision = self.chat.selection_revision().max(1);
-        self.project_submit(Method::ProjectList, json!({"selectionRevision":revision}), Operation::List(revision));
+        self.project_submit(Method::ProjectList, json!({"selectionRevision":revision}), Operation::List(revision))
     }
 
     pub(crate) fn project_mutate(&mut self, add: bool, cwd: String) {
@@ -128,13 +136,15 @@ impl Workspace {
             }
             Operation::Mutate(cwd) => {
                 if value.is_some_and(|v| v["saved"] == true && v["cwd"].as_str() == Some(cwd.as_str())) {
-                    self.project_reload();
+                    self.refresh_project_catalog();
+                    self.reload_project_registrations();
                 } else { self.project_picker.notice = Some("未确认项目列表更新；请先刷新核对。"); }
             }
             Operation::Select { source, next, retired, .. } => {
                 if !retired && value.is_some_and(|v| v["phase"] == "accepted" && v["target"] == next.target.wire(next.revision))
                     && self.finish_workbench_selection(&source, next.clone(), cx).is_ok() {
                     self.project_picker.committed = true;
+                    self.refresh_project_catalog();
                 } else {
                     if matches!(event, OwnerEvent::Rejected { .. }) {
                         self.chat.cancel_workbench_reservation(&source, next.revision);

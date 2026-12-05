@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { SessionManager, type RpcClient } from '@earendil-works/pi-coding-agent'
 import type { JsonValue } from '@earendil-works/pi-ai'
-import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgentBridge } from '../../../src/main/agent/agent-bridge'
 import { BackendPool } from '../../../src/main/agent/backend-pool'
@@ -12,15 +11,13 @@ import { PendingRequestStore } from '../../../src/main/agent/pending-requests'
 import { SessionDiscovery } from '../../../src/main/agent/session-discovery'
 import { nativePlanModeExtensionSource } from '../../../src/main/agent/plan-mode'
 import type { BackendRecord } from '../../../src/main/agent/types'
-import { registerAgentIpc } from '../../../src/main/ipc/agent'
 import { EMPTY_TOKEN_USAGE, RunStore } from '../../../src/main/run-store'
-import { IPC, IPC_EVENTS } from '../../../src/shared/ipc'
+import { IPC_EVENTS } from '../../../src/shared/ipc'
 import type {
   AgentMode, AgentStatus, ImageContent, MessageRevertRequest, MessageRevertResult, RunOperation
 } from '../../../src/shared/types'
 
 type RpcState = Awaited<ReturnType<RpcClient['getState']>>
-type IpcListener = Parameters<IpcMain['handle']>[1]
 const OWNER_ID = 17
 const roots: string[] = []
 const stores: RunStore[] = []
@@ -253,24 +250,8 @@ async function fixture() {
     stopHistoryWriter(backend: BackendRecord): Promise<void>
     unconfirmedStoppedWorktreeCwds?: Set<string>
   }
-  const handlers = new Map<string, IpcListener>()
-  registerAgentIpc({
-    ipcMain: { handle: (channel, listener) => { handlers.set(channel, listener) } },
-    bridge,
-    projects: { touchCanonical: async () => { throw new Error('Unexpected project mutation') } },
-    pushProjects: () => { throw new Error('Unexpected project mutation') },
-    getMainWindowId: () => internals.win?.webContents.id
-  })
-  const frame = { detached: false }
-  const sender = { id: OWNER_ID, mainFrame: frame, isDestroyed: vi.fn(() => false) }
-  const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent
-  const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
-    const listener = handlers.get(channel)
-    if (!listener) throw new Error(`Missing fixture IPC handler: ${channel}`)
-    return listener(event, ...args)
-  }
   return { ...session, ...original, root, bridge, internals, send, runStore, backendPool,
-    pendingRequests, createBackend, recreated, handlers, frame, sender, event, invoke }
+    pendingRequests, createBackend, recreated }
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>
@@ -368,20 +349,11 @@ describe('AgentBridge conversation-only message revert', () => {
     roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true }))
   })
 
-  it('requires the bound main-window owner and rejects subframes at the IPC boundary', async () => {
+  it('requires the bound host owner', async () => {
     const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     await expect(h.bridge.revertMessage(h.request, OWNER_ID + 1)).rejects.toThrow('所属主窗口')
-    const listener = h.handlers.get(IPC.AgentRevertMessage)!
-    expect(() => listener({ ...h.event, senderFrame: {} } as IpcMainInvokeEvent, h.request)).toThrow('只允许所属主窗口的活主帧调用')
-    h.frame.detached = true
-    await expect(h.invoke(IPC.AgentRevertMessage, h.request)).rejects.toThrow('只允许所属主窗口的活主帧调用')
-    h.frame.detached = false
-    h.sender.isDestroyed.mockReturnValue(true)
-    await expect(h.invoke(IPC.AgentRevertMessage, h.request)).rejects.toThrow('只允许所属主窗口的活主帧调用')
-    h.sender.isDestroyed.mockReturnValue(false)
     h.internals.win = null
-    await expect(h.invoke(IPC.AgentRevertMessage, h.request)).rejects.toThrow('只允许所属主窗口的活主帧调用')
     await expect(h.bridge.revertMessage(h.request, OWNER_ID)).rejects.toThrow('所属主窗口')
     expect(h.client.getState).not.toHaveBeenCalled()
     expect(h.client.stop).not.toHaveBeenCalled()
@@ -393,7 +365,7 @@ describe('AgentBridge conversation-only message revert', () => {
     ['empty path', { sessionPath: '' }], ['oversize path', { sessionPath: 'x'.repeat(16_001) }],
     ['empty session id', { sessionId: '' }], ['oversize entry id', { entryId: 'x'.repeat(201) }],
     ['non-string leaf', { expectedLeafId: 7 }]
-  ] satisfies [string, Record<string, unknown> | null][])('rejects malformed IPC data: %s', async (_name, patch) => {
+  ] satisfies [string, Record<string, unknown> | null][])('rejects malformed rewind requests: %s', async (_name, patch) => {
     const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     const request = patch === null ? null : { ...h.request, ...patch }
@@ -782,9 +754,9 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(h.backendPool.get(h.backend.key)).toBe(h.backend)
     expect(h.internals.backendKeysBySessionPath.get(h.request.sessionPath)).toBe(h.backend.key)
     await expect(h.bridge.revertMessage(h.request, OWNER_ID)).rejects.toThrow('就绪')
-    await expect(h.invoke(IPC.AgentSend, 'must not reuse writer')).rejects.toThrow('重启 Pion')
-    await expect(h.invoke(IPC.AgentQueue, 'must not enqueue')).rejects.toThrow('重启 Pion')
-    await expect(h.invoke(IPC.AgentDeleteSession, h.request.sessionPath)).rejects.toThrow('重启 Pion')
+    await expect(h.bridge.withSessionOperation(() => h.bridge.send('must not reuse writer'))).rejects.toThrow('重启 Pion')
+    await expect(h.bridge.withSessionOperation(() => h.bridge.queue('must not enqueue'))).rejects.toThrow('重启 Pion')
+    await expect(h.bridge.withSessionOperation(() => h.bridge.deleteSession(h.request.sessionPath))).rejects.toThrow('重启 Pion')
     expect(h.client.stop).toHaveBeenCalledTimes(1)
     expect(h.createBackend).not.toHaveBeenCalled()
     expect(h.child.listenerCount('exit')).toBeGreaterThan(0)
@@ -799,7 +771,7 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(h.bridge.getStatus()).toMatchObject({ phase: 'ready', cwd: h.cwd, error: undefined })
     expect(h.createBackend).not.toHaveBeenCalled()
     unchanged(h, before)
-    await expect(h.invoke(IPC.AgentSend, 'explicit input after late close')).resolves.toBeUndefined()
+    await expect(h.bridge.withSessionOperation(() => h.bridge.send('explicit input after late close'))).resolves.toBeUndefined()
     expect(h.createBackend).toHaveBeenCalledTimes(1)
     expect(h.recreated[0].client.prompt).toHaveBeenCalledExactlyOnceWith('explicit input after late close', [])
     expect(readFileSync(h.request.sessionPath)).toEqual(before)
@@ -811,7 +783,7 @@ describe('AgentBridge conversation-only message revert', () => {
       await timeoutWriter(h)
       if (phase === 'another error') h.internals.status = { phase: 'error', cwd: h.cwd, error: 'independent current error' }
       else if (phase === 'selection round trip') {
-        await expect(h.invoke(IPC.AgentSwitchSession, h.request.sessionPath)).rejects.toThrow('重启 Pion')
+        await expect(h.bridge.withSessionOperation(() => h.bridge.switchSession(h.request.sessionPath))).rejects.toThrow('重启 Pion')
         h.internals.sessionSelectionGeneration += 1
       }
       else h.backendPool.add(runtime(h.backend.key, h.cwd, h.request.sessionPath).backend)
@@ -824,13 +796,13 @@ describe('AgentBridge conversation-only message revert', () => {
   )
 
   it.each([
-    [IPC.AgentRenameSession, ['renamed after uncertain exit']],
-    [IPC.AgentCompact, ['must not compact a quarantined writer']]
-  ] satisfies [string, string[]][])('does not reuse a quarantined writer through %s either', async (channel, args) => {
+    ['rename', (h: Fixture) => h.bridge.renameSession('renamed after uncertain exit')],
+    ['compact', (h: Fixture) => h.bridge.compactNow('must not compact a quarantined writer')]
+  ] satisfies [string, (h: Fixture) => Promise<unknown>][])('does not reuse a quarantined writer through %s either', async (_name, mutate) => {
     const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     await timeoutWriter(h)
-    await expect(h.invoke(channel, ...args)).rejects.toThrow(/重启 Pion|退出状态/)
+    await expect(h.bridge.withSessionOperation(() => mutate(h))).rejects.toThrow(/重启 Pion|退出状态/)
     expect(h.client.setSessionName).not.toHaveBeenCalled()
     expect(h.client.compact).not.toHaveBeenCalled()
     expect(h.createBackend).not.toHaveBeenCalled()
@@ -925,7 +897,7 @@ describe('AgentBridge conversation-only message revert', () => {
     const result = observe(h.bridge.revertMessage(h.request, OWNER_ID))
     await (phase === 'state' ? entered.promise : h.stopStarted.promise)
     // Direct lifecycle selection simulates an already-entered asynchronous switch;
-    // new IPC switches are separately rejected by the SessionOperation reservation.
+    // new session switches are separately rejected by the SessionOperation reservation.
     await expect(h.bridge.switchSession(other.request.sessionPath)).resolves.toEqual({ cancelled: false })
     state.resolve(h.state)
     stopped.resolve()
@@ -1080,7 +1052,7 @@ describe('AgentBridge conversation-only message revert', () => {
     }
   )
 
-  it.each(['backend start', 'state read'] as const)('reserves IPC send before its pre-dispatch %s await', async (phase) => {
+  it.each(['backend start', 'state read'] as const)('reserves send before its pre-dispatch %s await', async (phase) => {
     const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     const start = deferred<void>(undefined)
@@ -1090,7 +1062,7 @@ describe('AgentBridge conversation-only message revert', () => {
     if (phase === 'backend start') h.backend.startPromise = start.promise
     else h.client.getState.mockImplementationOnce(async () => { entered.resolve(); return state.promise })
     h.client.prompt.mockRejectedValueOnce(dispatchError)
-    const sending = observe(h.invoke(IPC.AgentSend, 'pre-dispatch prompt'))
+    const sending = observe(h.bridge.withSessionOperation(() => h.bridge.send('pre-dispatch prompt')))
     if (phase === 'state read') await entered.promise
     expect(h.internals.sessionOperationsInFlight).toBe(1)
     expect(h.backend.busy).toBe(false)
@@ -1101,7 +1073,7 @@ describe('AgentBridge conversation-only message revert', () => {
     state.resolve(h.state)
     expect(await sending).toMatchObject({ ok: false, error: dispatchError })
     expect(h.internals.sessionOperationsInFlight).toBe(0)
-    // The IPC reservation ends, but an invoked RPC rejection is not evidence
+    // The session-operation reservation ends, but an invoked RPC rejection is not evidence
     // that the backend writer stopped. Keep the unknown run, not a queued retry.
     expect(h.backend.promptDispatch).toBeUndefined()
     expect(h.backend.busy).toBe(true)
@@ -1139,7 +1111,7 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(h.client.stop).not.toHaveBeenCalled()
   })
 
-  it.each(['state', 'stop'] as const)('rejects new IPC mutations throughout the undo %s barrier', async (phase) => {
+  it.each(['state', 'stop'] as const)('rejects new session mutations throughout the undo %s barrier', async (phase) => {
     const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     const state = deferred(h.state)
@@ -1148,14 +1120,14 @@ describe('AgentBridge conversation-only message revert', () => {
     if (phase === 'state') h.client.getState.mockImplementationOnce(async () => { entered.resolve(); return state.promise })
     const result = observe(h.bridge.revertMessage(h.request, OWNER_ID))
     await (phase === 'state' ? entered.promise : h.stopStarted.promise)
-    const mutations: [string, unknown[]][] = [
-      [IPC.AgentSend, ['new prompt']], [IPC.AgentQueue, ['new follow-up']],
-      [IPC.AgentRenameSession, ['new name']], [IPC.AgentCompact, []], [IPC.AgentSetMode, ['build']],
-      [IPC.AgentNewSession, []], [IPC.AgentSwitchSession, [h.request.sessionPath]],
-      [IPC.AgentDeleteSession, [h.request.sessionPath]], [IPC.AgentCopySession, [h.request.sessionPath]],
-      [IPC.AgentSetModel, ['anthropic', 'other-model']], [IPC.AgentStop, []]
+    const mutations = [
+      () => h.bridge.send('new prompt'), () => h.bridge.queue('new follow-up'),
+      () => h.bridge.renameSession('new name'), () => h.bridge.compactNow(), () => h.bridge.setMode('build'),
+      () => h.bridge.newSession(), () => h.bridge.switchSession(h.request.sessionPath),
+      () => h.bridge.deleteSession(h.request.sessionPath), () => h.bridge.copySession(h.request.sessionPath),
+      () => h.bridge.setModel('anthropic', 'other-model'), () => h.bridge.stop()
     ]
-    for (const [channel, args] of mutations) await expect(h.invoke(channel, ...args)).rejects.toThrow('正在撤销消息')
+    for (const mutate of mutations) await expect(h.bridge.withSessionOperation<unknown>(mutate)).rejects.toThrow('正在撤销消息')
     await expect(h.bridge.revertMessage(h.request, OWNER_ID)).rejects.toThrow('正在撤销消息')
     expect(h.internals.sessionOperationsInFlight).toBe(0)
     expect(h.internals.stopping).toBe(false)
@@ -1168,7 +1140,7 @@ describe('AgentBridge conversation-only message revert', () => {
     h.child.exit()
     expect(await result).toMatchObject({ ok: true, value: { text: h.text } })
     await finishRestart(h)
-    await expect(h.invoke(IPC.AgentSetAutoRetry, false)).resolves.toBeUndefined()
+    await expect(h.bridge.withSessionOperation(() => h.bridge.setAutoRetry(false))).resolves.toBeUndefined()
     expect(h.recreated[0].client.setAutoRetry).toHaveBeenCalledWith(false)
     expect(h.internals.sessionOperationsInFlight).toBe(0)
   })

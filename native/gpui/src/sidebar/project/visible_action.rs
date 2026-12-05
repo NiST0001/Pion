@@ -10,19 +10,10 @@ pub(in crate::sidebar) trait ClipAction {
     fn in_scroll_clip(self) -> VisibleAction;
 }
 
-type VisibilityGate = fn(Bounds<Pixels>, Bounds<Pixels>) -> bool;
-
-pub(in crate::sidebar) struct VisibleAction(AnyElement, Option<VisibilityGate>);
+pub(in crate::sidebar) struct VisibleAction(AnyElement);
 
 impl ClipAction for Button {
-    fn in_scroll_clip(self) -> VisibleAction { VisibleAction(self.into_any_element(), None) }
-}
-
-impl VisibleAction {
-    pub(in crate::sidebar) fn with_gate(mut self, gate: VisibilityGate) -> Self {
-        self.1 = Some(gate);
-        self
-    }
+    fn in_scroll_clip(self) -> VisibleAction { VisibleAction(self.into_any_element()) }
 }
 
 impl IntoElement for VisibleAction {
@@ -43,7 +34,7 @@ impl Element for VisibleAction {
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> bool {
         let clip = window.content_mask().bounds;
-        let visible = !clip.intersect(&bounds).is_empty() && self.1.is_none_or(|gate| gate(bounds, clip));
+        let visible = !clip.intersect(&bounds).is_empty();
         if visible { self.0.prepaint(window, cx); }
         visible
     }
@@ -58,31 +49,25 @@ mod tests {
     use super::*;
     use gpui::{AnyWindowHandle, Context, FocusHandle, WindowOptions, div, prelude::*, px};
 
-    struct Actions([FocusHandle; 3], bool);
+    struct Actions([FocusHandle; 3]);
     impl Render for Actions {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let (height, ys, size) = if self.1 { (240., [8., 193., 130.], 48.) } else { (60., [0., 70., 32.], 24.) };
-            let mut clip = div().relative().w(px(180.)).h(px(height)).overflow_hidden();
-            for (i, y) in ys.into_iter().enumerate() {
+            let mut clip = div().relative().w(px(180.)).h(px(60.)).overflow_hidden();
+            for (i, y) in [0., 70., 32.].into_iter().enumerate() {
                 let action = Button::new(("action", i)).track_focus(&self.0[i])
-                    .absolute().top(px(y)).size(px(size)).child("项").in_scroll_clip();
-                clip = clip.child(if self.1 { action.with_gate(crate::sidebar::bot_button_visible) } else { action });
+                    .absolute().top(px(y)).size(px(24.)).child("项").in_scroll_clip();
+                clip = clip.child(action);
             }
             clip
         }
     }
 
     #[test]
-    fn traversal_skips_the_action_outside_the_displayed_clip() { verify_traversal(false); }
-
-    #[test]
-    fn traversal_skips_the_dark_bot_but_keeps_a_partially_dimmed_one() { verify_traversal(true); }
-
-    fn verify_traversal(fade: bool) {
+    fn traversal_skips_the_action_outside_the_displayed_clip() {
         gpui_platform::headless().run(move |cx| {
             gpui_base::init(cx);
             let handles = [(); 3].map(|_| cx.focus_handle());
-            let window = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Actions(handles.clone(), fade))).unwrap();
+            let window = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Actions(handles.clone()))).unwrap();
             AnyWindowHandle::from(window).update(cx, |_, window, cx| {
                 window.draw(cx).clear(cx);
                 window.focus(&handles[0], cx);

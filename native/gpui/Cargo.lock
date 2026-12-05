@@ -3064,8 +3064,6 @@ dependencies = [
 [[package]]
 name = "naga"
 version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a616d2fb8c89516ac2723a581f69d6c18576046bed761bd6b305e5618e6ae130"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -3908,6 +3906,7 @@ dependencies = [
  "pion-ui",
  "pollster",
  "raw-window-handle",
+ "roxmltree 0.21.2",
  "serde",
  "serde_json",
  "url",

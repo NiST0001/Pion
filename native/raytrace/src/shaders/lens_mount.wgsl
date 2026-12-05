@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MIT
+// Physical light-plane placement shared by reflection and direct visibility.
+fn lens_corner_mount_plane(light: UiLight, front: f32) -> f32 {
+    let rise = min(-light.shape.y, 0.5 * max(UI_EMITTER_PLANE_Z - front, 0.0));
+    return min(UI_EMITTER_PLANE_Z, front + rise);
+}
+
+fn lens_topbar_plane(light: UiLight) -> f32 {
+    let index = ui_style.indices.y;
+    if (index >= min(u.counts.x,arrayLength(&primitives))) { return UI_EMITTER_PLANE_Z; }
+    let bar = lens_panel(index,3u);
+    if (!lens_registered(bar,3u)) { return UI_EMITTER_PLANE_Z; }
+    let shape = lens_shape(bar);
+    // Start from the highest point of glass under the source in Y, including
+    // the joined bar's recessed seat. The mount only changes the source Z.
+    let y = clamp(bar.a.y, light.params.y, light.params.w);
+    let top = lens_face(vec2f(0.0, light.params.w - bar.a.y), shape);
+    let seat = bar.a.z + lens_face(vec2f(0.0, y - bar.a.y), shape).height;
+    let bottom = bar.a.y - bar.b.y;
+    // The flush lip and tab come from the same layout edge, rounded through
+    // different center/extent arithmetic. The tolerance covers that tie only.
+    let tie = 4.7683716e-7 * max(1.0, abs(bar.a.y) + bar.b.y);
+    if (abs(light.params.y - bottom) <= tie) {
+        let lip = bar.a.z + shape.half_size.z - shape.edge;
+        // A shallow bracket three tab heights above the lip keeps the
+        // emitter near the roll. A deeper shoulder can lift that bracket
+        // just enough to clear the highest glass beneath the source.
+        let package_depth = 6.0 * light.shape.z;
+        let clearance = min(0.125 * light.shape.w, 0.25 * light.shape.z);
+        return min(UI_EMITTER_PLANE_Z, max(lip + package_depth, seat + clearance));
+    }
+    // Preserve the mount for non-flush trapezoid records. Rounded records
+    // reuse the stand-off lane for their signed radius.
+    let standoff = select(light.position.w, 64.0 * light.shape.w, light.shape.x == UI_LIGHT_ROUNDED_TRAPEZOID);
+    let raised = min(seat + standoff, UI_EMITTER_PLANE_Z);
+    let ray = reflect(-LENS_VIEW, top.normal);
+    if (ray.y >= 0.0) { return raised; }
+    let travel = 1.5 * light.shape.z;
+    if ((raised - bar.a.z - top.height) * (-ray.y) <= travel * ray.z) { return raised; }
+    let overlap_z = bar.a.z + top.height + travel * max(ray.z, 0.0) / (-ray.y);
+    return min(raised, max(seat + light.shape.w, overlap_z));
+}

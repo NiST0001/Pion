@@ -2,11 +2,10 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { assertSubagentSettingsOwner, SubagentSettingsStore } from '../../../src/main/subagent-settings'
+import { SubagentSettingsStore } from '../../../src/main/subagent-settings'
 import { DEFAULT_SUBAGENT_SETTINGS, SUBAGENT_LIMITS, SUBAGENT_THINKING_LEVELS, validateSubagentModelSelection, validateSubagentSettings } from '../../../src/shared/subagents'
 import { readRuntimeSubagentSettings } from '../../../src/main/agent/subagents'
 
-vi.mock('electron', () => ({ app: { getPath: () => '/unused' } }))
 const roots: string[] = []
 afterEach(async () => { vi.unstubAllEnvs(); await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))) })
 
@@ -26,15 +25,6 @@ it('accepts 1000 turns while retaining the 24-turn default and rejecting 1001', 
     expect(validateSubagentSettings({ ...DEFAULT_SUBAGENT_SETTINGS, maxTurns }).maxTurns).toBe(maxTurns)
   }
   expect(() => validateSubagentSettings({ ...DEFAULT_SUBAGENT_SETTINGS, maxTurns: 1001 })).toThrow('1–1000')
-})
-
-it('rejects child frames and windows other than the owning main window', () => {
-  const frame = {}
-  const event = { sender: { id: 10, mainFrame: frame }, senderFrame: frame } as unknown as Electron.IpcMainInvokeEvent
-  expect(() => assertSubagentSettingsOwner(event, 10)).not.toThrow()
-  expect(() => assertSubagentSettingsOwner(event, 11)).toThrow('所属主窗口')
-  expect(() => assertSubagentSettingsOwner(event, undefined)).toThrow('所属主窗口')
-  expect(() => assertSubagentSettingsOwner({ ...event, senderFrame: {} as Electron.WebFrameMain }, 10)).toThrow('所属主窗口')
 })
 
 it.each(Object.keys(SUBAGENT_LIMITS) as (keyof typeof SUBAGENT_LIMITS)[])('validates the hard bounds for %s', (key) => {

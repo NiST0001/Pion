@@ -165,6 +165,314 @@ fn front_cores_resolve_over_glass() {
 
 #[test]
 #[ignore = "explicit headless readback on a hardware Vulkan GPU"]
+fn front_menu_occludes_only_the_covered_part_of_a_back_light() {
+    use super::{lens_hardware_fixture_with_options, RenderOptions};
+    use crate::glass_surface::ChatGlassSurface;
+
+    const TW: u32 = 160;
+    const TH: u32 = 80;
+    let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT, RenderOptions {
+        glass_reflections: false, ..RenderOptions::default()
+    });
+    let viewport = [W as f32, H as f32];
+    let bounds = |x, y, width, height, corner_radius| GlassSurface { x, y, width, height,
+        viewport_width: viewport[0], viewport_height: viewport[1], corner_radius };
+    r.set_oneiron_ui(true).unwrap();
+    r.set_glass_surface(bounds(20.0, 24.0, 94.0, 30.0, 6.0)).unwrap();
+    for (c, v) in [(Control::Glass, 1.0), (Control::GlassBrightness, 1.0), (Control::Opacity, 0.0),
+        (Control::BackgroundBlur, 0.0), (Control::Exposure, 0.0)] { edit(&mut r, c, v); }
+    r.update_media_background(345, 1, W, H, &media(|_, _| [32, 32, 32, 255])).unwrap();
+    let probe = Probe::with_target(&r, TW, TH);
+    let draw = |r: &mut Renderer, label| probe.draw_with(r, label, 1.25, false);
+    let rgb = |f: &Frame, x, y| linear_pixel(f, TW, x, y);
+    let red = |off: &Frame, on: &Frame, x, y| rgb(on,x,y)[0] - rgb(off,x,y)[0];
+    let card = ChatGlassSurface { surface: bounds(25.0, 22.0, 76.0, 34.0, 0.0),
+        clip: [0.0, 0.0, viewport[0], viewport[1]] };
+    let menu = ChatGlassSurface { surface: bounds(48.0, 16.0, 52.0, 35.0, 16.0),
+        clip: [56.4, 0.0, 86.4, viewport[1]] };
+    let light = UiLight { id: 1, center: [32.0, 32.4], viewport,
+        color: [0.5, 0.2, 0.05], power: 1.0, shape: UiLightShape::Segment { end: [96.0, 32.4], stroke: 3.2 } };
+    let corner = UiLight { id: 2, center: [57.2, 16.4], shape: UiLightShape::Disc { radius: 0.8 }, ..light };
+
+    // No transcript source is admitted. The pane owns the fully covered
+    // pixels; an independent clip cuts through the center of the target pixel.
+    r.set_oneiron_layout_glass(&[], &[(menu, 0.62)], &[card]).unwrap();
+    let menu_only = draw(&mut r, "menu without light");
+    r.set_ui_lights(&[light, corner]).unwrap();
+    let behind = draw(&mut r, "card light behind menu");
+    assert_eq!(behind.guide[idx(65, 32)][3], 3101.0);
+    assert_eq!(rgb(&behind, 80, 40), rgb(&menu_only, 80, 40));
+    assert!((red(&menu_only, &behind, 69, 40) - 0.5).abs() < 0.009);
+    assert!((red(&menu_only, &behind, 70, 40) - 0.25).abs() < 0.009);
+    assert_eq!(rgb(&behind, 71, 40), rgb(&menu_only, 71, 40));
+    assert!((red(&menu_only, &behind, 109, 40) - 0.5).abs() < 0.009);
+    assert!((red(&menu_only, &behind, 71, 20) - 0.5).abs() < 0.009, "light outside the rounded silhouette");
+    assert_eq!(behind.hdr, menu_only.hdr, "direct layer touched transmission");
+    no_reflection(&behind, "transmission recipe");
+
+    // A subpixel source wholly inside the pane must vanish even though the
+    // light and pane each have only partial coverage of the same pixel.
+    let tiny = UiLight { center: [56.6, 32.4], shape: UiLightShape::Disc { radius: 0.12 }, ..light };
+    r.set_ui_lights(&[tiny]).unwrap();
+    let hidden = draw(&mut r, "subpixel source inside half-covered pixel");
+    assert_eq!(rgb(&hidden, 70, 40), rgb(&menu_only, 70, 40));
+
+    // The menu covers the right half of this disk aperture. Use logical
+    // coordinates for its center and radius at the 1.25x resolve target.
+    let [x, y] = [56.4, 32.4];
+    let a = 0.56418958_f32 / 1.25;
+    // Slope magnitude .01, half-width .016 A. Inside the disk the lamp
+    // stays within |y| < .027 A; the old closest row was .0282 A away.
+    let thin = UiLight { center: [x-100.0*a, y-a], color: [1.0, 0.0, 0.0], power: 8.0,
+        shape: UiLightShape::Segment { end: [x+100.0*a, y+a], stroke: 0.032*a }, ..light };
+    // Outer ring touches the aperture near (0.707, 0.707) in units of A.
+    // Both outer and inner circles cross the aperture in the small cap.
+    let diag = (5.0-0.0002)*a*std::f32::consts::FRAC_1_SQRT_2;
+    let ring = UiLight { center: [x+diag, y-diag], power: 10_000.0,
+        shape: UiLightShape::Ring { radius: (4.0-0.00005)*a, stroke: 0.0001*a }, ..thin };
+    let clear_ring = UiLight { center: [x-diag, y-diag], ..ring };
+    // The left slant skims (0.707, -0.707) in world XY. Its AABB spans
+    // the full aperture, but the cap is narrower than a regular Gauss band.
+    let slant = std::f32::consts::SQRT_2*(1.0-0.00018);
+    let tab = UiLight { center: [x+5.0*a, y], shape: UiLightShape::Trapezoid {
+        top_width: 2.0*a*(2.0-slant), bottom_width: 2.0*a*(8.0-slant), height: 6.0*a,
+    }, ..ring };
+
+    r.set_oneiron_layout_glass(&[], &[], &[card]).unwrap();
+    r.set_ui_lights(&[]).unwrap();
+    let open_only = draw(&mut r, "open reference without source");
+    for (label, source, visible) in [("thin sloped capsule", thin, 0.5), ("thin ring cap", ring, 0.0),
+        ("ring cap outside menu", clear_ring, 1.0), ("slanting trapezoid cap", tab, 0.0)] {
+        r.set_oneiron_layout_glass(&[], &[], &[card]).unwrap();
+        r.set_ui_lights(&[source]).unwrap();
+        let open = draw(&mut r, label);
+        let whole = red(&open_only, &open, 70, 40);
+        assert!(whole > 0.005 && whole < 0.8, "{label}: source must be measurable and unsaturated ({whole})");
+        r.set_oneiron_layout_glass(&[], &[(menu, 0.62)], &[card]).unwrap();
+        let clipped = draw(&mut r, label);
+        let remaining = red(&menu_only, &clipped, 70, 40);
+        if visible == 0.0 {
+            // Each source and the pane cover a fraction of the pixel, yet
+            // all of this source lies under the pane. Independent products leak.
+            assert_eq!(remaining, 0.0, "{label}: leaked through foreground");
+        } else {
+            // Each subtraction decodes two independently rounded sRGB8 values.
+            // Derive their linear error bounds before comparing a small cap.
+            let quantization = |frame: &Frame| {
+                let value = frame.rgba[(4 * (40 * TW + 70)) as usize] as f32;
+                let center = rgb(frame, 70, 40)[0];
+                [(value-0.5).max(0.0)/255.0, (value+0.5).min(255.0)/255.0].into_iter()
+                    .map(|v| (pion_ui::color::srgb_to_linear(v)-center).abs()).fold(0.0, f32::max)
+            };
+            let error = quantization(&menu_only) + quantization(&clipped)
+                + visible * (quantization(&open_only) + quantization(&open));
+            assert!((remaining-whole*visible).abs() <= error + whole*0.01,
+                "{label}: expected remaining fraction {visible}, got {remaining}/{whole}, RGB8 bound {error}");
+        }
+    }
+
+    // The same explicit glass at Z=.45 is behind the ordinary .495 source
+    // but in front of the Composer mount (at .395 in this fixture).
+    r.set_oneiron_layout_glass(&[], &[(menu, 0.45)], &[card]).unwrap();
+    let mounted = UiLight { shape: UiLightShape::ComposerCorner { end: [96.0, 32.4], stroke: 3.2, clip: None }, ..light };
+    r.set_ui_lights(&[mounted]).unwrap();
+    let mounted_behind = draw(&mut r, "mounted source behind shallower pane");
+    r.set_ui_lights(&[]).unwrap();
+    let shallow = draw(&mut r, "shallower pane without lights");
+    assert_eq!(rgb(&mounted_behind, 80, 40), rgb(&shallow, 80, 40));
+    r.set_ui_lights(&[light]).unwrap();
+    let in_front = draw(&mut r, "ordinary source in front of shallower pane");
+    assert!((red(&shallow, &in_front, 80, 40) - 0.5).abs() < 0.009);
+
+    r.set_oneiron_layout_glass(&[], &[], &[card]).unwrap();
+    let retired = draw(&mut r, "menu retired with card and light still present");
+    assert!(rgb(&retired, 80, 40)[0] > 0.49);
+    finish_hardware_fixture(&r, &errors);
+}
+
+#[test]
+#[ignore = "explicit headless readback on a hardware Vulkan GPU"]
+fn real_gpu_oneiron_session_cards_keep_clipped_octagonal_coverage() {
+    use crate::glass_surface::ChatGlassSurface;
+
+    let (_, mut r, errors) = lens_hardware_fixture(FORMAT);
+    r.update_media_background(344, 1, W, H, &media(|_, _| [64, 64, 64, 255])).unwrap();
+    let bounds = |x, y, width, height, corner_radius| GlassSurface { x, y, width, height,
+        viewport_width: W as f32, viewport_height: H as f32, corner_radius };
+    let live = |surface| ChatGlassSurface { surface, clip: [0.0, 0.0, W as f32, H as f32] };
+    let card = ChatGlassSurface { clip: [0.0, 24.25, W as f32, H as f32],
+        ..live(bounds(12.0, 22.0, 50.0, 30.0, 0.0)) };
+    let ordinary = [live(bounds(34.0, 32.0, 12.0, 8.0, 2.0)), live(bounds(94.0, 6.0, 20.0, 11.0, 0.0))];
+    let foreground = [(live(bounds(39.0, 35.0, 17.0, 9.0, 2.0)), 0.62)];
+    r.set_glass_surface(bounds(76.0, 37.0, 40.0, 18.0, 4.0)).unwrap();
+    edit(&mut r, Control::EdgeWidth, 0.030);
+    let probe = Probe::new(&r);
+    assert_eq!(r.set_oneiron_layout_glass(&ordinary, &foreground, &[card]), Ok(true));
+    assert_eq!(r.set_oneiron_layout_glass(&ordinary, &foreground, &[card]), Ok(false));
+    assert!(r.set_oneiron_layout_glass(&ordinary, &foreground, &[card; 64]).is_err());
+    assert_eq!(r.set_oneiron_layout_glass(&ordinary, &foreground, &[card]), Ok(false));
+    let base = probe.draw(&mut r, "chamfered and overlapping glass");
+    r.set_oneiron_ui(true).unwrap();
+    let oneiron = probe.draw(&mut r, "Oneiron with the original material resolve");
+    for (x, y, owner) in [(12, 24, 0.0), (61, 24, 0.0), (12, 50, 0.0), (61, 50, 0.0),
+        (12, 31, 3100.0), (61, 31, 3100.0), (36, 23, 0.0), (36, 24, 3100.0),
+        (37, 35, 3101.0), (42, 37, 3103.0), (103, 11, 3102.0), (96, 46, 3000.0)] {
+        assert_eq!(oneiron.guide[idx(x, y)][3], owner, "owner at {x},{y}");
+    }
+    let flat = oneiron.guide[idx(29, 41)];
+    for (x, y, sx, sy) in [(15, 25, -1.0, 1.0), (58, 25, 1.0, 1.0),
+        (15, 48, -1.0, -1.0), (58, 48, 1.0, -1.0)] {
+        let g = oneiron.guide[idx(x, y)];
+        assert_eq!(g[3], 3100.0);
+        assert!(sx * g[0] > 0.1 && sy * g[1] > 0.1 && (g[0].abs() - g[1].abs()).abs() < 0.001,
+            "diagonal bevel at {x},{y}: {g:?}");
+        assert!(g[2] > flat[2]);
+    }
+    let side = oneiron.guide[idx(12, 31)];
+    assert!(side[0] < -0.1 && side[1] == 0.0, "vertical bevel: {side:?}");
+    assert!(oneiron.guide[idx(42, 37)][2] < oneiron.guide[idx(37, 35)][2]);
+    assert_eq!(oneiron.hdr[idx(36, 24)][3], 0.0, "protected partial footprint at original trim");
+    for i in [idx(15, 25), idx(61, 31), idx(36, 24), idx(42, 37), idx(103, 11), idx(36, 23), idx(120, 5)] {
+        assert_eq!(oneiron.hdr[i], base.hdr[i]);
+        assert_eq!(oneiron.reflected[i], base.reflected[i]);
+        assert_eq!(oneiron.rgba[i*4..i*4+4], base.rgba[i*4..i*4+4]);
+    }
+
+    // With the card optically dark, raw T is exactly uncovered area times
+    // the wall. (15,24) crosses both the diagonal and the original trim.
+    edit(&mut r, Control::GlassBrightness, 0.0);
+    edit(&mut r, Control::ReflectionStrength, 0.0);
+    let coverage = probe.draw(&mut r, "clip and chamfer area");
+    let wall = coverage.hdr[idx(36, 23)][0];
+    assert!(wall > 0.01);
+    for (x, y, uncovered) in [(36, 24, 0.25), (15, 24, 0.53125), (15, 49, 0.5)] {
+        assert!((coverage.hdr[idx(x, y)][0] / wall - uncovered).abs() < 0.003,
+            "uncovered area at {x},{y}");
+        assert_eq!(coverage.hdr[idx(x, y)][3], 0.0, "protected fractional area at {x},{y}");
+    }
+    edit(&mut r, Control::Glass, 0.0);
+    let hidden = probe.draw(&mut r, "F12 disabled all inherited glass");
+    assert!(hidden.guide.iter().all(|g| *g == [0.0; 4]));
+    assert!(hidden.rgba.chunks_exact(4).all(|rgba| rgba == [64, 64, 64, 255]));
+    finish_hardware_fixture(&r, &errors);
+}
+
+#[test]
+#[ignore = "explicit headless readback on a hardware Vulkan GPU"]
+fn oneiron_composer_owns_covered_bubble_taps_even_at_partial_edges() {
+    use crate::{appearance::SettingsSnapshot, glass_surface::ChatGlassSurface};
+
+    let (_, mut r, errors) = lens_hardware_fixture(FORMAT);
+    r.update_media_background(346, 1, W, H, &media(|_, _| [0, 0, 0, 255])).unwrap();
+    r.set_glass_panels(None, None).unwrap();
+    r.set_ui_materials(UiMaterialSnapshot::default()).unwrap();
+    r.set_oneiron_ui(true).unwrap();
+    let bounds = |x, y, width, height, corner_radius| GlassSurface { x, y, width, height,
+        viewport_width: W as f32, viewport_height: H as f32, corner_radius };
+    let patch = |surface| ChatGlassSurface { surface, clip: [0.0, 0.0, W as f32, H as f32] };
+    r.set_glass_surface(bounds(32.0, 32.25, 64.0, 24.0, 8.0)).unwrap();
+    let bubble = patch(bounds(24.0, 16.0, 80.0, 36.0, 0.0));
+    let menu = patch(bounds(52.0, 32.75, 24.0, 12.0, 0.0));
+    // Resolve owns all of the visible color: red is composer, green is
+    // transient glass, black is air. This catches a center ID washing its
+    // coating across an entire mixed footprint even if raw T is correct.
+    let edits = |r, g| [(Control::Glass, 1.0), (Control::Opacity, 1.0), (Control::GlassRed, r),
+        (Control::GlassGreen, g), (Control::GlassBlue, 0.0), (Control::ReflectionStrength, 0.0)]
+        .map(|(c, v)| PanelEdit::scalar(c, v)).to_vec();
+    r.restore_settings(&SettingsSnapshot { globals: edits(0.0, 1.0), instances: vec![(3000, edits(1.0, 0.0))] }).unwrap();
+    edit(&mut r, Control::Sharpen, 0.0);
+    edit(&mut r, Control::AaStrength, 1.0);
+    let probe = Probe::new(&r);
+    let srgb = |linear: f32| (255.0 * pion_ui::color::linear_to_srgb(linear)).round() as u8;
+    let check = |f: &Frame, x, y, owner, [composer, transient]: [f32; 2]| {
+        let i = idx(x, y);
+        assert_eq!(f.guide[i][3], owner, "center owner at {x},{y}");
+        if composer > 0.0 && composer < 1.0 {
+            assert!((-4.0 - f.hdr[i][3] - composer).abs() < 0.003, "composer coverage at {x},{y}");
+            assert!((f.reflected[i][3] - transient).abs() < 0.003, "transient coverage at {x},{y}");
+        }
+        let pixel = &f.rgba[i*4..i*4+4];
+        let expected = [srgb(0.08 * composer), srgb(0.08 * transient), 0, 255];
+        assert!(pixel.iter().zip(expected).all(|(&v, e)| v.abs_diff(e) <= 1), "{x},{y}: {pixel:?} vs {expected:?}");
+    };
+    for enabled in [0.0, 1.0] {
+        edit(&mut r, Control::AntiAlias, enabled);
+        r.set_oneiron_layout_glass(&[bubble], &[], &[]).unwrap();
+        let ordinary = probe.draw(&mut r, "transcript bubble crossing the composer edge");
+        check(&ordinary, 64, 42, 3000.0, [1.0, 0.0]);
+        check(&ordinary, 64, 32, 3000.0, [0.75, 0.25]);
+        // Center is in the bubble; the lower-right triangle belongs to 3000.
+        check(&ordinary, 35, 36, 3100.0, [0.28125, 0.71875]);
+
+        let overlapping_only = ChatGlassSurface { clip: [0.0, 32.25, W as f32, H as f32], ..bubble };
+        r.set_oneiron_layout_glass(&[overlapping_only], &[], &[]).unwrap();
+        let clipped = probe.draw(&mut r, "bubble clipped to the covered part of a straight edge");
+        check(&clipped, 64, 32, 3000.0, [0.75, 0.0]);
+
+        r.set_oneiron_layout_glass(&[bubble], &[(menu, 0.62)], &[]).unwrap();
+        let foreground = probe.draw(&mut r, "foreground menu over both composer and bubble");
+        check(&foreground, 64, 32, 3000.0, [0.5, 0.5]);
+        check(&foreground, 64, 37, 3101.0, [0.0, 1.0]);
+    }
+    finish_hardware_fixture(&r, &errors);
+}
+
+#[test]
+#[ignore = "explicit headless readback on a hardware Vulkan GPU"]
+fn four_finite_corner_lamps_reflect_on_the_session_card() {
+    use crate::glass_surface::{ChatGlassSurface, session_card_cut};
+
+    let (_, mut r, errors) = lens_hardware_fixture(FORMAT);
+    r.set_composer_visible(false);
+    r.update_media_background(345, 1, W, H, &media(|_, _| [0, 0, 0, 255])).unwrap();
+    let viewport = [W as f32, H as f32];
+    let (l, t, right, b) = (12.0, 22.0, 62.0, 52.0);
+    let cut = session_card_cut(right - l, b - t);
+    let clip = [0.0, 0.0, viewport[0], viewport[1]];
+    let card = ChatGlassSurface { surface: GlassSurface { x: l, y: t, width: right - l, height: b - t,
+        viewport_width: viewport[0], viewport_height: viewport[1], corner_radius: cut }, clip };
+    r.set_oneiron_layout_glass(&[], &[], &[card]).unwrap();
+    let lamps = [([l, t + cut], [l + cut, t]), ([right - cut, t], [right, t + cut]),
+        ([right, b - cut], [right - cut, b]), ([l + cut, b], [l, b - cut])]
+        .map(|(center, end)| UiLight { id: 0, center, viewport, color: [1.0, 0.23, 0.025], power: 1.65,
+            shape: UiLightShape::Segment { end, stroke: 1.8 } });
+    let lamps: Vec<_> = lamps.into_iter().enumerate().map(|(i, lamp)| {
+        UiLight { id: 12_100 + i as u64, ..lamp }.clipped_to(clip).unwrap()
+    }).collect();
+    r.set_ui_lights(&lamps).unwrap();
+    edit(&mut r, Control::EdgeWidth, 0.030);
+    edit(&mut r, Control::ReflectionRoughness, 0.35);
+    edit(&mut r, Control::ReflectionStrength, 0.0);
+    let probe = Probe::new(&r);
+    let cores = probe.draw(&mut r, "orange corner cores without reflection");
+    no_reflection(&cores, "corner cores are independent of R");
+    edit(&mut r, Control::ReflectionStrength, 0.4);
+    let lit = probe.draw(&mut r, "four finite orange lamps on the local bevels");
+    for (x, y) in [(16, 25), (57, 25), (57, 48), (16, 48)] {
+        let i = idx(x, y);
+        assert_eq!(lit.guide[i][3], 3100.0);
+        assert!(lit.guide[i][0].abs() > 0.005 && lit.guide[i][1].abs() > 0.005, "diagonal bevel at {x},{y}");
+        let [red, green, blue, _] = lit.reflected[i];
+        assert!(red > 0.001 && red > green && green > blue, "corner lamp R at {x},{y}: {:?}", lit.reflected[i]);
+        assert_eq!(cores.rgba[i * 4], 0, "witness lies outside the direct core");
+    }
+    // Keep the lamp table unchanged and scroll past the original top facets.
+    // The glass's independent clip bounds the receiving area.
+    let trimmed = ChatGlassSurface { clip: [0.0, 26.0, viewport[0], viewport[1]], ..card };
+    r.set_oneiron_layout_glass(&[], &[], &[trimmed]).unwrap();
+    let clipped = probe.draw(&mut r, "trimmed card with unchanged corner lights");
+    for (x, y) in [(16, 25), (57, 25)] {
+        assert_eq!(clipped.guide[idx(x, y)][3], 0.0);
+        assert_eq!(energy(clipped.reflected[idx(x, y)]), 0.0);
+    }
+    for (x, y) in [(16, 48), (57, 48)] {
+        assert_eq!(clipped.reflected[idx(x, y)], lit.reflected[idx(x, y)]);
+    }
+    finish_hardware_fixture(&r, &errors);
+}
+
+#[test]
+#[ignore = "explicit headless readback on a hardware Vulkan GPU"]
 fn light_only_regions_match_full_optics() {
     use crate::{appearance::UI_TARGETS, glass_surface::ChatGlassSurface};
 
@@ -286,12 +594,14 @@ fn light_only_regions_match_full_optics() {
     // Strip only padding to force a three-entry scan and in-place source
     // construction in the same shader. Check the effective source bits too,
     // including clip, shape and profile, then re-accept the padded table.
-    assert_eq!(r.accepted_optical_lights.len(), 11);
-    let cached_sources = r.accepted_optical_lights[..sources.len()].to_vec();
+    let records = r.accepted_optical_lights.as_deref().unwrap();
+    assert_eq!(records.len(), 11);
+    let cached_sources = records[..sources.len()].to_vec();
     assert_eq!(r.set_ui_lights(&sources), Ok(true));
     let fallback = draw_full(&mut r, "three-source in-place fallback");
-    assert_eq!(r.accepted_optical_lights.len(), 3);
-    for ((cached_id, cached), (id, light)) in cached_sources.iter().zip(&r.accepted_optical_lights) {
+    let records = r.accepted_optical_lights.as_deref().unwrap();
+    assert_eq!(records.len(), 3);
+    for ((cached_id, cached), (id, light)) in cached_sources.iter().zip(records) {
         assert_eq!(cached_id, id);
         assert_eq!(bytemuck::bytes_of(cached), bytemuck::bytes_of(light));
     }

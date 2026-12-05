@@ -5,7 +5,6 @@ import { BackendPool } from '../../../../src/main/agent/backend-pool'
 import type { BackendRecord } from '../../../../src/main/agent/types'
 import { createNativeP4WorktreeSource } from '../../../../src/host/native/business/worktree-source'
 
-vi.mock('electron', async original => ({ ...await original<typeof import('electron')>(), app: { getPath: () => '/fixture/profile' } }))
 
 function harness() {
   const rules = { read: 'allow', write: 'ask', shell: 'ask', network: 'ask', external: 'ask' }

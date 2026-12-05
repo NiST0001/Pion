@@ -1,15 +1,15 @@
 //! Local, sparse appearance and layout preferences. All I/O belongs to the window's store owner.
 use std::{collections::BTreeSet, fs::{self, File, OpenOptions}, io::{self, Read, Write}, os::unix::{fs::{MetadataExt,OpenOptionsExt}, io::{IntoRawFd, RawFd}}, path::{Path, PathBuf}};
 use pion_raytrace_lab::{appearance::{persistent_controls, supported, SettingsSnapshot, UI_TARGETS}, panel::{Control, PanelEdit}};
-use pion_ui::{RampInterpolation, RampStop, ScalarRamp};
 use serde_json::{Map, Value, json};
-use crate::{topbar::CommittedOrder, workspace_dock::DockLayout};
+use crate::{dot_background::{DEFAULT_DAWN_SEED, WallpaperSettings, WallpaperSource}, topbar::CommittedOrder, workspace_dock::DockLayout};
 
 const MAX_PREFERENCES_BYTES: usize = 1024 * 1024;
 const TOPBAR_ORDER_KEY: &str = "topbar_tab_order";
 const DOCK_LAYOUT_KEY: &str = "workspace_dock_layout";
 const PROFILE_DOCK_LAYOUT_KEY: &str = "profile_workspace_dock_layout";
-const DOT_BACKGROUND_KEY: &str = "dot_matrix_background";
+// Keep the v1 key on disk; its retired fields remain opaque.
+const WALLPAPER_KEY: &str = "dot_matrix_background";
 
 // Exact v1 transport keys owned by this store. Other extensions remain opaque.
 const RETIRED_TRANSPORT_KEYS: &[&str] = &[
@@ -18,6 +18,13 @@ const RETIRED_TRANSPORT_KEYS: &[&str] = &[
     "adaptive", "adaptive_threshold", "adaptive_absolute", "adaptive_min_samples",
     "realtime", "realtime_paths", "live_budget", "target_samples", "resample",
     "hybrid_reflection",
+];
+// Old scene controls have no effect on the retained sources. Preserve their
+// JSON verbatim, even across explicit F12 saves.
+const RETIRED_SCENE_KEYS: &[&str] = &[
+    "curve_brightness", "curve_width", "curve_saturation", "particle_brightness", "particle_size", "particle_saturation",
+    "curve_brightness_ramp", "curve_width_ramp", "curve_saturation_ramp",
+    "particle_brightness_ramp", "particle_size_ramp", "particle_saturation_ramp",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,33 +82,35 @@ impl Store {
     }
     /// Startup only decodes configuration; SVG contents are read by the explicit
     /// wallpaper owner, never by the preferences reader.
-    pub(crate) fn dot_background(&self) -> Result<crate::dot_background::DotSettings, String> {
+    pub(crate) fn wallpaper(&self) -> Result<WallpaperSettings, String> {
         if self.blocked { return Err(self.error.clone().unwrap_or_else(|| "UI preferences store is blocked".into())); }
-        let Some(value) = self.document.get(DOT_BACKGROUND_KEY) else {
-            return Ok(crate::dot_background::DotSettings::default());
-        };
-        parse_dot_background(value)
+        let Some(value) = self.document.get(WALLPAPER_KEY) else { return Ok(WallpaperSettings::default()); };
+        parse_wallpaper(value)
     }
-    pub(crate) fn save_dot_background(&mut self, settings: &crate::dot_background::DotSettings) -> Result<(), String> {
+    pub(crate) fn save_wallpaper(&mut self, settings: &WallpaperSettings) -> Result<(), String> {
         settings.validate()?;
         if self.disabled() { return Ok(()); }
         self.require_writable()?;
-        let previous = self.document.get(DOT_BACKGROUND_KEY);
+        let previous = self.document.get(WALLPAPER_KEY);
         if let Some(value) = previous {
-            let saved = parse_dot_background(value)?;
-            if saved == *settings { return Ok(()); }
+            if parse_wallpaper(value)? == *settings { return Ok(()); }
         }
         let mut value = previous.and_then(Value::as_object).cloned().unwrap_or_default();
         value.insert("version".into(), json!(1));
-        value.insert("text".into(), json!(settings.text));
-        value.insert("svg_path".into(), json!(settings.svg_path.as_ref().and_then(|p| p.to_str())));
-        value.insert("animation".into(), json!(settings.animation));
-        value.insert("brightness".into(), json!(settings.brightness));
-        value.insert("bloom".into(), json!(settings.bloom));
-        value.insert("gradient_direction".into(), json!(settings.gradient_direction));
-        value.insert("gradient_animated".into(), json!(settings.gradient_animated));
+        let mode = match &settings.source {
+            WallpaperSource::DawnProcedural => "dawn-procedural",
+            WallpaperSource::Svg(path) => {
+                value.insert("svg_path".into(), json!(path.to_str()));
+                "svg"
+            }
+        };
+        value.insert("animation".into(), json!(mode));
+        // Omission represents the default; avoid adding this field to legacy profiles.
+        if settings.dawn_seed != DEFAULT_DAWN_SEED || value.contains_key("dawn_seed") {
+            value.insert("dawn_seed".into(), json!(settings.dawn_seed));
+        }
         let mut document = self.document.clone();
-        document[DOT_BACKGROUND_KEY] = Value::Object(value);
+        document[WALLPAPER_KEY] = Value::Object(value);
         self.save_document(document)
     }
     pub fn finish(&mut self) -> Result<(), String> { if self.unknown.is_empty() { Ok(()) } else { Err("UI preferences close outcome unknown".into()) } }
@@ -128,10 +137,10 @@ impl Store {
     pub fn save(&mut self, snapshot: &SettingsSnapshot) -> Result<(), String> {
         self.require_writable()?;
         let mut doc = self.document.clone(); update_document(&mut doc, snapshot)?;
-        // Decode the appearance candidate, including preserved known fields, before publishing.
-        parse_document(&doc)?;
+        // Publish the same appearance snapshot that reopening the saved document will decode.
+        let decoded = parse_document(&doc)?;
         self.save_document(doc)?;
-        self.snapshot = Some(snapshot.clone());
+        self.snapshot = Some(decoded);
         Ok(())
     }
     pub(crate) fn save_topbar_order(&mut self, order: CommittedOrder) -> Result<(), String> {
@@ -229,36 +238,29 @@ impl Store {
         result
     }
 }
-fn parse_dot_background(value: &Value) -> Result<crate::dot_background::DotSettings, String> {
-    let object = value.as_object().ok_or("invalid dot background preferences")?;
+fn parse_wallpaper(value: &Value) -> Result<WallpaperSettings, String> {
+    let object = value.as_object().ok_or("invalid wallpaper preferences")?;
     if object.get("version").and_then(Value::as_u64) != Some(1) {
-        return Err("unsupported dot background preferences version".into());
+        return Err("unsupported wallpaper preferences version".into());
     }
-    let text = object.get("text").and_then(Value::as_str).ok_or("invalid dot background text")?.to_owned();
-    let svg_path = match object.get("svg_path") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(path)) => Some(PathBuf::from(path)),
-        _ => return Err("invalid dot background SVG path".into()),
-    };
-    let animation = object.get("animation").and_then(Value::as_str).ok_or("invalid dot background animation")?.to_owned();
-    let defaults = crate::dot_background::DotSettings::default();
-    let percent_or_angle = |key: &str, default: u16| -> Result<u16, String> {
-        match object.get(key) {
-            None => Ok(default),
-            Some(value) => value.as_u64().and_then(|n| u16::try_from(n).ok())
-                .ok_or_else(|| format!("invalid dot background {key}")),
-        }
-    };
-    let settings = crate::dot_background::DotSettings {
-        text, svg_path, animation,
-        brightness: percent_or_angle("brightness", defaults.brightness)?,
-        bloom: percent_or_angle("bloom", defaults.bloom)?,
-        gradient_direction: percent_or_angle("gradient_direction", defaults.gradient_direction)?,
-        gradient_animated: match object.get("gradient_animated") {
-            None => defaults.gradient_animated,
-            Some(value) => value.as_bool().ok_or("invalid dot background gradient animation")?,
+    // Only the explicit color mode authorizes an SVG load. In particular, a
+    // legacy SVG outline path is never treated as a color wallpaper.
+    let source = match object.get("animation") {
+        None => WallpaperSource::DawnProcedural,
+        Some(Value::String(mode)) => match mode.as_str() {
+            "svg" => WallpaperSource::Svg(object.get("svg_path").and_then(Value::as_str)
+                .ok_or("invalid wallpaper SVG path")?.into()),
+            "dawn-procedural" | "dawn-raster" | "dawn" | "horizon" | "scene"
+            | "cycle" | "wave" | "scan" | "ripple" | "orbit" | "static" => WallpaperSource::DawnProcedural,
+            _ => return Err("unknown wallpaper mode".into()),
         },
+        _ => return Err("invalid wallpaper mode".into()),
     };
+    let dawn_seed = match object.get("dawn_seed") {
+        None => DEFAULT_DAWN_SEED,
+        Some(value) => uint(value).map_err(|_| "invalid wallpaper dawn_seed")?,
+    };
+    let settings = WallpaperSettings { source, dawn_seed };
     settings.validate()?;
     Ok(settings)
 }
@@ -270,11 +272,11 @@ fn uint(v: &Value) -> Result<u32,String> { v.as_u64().and_then(|n| u32::try_from
 fn scalar_valid(c: Control, x: f32) -> bool {
     use Control::*;
     if !x.is_finite() { return false; }
+    if c == GlassDispersion { return Control::GLASS_DISPERSION_RANGE.contains(&x); }
     let (lo,hi,integer) = match c {
         Paused | AntiAlias | Glass => (0.,1.,true),
-        CurveBrightness | UiBrightness | GlassBrightness | ReflectionStrength => (0.,4.,false),
-        CurveWidth | ParticleSize => (0.25,4.,false), CurveSaturation | ParticleSaturation => (0.,2.,false),
-        ParticleBrightness => (0.,6.,false), MotionSpeed => (0.,3.,false),
+        UiBrightness | GlassBrightness | ReflectionStrength => (0.,4.,false),
+        MotionSpeed => (0.,3.,false),
         AaStrength | GlassRed | GlassGreen | GlassBlue | UiRed | UiGreen | UiBlue | Opacity | BackgroundBlur => (0.,1.,false),
         AaThreshold => (0.01,0.25,false), AaRadius => (0.5,2.,false), EdgeWidth => (0.004,0.070,false),
         Sharpen => (0.,10.,false), ReflectionRoughness => (0.,0.35,false), Exposure => (-6.,6.,false),
@@ -282,25 +284,15 @@ fn scalar_valid(c: Control, x: f32) -> bool {
     }; (lo..=hi).contains(&x) && (!integer || x.fract() == 0.)
 }
 fn object(v: &Value) -> Result<&Map<String,Value>,String> { v.as_object().ok_or_else(|| "expected object".into()) }
-fn ramp(v: &Value) -> Result<ScalarRamp,String> {
-    let o = object(v)?;
-    let interpolation = match o.get("interpolation").and_then(Value::as_str) { Some("linear") => RampInterpolation::Linear, Some("smooth") => RampInterpolation::Smooth, Some("constant") => RampInterpolation::Constant, _ => return Err("invalid ramp interpolation".into()) };
-    let next = uint(o.get("next_id").ok_or("missing ramp cursor")?)?;
-    let stops = o.get("stops").and_then(Value::as_array).ok_or("missing ramp stops")?.iter().map(|v| { let s = object(v)?; Ok(RampStop { id: uint(s.get("id").ok_or("missing stop id")?)?, position: number(s.get("position").ok_or("missing stop position")?)?, value: number(s.get("value").ok_or("missing stop value")?)? }) }).collect::<Result<Vec<_>,String>>()?;
-    ScalarRamp::from_parts(&stops,next,interpolation).ok_or_else(|| "invalid ramp".into())
-}
 fn parse_edits(v: &Value, id: u64) -> Result<Vec<PanelEdit>,String> {
     let mut edits = Vec::new();
     for (key, value) in object(v)? {
-        if RETIRED_TRANSPORT_KEYS.contains(&key.as_str()) { continue; }
+        if RETIRED_TRANSPORT_KEYS.contains(&key.as_str()) || RETIRED_SCENE_KEYS.contains(&key.as_str()) { continue; }
         let Some(c) = Control::from_key(key) else { continue; };
         if !persistent_controls().contains(&c) || !supported(id,c) { return Err(format!("unsupported preference {key}")); }
-        if c.ramp_target().is_some() { edits.push(PanelEdit::ramp(c,ramp(value)?)); }
-        else {
-            let x = number(value)?;
-            if !scalar_valid(c,x) { return Err(format!("invalid preference {key}")); }
-            edits.push(PanelEdit::scalar(c,x));
-        }
+        let x = number(value)?;
+        if !scalar_valid(c,x) { return Err(format!("invalid preference {key}")); }
+        edits.push(PanelEdit::scalar(c,x));
     }
     Ok(edits)
 }
@@ -320,24 +312,17 @@ fn parse_document(v: &Value) -> Result<SettingsSnapshot,String> {
     }
     Ok(SettingsSnapshot { globals, instances })
 }
-fn ramp_json(r: ScalarRamp, previous: Option<&Value>) -> Value {
-    let mut o = previous.and_then(Value::as_object).cloned().unwrap_or_default();
-    let old = o.get("stops").and_then(Value::as_array);
-    let stops: Vec<Value> = r.stops().iter().map(|s| {
-        let mut v = old.and_then(|a| a.iter().find(|v| v.get("id").and_then(Value::as_u64) == Some(s.id as u64))).and_then(Value::as_object).cloned().unwrap_or_default();
-        v.insert("id".into(),json!(s.id)); v.insert("position".into(),json!(s.position)); v.insert("value".into(),json!(s.value)); Value::Object(v)
-    }).collect();
-    o.insert("stops".into(),Value::Array(stops)); o.insert("next_id".into(),json!(r.next_id()));
-    o.insert("interpolation".into(),json!(match r.interpolation() { RampInterpolation::Linear => "linear", RampInterpolation::Smooth => "smooth", RampInterpolation::Constant => "constant" })); Value::Object(o)
-}
 fn write_edits(o: &mut Map<String,Value>, edits: &[PanelEdit], id: u64) -> Result<(),String> {
     let mut seen = BTreeSet::new();
     for e in edits {
-        if e.inherit || !supported(id,e.control) || !persistent_controls().contains(&e.control) || !seen.insert(e.control.key()) { return Err("invalid or duplicate preference edit".into()); }
-        let value = if e.control.ramp_target().is_some() { ramp_json(e.ramp.ok_or("missing ramp")?,o.get(e.control.key())) } else { if e.ramp.is_some() || !scalar_valid(e.control,e.value) { return Err("invalid scalar edit".into()); } json!(e.value) };
-        o.insert(e.control.key().into(),value);
+        let key = e.control.key();
+        if RETIRED_SCENE_KEYS.contains(&key) { continue; }
+        if e.inherit || !supported(id,e.control) || !persistent_controls().contains(&e.control) || !seen.insert(key) { return Err("invalid or duplicate preference edit".into()); }
+        if !scalar_valid(e.control,e.value) { return Err("invalid scalar edit".into()); }
+        o.insert(key.into(),json!(e.value));
     }
-    o.retain(|k,_| !RETIRED_TRANSPORT_KEYS.contains(&k.as_str()) && Control::from_key(k).map_or(true, |c| !persistent_controls().contains(&c) || seen.contains(k.as_str())));
+    o.retain(|k,_| !RETIRED_TRANSPORT_KEYS.contains(&k.as_str()) && (RETIRED_SCENE_KEYS.contains(&k.as_str())
+        || Control::from_key(k).map_or(true, |c| !persistent_controls().contains(&c) || seen.contains(k.as_str()))));
     Ok(())
 }
 fn update_document(v: &mut Value, snapshot: &SettingsSnapshot) -> Result<(),String> {
@@ -369,10 +354,29 @@ mod tests {
         fs::DirBuilder::new().mode(0o700).create(&p).unwrap(); p.join("settings.json")
     }
     #[test]
-    fn roundtrip_preserves_ramp_identity_sparse_overrides_and_unknown_fields() {
+    fn restored_composer_keeps_only_saved_global_sources_on_reopen() {
+        // v1 included both explicit zeroes and ordinary defaults. Treat present
+        // keys as authored; a later save of an unrelated edit must keep holes.
+        let mut doc = json!({"version":1,"globals":{"opacity":0.0,"glass_red":1.0,"glass_brightness":2.0},
+            "instances":{"3000":{"opacity":0.8,"glass_red":0.25,"future":7},"3002":{"glass_blue":0.5}}});
+        let mut snapshot = parse_document(&doc).unwrap();
+        snapshot.instances.retain(|(id,_)| *id != 3000); // renderer cleared this whole target
+        snapshot.globals.push(PanelEdit::scalar(Control::Exposure, 1.0));
+        update_document(&mut doc, &snapshot).unwrap();
+        assert_eq!(doc["instances"]["3000"], json!({"future":7}));
+        let reopened = parse_document(&doc).unwrap();
+        assert!(reopened.instances.iter().all(|(id,_)| *id != 3000));
+        assert_eq!(reopened.instances, snapshot.instances);
+        for (control,value) in [(Control::Opacity,0.0),(Control::GlassRed,1.0),(Control::GlassBrightness,2.0)] {
+            assert!(reopened.globals.contains(&PanelEdit::scalar(control,value)));
+        }
+        assert!(!reopened.globals.iter().any(|e| e.control == Control::ReflectionRoughness));
+    }
+
+    #[test]
+    fn roundtrip_preserves_sparse_overrides_and_unknown_fields() {
         let p=path();fs::write(&p,br#"{"version":1,"globals":{},"instances":{},"future":{"keep":7}}"#).unwrap();
-        let mut r=ScalarRamp::linear();let removed=r.insert(0.2,0.3).unwrap();r.remove(removed);r.insert(0.7,0.8).unwrap();
-        let snapshot=SettingsSnapshot {globals:vec![PanelEdit::scalar(Control::AaStrength,0.5),PanelEdit::ramp(Control::CurveBrightnessRamp,r),PanelEdit::scalar(Control::Sharpen,3.0),PanelEdit::scalar(Control::UiBrightness,1.5)],instances:vec![(3002,vec![PanelEdit::scalar(Control::Opacity,0.7)])]};
+        let snapshot=SettingsSnapshot {globals:vec![PanelEdit::scalar(Control::AaStrength,0.5),PanelEdit::scalar(Control::Sharpen,3.0),PanelEdit::scalar(Control::UiBrightness,1.5)],instances:vec![(3002,vec![PanelEdit::scalar(Control::Opacity,0.7)])]};
         let mut s=Store::open(Some(p.clone()));s.save(&snapshot).unwrap();s.finish().unwrap();
         let loaded=Store::open(Some(p.clone())).load().unwrap();assert_eq!(loaded,snapshot);
         let doc:Value=serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();assert_eq!(doc["future"]["keep"],7);
@@ -382,62 +386,82 @@ mod tests {
         fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
     #[test]
-    fn old_dot_preferences_default_new_fields_without_startup_writes() {
+    fn no_saved_wallpaper_defaults_to_procedural_dawn_read_only() {
         let p = path();
-        let original = json!({"version":1,"globals":{},"instances":{},"future":{"keep":7},
-            "dot_matrix_background":{"version":1,"text":"旧文字 Ω","svg_path":"/local/shape.svg",
-                "animation":"ripple","future":{"keep":[1,2]}}});
+        let check_default = |store: Store| assert_eq!(store.wallpaper().unwrap(), WallpaperSettings::default());
+        check_default(Store::open(Some(p.clone())));
+        assert!(!p.exists());
+        let bytes = br#"{"version":1,"globals":{},"instances":{},"future":{"keep":7}}"#;
+        fs::write(&p, bytes).unwrap();
+        check_default(Store::open(Some(p.clone())));
+        assert_eq!(fs::read(&p).unwrap().as_slice(), bytes);
+        fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn retired_wallpaper_modes_and_keys_read_as_dawn() {
+        let mut old = json!({"version":1,"text":"旧文字 Ω","svg_path":"/local/shape.svg",
+            "brightness":401,"bloom":{"opaque":true},"gradient_direction":null,"gradient_animated":0});
+        assert_eq!(parse_wallpaper(&old).unwrap(), WallpaperSettings::default());
+        old["dawn_seed"] = json!(42);
+        for mode in ["scene", "dawn-raster", "dawn", "horizon", "cycle", "wave", "scan", "ripple", "orbit", "static"] {
+            old["animation"] = json!(mode);
+            assert_eq!(parse_wallpaper(&old).unwrap(), WallpaperSettings { dawn_seed: 42, ..Default::default() });
+        }
+    }
+
+    #[test]
+    fn wallpaper_read_does_not_write_and_explicit_save_preserves_opaque_fields() {
+        let p = path();
+        let original = json!({"version":1,"globals":{},"instances":{},"media_future":{"keep":7},
+            "dot_matrix_background":{"version":1,"text":"Keep","svg_path":"/local/old-outline.svg",
+                "animation":"ripple","brightness":401,"bloom":100,"gradient_direction":315,
+                "gradient_animated":false,"future":{"keep":true}}});
         let bytes = serde_json::to_vec(&original).unwrap();
         fs::write(&p, &bytes).unwrap();
         let mut store = Store::open(Some(p.clone()));
-        let mut settings = store.dot_background().unwrap();
-        assert_eq!(settings.text, "旧文字 Ω");
-        assert_eq!(settings.svg_path, Some(PathBuf::from("/local/shape.svg")));
-        assert_eq!(settings.animation, "ripple");
-        assert_eq!((settings.brightness, settings.bloom, settings.gradient_direction, settings.gradient_animated), (220,100,0,true));
+        let mut settings = store.wallpaper().unwrap();
+        assert_eq!(settings, WallpaperSettings::default());
         assert_eq!(fs::read(&p).unwrap(), bytes);
-        store.save_dot_background(&settings).unwrap();
+        store.save_wallpaper(&settings).unwrap();
         assert_eq!(fs::read(&p).unwrap(), bytes);
-        settings.gradient_direction = 315;
-        settings.gradient_animated = false;
-        settings.brightness = 400;
-        settings.bloom = 300;
-        store.save_dot_background(&settings).unwrap();
-        store.finish().unwrap();
+
+        settings.dawn_seed = u32::MAX;
+        store.save_wallpaper(&settings).unwrap();
+        let mut expected = original.clone();
+        expected[WALLPAPER_KEY]["dawn_seed"] = json!(u32::MAX);
+        expected[WALLPAPER_KEY]["animation"] = json!("dawn-procedural");
         let saved: Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
-        assert_eq!(saved["dot_matrix_background"]["future"], original["dot_matrix_background"]["future"]);
-        assert_eq!(saved["future"], original["future"]);
-        assert_eq!(Store::open(Some(p.clone())).dot_background().unwrap(), settings);
+        assert_eq!(saved, expected);
+        let mut reopened = Store::open(Some(p.clone()));
+        assert_eq!(reopened.wallpaper().unwrap(), settings);
+
+        settings.source = WallpaperSource::Svg("/local/color.svg".into());
+        reopened.save_wallpaper(&settings).unwrap();
+        assert_eq!(Store::open(Some(p.clone())).wallpaper().unwrap(), settings);
+        expected[WALLPAPER_KEY]["animation"] = json!("svg");
+        expected[WALLPAPER_KEY]["svg_path"] = json!("/local/color.svg");
+        let saved: Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
+        assert_eq!(saved, expected);
         fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
+
     #[test]
-    fn dot_preferences_report_invalid_saved_values_without_replacing_document() {
+    fn wallpaper_preferences_report_invalid_active_values_without_replacing_document() {
         let mut store = Store::open(None);
         let saved = json!({"version":1,"globals":{},"instances":{},
-            "dot_matrix_background":{"version":1,"text":"Keep","animation":"wave","brightness":401}});
+            "dot_matrix_background":{"version":1,"animation":"svg","svg_path":"relative.svg"}});
         store.document = saved.clone();
-        assert!(store.dot_background().is_err());
+        assert!(store.wallpaper().is_err());
         assert_eq!(store.document, saved);
         store.blocked = true;
         store.error = Some("source read failed".into());
-        assert_eq!(store.dot_background().unwrap_err(), "source read failed");
+        assert_eq!(store.wallpaper().unwrap_err(), "source read failed");
         assert_eq!(store.document, saved);
-    }
-    #[test]
-    fn dot_preferences_validate_present_fields_and_default_each_missing_field() {
-        let old = json!({"version":1,"text":"Preserve","svg_path":null,"animation":"wave"});
-        for (key, valid, invalid) in [
-            ("brightness", json!(0), json!(401)),
-            ("bloom", json!(300), json!(301)),
-            ("gradient_direction", json!(359), json!(360)),
-            ("gradient_animated", json!(false), json!(0)),
-        ] {
-            let mut value = old.clone(); value[key] = valid;
-            assert!(parse_dot_background(&value).is_ok());
-            value[key] = invalid;
-            assert!(parse_dot_background(&value).is_err());
-            value[key] = Value::Null;
-            assert!(parse_dot_background(&value).is_err());
+        for invalid in [json!({"version": 2, "animation": "svg"}), json!({"version": 1, "animation": "future"}),
+            json!({"version": 1, "animation": "svg"}),
+            json!({"version": 1, "animation": "dawn-procedural", "dawn_seed": u64::from(u32::MAX) + 1})] {
+            assert!(parse_wallpaper(&invalid).is_err());
         }
     }
     #[test]
@@ -467,19 +491,29 @@ mod tests {
         fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
     #[test]
-    fn retired_experiment_keys_remain_unknown_on_read_and_save() {
+    fn retired_scene_and_experiment_keys_remain_opaque_on_f12_save() {
         let p=path();
-        let original=json!({"version":1,"globals":{"curve_brightness_ramp":ramp_json(ScalarRamp::flat(0.5),None),"diffuse_range_ramp":{"legacy":true},"source_diffuse_ramp":{"invalid":"preserve"},"source_diffuse_range":"preserve"},"instances":{"100":{"source_diffuse_range":{"preserve":true}}}});
+        let mut original=json!({"version":1,"globals":{"diffuse_range_ramp":{"legacy":true},"source_diffuse_ramp":{"invalid":"preserve"},"source_diffuse_range":"preserve"},"instances":{"100":{"source_diffuse_range":{"preserve":true}}}});
+        for &key in RETIRED_SCENE_KEYS { original["globals"][key] = json!({"raw":"preserve"}); }
         let bytes=serde_json::to_vec(&original).unwrap(); fs::write(&p,&bytes).unwrap();
-        let mut store=Store::open(Some(p.clone())); let snapshot=store.load().unwrap();
+        let mut store=Store::open(Some(p.clone()));
+        let mut snapshot=store.load().unwrap();
+        assert!(snapshot.globals.is_empty() && snapshot.instances.is_empty());
         assert_eq!(fs::read(&p).unwrap(),bytes);
+        let exposure = PanelEdit::scalar(Control::Exposure, 1.);
+        snapshot.globals.push(exposure);
+        // A stale typed edit can still arrive while the renderer recognizes its key.
+        if let Some(control) = Control::from_key("curve_brightness") {
+            snapshot.globals.push(PanelEdit::scalar(control, 2.));
+        }
+        snapshot.instances.push((3000, Vec::new())); // A cleared override has no persisted entry.
         store.save(&snapshot).unwrap(); store.finish().unwrap();
         let saved:Value=serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
-        for key in ["diffuse_range_ramp", "source_diffuse_ramp", "source_diffuse_range"] {
-            assert_eq!(saved["globals"][key],original["globals"][key]);
-        }
-        assert_eq!(saved["instances"]["100"]["source_diffuse_range"],original["instances"]["100"]["source_diffuse_range"]);
-        assert_eq!(Store::open(Some(p.clone())).load().unwrap(),snapshot);
+        original["globals"]["exposure"] = json!(1.);
+        assert_eq!(saved, original);
+        let reopened = Store::open(Some(p.clone())).load().unwrap();
+        assert_eq!(reopened, SettingsSnapshot { globals: vec![exposure], instances: vec![] });
+        assert_eq!(store.load(), Some(reopened));
         fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
     #[test]

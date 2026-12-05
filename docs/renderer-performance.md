@@ -1,6 +1,8 @@
-# 渲染性能采样
+# Electron 渲染性能采样（历史）
 
-## 入口与授权
+以下命令和结果限切换前 Electron/React 快照，相关脚本已退出当前开发流程。GPUI 测量入口见[开发说明](development.md#渲染性能采样)，当前验收门见[切换台账](native/gpui-transition-ledger.md)。
+
+## 当时的入口与授权
 
 ```bash
 # 从当前源码生成临时 production renderer，并启动独立 Electron 窗口

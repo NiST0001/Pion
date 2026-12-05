@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Explicit scoped evidence only; no arguments means no filesystem or OS inspection.
 import { readlink } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { absolutePath, checkNativeCandidate, forbiddenComponent, readCandidateFile, sha256 } from './native-package.mjs'
+import { retiredUiSource } from './native-dev-runtime.mjs'
 
 const mention = /webview|webkit|chromium|electron|\bwry\b|\bcef\b|iframe|guest|partition/ig
 const categories = ['active-native', 'documentation-history', 'deletion-regression', 'electron-comparison']
@@ -15,7 +16,7 @@ export function emptyAudit() {
 
 /** No whole-repository grep and no comment-based import closure claim. */
 export async function auditSources(inputs = []) {
-  const layer = { status: 'pending', investigated: [], findings: [], uncovered: ['computed/dynamic imports', 'Rust cfg/macros/build scripts', 'configuration/interaction acceptance'] }
+  const layer = { status: 'pending', investigated: [], findings: [], uncovered: ['computed loaders, loader aliases and worker URLs', 'transitive source closure', 'Rust cfg/macros/build scripts', 'configuration/interaction acceptance'] }
   let ts
   for (const item of inputs) {
     if (!categories.includes(item.category)) throw new Error('Explicit source classification required')
@@ -31,12 +32,25 @@ export async function auditSources(inputs = []) {
       if (ast.parseDiagnostics.length) throw new Error(`Source syntax unavailable: ${item.path}`)
       function visit(node) {
         let specifier
-        if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) specifier = node.moduleSpecifier
-        else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-          (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) specifier = node.arguments[0]
-        if (specifier && ts.isStringLiteralLike(specifier) && forbiddenComponent(specifier.text)) {
-          layer.status = 'fail'
-          layer.findings.push({ path: item.path, category: item.category, kind: 'active-forbidden-import', dependency: specifier.text })
+        if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly || ts.isExportDeclaration(node) && !node.isTypeOnly) {
+          specifier = node.moduleSpecifier
+        } else if (ts.isImportEqualsDeclaration(node) && !node.isTypeOnly && ts.isExternalModuleReference(node.moduleReference)) {
+          specifier = node.moduleReference.expression
+        } else if (ts.isCallExpression(node)) {
+          const callee = node.expression
+          if (callee.kind === ts.SyntaxKind.ImportKeyword || ts.isIdentifier(callee) && callee.text === 'require' ||
+            ts.isPropertyAccessExpression(callee) && callee.name.text === 'resolve' &&
+            (ts.isIdentifier(callee.expression) && callee.expression.text === 'require' ||
+              ts.isMetaProperty(callee.expression) && callee.expression.keywordToken === ts.SyntaxKind.ImportKeyword)) {
+            specifier = node.arguments[0]
+          }
+        }
+        if (specifier && ts.isStringLiteralLike(specifier)) {
+          const id = specifier.text
+          if (forbiddenComponent(id) || retiredUiSource(id) || id.startsWith('.') && retiredUiSource(resolve(dirname(item.path), id))) {
+            layer.status = 'fail'
+            layer.findings.push({ path: item.path, category: item.category, kind: 'active-forbidden-import', dependency: id })
+          }
         }
         ts.forEachChild(node, visit)
       }
@@ -47,7 +61,7 @@ export async function auditSources(inputs = []) {
 }
 
 /** Cargo metadata must be an explicit pre-collected --locked metadata snapshot.
- * Node production inventory is separate from the Electron comparison package.json.
+ * Only explicit production manifests are dependencies; comparison snapshots are historical context.
  */
 export async function auditDependencies({ cargoMetadata, productionManifests = [], comparisonManifests = [] } = {}) {
   const layer = { status: 'pending', investigated: [], findings: [], uncovered: ['platform linker/system libraries', 'unmaterialized optional/dynamic dependencies', 'snapshot collection provenance'] }
@@ -69,10 +83,16 @@ export async function auditDependencies({ cargoMetadata, productionManifests = [
       layer.investigated.push(evidence(path, bytes, category))
       const pkg = JSON.parse(bytes.toString('utf8'))
       if (typeof pkg.name !== 'string' || typeof pkg.version !== 'string') throw new Error('Node package identity required')
-      layer.findings.push({ kind: category, name: pkg.name, version: pkg.version, license: pkg.license,
-        dependencies: pkg.dependencies ?? {}, optionalDependencies: pkg.optionalDependencies ?? {} })
-      if (category === 'production' && [pkg.name, ...Object.keys(pkg.dependencies ?? {}),
-        ...Object.keys(pkg.optionalDependencies ?? {})].some(forbiddenComponent)) layer.status = 'fail'
+      const fields = ['dependencies', 'optionalDependencies', 'peerDependencies']
+      const declarations = Object.fromEntries(fields.map(key => [key, pkg[key] ?? {}]))
+      const bundled = pkg.bundleDependencies ?? pkg.bundledDependencies ?? []
+      layer.findings.push({ kind: category, name: pkg.name, version: pkg.version, license: pkg.license, ...declarations, bundled })
+      const names = [pkg.name, ...(Array.isArray(bundled) ? bundled : [])]
+      for (const deps of Object.values(declarations)) for (const [name, spec] of Object.entries(deps)) {
+        names.push(name)
+        if (typeof spec === 'string' && spec.startsWith('npm:')) names.push(spec.slice(4))
+      }
+      if (category === 'production' && names.some(forbiddenComponent)) layer.status = 'fail'
     }
   }
   if (!productionManifests.length) layer.uncovered.push('Node production manifests missing')

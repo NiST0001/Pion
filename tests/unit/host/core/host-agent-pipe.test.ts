@@ -5,6 +5,9 @@ import { PassThrough } from 'node:stream'
 import { expect, it, vi } from 'vitest'
 import { AGENT_FRAME_BYTES, serveAgentPipe } from '../../../../src/host/agent-pipe'
 import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
+import { NativeHistoryReader, type NativeHistoryPageParams, type NativeHistoryPageResponse, type NativeHistorySourceSnapshot } from '../../../../src/host/native/conversation/history-reader'
+import { encodeNativePreviewPng } from '../../../../src/host/native/media/attachment-preview-codec'
+import { NATIVE_USER_IMAGES } from '../../../../src/shared/desktop-protocol/native-user-images'
 import { openAgentService } from '../../../../src/host/agent-service'
 import { sessionDiscoveryDirectory } from '../../../../src/main/agent/session-discovery'
 import { IPC_EVENTS } from '../../../../src/shared/ipc'
@@ -458,6 +461,95 @@ it('accepts only the complete shared question settings schema', () => {
   for (const timeoutMinutes of [null, 1, 300]) {
     expect(parseAgentRequest(JSON.stringify({ kind: 'request', id: 1, method: 'question.settings.set', params: { timeoutMinutes } })).params)
       .toEqual({ timeoutMinutes })
+  }
+})
+
+it('separates fixed-history output pressure from selection loss at the actual queued write', async () => {
+  const target = { cwd: '/project', sessionPath: '/sdk/s.jsonl', sessionId: 's', selectionRevision: 1 }
+  const timestamp = '2026-01-01T00:00:00.000Z'
+  const png = await encodeNativePreviewPng({ width: 1, height: 1, rgba: Uint8Array.of(1, 2, 3, 255) }, 0)
+  const branch = ['u1', 'u2'].map((id, i) => ({ type: 'message', id, parentId: i ? 'u1' : null, timestamp,
+    message: { role: 'user', timestamp: Date.parse(timestamp), content: [{ type: 'text', text: id },
+      { type: 'image', mimeType: 'image/png', data: Buffer.from(png).toString('base64') }] } })) as NativeHistorySourceSnapshot['branch']
+  const header = { type: 'session' as const, id: 's', cwd: target.cwd, timestamp, version: 3 }
+  const reader = new NativeHistoryReader('/unused', async () => ({ sessionId: 's', entries: [header, ...branch],
+    branch, leafId: 'u2', sourceRevision: 'same' }))
+  const input = new PassThrough(), output = new PassThrough(), peer = new ProfilePipePeer(output, input, AGENT_FRAME_BYTES)
+  let publish!: (channel: string, value: unknown) => void
+  let selection = { live: true }
+  let beforeReply: ((value: NativeHistoryPageResponse) => void) | undefined
+  const service = { request: async (request: AgentRequest) => {
+    const original = selection
+    const value = await reader.page(request.params as NativeHistoryPageParams, () => {}, {
+      assertSelected: () => { if (!original.live) throw new Error('closed') }
+    }) as NativeHistoryPageResponse
+    beforeReply?.(value)
+    return value
+  }, retire: () => reader.retire(), shutdown: () => reader.shutdown() }
+  const server = serveAgentPipe(input, output, paths, async (_paths, sink) => { publish = sink; return service as never })
+  void server.catch(() => {})
+  let id = 0
+  const params = { target, limit: 2, before: null, sourceRevision: null }
+  const root = (baseRevision: string | null) => ({ ...params, transfer: { snapshotId: null, offset: 0, baseRevision } })
+  const send = (params: NativeHistoryPageParams) => peer.send({ kind: 'request', id: ++id, method: 'session.history.page', params })
+  const queued = async (params: NativeHistoryPageParams, fill: (page: NativeHistoryPageResponse) => void, waiting?: () => void) => {
+    output.cork()
+    const enqueued = new Promise<void>((resolve, reject) => { beforeReply = page => {
+      try { fill(page); setImmediate(resolve) } catch (error) { reject(error) }
+    } })
+    await send(params); await enqueued // reply/enqueue microtasks ran behind the corked first write
+    beforeReply = undefined
+    waiting?.(); output.uncork()
+    let frame = await peer.next()
+    while (frame.kind === 'event') frame = await peer.next()
+    expect(frame.id).toBe(id)
+    return frame
+  }
+  try {
+    await handshake(peer)
+    const stripped = await queued({ ...root(null), limit: 1 }, page => {
+      // Leave exactly the stripped frame's reservation. Eight bounded events
+      // fill the rest, using six encoded bytes per NUL in ordinary text slots.
+      const reply = { kind: 'response', id, ok: true, value: page }
+      let remaining = 4 * AGENT_FRAME_BYTES - 4 - Buffer.byteLength(JSON.stringify(nativeDisplayPayload(reply, 'session.history.page', false)))
+      for (let sequence = 1; sequence <= 8; sequence++) {
+        const size = Math.floor(remaining / (9 - sequence))
+        const value = { text: '', body: '' }
+        const n = size - 4 - Buffer.byteLength(JSON.stringify({ kind: 'event', sequence, channel: 'fill', value }))
+        value.text = '\0'.repeat(60 * 1024)
+        value.body = '\0'.repeat(Math.floor(n / 6) - value.text.length) + 'x'.repeat(n % 6)
+        publish('fill', value); remaining -= size
+      }
+    })
+    expect(stripped).toMatchObject({ ok: true, value: { page: { entries: [{ message: { content: [{ type: 'text', text: 'u1' }] } }] } } })
+    expect(JSON.stringify(stripped)).not.toContain(NATIVE_USER_IMAGES)
+    const first = stripped.value as NativeHistoryPageResponse
+    await send({ ...params, sourceRevision: 'same', transfer: { snapshotId: first.transfer!.snapshotId, offset: 1, baseRevision: null } })
+    expect(await peer.next()).toMatchObject({ ok: true, value: { transfer: { done: true } } })
+    await send(root('same'))
+    const full = await peer.next()
+    expect(full).toMatchObject({ ok: true, value: { transfer: { prefix: 0, next: 2, done: true } } })
+    expect(full).toMatchObject({ value: { page: { entries: ['u1', 'u2'].map(id => ({ id, message: {
+      [NATIVE_USER_IMAGES]: { items: [{ thumbnail: { mimeType: 'image/png', width: 1, height: 1 } }] }
+    } })) } } })
+
+    const old = selection
+    selection = { live: true }
+    const revoked = await queued(root('same'), page => {
+      expect(page.page.entries).toEqual([])
+      expect(page.transfer!.prefix).toBe(2)
+      publish('hold', null)
+    }, () => { old.live = false })
+    expect(revoked).toEqual({ kind: 'response', id, ok: false, error: 'operation-failed' })
+    await send(root('same'))
+    expect(await peer.next()).toMatchObject({ ok: true, value: { transfer: { prefix: 0, baseRevision: null } } })
+    // The same retirement on a legacy selected page still publishes its text.
+    const legacy = await queued(params, () => publish('hold', null), () => { selection.live = false })
+    expect(legacy).toMatchObject({ ok: true, value: { page: { start: 0, end: 2 } } })
+    expect(JSON.stringify(legacy)).not.toContain(NATIVE_USER_IMAGES)
+    await peer.send({ kind: 'shutdown' }); expect(await peer.next()).toEqual({ kind: 'stopped' }); await server
+  } finally {
+    output.uncork(); input.destroy(); output.destroy(); await server.catch(() => {})
   }
 })
 

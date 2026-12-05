@@ -1,15 +1,20 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { ProviderVisibilityStore } from '../../../../src/main/provider-visibility'
 import { createNativeP4ModelsDomain, type NativeP4ModelsLease, type NativeP4ModelsPorts } from '../../../../src/host/native/business/models'
 import type { NativeBusinessContext } from '../../../../src/host/native/business/types'
 import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
-import type { NativeP4ModelsSnapshot } from '../../../../src/shared/desktop-protocol/native-p4-models'
-import { parseNativeP4ModelsArgs } from '../../../../src/shared/desktop-protocol/native-p4-models'
+import type { NativeP4ModelOption, NativeP4ModelsSnapshot } from '../../../../src/shared/desktop-protocol/native-p4-models'
+import { NATIVE_P4_MODELS_PAGE_SIZE, parseNativeP4ModelsArgs } from '../../../../src/shared/desktop-protocol/native-p4-models'
 import { DEFAULT_SUBAGENT_SETTINGS, validateSubagentSettings } from '../../../../src/shared/subagents'
 
 function harness() {
   let current = true
   const identity = { provider: 'provider-a', id: 'model-a', transport: 'sse' }
-  const metadata = { models: [{ ...identity, reasoning: true }], selected: identity, thinkingLevels: ['off', 'high'], thinking: 'off' }
+  const models: NativeP4ModelOption[] = [{ ...identity, reasoning: true }]
+  const metadata = { models, selected: identity, thinkingLevels: ['off', 'high'], thinking: 'off' }
   const lease: NativeP4ModelsLease = {
     backendId: 'backend-a', assertCurrent: () => { if (!current) throw new Error('stale backend') },
     read: vi.fn().mockResolvedValue(metadata), setModel: vi.fn().mockResolvedValue(undefined), setThinking: vi.fn().mockResolvedValue(undefined)
@@ -17,6 +22,7 @@ function harness() {
   const subagents = { get: vi.fn().mockResolvedValue({ ...DEFAULT_SUBAGENT_SETTINGS }) }
   const ports: NativeP4ModelsPorts = {
     captureExisting: vi.fn().mockReturnValue(lease),
+    filterVisibleModels: vi.fn(async models => models),
     readProviders: vi.fn().mockResolvedValue([{ id: 'provider-a', name: 'Provider A', visible: true, configured: true, secret: 'SECRET' }]),
     readSubagentModels: vi.fn().mockResolvedValue([identity]),
     setProviderVisible: vi.fn().mockResolvedValue(undefined),
@@ -117,6 +123,85 @@ describe('native P4 models explicit existing-service domain', () => {
     await expect(h.run('setProviderVisible', { provider: 'guessed', visible: false })).rejects.toThrow('unavailable')
     expect(h.ports.setProviderVisible).toHaveBeenCalledTimes(1)
   })
+  it('projects provider directory rows independently from the old Composer display filter', async () => {
+    const h = harness()
+    const providers = [
+      { id: 'provider-a', visible: true }, { id: 'provider-a', visible: false },
+      { id: 'provider-b', visible: false }, { id: 'provider-b', visible: true }
+    ].map(row => ({ ...row, name: row.id, configured: true }))
+    vi.mocked(h.ports.readProviders).mockResolvedValue(providers)
+    const visible = { ...h.identity, provider: 'Provider-a', reasoning: true }
+    const duplicate = { ...visible, reasoning: false }
+    const tail = { ...visible, provider: 'unlisted', transport: 'other' }
+    h.metadata.models = [visible, { ...visible, provider: 'provider-a' }, duplicate,
+      { ...visible, provider: 'provider-b' }, tail]
+    h.ports.filterVisibleModels = vi.fn().mockResolvedValue([visible, duplicate, tail])
+    const snapshot = await h.run('snapshot') as NativeP4ModelsSnapshot
+    expect(h.ports.filterVisibleModels).toHaveBeenCalledWith(h.metadata.models)
+    expect(snapshot.providers).toEqual(providers)
+    const marked = h.metadata.models.map((model, i) => ({ ...model, visible: [0, 2, 4].includes(i) }))
+    expect(snapshot.models).toEqual(marked)
+    expect(snapshot.pagination.runtimeModelTotal).toBe(marked.length)
+    expect(snapshot.selected).toEqual(h.identity)
+
+    // A catalogue contributes all its rows in order; the first saved row
+    // supplies visibility, including for appended saved-only providers.
+    const listed = { id: 'provider-a', name: 'First', configured: 'unknown' as const }
+    const second = { ...listed, name: 'Second' }
+    h.ports.readCatalog = vi.fn().mockResolvedValue({ source: 'fixed-sdk-builtin-and-models-json', providers: [listed, second], models: [] })
+    const withCatalog = await h.run('snapshot') as NativeP4ModelsSnapshot
+    expect(withCatalog.providers).toEqual([{ ...listed, visible: true }, { ...second, visible: true }, providers[2]])
+    expect(withCatalog.models).toEqual(marked)
+  })
+  it('uses the existing profile store on the exact runtime tuples without restricting subagents or changing current state', async () => {
+    const h = harness()
+    const root = await mkdtemp(join(tmpdir(), 'pion-model-visibility-'))
+    const visibility = new ProviderVisibilityStore(join(root, 'pion-provider-visibility.json'))
+    try {
+      const other = { ...h.identity, provider: 'provider-b', reasoning: true }
+      h.metadata.models.push(other)
+      h.ports.filterVisibleModels = models => visibility.filterModels(models)
+      await visibility.setEnabled(h.identity.provider, false)
+      const hidden = await h.run('snapshot')
+      expect(hidden).toMatchObject({ models: [{ ...h.identity, visible: false }, { ...other, visible: true }], selected: h.identity, subagentModels: [
+        { provider: h.identity.provider, id: h.identity.id }
+      ] })
+      await visibility.setEnabled(h.identity.provider, true)
+      expect(await h.run('snapshot')).toMatchObject({ models: h.metadata.models.map(model => ({ ...model, visible: true })), selected: h.identity })
+      expect(h.lease.setModel).not.toHaveBeenCalled()
+    } finally {
+      await visibility.shutdown()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+  it.each(['hidden', 'failed', 'malformed', 'missing'])('keeps exact command identity when visibility is %s', async visibility => {
+    const h = harness()
+    const choice = { ...h.identity, id: 'family/model' }
+    const model = { ...choice, name: 'Real SDK name', reasoning: true }
+    h.metadata.models.push(model)
+    h.ports.filterVisibleModels = visibility === 'missing' ? undefined : vi.fn(async () => {
+      if (visibility === 'failed') throw new Error('bad preference')
+      return visibility === 'malformed' ? [model, null] as never : []
+    })
+    const snapshot = await h.run('snapshot') as NativeP4ModelsSnapshot
+    expect(snapshot).toMatchObject({ models: h.metadata.models.map(row => ({ ...row, visible: false })),
+      selected: h.identity, thinkingLevels: ['off', 'high'], pagination: { runtimeModelTotal: 2 } })
+    vi.mocked(h.lease.setModel).mockImplementationOnce(async model => { h.metadata.selected = model })
+    const result = await h.run('setModel', { backendId: h.lease.backendId, ...choice }) as NativeP4ModelsSnapshot
+    expect(result.selected).toEqual(choice)
+    await h.run('resolveCommand', { snapshotId: result.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: 0,
+      backendId: h.lease.backendId, kind: 'models', arg: 'provider-a/family/model' })
+    expect(vi.mocked(h.lease.setModel).mock.calls).toEqual([[choice], [choice]])
+  })
+  it('passes through SDK names and omits missing or invalid optional names', async () => {
+    const h = harness()
+    h.metadata.models[0].name = 'Real SDK name'
+    h.metadata.models.push({ ...h.metadata.models[0], id: 'invalid-name', name: 'bad\u0000name' },
+      { ...h.metadata.models[0], id: 'unnamed', name: undefined })
+    const { models } = await h.run('snapshot') as NativeP4ModelsSnapshot
+    expect(models.map(({ name }) => name)).toEqual(['Real SDK name', undefined, undefined])
+    expect(models.every(row => row.visible)).toBe(true)
+  })
   it('uses 32-row pages for ordinary 1609-model metadata', async () => {
     const h = harness()
     h.metadata.models = Array.from({ length: 1609 }, (_, index) => ({ ...h.identity, id: `model-${index}`, reasoning: true }))
@@ -190,7 +275,7 @@ describe('native P4 models explicit existing-service domain', () => {
     }
     expect(ids).toEqual(models.map(model => model.id))
     const filtered = await h.run('pageSnapshot', { snapshotId: first.pagination.snapshotId, provider: 'provider-15', providerOffset: 8, modelOffset: 248 }) as NativeP4ModelsSnapshot
-    expect(filtered.providers).toHaveLength(Math.min(8, filtered.pagination.pageSize))
+    expect(filtered.providers).toHaveLength(Math.min(first.pagination.providerTotal - 8, filtered.pagination.pageSize))
     expect(filtered.catalog!.models.every(model => model.provider === 'provider-15')).toBe(true)
     expect(filtered.pagination.modelTotal).toBe(256)
     expect(h.ports.readCatalog).toHaveBeenCalledTimes(1)
@@ -261,7 +346,7 @@ describe('native P4 models explicit existing-service domain', () => {
     const accessorArray = Object.defineProperty([], '0', { get: rowGetter })
     for (const source of [[accessor], accessorArray, [null], [{ provider: 'provider-a', id: 3 }], { models: [] }, new Array(1)]) {
       vi.mocked(h.ports.readSubagentModels).mockResolvedValue(source as never)
-      expect((await h.run('snapshot') as NativeP4ModelsSnapshot).models).toEqual(h.metadata.models)
+      expect((await h.run('snapshot') as NativeP4ModelsSnapshot).models).toEqual(h.metadata.models.map(model => ({ ...model, visible: true })))
       await expect(h.run('setSubagentDefaults', { model: { provider: 'provider-a', id: 'model-a' }, thinking: null })).rejects.toThrow()
     }
     expect(getter).not.toHaveBeenCalled()
@@ -304,9 +389,10 @@ describe('native P4 models explicit existing-service domain', () => {
     expect(() => parseNativeP4ModelsArgs('pageSnapshot', { ...cursor, runtimeActual: false })).toThrow()
     expect(() => parseNativeP4ModelsArgs('pageSnapshot', { ...cursor, runtimeActual: true, ensure: true })).toThrow()
   })
-  it('resolves an exact command beyond the two-row page from the real full runtime and retains cursor', async () => {
+  it('resolves an exact command beyond the first page from the real full runtime and retains cursor', async () => {
     const h = harness()
-    h.metadata.models.push(...['second', 'family/model', 'fourth'].map(id => ({ ...h.identity, id, reasoning: true })))
+    h.metadata.models.push(...[...Array.from({ length: NATIVE_P4_MODELS_PAGE_SIZE }, (_, i) => `other-${i}`), 'family/model', 'fourth']
+      .map(id => ({ ...h.identity, id, reasoning: true })))
     const first = await h.run('snapshot') as NativeP4ModelsSnapshot
     const args = { snapshotId: first.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: 2,
       backendId: 'backend-a', kind: 'models', arg: 'provider-a/family/model' }
@@ -318,6 +404,37 @@ describe('native P4 models explicit existing-service domain', () => {
     expect(h.ports.setSubagentSettings).not.toHaveBeenCalled()
     expect(() => parseNativeP4ModelsArgs('resolveCommand', { ...args, transport: 'websocket' })).toThrow()
     expect(() => parseNativeP4ModelsArgs('resolveCommand', { ...args, backendId: undefined })).toThrow()
+  })
+  it.each([
+    ['faux/plugin/runtime-0', 'faux/plugin', 'runtime-0'],
+    ['runtime-0', 'faux/plugin', 'runtime-0'],
+    ['family/model', 'provider-a', 'family/model']
+  ])('resolves %s exactly, including slashes in the provider or unqualified ID', async (arg, provider, id) => {
+    const h = harness()
+    const choice = { provider, id, transport: 'runtime-api' }
+    h.metadata.models.push({ ...choice, reasoning: true })
+    h.ports.filterVisibleModels = vi.fn(async () => [])
+    const first = await h.run('snapshot') as NativeP4ModelsSnapshot
+    expect(first.models).toContainEqual({ ...choice, reasoning: true, visible: false })
+    await h.run('resolveCommand', { snapshotId: first.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: 0,
+      backendId: h.lease.backendId, kind: 'models', arg })
+    expect(h.lease.setModel).toHaveBeenCalledExactlyOnceWith(choice)
+  })
+  it.each([
+    { kind: 'qualified tuple', collision: { provider: 'faux', id: 'plugin/runtime-0', transport: 'runtime-api' } },
+    { kind: 'unqualified ID', collision: { provider: 'other', id: 'faux/plugin/runtime-0', transport: 'runtime-api' } },
+    { kind: 'transport', collision: { provider: 'faux/plugin', id: 'runtime-0', transport: 'other-api' } }
+  ])('rejects $kind collisions even when only one candidate is visible', async ({ collision }) => {
+    const h = harness()
+    const hidden = { provider: 'faux/plugin', id: 'runtime-0', transport: 'runtime-api', reasoning: true }
+    const visible = { ...collision, reasoning: true }
+    h.metadata.models.push(hidden, visible)
+    h.ports.filterVisibleModels = vi.fn(async () => [visible])
+    const first = await h.run('snapshot') as NativeP4ModelsSnapshot
+    expect(first.models.slice(1)).toEqual([{ ...hidden, visible: false }, { ...visible, visible: true }])
+    await expect(h.run('resolveCommand', { snapshotId: first.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: 0,
+      backendId: h.lease.backendId, kind: 'models', arg: 'faux/plugin/runtime-0' })).rejects.toThrow('ambiguous; command not applied')
+    expect(h.lease.setModel).not.toHaveBeenCalled()
   })
   it('rejects ambiguous IDs, labels, stale page/backend and exact thinking mismatches without mutations', async () => {
     const h = harness()
@@ -468,9 +585,10 @@ describe('native P4 models explicit existing-service domain', () => {
   it('changes only visibility preferences and keeps hidden providers available to subagents', async () => {
     const h = harness()
     vi.mocked(h.ports.readProviders).mockResolvedValue([{ id: 'provider-a', name: 'Provider A', visible: false, configured: true }])
+    h.ports.filterVisibleModels = vi.fn().mockResolvedValue([])
     const result = await h.run('setProviderVisible', { provider: 'provider-a', visible: false })
     expect(h.ports.setProviderVisible).toHaveBeenCalledWith('provider-a', false, expect.any(Function))
-    expect(result).toMatchObject({ models: [], subagentModels: [{ provider: 'provider-a', id: 'model-a' }], selected: h.identity })
+    expect(result).toMatchObject({ models: [{ ...h.identity, visible: false }], subagentModels: [{ provider: 'provider-a', id: 'model-a' }], selected: h.identity })
     expect(h.lease.setModel).not.toHaveBeenCalled()
     expect(h.lease.setThinking).not.toHaveBeenCalled()
   })

@@ -5,19 +5,12 @@ import { AgentBridge } from '../../../src/main/agent/agent-bridge'
 import { BackendPool } from '../../../src/main/agent/backend-pool'
 import { LiveSessionProjection } from '../../../src/main/agent/live-session-state'
 import type { BackendRecord } from '../../../src/main/agent/types'
-import type { PionApi } from '../../../src/shared/pion-api'
 import type { SessionCommandTarget } from '../../../src/shared/slash-command-protocol'
-import { IPC } from '../../../src/shared/ipc'
 
 const mocks = vi.hoisted(() => ({
   UnknownFileState: class extends Error {},
-  clipboard: vi.fn(), expose: vi.fn(), invoke: vi.fn(),
+  clipboard: vi.fn(),
   readChangelog: vi.fn(), exportPath: vi.fn(), jsonl: vi.fn(), writeJsonl: vi.fn(), publish: vi.fn(), pathExists: vi.fn()
-}))
-vi.mock('electron', () => ({
-  BrowserWindow: {}, clipboard: { writeText: mocks.clipboard },
-  contextBridge: { exposeInMainWorld: mocks.expose },
-  ipcRenderer: { invoke: mocks.invoke, on: vi.fn(), off: vi.fn(), send: vi.fn() }
 }))
 vi.mock('../../../src/main/agent/utils', async (original) => ({
   ...await original<typeof import('../../../src/main/agent/utils')>(), pathExists: mocks.pathExists
@@ -686,27 +679,5 @@ describe('explicit slash-command export', () => {
     await observed
     expect(h.backend.sessionExportPending).toBe(false)
     expect(h.internals.sessionCommandFilesUnknown).toBe(false)
-  })
-})
-
-describe('typed preload slash-command channels', () => {
-  it('forwards exact targets and optional paths on their dedicated channels', async () => {
-    await import('../../../src/preload/index')
-    const api = mocks.expose.mock.calls[0][1] as PionApi
-    const target: SessionCommandTarget = { cwd, sessionId: 'session-a', sessionPath, backendId: 'backend-a' }
-    const calls: Array<[() => Promise<unknown>, string, unknown[]]> = [
-      [() => api.getSessionCommandInfo(target), IPC.AgentSessionCommandInfo, [target]],
-      [() => api.copyLastAssistantText(target), IPC.AgentCopyLastAssistantText, [target]],
-      [() => api.getPiChangelog(), IPC.AgentPiChangelog, []],
-      [() => api.exportSessionForCommand(target, 'a b.jsonl'), IPC.AgentExportForCommand, [target, 'a b.jsonl']],
-      [() => api.exportSessionForCommand(target), IPC.AgentExportForCommand, [target, undefined]]
-    ]
-    for (const [call, channel, args] of calls) {
-      const result = Promise.resolve({ channel })
-      mocks.invoke.mockReturnValueOnce(result)
-      expect(call()).toBe(result)
-      expect(mocks.invoke).toHaveBeenLastCalledWith(channel, ...args)
-      await result
-    }
   })
 })

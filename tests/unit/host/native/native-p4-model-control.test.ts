@@ -4,7 +4,6 @@ import { BackendPool } from '../../../../src/main/agent/backend-pool'
 import { newBackendCapabilityState } from '../../../../src/main/agent/capability-state'
 import type { BackendRecord } from '../../../../src/main/agent/types'
 
-vi.mock('electron', async original => ({ ...await original<typeof import('electron')>(), app: { getPath: () => '/fixture/profile' } }))
 const model = { provider: 'fixture', id: 'exact', api: 'fixture-api', reasoning: true }
 const choice = { provider: model.provider, id: model.id, transport: model.api }
 function deferred<T>() {
@@ -54,6 +53,20 @@ describe('native existing model control composition lease', () => {
     expect(h.b.client.getState).not.toHaveBeenCalled()
     expect(h.bridge.activeKey).toBe('B')
     for (const spy of [h.bridge.ensureActiveBackend, h.bridge.authService, h.bridge.getModelProviders, h.bridge.getSubagentModels]) expect(spy).not.toHaveBeenCalled()
+  })
+  it.each(['主力模型', 'Real SDK name'])('preserves SDK display name %s for native model cards and name search', async name => {
+    const h = harness()
+    h.a.client.getAvailableModels.mockImplementationOnce(async () => [{ ...model, name }])
+    expect(await h.lease().read()).toMatchObject({ models: [{ ...choice, name }] })
+    expect(h.b.client.getState).not.toHaveBeenCalled()
+  })
+  it('omits invalid optional names while retaining exact available runtime identities', async () => {
+    for (const name of ['', 'x'.repeat(257), 'bad\0name', 'bad\u0085name', 42]) {
+      const h = harness()
+      h.a.client.getAvailableModels.mockImplementationOnce(async () => [{ ...model, name }])
+      const snapshot = await h.lease().read()
+      expect(snapshot.models).toEqual([{ ...choice, reasoning: true }])
+    }
   })
   it('preserves an unavailable selected identity and allows a different actual runtime choice', async () => {
     const h = harness(); h.activateA()

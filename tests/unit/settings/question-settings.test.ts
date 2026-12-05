@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { assertQuestionSettingsOwner, questionSettingsFilePath, QuestionSettingsStore } from '../../../src/main/question-settings'
+import { questionSettingsFilePath, QuestionSettingsStore } from '../../../src/main/question-settings'
 import { DEFAULT_QUESTION_SETTINGS, parseQuestionWaitMetadata, validateQuestionSettings } from '../../../src/shared/question-settings'
 import { readRuntimeQuestionSettings } from '../../../src/main/agent/ask-user'
 
@@ -34,16 +34,6 @@ it('projects only bounded private deadline metadata, without trusting it as an a
   }
   expect(parseQuestionWaitMetadata(['x'.repeat(2049)])).toBeUndefined()
   expect(parseQuestionWaitMetadata([JSON.stringify(value), JSON.stringify(value)])).toBeUndefined()
-})
-
-it('rejects child frames, destroyed senders and non-owning windows', () => {
-  const frame = {}
-  const event = { sender: { id: 10, mainFrame: frame, isDestroyed: () => false }, senderFrame: frame } as unknown as Electron.IpcMainInvokeEvent
-  expect(() => assertQuestionSettingsOwner(event, 10)).not.toThrow()
-  expect(() => assertQuestionSettingsOwner(event, undefined)).toThrow('所属主窗口')
-  expect(() => assertQuestionSettingsOwner(event, 11)).toThrow('所属主窗口')
-  expect(() => assertQuestionSettingsOwner({ ...event, senderFrame: {} as Electron.WebFrameMain }, 10)).toThrow()
-  expect(() => assertQuestionSettingsOwner({ ...event, sender: { ...event.sender, isDestroyed: () => true } } as Electron.IpcMainInvokeEvent, 10)).toThrow()
 })
 
 it('persists an independent private file, reads next-question settings and rejects simultaneous saves', async () => {

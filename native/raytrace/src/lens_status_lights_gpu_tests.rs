@@ -22,7 +22,7 @@ fn status_segments_subpixel_join() {
         let report = errors.clone();
         device.on_uncaptured_error(Arc::new(move |e| report.lock().unwrap().push(e.to_string())));
         let mut r = pollster::block_on(Renderer::new_shared(&adapter, device.clone(), queue.clone(), W, H,
-            FORMAT, super::super::RenderOptions { render_scale }, false)).unwrap();
+            FORMAT, super::super::RenderOptions { render_scale, ..Default::default() }, false)).unwrap();
         for (control, value) in [(Glass, 0.0), (ReflectionStrength, 0.0), (AntiAlias, 0.0), (Sharpen, 0.0), (Exposure, 0.0)] {
             edit(&mut r, control, value);
         }

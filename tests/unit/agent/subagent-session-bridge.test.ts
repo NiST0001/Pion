@@ -111,12 +111,11 @@ function prepareUndo(h: ReturnType<typeof fixture>, backend: BackendRecord) {
 describe('subagent display bridge (no SDK sessions or process launches)', () => {
   beforeAll(async () => {
     vi.resetModules()
-    vi.doMock('electron', () => ({ BrowserWindow: {} }))
     ;({ AgentBridge } = await import('../../../src/main/agent/agent-bridge'))
     messageRevert = await import('../../../src/main/agent/message-revert')
   })
   afterEach(() => { for (const bridge of bridges.splice(0)) bridge.disposeSubagentSessions(); vi.restoreAllMocks() })
-  afterAll(() => { vi.doUnmock('electron'); vi.resetModules() })
+  afterAll(() => { vi.resetModules() })
 
   it('retires only the actual old runtime display source and native receipts after a successful replacement', () => {
     const h = fixture()

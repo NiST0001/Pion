@@ -7,8 +7,11 @@ const exists = path => existsSync(new URL(`../../${path}`, import.meta.url))
 
 test('launcher delegates its sole window and holds both shutdown barriers', () => {
   const main = source('native/gpui/src/main.rs')
-  assert.equal((main.match(/window::run_with_preferences\(/g) ?? []).length, 1)
-  assert.match(main, /RenderOptions::default\(\), preferences, move \|\|\s*\{\s*close_owner\.borrow_mut\(\)\.request_shutdown\(\)/)
+  assert.equal((main.match(/\bglass_window::run_with_preferences\(/g) ?? []).length, 1)
+  assert.match(main, /let render_options = launch_render_options\(probe,/)
+  assert.match(main, /render_options\.glass_reflections = glass_reflections\([\s\S]*?render_options\.reflection_quality = ReflectionQuality::Coarse;/)
+  assert.match(main, /glass_window::run_with_preferences\(render_options, preferences,[\s\S]*?move \|\|\s*\{\s*close_owner\.borrow_mut\(\)\.request_shutdown\(\)/)
+  assert.match(main, /business_owner\.borrow_mut\(\)\.request_shutdown\(\);\s*(?:\/\/[^\n]*\n\s*)*let diagnostic_close/)
   assert.match(main, /let diagnostic_close = sidecar\.shutdown\(\);\s*let business_close = business_owner\.borrow_mut\(\)\.finish_blocking\(\);\s*diagnostic_close\?;/)
   assert.match(main, /business_close\.map_err[\s\S]*window_result/)
   assert.doesNotMatch(main, /gpui_platform|Background::new|\.open_window\(|\.connect\(/)
@@ -18,9 +21,28 @@ test('launcher delegates its sole window and holds both shutdown barriers', () =
   assert.match(main, /paths\.validate\(\)/)
 })
 
-test('old graphics modules retire while scene data and owner remain', () => {
+test('window startup preserves the explicit forced-colors choice for both the editor and material', () => {
+  const view = source('native/gpui/src/glass_window.rs')
+  const startup = source('native/gpui/src/glass_window/startup.rs')
+  assert.doesNotMatch(view, /\bpreferences\.forced_colors\s*=(?![=>])/)
+  assert.match(view, /MainView::new\([^)]*preferences\.forced_colors,/)
+  assert.match(view, /if frame\.phase == FramePhase::Underlay && self\.renderer\.is_none\(\) && self\.error\.is_none\(\) \{\s*self\.build_first_underlay\(frame\)\?;/)
+  assert.match(startup, /if self\.preferences\.forced_colors \{\s*pollster::block_on\(Renderer::new_shared_forced_colors\([\s\S]*?\} else \{\s*pollster::block_on\(Renderer::new_shared_with_loss\(/)
+  assert.match(view, /if material && !state\.reported_frame \{[\s\S]*?frame\.after_present\(move \|\| startup::after_material_present\(/)
+})
+
+test('old GPUI graphics modules retire while pure effects and window owners remain', () => {
   for (const path of ['native/gpui/src/background.rs', 'native/gpui/src/background_controls.rs', 'native/gpui/src/background_parameters.rs', 'native/gpui/src/background_curve_editor.rs', 'native/gpui/src/background_curve_gizmo.rs', 'native/gpui/src/gpu_diagnostics.rs', 'native/ui/src/background.rs', 'native/ui/src/scene_renderer.rs', 'native/ui/src/mesh.rs', 'native/ui/src/glow_renderer.rs', 'native/ui/src/glow_accumulator.rs', 'native/ui/src/shadow_pass_tests.rs', 'native/ui/src/controls/slider.rs']) assert.equal(exists(path), false, path)
   for (const path of ['native/ui/src/effects/tidal.rs', 'native/ui/src/value_range.rs', 'native/gpui/src/read_only_owner.rs', 'native/gpui/src/native_clipboard.rs']) assert.equal(exists(path), true, path)
   assert.doesNotMatch(source('native/ui/src/lib.rs'), /feature\s*=\s*"gpui"|scene_renderer|pub mod background/)
   assert.match(source('native/gpui/Cargo.toml'), /pion-raytrace-lab\s*=\s*\{\s*path\s*=\s*"\.\.\/raytrace"/)
+})
+
+test('retired background raster, volume fog and point Bloom have no raytrace sources or timing stages', () => {
+  const root = 'native/raytrace/src'
+  for (const file of [
+    'background.rs', 'dot_bloom.rs', 'volume.rs', 'fog_flow.rs', 'fog_flow_clock.rs', 'fog_flow_gpu_tests.rs',
+    'shaders/background.wgsl', 'shaders/dot_bloom.wgsl', 'shaders/fog_flow.wgsl', 'shaders/fog_prefix.wgsl'
+  ]) assert.equal(exists(`${root}/${file}`), false, file)
+  assert.doesNotMatch(source(`${root}/gpu_timings.rs`), /"(?:background_raster|fog_advect|fog_compose|fog_prefix|dot_bloom)"/)
 })

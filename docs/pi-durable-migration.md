@@ -1,5 +1,7 @@
 # Pi Durable 渐进替换方案
 
+本页为提案；下文 Electron 宿主与 asar 布局属于起草时背景。当前 GPUI 继续使用既有 Node sidecar 与 Pi SDK，详见[切换台账](native/gpui-transition-ledger.md)。
+
 > **状态：设计提案，未接入。** 用户选择逐步替换当前 Pi coding-agent 后端；过渡期双实现是迁移手段，不是长期维护两套产品。本文不授权安装、认证、请求模型、恢复任务、迁移数据或发布。当前行为仍以源码及 [功能约束](feature-contracts.md) 为准。
 
 > **#86 范围变更：** Electron 和 GPUI 均退役独立 `/agents` 工作流。下文有关角色 runner 的迁移与验收仅保留为旧提案；普通子代理、任务历史和 `/verify` 保留，旧工作流数据原地保留。

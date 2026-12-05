@@ -54,10 +54,34 @@ pub fn projected_cut(mut point: [f32; 2], mut half: [f32; 3], corner: f32, edge:
         half[0] += extension;
     }
     let outer = outer_xy(point, half, corner);
-    let front = if edge == 0.0 { half[2] } else {
+    (outer.max(cut_distance), projected_front(outer, half[2], edge))
+}
+
+/// The same octagon half-planes and inward height profile as lens_side.
+pub(crate) fn chamfered_projected(point: [f32; 2], half: [f32; 3], corner: f32, edge: f32) -> (f32, f32) {
+    let x = point[0].abs() - half[0];
+    let y = point[1].abs() - half[1];
+    let outer = x.max(y).max((x + y + corner) * std::f32::consts::FRAC_1_SQRT_2);
+    (outer.max(0.0), projected_front(outer, half[2], edge))
+}
+
+#[cfg(test)]
+#[test]
+fn chamfered_projection_rejects_the_four_cut_corners() {
+    let half = [0.5, 0.25, 0.075];
+    for x in [-1., 1.] {
+        for y in [-1., 1.] {
+            assert!(chamfered_projected([x * 0.49, y * 0.24], half, 0.06, 0.005).0 > 0.);
+            let (d, z) = chamfered_projected([x * 0.46, y * 0.21], half, 0.06, 0.005);
+            assert_eq!((d, z), (0., half[2]));
+        }
+    }
+}
+
+fn projected_front(outer: f32, half_z: f32, edge: f32) -> f32 {
+    if edge == 0.0 { half_z } else {
         let t = ((outer + edge) / edge).clamp(0.0, 1.0);
         let t2 = t * t;
-        half[2] - edge + edge * ((1.0 - t) * (1.0 + t) * (1.0 + t2)).sqrt().sqrt()
-    };
-    (outer.max(cut_distance), front)
+        half_z - edge + edge * ((1.0 - t) * (1.0 + t) * (1.0 + t2)).sqrt().sqrt()
+    }
 }

@@ -75,10 +75,10 @@ pub struct GpuUniforms {
     pub reserved1: [u32; 4],
     /// X reserved; AA contrast threshold, AA radius and AA enabled in YZW.
     pub post: [f32; 4],
-    /// Fog volume world-space minimum, W extinction multiplier.
-    pub fog_min: [f32; 4],
-    /// Fog volume world-space size, W scattering albedo.
-    pub fog_size: [f32; 4],
+    /// Chat IOR half-spread in X; YZW reserved.
+    pub glass_optics: [f32; 4],
+    /// Reserved, preserving the byte offset of packed chat records.
+    pub reserved2: [f32; 4],
 }
 
 #[cfg(test)]
@@ -93,7 +93,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuUniforms>(), 176);
         assert_eq!(std::mem::offset_of!(GpuUniforms, quality), 96);
         assert_eq!(std::mem::offset_of!(GpuUniforms, post), 128);
-        assert_eq!(std::mem::offset_of!(GpuUniforms, fog_min), 144);
-        assert_eq!(std::mem::offset_of!(GpuUniforms, fog_size), 160);
+        assert_eq!(std::mem::offset_of!(GpuUniforms, glass_optics), 144);
+        assert_eq!(std::mem::offset_of!(GpuUniforms, reserved2), 160);
     }
 }

@@ -276,9 +276,9 @@ impl Controls {
         let generation = self.generation;
         Button::new(SharedString::from(id)).accessibility_label(label).aria_expanded(open)
             .disabled(!self.enabled).tab_stop(self.enabled)
-            .w_full().min_w_0().h_auto().min_h(px(28.)).px_2().gap_2().justify_start().border_1().rounded(px(5.))
-            .border_color(ink(self.forced, 0x8b9eac)).text_color(ink(self.forced, FOREGROUND))
-            .focus_visible(|style| style.border_color(rgb(0xffffff)).underline())
+            .w_full().min_w_0().h_auto().min_h(px(28.)).px_2().gap_2().justify_start().border_0().rounded(px(5.))
+            .when(self.forced, |button| button.border_1().border_color(rgb(0xffffff)))
+            .text_color(ink(self.forced, FOREGROUND)).focus_visible(|style| style.underline())
             .when(self.enabled, |button| button.cursor_pointer().capture_any_mouse_down(move |event, window, cx| {
                 // Match the composer disclosure's mouse admission. Focus alone
                 // has no action, and an editor keeping its IME keeps its focus.
@@ -370,7 +370,7 @@ pub(super) fn render(group: &Group, controls: Controls,
                 let mut detail = detail_body(&call.detail, images.is_some(), forced);
                 if let Some(images) = images {
                     let id = SharedString::from(format!("images-for-{}", key.element_id(group.key)));
-                    detail = detail.child(images.render(id, ink(forced, MUTED), ink(forced, 0x8b9eac), forced, &mut track_image));
+                    detail = detail.child(images.render(id, ink(forced, MUTED), forced, &mut track_image));
                 }
                 items = items.child(detail.opacity(fold.amount(nested.immediate)));
             }

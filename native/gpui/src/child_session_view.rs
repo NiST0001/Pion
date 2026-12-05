@@ -1,6 +1,7 @@
 //! Memory-only child projection and plain-text, read-only workbench surface.
 use crate::{business_wire::BusinessScope, theme::NativePalette};
-use gpui::{Div, ScrollHandle, div, prelude::*, px, rgb};
+use gpui::{App, Div, ScrollHandle, div, prelude::*, px, rgb};
+use crate::p4_models::panel_style;
 use std::time::Instant;
 
 #[derive(Clone)]
@@ -66,6 +67,7 @@ pub(super) fn read_only_body(
     p: &ChildProjection,
     scroll: &ScrollHandle,
     palette: NativePalette,
+    cx: &App,
 ) -> Div {
     let colors = palette.colors();
     let mut rows = div()
@@ -107,13 +109,7 @@ pub(super) fn read_only_body(
     if p.truncated {
         rows = rows.child(div().text_color(rgb(colors.warm)).child("保留正文已裁剪"));
     }
-    div()
-        .flex_1()
-        .min_h_0()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .bg(rgb(colors.background))
+    panel_style::raised(div().flex_1().min_h_0().min_w_0().flex().flex_col(), palette, colors.background, 8., cx)
         .text_color(rgb(colors.text))
         .overflow_hidden()
         .child(

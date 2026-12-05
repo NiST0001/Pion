@@ -3,20 +3,24 @@
 //! navigation indicators. All effects are emitted as intents; this entity has no transport.
 use std::{cell::Cell, collections::{BTreeMap, BTreeSet}, rc::Rc, time::Instant};
 use gpui::{div, prelude::*, px, rgb, AnyElement, App, Bounds, ClickEvent, Context, Element, ElementId, Entity, EntityInputHandler, EventEmitter, Focusable, GlobalElementId, InspectorElementId, KeyboardButton, Keystroke, LayoutId, MouseButton, Pixels, SharedString, Window};
-use gpui_base::{Button, input::{Input, InputBase, InputAccessibility, InputEvent, InputState, Textarea, TextareaState}};
+use gpui_base::{Button, input::{Input, InputBase, Textarea, TextareaState}};
 use pion_native_dev::{agent_wire::{validate_request, AgentMethod, AgentMode, Response}, theme::NativePalette};
 use pion_ui::animation::ScalarTransition;
+use crate::controls::content_glass::{surface as layer_surface, SurfaceLevel};
 use serde_json::{json, Value};
 
-use crate::{backend_auth::{AuthAction, TextChallenge}, backend_models::ModelAction};
+use crate::{backend_auth::{AuthAction, TextChallenge}, backend_models::{ModelAction, ModelSearch, ModelSearchKind, ThinkingScale}};
 
 use crate::sidebar::pending_navigation::{PendingKind, PendingNavigation};
 
 mod auth_input;
 mod command_drawer;
+mod picker_motion;
 mod queue_drawer;
+mod thinking_slider;
 use auth_input::AuthEditor;
-pub(super) use command_drawer::{CommandDrawer, RESUME_KEYS};
+use thinking_slider::ThinkingSlider;
+pub(super) use command_drawer::{CommandDrawer, MODEL_KEYS, PickerSurface, RESUME_KEYS};
 pub(super) use queue_drawer::{QueueDrawer, status as queue_status};
 
 const AUTH_SUBMIT_ID: &str = "backend-auth-submit-text";
@@ -34,6 +38,24 @@ struct Hover {
     fade: ScalarTransition,
 }
 
+impl Hover {
+    fn sample(&mut self, hovered: bool, now: f64, immediate: bool) -> bool {
+        if immediate {
+            self.hovered = hovered;
+            self.displayed = if hovered { 1. } else { 0. };
+            self.fade = ScalarTransition::new(self.displayed);
+            return false;
+        }
+        if hovered != self.hovered {
+            self.fade = ScalarTransition::new(self.displayed);
+            self.fade.retarget(now, if hovered { 1. } else { 0. }, if hovered { 0.160 } else { 0.220 });
+            self.hovered = hovered;
+        }
+        self.displayed = self.fade.sample(now);
+        self.fade.active(now)
+    }
+}
+
 struct ButtonFrame<'a> {
     previous: BTreeMap<HoverKey, Hover>,
     current: &'a mut BTreeMap<HoverKey, Hover>,
@@ -47,56 +69,72 @@ struct ButtonFrame<'a> {
 }
 
 impl ButtonFrame<'_> {
-    // Keep the current GPUI button and its host-clock hover transition. Command
-    // buttons use translucent fills over the Composer's shared glass.
+    // Share the host-clock transition with the model controls, which keep their
+    // own foreground feedback and glass geometry.
     fn button(&mut self, key: &Key, activation: Activation, id: &'static str, slot: usize,
         label: impl Into<SharedString>, disabled: bool) -> Button {
         let c = self.palette.colors();
         let high_contrast = self.palette == NativePalette::Contrast;
         let label = label.into();
         let glass = self.glass;
-        let mut base = rgb(c.panel);
-        let mut bright = rgb(c.surface);
-        if glass && !high_contrast {
-            base.a = 0.24;
-            bright.a = 0.52;
-        }
+        let model_card = id == "backend-model-option";
+        let model_action = id == "backend-model-action";
+        let model_glass = (model_card || model_action) && !high_contrast;
+        let ink = if model_glass {
+            if model_card { command_drawer::picker_ink(self.palette) } else { command_drawer::picker_muted(self.palette) }
+        } else { rgb(c.text) };
+        let focus = if model_glass { command_drawer::picker_mark(self.palette) } else { rgb(c.accent) };
+        let (base, bright) = if high_contrast {
+            (rgb(c.panel), rgb(if c.surface == c.panel { c.raised } else { c.surface }))
+        } else if model_glass {
+            let mut base = rgb(c.panel);
+            base.a = 0.;
+            (base, rgb(if self.palette.is_light() { 0x100d0b } else { 0xfffcf8 }))
+        } else {
+            (gpui::rgba(0), gpui::rgba(if self.palette.is_light() { 0x746b6338 } else { 0xc8bdb046 }))
+        };
+        // Permission/question actions already sit on the Raised card face.
+        let card_control = matches!(id, "interaction-toggle" | "deny" | "allow-once" | "choose-option"
+            | "return-options" | "confirm-yes" | "confirm-no" | "submit-answer" | "cancel-answer");
+        let radius = if glass { 16. } else { 8. };
         let mut button = Button::new(id).accessibility_label(label.clone())
-            .h(px(32.)).px_3().rounded(px(if glass { 16. } else { 8. })).border_1()
-            .border_color(rgb(c.border)).bg(base).text_color(rgb(c.text))
-            .text_size(px(12.)).focus_visible(move |style| style.border_color(rgb(c.accent)))
-            .styles(|styles| styles.disabled(|style| style.opacity(if high_contrast { 1. } else { 0.45 })))
+            .h(px(32.)).px_3().rounded(px(radius)).border_0()
+            .when(high_contrast, |button| button.border_1().border_color(rgb(c.border)))
+            .when(!high_contrast && !model_glass && !card_control, |button| button.relative()
+                .child(layer_surface(SurfaceLevel::Raised, radius)))
+            .bg(base).text_color(ink)
+            .text_size(px(12.)).focus_visible(move |style| style.border_1().border_color(focus).underline())
+            .styles(|styles| styles.disabled(|style| style.opacity(if high_contrast { 1. } else if model_glass { 0.72 } else { 0.45 })))
             .disabled(disabled);
         button = if id == "backend-resume-choice" {
             let (name, path) = label.split_once('\n').unwrap_or((&*label, ""));
             button.w_full().min_w_0().h(px(40.)).child(div().min_w_0().w_full().flex().flex_col().items_start()
                 .child(div().w_full().truncate().child(name.to_owned()))
                 .child(div().w_full().truncate().text_color(rgb(c.muted)).child(path.to_owned())))
+        } else if model_card {
+            command_drawer::model_card_layout(button)
+        } else if model_action {
+            command_drawer::model_action_layout(button).child(label)
         } else {
             button.child(label)
         };
         if disabled || !self.active { return button; }
         button = button.cursor_pointer();
         if self.immediate || high_contrast {
-            return button.hover(move |style| style.bg(bright).border_color(rgb(c.accent)));
+            return button.hover(move |style| {
+                if model_glass { style.text_color(bright) } else { style.bg(bright) }
+            });
         }
         let key = (key.clone(), activation, id, slot);
         let mut state = self.previous.remove(&key).unwrap_or_default();
-        let hovered = state.observed.get();
-        if hovered != state.hovered {
-            state.fade = ScalarTransition::new(state.displayed);
-            state.fade.retarget(self.now, if hovered { 1. } else { 0. }, if hovered { 0.160 } else { 0.220 });
-            state.hovered = hovered;
-        }
-        state.displayed = state.fade.sample(self.now);
-        self.animating |= state.fade.active(self.now);
+        self.animating |= state.sample(state.observed.get(), self.now, false);
         let mut overlay = bright;
         overlay.a *= state.displayed;
-        let background = base.blend(overlay);
         let observed = state.observed.clone();
         let panel = self.panel.clone();
         self.current.insert(key, state);
-        button.bg(background).on_hover(move |hovered, _, cx| {
+        let button = if model_glass { button.text_color(ink.blend(overlay)) } else { button.bg(overlay) };
+        button.on_hover(move |hovered, _, cx| {
             if observed.replace(*hovered) != *hovered {
                 let _ = panel.update(cx, |_, cx| cx.notify());
             }
@@ -111,7 +149,7 @@ pub enum QueueOperation { Remove, Send, Edit }
 pub enum ResumeAction { Choose(usize), Cancel }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WorkspaceAction { CloneSession(u64, crate::p4_sessions::CloneChoice), Resume(u64, ResumeAction), RetrySessions, RetryHistory, EarlierHistory, LaterHistory, RefreshRuntime, RefreshGates, RetryDraft, ApproveTrust, ConfirmSlashMode(u64), CancelSlashMode(u64), DraftMedia, OpenModels, Model(u64, ModelAction), OpenAuth, CloseAuth, Auth(u64, AuthAction), SubmitAuthText, QueuePrevious(usize), QueueNext(usize), QueueRow(QueueOperation, u64), RecoverQueueEdit(u64) }
+pub enum WorkspaceAction { CloneSession(u64, crate::p4_sessions::CloneChoice), Resume(u64, ResumeAction), RetrySessions, RetryHistory, EarlierHistory, LaterHistory, RefreshGates, RetryDraft, ApproveTrust, ConfirmSlashMode(u64), CancelSlashMode(u64), DraftMedia, OpenModels, Model(u64, ModelAction), OpenAuth, CloseAuth, Auth(u64, AuthAction), SubmitAuthText, QueuePrevious(usize), QueueNext(usize), QueueRow(QueueOperation, u64), RecoverQueueEdit(u64) }
 impl WorkspaceAction {
     pub fn is_history(self) -> bool {
         matches!(self, Self::RetryHistory | Self::EarlierHistory | Self::LaterHistory)
@@ -136,7 +174,7 @@ impl WorkspaceAction {
 
     fn is_external(self) -> bool {
         !self.is_command_drawer() && !self.is_queue()
-            && !matches!(self, Self::SubmitAuthText | Self::RefreshRuntime)
+            && !matches!(self, Self::SubmitAuthText)
     }
 
     pub fn is_queue(self) -> bool {
@@ -151,7 +189,7 @@ impl WorkspaceAction {
     }
 
     fn checks_keyboard_press(self) -> bool {
-        self.is_auth() || self.is_queue() || self.is_command_drawer() || matches!(self, Self::ApproveTrust | Self::RefreshRuntime | Self::RefreshGates | Self::RetryDraft | Self::RetrySessions | Self::OpenModels)
+        self.is_auth() || self.is_queue() || self.is_command_drawer() || matches!(self, Self::ApproveTrust | Self::RefreshGates | Self::RetryDraft | Self::RetrySessions | Self::OpenModels)
     }
 }
 
@@ -197,8 +235,6 @@ mod keyboard_tests {
             assert!(action.is_status_recovery() && action.is_command_drawer());
             assert!(!action.is_external());
         }
-        assert!(!WorkspaceAction::RefreshRuntime.is_external());
-        assert!(!WorkspaceAction::RefreshRuntime.is_command_drawer());
     }
 
     #[test]
@@ -241,12 +277,12 @@ impl WorkspaceControls {
     }
 
     fn picker_open(&self) -> bool {
-        self.command_actions().any(|(action, _)| matches!(action, WorkspaceAction::Model(..)))
+        self.command_actions().any(|(action, _)| matches!(action, WorkspaceAction::Model(_, ModelAction::Close)))
     }
 
     fn recovery_notice(&self) -> Option<&SharedString> {
-        // The owner always projects Close for an open picker. Outside that
-        // scope the same field carries only the send-recovery notice.
+        // The lifetime marker distinguishes a picker with no actionable rows
+        // from the standalone send-recovery notice.
         self.model_label.as_ref().filter(|_| !self.picker_open())
     }
 
@@ -542,7 +578,13 @@ pub struct InteractionPanel {
     auth_text_over_limit: bool,
     clone_drawer_generation: u64,
     clone_label: Option<SharedString>,
-    model_search: Option<(Entity<InputState>, gpui::Subscription)>,
+    model_search: Option<(SharedString, ModelSearch)>,
+    model_query: String,
+    picker_presentation: picker_motion::Presentation,
+    thinking_scale: Option<ThinkingScale>,
+    thinking_slider: Option<ThinkingSlider>,
+    #[cfg(test)]
+    headless_input: bool,
 }
 impl EventEmitter<InteractionRequest> for InteractionPanel {}
 impl EventEmitter<WorkspaceRequest> for InteractionPanel {}
@@ -562,12 +604,86 @@ impl InteractionPanel {
             started: Instant::now(), input_generation: 0, controls: None, inline_references: None, workspace_key_press: None,
             resume_pointer_press: None,
             auth_editor: None, auth_device_code: None, auth_input_generation: 0, auth_pointer_press: None, auth_submit: None, auth_text_over_limit: false,
-            clone_drawer_generation: 0, clone_label: None, model_search: None }
+            clone_drawer_generation: 0, clone_label: None, model_search: None, model_query: String::new(),
+            picker_presentation: Default::default(), thinking_scale: None, thinking_slider: None,
+            #[cfg(test)]
+            headless_input: false,
+        }
     }
+    pub(crate) fn set_model_search(&mut self, route: &str, search: Option<ModelSearch>, cx: &mut Context<Self>) {
+        if self.model_search(route) != search || (search.is_none() && self.model_search.is_some()) {
+            let switch = self.model_search(route).zip(search).is_some_and(|(old, new)| old.kind != new.kind);
+            self.picker_presentation.change_page(search.filter(|_| switch).map(|page| page.kind));
+            self.retire_command_drawer();
+            self.model_search = search.map(|search| (SharedString::from(route.to_owned()), search));
+            if !switch { self.model_query.clear(); }
+            cx.notify();
+        }
+    }
+
+    /// Publish together with the controls for this exact workspace selection.
+    pub(crate) fn set_thinking_scale(&mut self, scale: Option<ThinkingScale>, cx: &mut Context<Self>) {
+        if self.thinking_scale != scale {
+            self.picker_presentation.invalidate_copy();
+            self.thinking_scale = scale;
+            self.thinking_slider = None;
+            cx.notify();
+        }
+    }
+
+    fn emit_thinking_slider(&self, action: WorkspaceAction, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(controls) = &self.controls else { return; };
+        let request = WorkspaceRequest { revision: controls.revision_for(action), action };
+        let activation = Activation { scope_generation: self.model.scope_generation,
+            incarnation: request.revision, input_generation: self.input_generation };
+        if self.command_generation != u64::MAX && !cx.has_active_drag() && !window.has_active_prompt()
+            && self.accepts_workspace(activation, request, window)
+            && gpui_base::active_focus_trap(window, cx).is_none() && !self.question_composing(window, cx) {
+            // Root still owns drawer visibility and the Composer IME check.
+            cx.emit(request);
+        }
+    }
+
+    pub(super) fn model_search(&self, route: &str) -> Option<ModelSearch> {
+        self.model_search.as_ref().filter(|(owner, _)| owner.as_str() == route).map(|(_, search)| *search)
+    }
+
+    pub(super) fn model_query(&self, search: ModelSearch) -> &str {
+        if search.kind == ModelSearchKind::Model && self.model_search.as_ref().is_some_and(|(_, active)| *active == search) {
+            &self.model_query
+        } else { "" }
+    }
+
+    pub(super) fn set_model_query(&mut self, search: ModelSearch, query: &str, cx: &mut Context<Self>) {
+        if self.model_search.as_ref().is_some_and(|(_, active)| *active == search) {
+            let query = query.trim().to_lowercase();
+            if query != self.model_query {
+                self.picker_presentation.retire_scroll();
+                self.picker_presentation.invalidate_copy();
+                self.model_query = query;
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn bind_picker_scroll(&mut self, scroll: gpui::ScrollHandle) {
+        self.picker_presentation.attach_scroll(scroll);
+    }
+
+    pub(super) fn advance_picker(&mut self, route: Option<&str>, visible: bool, interactive: bool, now: f64, immediate: bool) -> (bool, bool) {
+        let page = route.filter(|_| visible).and_then(|route| self.model_search(route)).map(|search| search.kind);
+        self.picker_presentation.advance(page, interactive, now, immediate || self.forced_colors)
+    }
+
+    pub(super) fn suspend_picker(&mut self) {
+        self.picker_presentation.suspend();
+    }
+
     fn retire_command_drawer(&mut self) {
-        self.model_search = None;
+        self.picker_presentation.retire_scroll();
         self.command_generation = self.command_generation.saturating_add(1);
         self.command_hover.clear();
+        self.thinking_slider = None;
         self.resume_pointer_press = None;
         if self.workspace_key_press.is_some_and(|(_, action, _)| action.is_command_drawer()) {
             self.workspace_key_press = None;
@@ -597,13 +713,22 @@ impl InteractionPanel {
         self.hover.clear();
         self.queue_hover.clear();
         self.retire_command_drawer();
+        self.suspend_picker();
         cx.notify();
     }
     pub fn input_generation(&self) -> u64 { self.input_generation }
 
+    fn window_input_active(&self, window: &Window) -> bool {
+        // The headless platform has no active/visible OS window. Only the
+        // explicitly configured fixture substitutes those two platform bits.
+        #[cfg(test)]
+        if self.headless_input { return true; }
+        window.is_visible() && window.is_window_active()
+    }
+
     fn accepts_input(&self, activation: Activation, window: &Window) -> bool {
         self.input_generation != u64::MAX && activation.input_generation == self.input_generation
-            && window.is_visible() && window.is_window_active()
+            && self.window_input_active(window)
     }
     fn accepts_workspace(&self, activation: Activation, request: WorkspaceRequest, window: &Window) -> bool {
         self.accepts_input(activation, window)
@@ -642,6 +767,7 @@ impl InteractionPanel {
 
     pub fn set_controls(&mut self, controls: Option<WorkspaceControls>, cx: &mut Context<Self>) {
         if self.controls != controls {
+            self.picker_presentation.invalidate_copy();
             if self.auth_editor.as_ref().is_some_and(|editor|
                 controls.as_ref().filter(|controls| controls.auth_revision != u64::MAX)
                     .and_then(|controls| controls.auth_text.as_ref()) != Some(&editor.challenge)) {
@@ -655,6 +781,8 @@ impl InteractionPanel {
             if !self.controls.iter().flat_map(WorkspaceControls::command_actions)
                 .eq(controls.iter().flat_map(WorkspaceControls::command_actions)) {
                 self.retire_command_drawer();
+            } else if self.controls.as_ref().map(|controls| controls.revision) != controls.as_ref().map(|controls| controls.revision) {
+                self.thinking_slider = None;
             }
             self.controls = controls;
             cx.notify();
@@ -691,6 +819,7 @@ impl InteractionPanel {
         self.hover.clear();
         self.queue_hover.clear();
         self.retire_command_drawer();
+        self.suspend_picker();
         if let Some(next) = self.model.scope_generation.checked_add(1) { self.model.scope_generation = next; }
         else { self.model.closed.insert(epoch); }
         cx.notify();
@@ -834,26 +963,35 @@ impl InteractionPanel {
         let keys: Vec<_> = self.model.cards.keys().filter(|key| external && self.model.visible(key)).cloned().collect();
         let scope_generation = self.model.scope_generation;
         let input_generation = self.input_generation;
-        let input_active = input_generation != u64::MAX && window.is_visible() && window.is_window_active();
+        let input_active = input_generation != u64::MAX && self.window_input_active(window);
         if external && input_active && self.auth_input_generation != u64::MAX && self.auth_editor.is_none()
             && let Some(challenge) = self.controls.as_ref().filter(|controls| controls.auth_revision != u64::MAX)
                 .and_then(|controls| controls.auth_text.clone()) {
             self.auth_editor = Some(AuthEditor::new(challenge, window, cx));
         }
-        if command_only && self.controls.as_ref().is_some_and(WorkspaceControls::picker_open)
-            && self.model_search.is_none() {
-            let input = cx.new(|cx| {
-                let mut input = InputState::new(window, cx);
-                input.set_accessibility(InputAccessibility::new(Some(gpui::Role::TextInput))
-                    .with_label(Some("搜索模型或思考等级".into())));
-                input
-            });
-            let subscription = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) { cx.notify(); }
-            });
-            self.model_search = Some((input, subscription));
+        let scale = self.thinking_scale.as_ref().filter(|scale| !scale.levels.is_empty() && self.controls.as_ref().is_some_and(|controls|
+            controls.actions.iter().any(|(action, _)| *action == WorkspaceAction::Model(scale.token, ModelAction::Close))));
+        let thinking = scale.is_some() || self.model_search.as_ref()
+            .is_some_and(|(_, search)| search.kind == ModelSearchKind::Thinking);
+        let now = self.started.elapsed().as_secs_f64();
+        let slider = if command_only {
+            if let Some(scale) = scale {
+                let enabled = interactive && input_active && self.command_generation != u64::MAX
+                    && self.controls.as_ref().is_some_and(|controls| controls.actions.iter().any(|(action, _)|
+                        matches!(action, WorkspaceAction::Model(token, ModelAction::Choose(_)) if *token == scale.token)));
+                if self.thinking_slider.as_ref().is_none_or(|slider| !slider.matches(scale, self.command_generation, enabled)) {
+                    self.thinking_slider = Some(ThinkingSlider::new(scale.clone(), self.command_generation, enabled, window, cx));
+                }
+                self.thinking_slider.as_mut().map(|slider| slider.render(palette, now, window, cx))
+            } else {
+                self.thinking_slider = None;
+                None
+            }
+        } else { None };
+        let model_query = if thinking { "" } else { self.model_query.as_str() };
+        if command_only && let (Some((_, search)), Some(controls)) = (&self.model_search, &self.controls) {
+            self.picker_presentation.capture(search.kind, controls, model_query, scale);
         }
-        let model_query = self.model_search.as_ref().map(|(input, _)| input.read(cx).value().to_lowercase()).unwrap_or_default();
         let auth_input_generation = self.auth_input_generation;
         let has_tickets = self.tickets.is_some();
         let hover = match surface {
@@ -863,7 +1001,7 @@ impl InteractionPanel {
         };
         let mut buttons = ButtonFrame {
             previous: std::mem::take(hover), current: hover,
-            palette, now: self.started.elapsed().as_secs_f64(), immediate: cx.reduce_motion(),
+            palette, now, immediate: cx.reduce_motion(),
             active: input_active && interactive, glass: command_only, animating: false, panel: cx.weak_entity(),
         };
         let mut panel = div().w_full().flex().flex_col().gap_2();
@@ -881,10 +1019,10 @@ impl InteractionPanel {
             for (action, label) in controls.actions.iter().filter(|(action, _)| match surface {
                 Surface::External => action.is_external(),
                 Surface::Queue(_) => action.is_queue(),
-                Surface::Command(_) => action.is_command_drawer(),
+                Surface::Command(_) => action.is_command_drawer() && !matches!(action, WorkspaceAction::Model(_, ModelAction::Close)),
             }).chain(auth_submit.iter()) {
                 if matches!(action, WorkspaceAction::Model(_, ModelAction::Choose(_) | ModelAction::Current(_)))
-                    && !label.to_lowercase().contains(&model_query) { continue; }
+                    && (thinking || !command_drawer::matches_query(label, model_query)) { continue; }
                 let auth = action.is_auth();
                 let submit_text = *action == WorkspaceAction::SubmitAuthText;
                 let check_ime = auth || action.is_queue() || action.is_command_drawer();
@@ -894,7 +1032,6 @@ impl InteractionPanel {
                 let id = match action {
                     WorkspaceAction::RetrySessions => "backend-retry-sessions", WorkspaceAction::RetryHistory => "backend-retry-history",
                     WorkspaceAction::EarlierHistory => "backend-earlier-history", WorkspaceAction::LaterHistory => "backend-later-history",
-                    WorkspaceAction::RefreshRuntime => "backend-state",
                     WorkspaceAction::RefreshGates => "backend-gates",
                     WorkspaceAction::RetryDraft => "backend-draft-retry",
                     WorkspaceAction::CloneSession(..) => "backend-slash-clone-action",
@@ -903,6 +1040,7 @@ impl InteractionPanel {
                     WorkspaceAction::CancelSlashMode(..) => "backend-cancel-slash-mode",
                     WorkspaceAction::DraftMedia => "backend-draft-media",
                     WorkspaceAction::OpenModels => "backend-open-models",
+                    WorkspaceAction::Model(_, ModelAction::Choose(_) | ModelAction::Current(_)) => "backend-model-option",
                     WorkspaceAction::Model(..) => "backend-model-action",
                     WorkspaceAction::Resume(_, ResumeAction::Choose(_)) => "backend-resume-choice",
                     WorkspaceAction::Resume(_, ResumeAction::Cancel) => "backend-resume-cancel",
@@ -935,7 +1073,12 @@ impl InteractionPanel {
                 let press_visible = visible.clone();
                 let click_visible = visible.clone();
                 let button = buttons.button(&button_key, activation, id, 0, label.clone(), disabled)
-                    .when(current_model, |button| button.border_color(rgb(c.accent)).styles(|styles| styles.disabled(|style| style.opacity(1.))))
+                    .when(id == "backend-model-option", |button| {
+                        button.child(command_drawer::model_card_content(label, palette, current_model))
+                    })
+                    .when(current_model, |button| button.aria_selected(true)
+                        .when(palette == NativePalette::Contrast, |button| button.bg(rgb(c.raised)))
+                        .styles(|styles| styles.disabled(|style| style.opacity(1.))))
                     .when(checked_key, |button| button
                         // GPUI Button still owns the focused down/up conversion. This
                         // witness rejects repeats and character-input (IME) keydowns.
@@ -1018,7 +1161,12 @@ impl InteractionPanel {
                 } else {
                     format!("{}-{}", button_key.id, request.revision)
                 };
-                let child = div().id(button_id).child(button);
+                let child = div().id(button_id).when(id == "backend-model-option", |row| {
+                    row.relative().min_w_0().w_full().when(palette != NativePalette::Contrast, |row| {
+                        use crate::controls::content_glass::{SurfaceLevel, surface};
+                        row.child(surface(SurfaceLevel::Raised, command_drawer::MODEL_CARD_RADIUS))
+                    })
+                }).child(button);
                 if !external {
                     let hover_key = (button_key, activation, id, 0);
                     let needs_retire = buttons.current.get(&hover_key)
@@ -1044,8 +1192,7 @@ impl InteractionPanel {
             }
             if command_only {
                 if buttons.animating { window.request_animation_frame(); }
-                return commands.render(controls, self.clone_label.as_ref(), palette, interactive,
-                    self.model_search.as_ref().map(|(input, _)| Input::new(input).into_any_element()));
+                return commands.render(controls, self.clone_label.as_ref(), palette, interactive, model_query, slider, &self.picker_presentation);
             }
             if queue_only {
                 if buttons.animating { window.request_animation_frame(); }
@@ -1120,7 +1267,9 @@ impl InteractionPanel {
             let toggle = key.clone();
             let escape = key.clone();
             let mut view = div().id(format!("interaction-card-{}-{:?}-{}-{}-{scope_generation}-{input_generation}", key.epoch, key.kind, key.id, card.incarnation)).w_full().flex().flex_col().gap_2().p_3()
-                .rounded(px(CARD_RADIUS)).border_1().border_color(rgb(c.border)).bg(rgb(c.panel)).text_color(rgb(c.text))
+                .relative().rounded(px(CARD_RADIUS)).text_color(rgb(c.text))
+                .when(palette == NativePalette::Contrast, |d| d.bg(rgb(c.panel)).border_1().border_color(rgb(c.border)))
+                .when(palette != NativePalette::Contrast, |d| d.child(layer_surface(SurfaceLevel::Raised, CARD_RADIUS)))
                 .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" && this.accepts_input(activation, window)
                         && this.model.current(&escape, activation) && this.model.cards[&escape].expanded {
@@ -1177,8 +1326,14 @@ impl InteractionPanel {
                     } }
                 }
                 if editable { if let Some(input) = &card.input {
-                    view = view.child(InputBase::new("interaction-answer").w_full().p_2().rounded(px(8.)).border_1().border_color(rgb(c.border)).bg(rgb(c.surface))
-                        .focused(input.focus_handle(cx).is_focused(window)).child(Textarea::new(input)));
+                    let contrast = palette == NativePalette::Contrast;
+                    view = view.child(InputBase::new("interaction-answer").relative().w_full().p_2().rounded(px(8.)).border_0()
+                        .when(contrast, |field| field.bg(rgb(c.surface)).border_1().border_color(rgb(c.border)))
+                        .when(!contrast, |field| field.child(layer_surface(SurfaceLevel::Raised, 8.)))
+                        .focused(input.focus_handle(cx).is_focused(window))
+                        .styles(|styles| styles.focused(|style| style.border_1().border_color(rgb(c.accent))
+                            .when(contrast, |style| style.border_2())))
+                        .child(Textarea::new(input)));
                 } }
                 if card.custom {
                     let k = key.clone();

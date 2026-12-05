@@ -6,12 +6,18 @@ import { AgentBridge } from '../../../src/main/agent/agent-bridge'
 import type { BackendRecord, BackendSessionInfoSnapshot } from '../../../src/main/agent/types'
 import type { LiveMessageIdentityScope } from '../../../src/main/agent/live-session-state'
 import { RunStore } from '../../../src/main/run-store'
-import { PION_MESSAGE_IDENTITY_TYPE } from '../../../src/shared/message-identities'
+import { PION_MESSAGE_IDENTITY_TYPE, type MessageIdentity } from '../../../src/shared/message-identities'
+import { nativeUserAppendEvent } from '../../../src/host/native/conversation/history-live-evidence'
 
-async function fixture() {
+async function fixture(native = false) {
   const store = new RunStore(join(tmpdir(), `pion-identity-${randomUUID()}.json`))
   await store.load()
-  const bridge = new AgentBridge(store)
+  const bridge = new AgentBridge(store, undefined, undefined, undefined, undefined, native ? {
+    nativeScopedEvents: true, userDataPath: () => join(tmpdir(), 'pion-identity-profile'),
+    sdkAgentDirPath: () => join(tmpdir(), 'pion-identity-sdk'),
+    writeClipboardText: () => { throw new Error('unexpected clipboard action') },
+    openExternal: () => { throw new Error('unexpected external action') }
+  } : undefined)
   const internal = bridge as unknown as {
     backendPool: { add(backend: BackendRecord): void }
     historyRevision: number
@@ -24,7 +30,9 @@ async function fixture() {
     refreshRunCheckpoint(): Promise<unknown>
     pushSessionInfo(): Promise<unknown>
     refreshSidebarSessions(): Promise<unknown>
-    dispatchNextLocalFollowUp(): void
+    dispatchNextLocalFollowUp(backend: BackendRecord): void
+    scheduleCapabilityApplications(): void
+    applyCapabilitySettings(backend: BackendRecord, resourceGeneration: number): Promise<void>
   }
   for (const method of ['syncBackendSession', 'refreshRunCheckpoint', 'pushSessionInfo', 'refreshSidebarSessions'] as const) {
     vi.spyOn(internal, method).mockResolvedValue(undefined)
@@ -61,7 +69,95 @@ async function fixture() {
   return { internal, backend, client, getState, scope, emit, lifecycle, receipt, entryId }
 }
 
+function userAppend(scope: Partial<Pick<MessageIdentity, 'runtimeId' | 'cwd' | 'sessionId' | 'sessionPath'>> = {}) {
+  const owner = { runtimeId: 'runtime', cwd: '/project', sessionId: 'session', sessionPath: '/session', ...scope }
+  const message = { role: 'user' as const, timestamp: 42, content: [{ type: 'text' as const, text: 'first input' }] }
+  return nativeUserAppendEvent({ type: 'message', id: 'first-entry', parentId: null,
+    timestamp: '2026-01-01T00:00:00.000Z', message }, message, `${owner.runtimeId}:message:1`, owner)!
+}
+
+function emitUserLifecycle(h: Awaited<ReturnType<typeof fixture>>, append: ReturnType<typeof userAppend>) {
+  for (const type of ['message_start', 'message_end']) {
+    h.emit({ type, message: append.message, _pionSdkUserAppendSource: true })
+  }
+}
+
 describe('native message identity scope from existing runtime receipts', () => {
+  it('publishes the first user append once before streaming from the prepare cache without another state query', async () => {
+    const h = await fixture(true)
+    const send = vi.fn()
+    Object.assign(h.internal, { win: { webContents: { send } } })
+    const append = userAppend()
+    emitUserLifecycle(h, append)
+    h.emit(userAppend({ sessionId: 'other-session' }))
+    expect(send).not.toHaveBeenCalled()
+    expect(h.backend.liveState?.snapshot('/project', '/session').events ?? []).toEqual([])
+    h.emit(append)
+    const row = h.backend.liveState!.snapshot('/project', '/session').events[0]
+    expect(row).toMatchObject({ type: 'message_start', message: { role: 'user', _pionNativeEntryId: 'first-entry' } })
+    expect(send).toHaveBeenCalledTimes(1)
+    if (!('message' in row)) throw new Error('native user row missing')
+    expect(send.mock.calls[0][1]).toMatchObject({ type: 'message_end', message: row.message })
+    h.emit(append)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(h.backend.liveState!.snapshot('/project', '/session').events).toEqual([row])
+    expect(h.getState).not.toHaveBeenCalled()
+  })
+
+  it('publishes a resumed background append after capability replacement without refreshing its old STATE cache', async () => {
+    const h = await fixture(true)
+    const send = vi.fn()
+    Object.assign(h.internal, { win: { webContents: { send } }, capabilitySettings: {},
+      activeKey: 'foreground', activeCwd: '/other-project', activeSessionPath: '/foreground' })
+    const old = h.internal.sessionInfoSnapshots.get(h.backend)!
+    const capability = h.backend.capability!
+    Object.assign(capability, { requestedRevision: 2, appliedRevision: 1, state: 'pending' })
+    let finishReplacement!: () => void
+    const replacement = new Promise<void>(resolve => { finishReplacement = resolve })
+    const apply = vi.spyOn(h.internal, 'applyCapabilitySettings').mockImplementationOnce(async backend => {
+      await replacement
+      // Stand in for the SDK-backed apply, leaving the Bridge's actual epoch
+      // publication and queue resumption in place on the same RpcClient.
+      capability.notice = { ...capability.notice!, revision: 2, runtimeId: 'replacement' }
+      backend.capabilityNoticeEpoch = capability.epoch
+      capability.appliedRevision = 2
+      capability.state = 'applied'
+    })
+    const append = userAppend({ runtimeId: 'replacement' })
+    let resume!: () => void
+    const resumed = new Promise<void>(resolve => { resume = resolve })
+    const dispatch = vi.mocked(h.internal.dispatchNextLocalFollowUp).mockImplementationOnce(() => {
+      emitUserLifecycle(h, append)
+      resume()
+    })
+    h.internal.scheduleCapabilityApplications()
+    await Promise.resolve()
+    expect(capability.applyPromise).toBeDefined()
+    h.emit(userAppend())
+    expect(send).not.toHaveBeenCalled()
+    finishReplacement()
+    await resumed
+    expect(apply).toHaveBeenCalledTimes(1)
+    expect(dispatch).toHaveBeenCalledWith(h.backend)
+    expect(capability.epoch).not.toBe(old.capabilityEpoch)
+    expect(h.internal.sessionInfoSnapshots.get(h.backend)).toBe(old)
+    expect(h.scope()).toBeUndefined()
+    h.emit(userAppend()) // Same client and path, retired runtime.
+    h.emit(userAppend({ runtimeId: 'replacement', sessionPath: '/foreground' }))
+    h.emit(userAppend({ runtimeId: 'replacement', cwd: '/other-project' }))
+    expect(send).not.toHaveBeenCalled()
+    h.emit(append)
+    h.emit(append)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0][1]).toMatchObject({ type: 'message_end',
+      message: { _pionNativeEntryId: 'first-entry', content: append.message.content },
+      _pionLive: { cwd: '/project', sessionPath: '/session' } })
+    expect(h.backend.liveState?.snapshot('/project', '/session').events).toMatchObject([
+      { type: 'message_start', message: { _pionNativeEntryId: 'first-entry' } }
+    ])
+    expect(h.getState).not.toHaveBeenCalled()
+  })
+
   it('feeds the positively cached runtime/session scope into actual root event projection', async () => {
     const h = await fixture()
     expect(h.scope()).toEqual({ runtimeId: 'runtime', cwd: '/project', sessionId: 'session', sessionPath: '/session' })

@@ -10,7 +10,7 @@ import type { NativeTextReferenceStore } from '../media/text-references'
 import { nativeDisplayPayload } from './display-payload'
 
 export interface NativeDraftServicePorts {
-  store: Pick<NativeDraftStore, 'load' | 'save' | 'clear' | 'list' | 'hasPending'>
+  store: Pick<NativeDraftStore, 'load' | 'save' | 'clear' | 'discardLocal' | 'list' | 'hasPending'>
   attachments: Pick<NativeAttachmentStore, 'snapshot' | 'restore' | 'release'>
   textReferences: Pick<NativeTextReferenceStore, 'snapshot' | 'restore' | 'release'>
   owner: { assertCurrent(): void }
@@ -24,7 +24,7 @@ export interface NativeDraftDisplay extends NativeDraftWriteReceipt {
   attachments: NativeAttachmentReceipt[]
   references: NativeTextReferenceReceipt[]
 }
-export type NativeDraftServiceResult = NativeDraftDisplay | (NativeDraftWriteReceipt & { target: NativeConversationTarget }) | NativeDraftListPage
+export type NativeDraftServiceResult = NativeDraftDisplay | NativeDraftListPage | (NativeDraftWriteReceipt & { target?: NativeConversationTarget })
 interface SelectionReceipt {
   target: NativeConversationTarget
   scope: NativeConversationTarget
@@ -34,7 +34,7 @@ interface SelectionReceipt {
   attemptedLoad?: string
   key?: NativeDraftKey
   revision?: number
-  clearTarget?: NativeConversationTarget
+  acceptedClear?: { target: NativeConversationTarget }
 }
 function fail(): never { throw new Error('Native draft source rejected') }
 function sameSnapshot(a: NativeDraftSnapshot | undefined, b: NativeDraftSnapshot | null): boolean {
@@ -71,9 +71,14 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
   const loadedKeys = new Map<string, SelectionReceipt>()
   const uncertainWrites = new Map<string, { revision: number; clear: boolean; snapshot?: NativeDraftSnapshot }>()
   const pending = new Set<Promise<unknown>>()
-  // Immutable display metadata only; writes remain governed by load/latest CAS.
-  // Tokens associate this connection's captured list object and exact position.
+  const clearingAllocations = new Set<string>()
+  const discarding = new Set<string>()
+  const discarded = new Set<string>()
+  // Captured display metadata only; explicit discard suppresses an old row
+  // without changing cursor positions. Writes still use the Store's latest CAS.
   let listing: { rows: NativeDraftWriteReceipt[]; position: number; cursor: string | null } | undefined
+  // Index only the local rows actually returned, not the private paginated suffix.
+  const listedLocalRevisions = new Map<string, number>()
   const owner = (): void => { ports.owner.assertCurrent(); if (retired) fail() }
   const source = (receipt: SelectionReceipt): void => {
     owner()
@@ -96,15 +101,15 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
     if (!active || !sameTarget(active, scope)) fail()
     if (selected?.live && sameTarget(selected.target, intent)) { selected.scope = scope; return }
     for (const receipt of receipts) {
-      if (receipt.clearTarget && sameScope(receipt.clearTarget, scope)) {
-        // Only the private acceptedSend receipt can cross the allocation's fresh
-        // select. Preserve its original key/CAS, never its old save authority.
-        receipt.clearTarget = scope
+      if (receipt.acceptedClear && sameScope(receipt.acceptedClear.target, scope)) {
+        // New clears need this target. An already admitted allocation clear
+        // retains the same private Send receipt and its original reply target.
+        receipt.acceptedClear.target = scope
         continue
       }
       // Null targets share a cwd; their distinct local keys become known only
       // at load/bind. Retire that key there, preserving other hidden local drafts.
-      if (!receipt.clearTarget && receipt.key && (!sameScope(receipt.target, intent) || intent.sessionPath === null)) continue
+      if (!receipt.acceptedClear && receipt.key && (!sameScope(receipt.target, intent) || intent.sessionPath === null)) continue
       receipt.live = false
       receipts.delete(receipt)
       if (receipt.key && keys.get(nativeDraftKeyId(receipt.key)) === receipt) keys.delete(nativeDraftKeyId(receipt.key))
@@ -132,6 +137,7 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
       const cursor = `draft-list-${randomUUID()}`
       let position = snapshot.position
       while (position < snapshot.rows.length) {
+        if (discarded.has(nativeDraftKeyId(snapshot.rows[position].key))) { position++; continue }
         const candidate = [...rows, snapshot.rows[position]]
         // Charge the real display projector, including full response envelope.
         // Reserve a cursor even for a final page; no path/identity clipping.
@@ -143,8 +149,31 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
         rows.push(snapshot.rows[position++])
       }
       const nextCursor = position < snapshot.rows.length ? cursor : null
+      for (const row of rows) {
+        if (row.present && row.key.localDraftId !== null) listedLocalRevisions.set(nativeDraftKeyId(row.key), row.revision)
+      }
       snapshot.position = position; snapshot.cursor = nextCursor
       return { drafts: rows, nextCursor }
+    }
+    if (method === 'drafts.discardLocal') {
+      const params = parseNativeDraftParams(method, raw)
+      const id = nativeDraftKeyId(params.key)
+      if (discarding.has(id) || discarded.has(id) || clearingAllocations.has(id) || uncertainWrites.has(id)) fail()
+      const { expectedRevision } = params
+      if (expectedRevision !== 0 && loadedKeys.get(id)?.revision !== expectedRevision
+        && listedLocalRevisions.get(id) !== expectedRevision) fail()
+      // All on-disk records (including tombstones) have positive revisions.
+      // CAS 0 can only succeed through the Store's absence no-op.
+      discarding.add(id)
+      const guard = () => { owner(); if (keys.get(id)?.acceptedClear || uncertainWrites.has(id)) fail() }
+      try {
+        const result = await ports.store.discardLocal(raw, guard)
+        discarded.add(id)
+        const receipt = keys.get(id)
+        if (receipt) { receipt.live = false; receipts.delete(receipt); keys.delete(id) }
+        loadedKeys.delete(id); listedLocalRevisions.delete(id)
+        return result
+      } finally { discarding.delete(id) }
     }
     const parsed = parseDesktopJson(raw, method === 'drafts.save' && typeof raw === 'string' ? Math.max(192 * 1024, raw.length) : 192 * 1024)
     if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) fail()
@@ -152,10 +181,13 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
     const intent = target(targetValue)
     const params = parseNativeDraftParams(method, JSON.stringify(rest))
     const id = nativeDraftKeyId(params.key)
+    const available = () => { if (discarding.has(id) || discarded.has(id)) fail() }
+    available()
     if (method === 'drafts.load' || method === 'drafts.bind') {
       const receipt = selected
       if (!receipt || !sameTarget(intent, receipt.target) || !sameScope(params.key, intent)) fail()
-      const guard = current(receipt); guard()
+      const selectedGuard = current(receipt)
+      const guard = () => { available(); selectedGuard() }; guard()
       if (receipt.key && nativeDraftKeyId(receipt.key) !== id) fail()
       // Metadata bind may recover an existing persisted identity, or a local key
       // previously admitted by this connection. It grants draft-only authority.
@@ -183,7 +215,7 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
         if (previous && previous !== receipt) { previous.live = false; receipts.delete(previous) }
         receipt.loadGeneration += 1
         receipt.key = { ...loaded.key }; receipt.revision = loaded.revision; receipt.scope = scope
-        receipt.writable = true; receipt.clearTarget = undefined
+        receipt.writable = true; receipt.acceptedClear = undefined
         keys.set(id, receipt); loadedKeys.set(id, receipt)
         // No restore: the existing Entity owns current text/IME/chips. Snapshot
         // IDs already owned in the same conversation remain valid by Store scope.
@@ -220,7 +252,7 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
       if (previous && previous !== receipt) { previous.live = false; receipts.delete(previous) }
       receipt.loadGeneration += 1
       receipt.key = { ...loaded.key }; receipt.revision = loaded.revision; receipt.scope = scope
-      receipt.writable = true; receipt.clearTarget = undefined
+      receipt.writable = true; receipt.acceptedClear = undefined
       keys.set(id, receipt); loadedKeys.set(id, receipt); uncertainWrites.delete(id)
       return { key: loaded.key, revision: loaded.revision, present: loaded.present, target: intent,
         text: loaded.snapshot?.text ?? '', attachments, references }
@@ -229,19 +261,26 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
     const receipt = keys.get(id)
     if (!receipt || !receipt.key || receipt.revision !== expectedRevision) fail()
     source(receipt)
-    const acceptedClear = method === 'drafts.clear' && receipt.clearTarget && sameTarget(intent, receipt.clearTarget)
-    if (receipt.clearTarget && !acceptedClear) fail()
+    const accepted = receipt.acceptedClear
+    const acceptedClear = method === 'drafts.clear' && accepted && sameTarget(intent, accepted.target)
+    if (accepted && !acceptedClear) fail()
     if (!sameTarget(intent, receipt.target) && !acceptedClear) fail()
     if (!sameScope(params.key, intent) && !acceptedClear) fail()
+    const allocation = acceptedClear && params.key.localDraftId !== null && intent.sessionPath !== null ? accepted : undefined
+    if (allocation && clearingAllocations.has(id)) fail()
     const loadGeneration = receipt.loadGeneration
     const guard = () => {
       source(receipt)
       if (receipt.loadGeneration !== loadGeneration) fail()
       if (method === 'drafts.save' && !receipt.writable) fail()
-      if (method === 'drafts.clear' && ((!receipt.writable && !receipt.clearTarget)
-        || (receipt.clearTarget && !sameTarget(intent, receipt.clearTarget)))) fail()
+      if (method === 'drafts.clear') {
+        const currentClear = receipt.acceptedClear
+        if (allocation ? currentClear !== allocation
+          : currentClear ? !sameTarget(intent, currentClear.target) : !receipt.writable) fail()
+      }
     }
     guard()
+    if (allocation) clearingAllocations.add(id)
     let result: NativeDraftWriteReceipt
     const attempt: { revision: number; clear: boolean; snapshot?: NativeDraftSnapshot } = {
       revision: expectedRevision, clear: method === 'drafts.clear'
@@ -262,23 +301,26 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
     } catch (error) {
       uncertainWrites.set(id, attempt)
       throw error
+    } finally {
+      if (allocation) clearingAllocations.delete(id)
     }
     uncertainWrites.delete(id)
     // A positive Store receipt remains a published fact across UI selection.
     receipt.revision = result.revision
-    if (method === 'drafts.clear') receipt.clearTarget = undefined
+    if (method === 'drafts.clear') receipt.acceptedClear = undefined
     return { ...result, target: intent }
   }
   return {
     selected: selectedTarget,
     captureTextSource(intent: NativeConversationTarget, key: NativeDraftKey, revision: number): () => void {
-      const receipt = keys.get(nativeDraftKeyId(key))
+      const id = nativeDraftKeyId(key)
+      const receipt = keys.get(id)
       if (!receipt || !sameTarget(receipt.target, intent) || !sameScope(key, intent)
-        || receipt.revision !== revision || !receipt.writable || receipt.clearTarget) fail()
+        || receipt.revision !== revision || !receipt.writable || receipt.acceptedClear) fail()
       const generation = receipt.loadGeneration
       const guard = () => {
         source(receipt)
-        if (!receipt.writable || receipt.clearTarget || receipt.revision !== revision || receipt.loadGeneration !== generation) fail()
+        if (discarding.has(id) || !receipt.writable || receipt.acceptedClear || receipt.revision !== revision || receipt.loadGeneration !== generation) fail()
       }
       guard(); return guard
     },
@@ -290,7 +332,7 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
       const guard = current(receipt)
       const check = () => {
         guard()
-        if (pending.size || !receipt.writable || receipt.clearTarget || receipt.loadGeneration !== generation
+        if (pending.size || !receipt.writable || receipt.acceptedClear || receipt.loadGeneration !== generation
           || !receipt.key || nativeDraftKeyId(receipt.key) !== id || receipt.revision !== expectedRevision || uncertainWrites.has(id)) fail()
       }
       check()
@@ -306,7 +348,7 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
       if (actual.cwd !== original.cwd || actual.selectionRevision !== original.selectionRevision) fail()
       receipt.scope = actual
       receipt.writable = false
-      receipt.clearTarget = actual
+      receipt.acceptedClear = { target: actual }
     },
     execute(method: NativeDraftMethod | 'drafts.list', raw: unknown): Promise<NativeDraftServiceResult> {
       const actual = execute(method, raw)

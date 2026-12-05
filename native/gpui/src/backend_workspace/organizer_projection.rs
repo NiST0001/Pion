@@ -19,6 +19,15 @@ pub(super) struct SidebarOrganizer {
     initial: Option<InitialOrganization>,
 }
 impl SidebarOrganizer {
+    pub(super) fn catalog_layouts(&self, epoch: u64, catalog: &crate::project_catalog::ProjectCatalog)
+        -> BTreeMap<String, SidebarOrganizerProjection>
+    {
+        let Some(initial) = &self.initial else { return BTreeMap::new(); };
+        catalog.projects.iter().flat_map(|project| &project.branches)
+            .filter(|branch| initial.worktrees.contains_key(&branch.cwd))
+            .map(|branch| (branch.cwd.clone(), initial.projection(epoch, &branch.cwd))).collect()
+    }
+
     pub(super) fn load(profile: &Path, cwd: &str) -> Self {
         Self { catalog_cwd: cwd.into(), routes_published: Cell::new(None), initial: InitialOrganization::read(profile) }
     }
@@ -191,7 +200,7 @@ fn live_projection(projection: &OrganizerProjection) -> SidebarOrganizerProjecti
 }
 
 impl Workspace {
-    fn organizer_ready(&self) -> bool {
+    pub(super) fn organizer_ready(&self) -> bool {
         let owner = self.owner.borrow();
         self.chat.interactive() && owner.state() == OwnerState::Ready && owner.connection_epoch() == self.chat.epoch()
     }
@@ -206,10 +215,10 @@ impl Workspace {
         let can_open = ready && active && target.is_some_and(|target| target.cwd == cwd);
         let revision = self.chat.route_catalog_revision();
         let published = &self.sidebar_organizer.routes_published;
-        let owner_changed = sidebar.update(cx, |view, cx| {
+        let needs_projection = sidebar.update(cx, |view, cx| {
             let owner_changed = view.set_organizer_owner(epoch, cwd, can_open);
-            let routes_changed = if self.sidebar_organizer.catalog_cwd == cwd && (owner_changed
-                || revision == u64::MAX || published.get() != Some((epoch, revision)))
+            let routes_changed = if self.sidebar_organizer.catalog_cwd == cwd
+                && (revision == u64::MAX || published.get() != Some((epoch, revision)))
             {
                 let changed = view.set_organizer_routes(cwd, self.chat.pending_routes()
                     .filter(|(scope, _, _, _)| *scope == cwd)
@@ -218,9 +227,11 @@ impl Workspace {
                 changed
             } else { false };
             if owner_changed || routes_changed { cx.notify(); }
-            owner_changed
+            // A click temporarily revokes organizer commands while select is
+            // pending. That command gate is independent of the loaded layout.
+            owner_changed && view.needs_organizer_projection()
         });
-        if owner_changed {
+        if needs_projection {
             let initial = self.sidebar_organizer.initial.as_ref();
             let live = self.workbench().and_then(|view| view.read(cx).organizer_projection(epoch, cwd, cx));
             let projection = match live {
@@ -238,6 +249,11 @@ impl Workspace {
             || self.workbench_destination_pending() { return false; }
         let scope = self.workbench_scope(true);
         let Some(target) = scope.target.filter(|target| scope.active && target.cwd == intent.cwd) else { return false; };
+        if let Some(row) = &intent.row {
+            return intent.page == OrganizerPage::SelectedSession && intent.path == row.target.session_path
+                && self.chat.draft_selection_ready() && row.selection == scope.selection && row.target == target
+                && self.chat.registered_session_targets().any(|(route, current)| route == row.route && current == &row.target);
+        }
         match (intent.page, intent.path.as_deref()) {
             (OrganizerPage::SelectedSession, Some(path)) => target.session_path.as_deref() == Some(path) && target.session_id.is_some(),
             (OrganizerPage::Archive | OrganizerPage::NewFolder, None) => true,

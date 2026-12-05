@@ -1,7 +1,9 @@
-import { lstat, mkdtemp, rm } from 'node:fs/promises'
+import { lstat, mkdtemp, rename, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { CURRENT_SESSION_VERSION, SessionManager } from '@earendil-works/pi-coding-agent'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { AgentBridge } from '../../../../src/main/agent/agent-bridge'
 import { openAgentService, type AgentService } from '../../../../src/host/agent-service'
 import { AGENT_METHODS, parseAgentRequest } from '../../../../src/shared/desktop-protocol/agent'
 import { AGENT_READ_ONLY_METHODS } from '../../../../src/host/agent-read-only'
@@ -126,4 +128,98 @@ it('keeps ordinary service status compatible and propagates history failures wit
   await expect(service.request({ kind: 'request', id: 2, method: 'session.history.page', params: pageParams }))
     .rejects.toThrow('history source changed')
   expect(reader.page).toHaveBeenCalledTimes(1)
+})
+
+it('uses SDK identity for unbound Send and Resume, including changes at the same selection revision', async () => {
+  const { service } = await fixture(false)
+  const cwd = roots.at(-1)!
+  const existing = { ...target, cwd, sessionPath: join(cwd, 'session.jsonl') }
+  const timestamp = '2026-01-01T00:00:00.000Z'
+  const header = { type: 'session', version: CURRENT_SESSION_VERSION, cwd, id: existing.sessionId, timestamp }
+  const turn = { type: 'message', id: 'leaf', parentId: 'absent-parent', timestamp,
+    message: { role: 'user', content: 'fixture' } }
+  const save = async (h: typeof header, t: unknown = turn) => {
+    const replacement = join(cwd, 'replacement.jsonl')
+    await writeFile(replacement, `${JSON.stringify(h)}\n${JSON.stringify(t)}\n`)
+    await rename(replacement, existing.sessionPath)
+  }
+  const start = vi.spyOn(AgentBridge.prototype, 'start').mockRejectedValue(new Error('stop at startup boundary'))
+  const prepare = vi.spyOn(AgentBridge.prototype, 'prepareNativeConversation').mockImplementation(async (_target, guard, resume) => {
+    guard(); resume?.markInvoked()
+    return { sessionId: existing.sessionId, sessionFile: existing.sessionPath, isStreaming: false, messageCount: 1,
+      liveState: { cwd, sessionPath: existing.sessionPath, backendId: 'fixture', revision: 1, events: [] } }
+  })
+  const open = vi.spyOn(SessionManager, 'open')
+  const entries = vi.spyOn(SessionManager.prototype, 'getEntries')
+  const entry = vi.spyOn(SessionManager.prototype, 'getEntry')
+  const branch = vi.spyOn(SessionManager.prototype, 'getBranch')
+  let id = 0
+  const select = (target: typeof existing) => service.request({ kind: 'request', id: ++id, method: 'conversation.select', params: { target } })
+  const send = (target: typeof existing) => service.request({ kind: 'request', id: ++id, method: 'conversation.send',
+    params: { target, message: 'fixture', mode: 'build', kind: 'send' } })
+  const resume = (target: typeof existing, expectedLeafId = 'leaf') => service.request({ kind: 'request', id: ++id,
+    method: 'conversation.resume', params: { target, expectedLeafId } })
+  try {
+    // Let the SDK interpret the header version and incomplete ancestry.
+    await save({ ...header, version: CURRENT_SESSION_VERSION + 1 })
+    await select(existing)
+    await expect(send(existing)).resolves.toMatchObject({ phase: 'not-sent' })
+    expect(start).toHaveBeenCalledOnce()
+    await expect(send(existing)).resolves.toMatchObject({ phase: 'not-sent' })
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(open).toHaveBeenCalledOnce()
+
+    // Each request reads the current source even though selection did not change.
+    await rm(existing.sessionPath)
+    await expect(send(existing)).resolves.toMatchObject({ phase: 'not-sent' })
+    await writeFile(existing.sessionPath, '')
+    await expect(resume(existing)).resolves.toMatchObject({ phase: 'not-sent' })
+    expect(open).toHaveBeenCalledOnce()
+    expect(await lstat(existing.sessionPath)).toHaveProperty('size', 0)
+    await save({ ...header, cwd: join(cwd, 'different-project') })
+    await expect(send(existing)).resolves.toMatchObject({ phase: 'not-sent' })
+    await save({ ...header, id: 'different-session' })
+    await expect(resume(existing)).resolves.toMatchObject({ phase: 'not-sent' })
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(prepare).not.toHaveBeenCalled()
+
+    await save({ ...header, version: 1, cwd: `${cwd}/.` }, { type: turn.type, timestamp, message: turn.message })
+    await expect(send(existing)).resolves.toMatchObject({ phase: 'not-sent' })
+    expect(start).toHaveBeenCalledTimes(3)
+    const migrated = open.mock.results.at(-1)?.value as SessionManager
+    const leaf = migrated.getLeafId()
+    expect(leaf).toEqual(expect.any(String))
+    await expect(resume(existing, leaf!)).resolves.toMatchObject({ phase: 'accepted' })
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(existing, expect.any(Function), expect.objectContaining({ expectedLeafId: leaf }))
+    expect(entries).not.toHaveBeenCalled()
+    expect(entry).not.toHaveBeenCalled()
+    expect(branch).not.toHaveBeenCalled()
+    expect(reader.construct).not.toHaveBeenCalled()
+
+    // Restore mtime after an in-place same-size rewrite. History and input
+    // admission must observe the same replacement without reparsing it twice.
+    const bridge = prepare.mock.contexts[0] as AgentBridge
+    const fixed = new Date(timestamp)
+    const rewrite = async (id: string) => {
+      await writeFile(existing.sessionPath, `${JSON.stringify(header)}\n${JSON.stringify({ ...turn, parentId: null, id })}\n`)
+      await utimes(existing.sessionPath, fixed, fixed)
+    }
+    await rewrite('one')
+    const first = await bridge.getSessionHistorySnapshot(existing.sessionPath)
+    const stamp = await lstat(existing.sessionPath, { bigint: true })
+    await vi.waitFor(async () => {
+      await rewrite('two')
+      const next = await lstat(existing.sessionPath, { bigint: true })
+      expect([next.ino, next.size, next.mtimeNs]).toEqual([stamp.ino, stamp.size, stamp.mtimeNs])
+      expect(next.ctimeNs).not.toBe(stamp.ctimeNs)
+    })
+    const second = await bridge.getSessionHistorySnapshot(existing.sessionPath)
+    expect([first.leafId, second.leafId]).toEqual(['one', 'two'])
+    expect(second.sourceRevision).not.toBe(first.sourceRevision)
+    const opens = open.mock.calls.length
+    await bridge.validateNativeConversationSource(existing, () => {})
+    expect(open).toHaveBeenCalledTimes(opens)
+  } finally {
+    for (const spy of [start, prepare, open, entries, entry, branch]) spy.mockRestore()
+  }
 })

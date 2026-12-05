@@ -5,7 +5,7 @@
 //! page's frozen revision/cursor. Local epochs never come from response JSON.
 //! Decode raw bytes with agent_wire::parse_json to reject duplicate JSON keys.
 //! No IDs, revisions, SDK clocks or execution state are synthesized.
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 use serde_json::Value;
 use crate::chat_state::ChatScope;
 use crate::history_projection::HistoryCursor;
@@ -19,7 +19,8 @@ const DATE_LIMIT: f64 = 8_640_000_000_000_000.0;
 
 #[derive(Clone, Debug)]
 pub struct HistoryIndex {
-    pub landmarks: Vec<Landmark>,
+    /// Immutable after publication; a reticketed rail may share all row data.
+    pub landmarks: Arc<[Landmark]>,
     /// Physical selected-branch entries, including unsupported/non-user entries.
     pub total: u64,
     pub leaf_id: Option<String>,
@@ -27,22 +28,29 @@ pub struct HistoryIndex {
 }
 
 impl HistoryIndex {
-    /// Constructed exclusively from a completely accepted branch's projected rows.
+    pub(crate) fn physical_prefix(&self, end: u64) -> &[Landmark] {
+        &self.landmarks[..self.landmarks.partition_point(|item| item.entry_index < end)]
+    }
+
+    /// The caller supplies certified prefix landmarks and only the remaining
+    /// projected rows, or an empty prefix and every row on a fresh read.
     pub(crate) fn from_complete(rows: &[crate::chat_state::Entry], positions: &std::collections::BTreeMap<String, u64>,
         times: &std::collections::BTreeMap<crate::chat_state::EntryId, crate::conversation_time::MessageTime>,
-        cursor: &HistoryCursor, source_revision: String) -> Self {
+        cursor: &HistoryCursor, source_revision: String, prefix: &[Landmark]) -> Self {
         use crate::chat_state::{EntryId, Role};
-        let landmarks = rows.iter().filter(|row| row.role == Role::User).filter_map(|row| {
+        let suffix = rows.iter().filter(|row| row.role == Role::User).filter_map(|row| {
             let EntryId::Sdk(id) = &row.id else { return None; };
             let entry_index = *positions.get(id)?;
             let mut units = 0;
             let snippet = row.text.chars().take_while(|ch| { units += ch.len_utf16(); units <= SNIPPET_UNITS }).collect();
             Some((row, id, entry_index, snippet))
         }).enumerate().map(|(ordinal, (row, id, entry_index, snippet))| Landmark {
-            entry_id: id.clone(), entry_index, ordinal: ordinal as u64 + 1,
+            entry_id: id.clone(), entry_index, ordinal: prefix.len() as u64 + ordinal as u64 + 1,
             snippet, message_timestamp: times.get(&row.id).and_then(|time| time.timestamp),
-        }).collect();
-        Self { landmarks, total: cursor.total, leaf_id: cursor.leaf_id.clone(), source_revision }
+        });
+        let mut landmarks = prefix.to_vec();
+        landmarks.extend(suffix);
+        Self { landmarks: landmarks.into(), total: cursor.total, leaf_id: cursor.leaf_id.clone(), source_revision }
     }
 }
 
@@ -89,13 +97,24 @@ pub fn project_index(
     cursor: &HistoryCursor,
     value: &Value,
 ) -> Result<HistoryIndex, IndexError> {
-    project_index_part(expected, session_id, selection, revision, cursor, value, 0)
+    project_index_part(expected, session_id, selection, revision, cursor, value, 0).map(IndexPart::publish)
+}
+
+// Keep the legacy pager's growing collection mutable until its final receipt.
+struct IndexPart {
+    landmarks: Vec<Landmark>, total: u64, leaf_id: Option<String>, source_revision: String,
+}
+impl IndexPart {
+    fn publish(self) -> HistoryIndex {
+        HistoryIndex { landmarks: self.landmarks.into(), total: self.total,
+            leaf_id: self.leaf_id, source_revision: self.source_revision }
+    }
 }
 
 fn project_index_part(
     expected: &ChatScope, session_id: &str, selection: u64, revision: &str,
     cursor: &HistoryCursor, value: &Value, start: u64,
-) -> Result<HistoryIndex, IndexError> {
+) -> Result<IndexPart, IndexError> {
     if [expected.connection, expected.selection, expected.backend, expected.branch].contains(&0)
         || !text(&expected.cwd, 4096, false) || !text(&expected.session_path, 4096, false)
         || !text(session_id, 512, false) || selection == 0 || selection > SAFE_INTEGER
@@ -164,14 +183,14 @@ fn project_index_part(
             snippet: snippet.to_owned(), message_timestamp });
         previous = Some(entry_index);
     }
-    Ok(HistoryIndex { landmarks, total, leaf_id, source_revision: source_revision.to_owned() })
+    Ok(IndexPart { landmarks, total, leaf_id, source_revision: source_revision.to_owned() })
 }
 
 /// Private accumulation: only a complete, contiguous index is published to the rail.
 /// The frame budget applies to each part, never to the assembled index.
 #[derive(Default)]
 pub struct IndexPager {
-    index: Option<HistoryIndex>,
+    index: Option<IndexPart>,
     ids: BTreeSet<String>,
     total: Option<u64>,
     next: u64,
@@ -205,7 +224,7 @@ impl IndexPager {
         else { self.index = Some(part); }
         self.total = Some(total);
         self.next = end;
-        Ok(if end == total { self.index.take() } else { None })
+        Ok(if end == total { self.index.take().map(IndexPart::publish) } else { None })
     }
 }
 

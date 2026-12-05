@@ -3,7 +3,6 @@ import { expect, it, vi } from 'vitest'
 import { writeAtomicJson } from '../../../src/main/atomic-json-file'
 import { SessionOrganizationStore } from '../../../src/main/session-organization'
 
-vi.mock('electron', () => ({ app: { getPath: () => '/unused' } }))
 vi.mock('node:fs/promises', () => ({ readFile: vi.fn() }))
 vi.mock('../../../src/main/atomic-json-file', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../src/main/atomic-json-file')>(), writeAtomicJson: vi.fn()

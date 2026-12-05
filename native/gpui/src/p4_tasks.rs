@@ -9,6 +9,7 @@ use crate::{
     agent_wire::Response,
     business_wire::{BusinessPanelState, BusinessRequest, BusinessScope},
     conversation_state::ConversationTarget,
+    p4_models::panel_style,
     theme::NativePalette,
 };
 use child_session_view::{ChildProjection, ChildRow, ChildSurfaceEvent};
@@ -978,7 +979,7 @@ impl Render for RustTasksPanel {
             .flex_col()
             .gap_2()
             .p_3()
-            .bg(rgb(colors.panel))
+            .when(self.palette == NativePalette::Contrast, |d| d.bg(rgb(colors.panel)))
             .text_color(rgb(colors.text))
             .text_size(px(13.));
         // Replace only this workbench panel's controls, retaining its state and list scroll.
@@ -997,7 +998,7 @@ impl Render for RustTasksPanel {
             return root
                 .child(close)
                 .child(if child.current(self.transport.scope(), now) {
-                    child_session_view::read_only_body(child, &self.child_scroll, self.palette)
+                    child_session_view::read_only_body(child, &self.child_scroll, self.palette, cx)
                 } else {
                     div().child("子会话保留期限已结束。")
                 });
@@ -1014,10 +1015,12 @@ impl Render for RustTasksPanel {
                 .when(self.transport.busy(), |d| d.child("读取中…")))
                 .when_some(self.notice, |d, notice| d.child(div().text_color(rgb(colors.warm)).child(notice)))
                 .child(div().flex_1().min_h_0().flex().gap_2()
-                    .child(div().id("row-history-tree").flex_1().min_w_0().overflow_y_scroll()
-                        .track_scroll(&self.tree_scroll).p_2().bg(rgb(colors.surface)).child(self.task_group(true, enabled, cx)))
-                    .child(div().id("row-history-detail").flex_1().min_w_0().overflow_y_scroll()
-                        .track_scroll(&self.detail_scroll).p_2().bg(rgb(colors.background)).child(self.render_detail())));
+                    .child(task_column(self.palette, colors.surface, cx)
+                        .child(div().id("row-history-tree").size_full().overflow_y_scroll()
+                            .track_scroll(&self.tree_scroll).p_2().child(self.task_group(true, enabled, cx))))
+                    .child(task_column(self.palette, colors.background, cx)
+                        .child(div().id("row-history-detail").size_full().overflow_y_scroll()
+                            .track_scroll(&self.detail_scroll).p_2().child(self.render_detail()))));
         }
         let refresh = control(
             "p4-tasks-refresh",
@@ -1029,7 +1032,7 @@ impl Render for RustTasksPanel {
         .on_click(cx.listener(|this, _, _, cx| this.request(Read::Snapshot, cx)));
         let mut tree = div()
             .id("task-tree")
-            .flex_1()
+            .size_full()
             .min_h_0()
             .min_w_0()
             .overflow_y_scroll()
@@ -1038,7 +1041,6 @@ impl Render for RustTasksPanel {
             .flex_col()
             .gap_3()
             .p_2()
-            .bg(rgb(colors.surface))
             .child(self.task_group(false, enabled, cx))
             .child(self.task_group(true, enabled, cx));
         let mut runs = div()
@@ -1115,7 +1117,7 @@ impl Render for RustTasksPanel {
         tree = tree.child(children);
         let detail = div()
             .id("task-detail")
-            .flex_1()
+            .size_full()
             .min_h_0()
             .min_w_0()
             .overflow_y_scroll()
@@ -1124,7 +1126,6 @@ impl Render for RustTasksPanel {
             .flex_col()
             .gap_2()
             .p_2()
-            .bg(rgb(colors.background))
             .child(self.render_detail());
         root.child(
             div()
@@ -1152,8 +1153,8 @@ impl Render for RustTasksPanel {
                 .min_w_0()
                 .flex()
                 .gap_2()
-                .child(tree)
-                .child(detail),
+                .child(task_column(self.palette, colors.surface, cx).child(tree))
+                .child(task_column(self.palette, colors.background, cx).child(detail)),
         )
     }
 }
@@ -1207,6 +1208,11 @@ impl RustTasksPanel {
     }
 }
 
+fn task_column(palette: NativePalette, solid: u32, cx: &gpui::App) -> Div {
+    // Keep the material fixed to the viewport, outside its scrolling children.
+    panel_style::raised(div().flex_1().min_w_0().min_h_0(), palette, solid, 8., cx)
+}
+
 fn task_status(state: &str) -> &'static str {
     match state {
         "pending" => "待处理",
@@ -1235,13 +1241,15 @@ fn control(
         .px_2()
         .py_1()
         .rounded(px(6.))
-        .border_1()
-        .border_color(rgb(if selected {
-            colors.accent
-        } else {
-            colors.border
-        }))
-        .bg(rgb(colors.panel))
+        .border_0()
+        .when(palette == NativePalette::Contrast, |b| {
+            b.border_1().border_color(rgb(colors.border)).bg(rgb(colors.panel))
+        })
+        .when(selected, |b| b.bg(panel_style::highlight(palette, 0.24)))
+        .when(selected && palette == NativePalette::Contrast, |b| {
+            b.font_weight(gpui::FontWeight::BOLD)
+        })
         .text_color(rgb(if enabled { colors.text } else { colors.muted }))
+        .focus_visible(|style| style.underline())
         .child(div().min_w_0().truncate().child(label))
 }

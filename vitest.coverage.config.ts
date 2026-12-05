@@ -1,4 +1,3 @@
-import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vitest/config'
 import { discoverTestFiles } from './tests/test-files'
 
@@ -9,12 +8,11 @@ export default defineConfig({
     // avoiding both shared-suite pollution and cross-file V8 range-tree merging.
     // Inline configs deliberately do not extend this project-list config.
     projects: discoverTestFiles().map(file => ({
-      plugins: [react()],
       test: {
         name: file,
+        environment: 'node',
         include: [file],
         pool: 'threads',
-        setupFiles: ['tests/setup.ts'],
         restoreMocks: true,
         clearMocks: true,
         testTimeout: 30_000,
@@ -26,8 +24,8 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text', 'html', 'lcov'],
       reportsDirectory: 'coverage',
-      include: ['src/shared/**/*.ts', 'src/main/**/*.ts', 'src/renderer/src/**/*.{ts,tsx}'],
-      exclude: ['src/main/index.ts', 'src/preload/**', 'src/renderer/src/main.tsx', '**/*.d.ts'],
+      include: ['src/{shared,main,host}/**/*.ts'],
+      exclude: ['**/*.d.ts'],
       thresholds: {
         statements: 15,
         branches: 12,

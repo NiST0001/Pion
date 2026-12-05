@@ -1,4 +1,3 @@
-import type { BrowserWindow } from 'electron'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -37,7 +36,7 @@ async function nativeBridge(service: Partial<ProviderAuthService>) {
   const host = { nativeProviderAuth: true } as NonNullable<ConstructorParameters<typeof AgentBridge>[5]>
   const bridge = new AgentBridge(new RunStore(join(root, 'runs.json')), undefined,
     new ProviderConfigStore(join(root, 'agent')), service as ProviderAuthService, undefined, host)
-  bridge.bind({ webContents: { send: vi.fn() } } as unknown as BrowserWindow)
+  bridge.bind({ isDestroyed: () => false, webContents: { id: 73, mainFrame: { detached: false }, isDestroyed: () => false, send: vi.fn() } })
   return bridge
 }
 
@@ -81,7 +80,7 @@ describe('AgentBridge provider authentication', () => {
     const service = { listAvailableModels, refreshForRead: vi.fn(), invalidate: vi.fn(), login: vi.fn(), listProviders: vi.fn() } as unknown as ProviderAuthService
     const bridge = new AgentBridge(new RunStore(join(root, 'runs.json')), undefined,
       new ProviderConfigStore(join(root, 'agent')), service)
-    const window = () => ({ webContents: { id: 73, send: vi.fn(), isDestroyed: () => false }, isDestroyed: () => false }) as unknown as BrowserWindow
+    const window = () => ({ webContents: { id: 73, mainFrame: { detached: false }, send: vi.fn(), isDestroyed: () => false }, isDestroyed: () => false })
     const first = window()
     bridge.bind(first)
     await expect(bridge.getSubagentModels(99)).rejects.toThrow('所属主窗口')
@@ -106,7 +105,7 @@ describe('AgentBridge provider authentication', () => {
     const available = vi.spyOn(service, 'listAvailableModels')
     const bridge = new AgentBridge(new RunStore(join(root, 'runs.json')), undefined,
       new ProviderConfigStore(join(root, 'agent')), service)
-    const window = () => ({ webContents: { id: 73, send: vi.fn(), isDestroyed: () => false }, isDestroyed: () => false }) as unknown as BrowserWindow
+    const window = () => ({ webContents: { id: 73, mainFrame: { detached: false }, send: vi.fn(), isDestroyed: () => false }, isDestroyed: () => false })
     bridge.bind(window())
     const old = bridge.getSubagentModels(73)
     const stale = expect(old).rejects.toThrow('所属主窗口')
@@ -141,7 +140,7 @@ describe('AgentBridge provider authentication', () => {
     const invalidate = vi.spyOn(service, 'invalidate')
     const available = vi.spyOn(service, 'listAvailableModels')
     const bridge = new AgentBridge(new RunStore(join(root, 'runs.json')), undefined, store, service)
-    bridge.bind({ webContents: { id: 73, send: vi.fn(), isDestroyed: () => false }, isDestroyed: () => false } as unknown as BrowserWindow)
+    bridge.bind({ webContents: { id: 73, mainFrame: { detached: false }, send: vi.fn(), isDestroyed: () => false }, isDestroyed: () => false })
     const stale = expect(bridge.getSubagentModels(73)).rejects.toThrow('模型目录已失效')
     const reload = vi.spyOn(bridge as unknown as { reloadBackendsAfterProviderMutation(): Promise<[]> }, 'reloadBackendsAfterProviderMutation')
     await expect(bridge.addModelProvider({} as Parameters<AgentBridge['addModelProvider']>[0]))

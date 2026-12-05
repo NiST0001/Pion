@@ -1,6 +1,6 @@
 //! One metadata snapshot per interactive workspace owner. The workspace owns
 //! transport polling, row adoption, and any later user-initiated selection.
-use std::cell::Cell;
+use std::{cell::Cell, collections::BTreeMap};
 
 use pion_native_dev::{
     agent_wire::{AgentMethod, AgentMode},
@@ -25,6 +25,7 @@ struct Snapshot {
     rows: usize,
     cursor: Option<String>,
     routes: Vec<String>,
+    revisions: BTreeMap<String, u64>,
 }
 
 impl Snapshot {
@@ -41,10 +42,14 @@ impl Snapshot {
         }
         // ListPages verifies UUID v4, exclusive local/persisted identity, and
         // global key uniqueness. Exact cwd makes each admitted UUID unique here.
-        self.routes.extend(keys.into_iter().filter_map(|key| {
-            if key.cwd != cwd { return None; }
-            key.local_draft_id.map(|id| format!("local-draft:{id}"))
-        }));
+        for (key, row) in keys.into_iter().zip(value["drafts"].as_array().ok_or(INVALID)?) {
+            if key.cwd != cwd { continue; }
+            if let Some(id) = key.local_draft_id {
+                let route = format!("local-draft:{id}");
+                self.revisions.insert(route.clone(), row["revision"].as_u64().ok_or(INVALID)?);
+                self.routes.push(route);
+            }
+        }
         self.cursor = next;
         Ok(())
     }
@@ -66,12 +71,20 @@ pub struct DraftCatalog {
     cwd: String,
     snapshot: Option<Snapshot>,
     pending: Option<PageReceipt>,
+    revisions: BTreeMap<String, u64>,
 }
 
 impl DraftCatalog {
     /// Construct once per actual owner, using its fixed workspace cwd and epoch.
     pub fn new(epoch: u64, cwd: String) -> Self {
-        Self { epoch, cwd, snapshot: Some(Snapshot::default()), pending: None }
+        Self { epoch, cwd, snapshot: Some(Snapshot::default()), pending: None, revisions: BTreeMap::new() }
+    }
+
+    pub(crate) fn cwd(&self) -> &str { &self.cwd }
+
+    pub(crate) fn revision(&self, cwd: &str, route: &str) -> Option<u64> {
+        if cwd != self.cwd { return None; }
+        self.revisions.get(route).copied()
     }
 
     /// Drive after forwarding the current batch of owner events. At most one
@@ -129,7 +142,10 @@ impl DraftCatalog {
                             self.snapshot = Some(snapshot);
                             return None;
                         }
-                        Ok(()) => Ok(snapshot.routes),
+                        Ok(()) => {
+                            self.revisions = snapshot.revisions;
+                            Ok(snapshot.routes)
+                        },
                         Err(error) => Err(error),
                     },
                     Err(_) => Err("draft catalog request failed"),
@@ -179,6 +195,7 @@ mod tests {
         assert_eq!(catalog.handle_event(8, &first), None);
         assert!(catalog.is_pending());
         assert_eq!(catalog.handle_event(7, &first), None);
+        assert_eq!(catalog.revision("/work", &format!("local-draft:{FIRST}")), None);
         let cursor = catalog.snapshot.as_mut().unwrap().cursor.take();
         catalog.pending = Some(PageReceipt { ticket: 25, cursor });
         assert_eq!(catalog.handle_event(7, &first), None);
@@ -186,6 +203,8 @@ mod tests {
         assert_eq!(catalog.handle_event(7, &final_page), Some(Ok(vec![
             format!("local-draft:{FIRST}"), format!("local-draft:{SECOND}"),
         ])));
+        assert_eq!(catalog.revision("/work", &format!("local-draft:{FIRST}")), Some(1));
+        assert_eq!(catalog.revision("/work/", &format!("local-draft:{FIRST}")), None);
         assert_eq!(catalog.handle_event(7, &final_page), None);
     }
 

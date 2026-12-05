@@ -136,19 +136,30 @@ export function resolveHistoryTools(branch: readonly SessionEntry[], window: rea
   return links
 }
 
+/** Reuse full-body screening only for the same frozen row and exact diff
+ * quota within one forward request. */
+export type HistoryFileChangeTrials = WeakMap<object, { limit: number; cost: number; change?: NativeCapturedFileChange }>
+
 /** Weak associations are intentionally absent from raw JSON. Body suppression
  * is decided before capture, regardless of preview eligibility or budget. */
-export function attachHistoryFileChanges(page: object, cwd: string, links: ReadonlyMap<string, HistoryToolLink>, entries: readonly WireEntry[]): void {
+export function attachHistoryFileChanges(page: object, cwd: string, links: ReadonlyMap<string, HistoryToolLink>,
+  entries: readonly WireEntry[], trials?: HistoryFileChangeTrials): void {
   let remaining = PAGE_DIFF_BYTES
   for (const entry of entries) {
     const message = entry.message
     if (message?.role !== 'toolResult' || message.isError !== false) continue
     const link = links.get(entry.id)
     if (!link?.userEntryId) continue
-    const change = capture(cwd, link.userEntryId, link.call, link.result, Math.min(remaining, MAX_DIFF_BYTES))
-    if (!change) continue
-    remaining -= encoded(change.diff) - 2
-    captures.set(message, Object.freeze(change))
+    const limit = Math.min(remaining, MAX_DIFF_BYTES)
+    let trial = trials?.get(message)
+    if (trial?.limit !== limit) {
+      const change = capture(cwd, link.userEntryId, link.call, link.result, limit)
+      trial = { limit, cost: change ? encoded(change.diff) - 2 : 0, change: change && Object.freeze(change) }
+      trials?.set(message, trial)
+    }
+    if (trial.change) captures.set(message, trial.change)
+    else captures.delete(message)
+    remaining -= trial.cost
   }
   verifiedPages.add(page)
 }

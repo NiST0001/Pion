@@ -2,7 +2,7 @@ import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { assertThemeSettingsOwner, ThemeSettingsStore } from '../../../src/main/theme-settings'
+import { ThemeSettingsStore } from '../../../src/main/theme-settings'
 
 vi.mock('electron', () => { throw new Error('theme settings must not load Electron at runtime') })
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -21,15 +21,6 @@ function deferred<T>() {
   const promise = new Promise<T>((done) => { resolve = done })
   return { promise, resolve }
 }
-
-it('restricts theme access to the owning main frame', () => {
-  const frame = {}
-  const event = { sender: { id: 10, mainFrame: frame }, senderFrame: frame } as unknown as Electron.IpcMainInvokeEvent
-  expect(() => assertThemeSettingsOwner(event, 10)).not.toThrow()
-  expect(() => assertThemeSettingsOwner(event, 11)).toThrow()
-  expect(() => assertThemeSettingsOwner(event, undefined)).toThrow()
-  expect(() => assertThemeSettingsOwner({ ...event, senderFrame: {} as Electron.WebFrameMain }, 10)).toThrow()
-})
 
 it('uses the injected path lazily and propagates path errors without a fallback', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pion-theme-path-'))

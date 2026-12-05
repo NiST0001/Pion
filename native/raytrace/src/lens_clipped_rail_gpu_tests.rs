@@ -43,7 +43,6 @@ fn rail_annulus_oracle(q: [f32; 4], bounds: [f32; 4], n: usize) -> f64 {
 #[test]
 #[ignore = "explicit headless readback on a hardware Vulkan GPU"]
 fn clipped_rail_annulus_flux_and_contact() {
-    use wgpu::util::DeviceExt;
     let (_, r, errors) = lens_hardware_fixture(FORMAT);
     let mut inputs = Vec::<[f32; 4]>::new();
     for width in [0.0006, 0.025] {
@@ -63,17 +62,8 @@ fn clipped_rail_annulus_flux_and_contact() {
     // The radial projection is removed. Clamping it to y=0 would put it
     // inside the hole. The true point is the inner-circle/clip intersection.
     inputs.extend([[0.05, -0.08, 0.02, 0.03], [-1.0, 0.0, 1.0, 1.0]]);
-    let size = (inputs.len() / 2 * 16) as u64;
-    let storage = wgpu::BufferUsages::STORAGE;
-    let queries = r.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("rail GGX cases"), contents: bytemuck::cast_slice(&inputs), usage: storage,
-    });
-    let output = r.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("rail GGX flux/contact"), size, usage: storage | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-    let mut source = super::super::lens::source();
-    source.push_str(r#"
+    let groups = (inputs.len() / 2) as u32;
+    let raw = rail_ggx_readback(&r, &inputs, [groups, 1], groups as usize * 16, r#"
 @group(0) @binding(24) var<storage, read> cases: array<vec4f>;
 @group(0) @binding(25) var<storage, read_write> result: array<vec4f>;
 @compute @workgroup_size(1) fn rail_probe(@builtin(global_invocation_id) id: vec3u) {
@@ -95,29 +85,6 @@ fn clipped_rail_annulus_flux_and_contact() {
     result[id.x] = vec4f(flux,contact);
 }
 "#);
-    let module = r.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("active lens plus rail probe"), source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
-    let pipeline = r.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("rail GGX numeric readback"), layout: None, module: &module,
-        entry_point: Some("rail_probe"), compilation_options: Default::default(), cache: None,
-    });
-    let group = r.device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("rail GGX numeric inputs"), layout: &pipeline.get_bind_group_layout(0),
-        entries: &[
-            wgpu::BindGroupEntry { binding: 24, resource: queries.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 25, resource: output.as_entire_binding() },
-        ],
-    });
-    let raw = readback(&r, size as usize, |encoder, dst| {
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups((inputs.len() / 2) as u32, 1, 1);
-        }
-        encoder.copy_buffer_to_buffer(&output, 0, dst, 0, size);
-    });
     let rows: &[[f32; 4]] = bytemuck::cast_slice(&raw);
     for (i, (out, case)) in rows.iter().zip(inputs.chunks_exact(2)).enumerate() {
         let expected = rail_annulus_oracle(case[0], case[1], 262_144);
@@ -133,6 +100,122 @@ fn clipped_rail_annulus_flux_and_contact() {
     assert!((x - 0.15).abs() < 1.0e-6 && y == 0.0 && (d2 - 0.0164).abs() < 1.0e-6,
         "retained ring contact: {x}, {y}, {d2}");
     finish_hardware_fixture(&r, &errors);
+}
+
+fn rail_ggx_readback(
+    r: &Renderer, inputs: &[[f32; 4]], groups: [u32; 2], size: usize, probe: &str,
+) -> Vec<u8> {
+    use wgpu::util::DeviceExt;
+    let storage = wgpu::BufferUsages::STORAGE;
+    let queries = r.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("rail GGX cases"), contents: bytemuck::cast_slice(inputs), usage: storage,
+    });
+    let output = r.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rail GGX results"), size: size as u64, usage: storage | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let mut source = super::super::lens::source();
+    source.push_str(probe);
+    let module = r.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("active lens plus rail probe"), source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline = r.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("rail GGX numeric readback"), layout: None, module: &module,
+        entry_point: Some("rail_probe"), compilation_options: Default::default(), cache: None,
+    });
+    let group = r.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("rail GGX numeric inputs"), layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry { binding: 24, resource: queries.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 25, resource: output.as_entire_binding() },
+        ],
+    });
+    readback(r, size, |encoder, dst| {
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(groups[0], groups[1], 1);
+        }
+        encoder.copy_buffer_to_buffer(&output, 0, dst, 0, size as u64);
+    })
+}
+
+#[test]
+#[ignore = "explicit headless readback on a hardware Vulkan GPU"]
+fn packed_capsule_direction_bits() {
+    const MISS: u32 = u32::MAX;
+    const LANES: usize = 8;
+    const MODES: [&str; 3] = ["resident", "small span", "mask miss"];
+    const UNCUT: [f32; 4] = [-1.0, -1.0, 1.0, 1.0];
+    // Edge.xy, radius, profile; crop; expected number of packed cuts.
+    let cases = [
+        ("horizontal signed-zero tie", [0.26, 0.0, 0.019, 0.0], UNCUT, MISS),
+        ("horizontal cropped", [0.26, 0.0, 0.019, 0.0], [-0.012, -1.0, 0.251, 1.0], 2),
+        ("vertical signed-zero tie", [0.0, 0.23, 0.021, 0.0], UNCUT, MISS),
+        ("vertical cropped", [0.0, 0.23, 0.021, 0.0], [-0.017, 0.008, 0.017, 0.242], 1),
+        ("NE clipped", [0.31, 0.24, 0.02, 0.0], [0.004, 0.002, 0.21, 0.164], 3),
+        ("NW clipped", [-0.32, 0.16, 0.031, 0.0], [-0.275, 0.002, -0.011, 0.17], 4),
+        ("SE clipped fade", [0.19, -0.23, 0.027, 1.0], [0.015, -0.208, 0.20, -0.029], 2),
+        ("SW clipped fade", [-0.26, -0.27, 0.025, 1.0], [-0.22, -0.19, -0.014, -0.003], 2),
+        ("near-axis clipped tip", [1.0e-8, -0.23, 0.028, 0.0], [0.0278, -0.235, 0.03, -0.224], 2),
+        ("coincident ends", [0.0, 0.0, 0.027, 0.0], [-0.023, -0.023, 0.023, 0.009], MISS),
+    ];
+    let inputs: Vec<_> = cases.iter().flat_map(|&(_, g, b, _)| [g, b]).collect();
+    let count = cases.len() * LANES * MODES.len();
+    let (adapter, r, errors) = lens_hardware_fixture(FORMAT);
+    eprintln!("Packed capsule parity on {}", adapter.get_info().name);
+    let raw = rail_ggx_readback(&r, &inputs, [cases.len() as u32, MODES.len() as u32], count * 8, r#"
+@group(0) @binding(24) var<storage, read> cases: array<vec4f>;
+@group(0) @binding(25) var<storage, read_write> result: array<vec2u>;
+@compute @workgroup_size(8) fn rail_probe(@builtin(workgroup_id) group: vec3u,
+                                         @builtin(local_invocation_index) lane: u32) {
+    let g = cases[2u*group.x];
+    let edge = g.xy;
+    let r = g.z;
+    let crop = cases[2u*group.x+1u];
+    let b = vec4f(max(crop.xy,min(vec2f(0.0),edge)-r),min(crop.zw,max(vec2f(0.0),edge)+r));
+    let index = LENS_LAMP_MASK_CAPACITY-1u;
+    if (lane == 0u) { lens_lamp_sources[index] = lens_ellipse_source(edge,r,b); }
+    workgroupBarrier();
+
+    // Exercise the production residency predicate with the same ordered
+    // queries: resident, mask disabled (small span), and enabled but absent.
+    lens_lamp_masked = group.y != 1u;
+    lens_lamp_bits = vec4u(0u,0u,0u,select(0x80000000u,0u,group.y == 2u));
+    let slot = select(LENS_SOURCE_MISS,index,lens_lamp_resident(index));
+    var cuts = LENS_SOURCE_MISS;
+    if (slot != LENS_SOURCE_MISS) { cuts = lens_lamp_sources[slot].count; }
+
+    let light = UiLight(vec4f(0.0,0.0,edge),vec4f(2.0,g.w,2.0*r,1.0),vec4f(1.0),b);
+    let p = vec2f(b.x+(b.z-b.x)/3.0,b.y+(b.w-b.y)/2.0);
+    let spot = array<vec2f,8>(p,vec2f(0.0),edge,p+vec2f(0.12,0.038),p-vec2f(0.07,0.046),
+        vec2f(p.x,b.y),vec2f(p.x,b.w),vec2f(b.z+0.01,b.y+0.00002))[lane];
+    let axis = array<vec2f,4>(vec2f(1.0,0.0),vec2f(0.0,1.0),vec2f(0.6,0.8),vec2f(-0.8,0.6))[lane%4u];
+    let stretch = array<f32,4>(1.0,0.17,0.62,0.023)[lane%4u];
+    let a = select(0.000021,0.037,lane%2u == 0u);
+    let shape = lens_regular_area(light,spot);
+    let mass = lens_ellipse_ggx(light,shape,b,a,lens_clip_contact(shape,b),axis,stretch,slot);
+    result[8u*(3u*group.x+group.y)+lane] = vec2u(bitcast<u32>(mass),cuts);
+}
+"#);
+    finish_hardware_fixture(&r, &errors);
+    let rows: &[[[[u32; 2]; LANES]; MODES.len()]] = bytemuck::cast_slice(&raw);
+    assert_eq!(rows.len(), cases.len());
+    for (&(label, _, _, expected), modes) in cases.iter().zip(rows) {
+        let reference = &modes[1];
+        assert!(reference.iter().any(|row| f32::from_bits(row[0]) > 0.0), "{label}: zero reflection");
+        for (mode, (name, rows)) in MODES.iter().zip(modes).enumerate() {
+            let expected_cuts = if mode == 0 { expected } else { MISS };
+            for (lane, (&[bits, cuts], &[plain, _])) in rows.iter().zip(reference).enumerate() {
+                let value = f32::from_bits(bits);
+                assert!((0.0..=1.0).contains(&value), "{label}, {name}, lane {lane}: mass {value}");
+                assert_eq!(cuts, expected_cuts, "{label}, {name}, lane {lane}: packed cut count");
+                assert_eq!(bits, plain, "{label}, {name}, lane {lane}: {bits:08x} vs fallback {plain:08x}");
+            }
+        }
+        eprintln!("{label}: {LANES} ordered queries, resident cut count {expected:#x}");
+    }
 }
 
 #[test]

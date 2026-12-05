@@ -7,12 +7,6 @@ export function subagentSettingsFilePath(userData: string): string {
   return join(userData, 'pion-subagents.json')
 }
 
-export function assertSubagentSettingsOwner(event: Electron.IpcMainInvokeEvent, ownerId: number | undefined): void {
-  if (event.sender.id !== ownerId || event.senderFrame !== event.sender.mainFrame) {
-    throw new Error('只允许所属主窗口操作子代理设置')
-  }
-}
-
 /** Serialize reads with atomic replacement so later batches observe accepted saves. */
 export class SubagentSettingsStore {
   private operations: Promise<void> = Promise.resolve()

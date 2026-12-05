@@ -3,6 +3,7 @@ import { PION_MESSAGE_IDENTITY_TYPE, parseMessageIdentity } from '../../shared/m
 import { getDisplaySource, rememberDisplaySource } from './message-display-source'
 import type { WireContentPart } from '../../shared/types'
 import { stripComputerUseAgentImages } from '../../shared/computer-use-agent'
+import { NATIVE_USER_APPEND_ENV, nativeUserAppendEvent } from '../../host/native/conversation/history-live-evidence'
 
 const supported = (message: { role: string }) => message.role === 'user' || message.role === 'assistant' || message.role === 'toolResult'
 type MessageEntry = Extract<SessionEntry, { type: 'message' }>
@@ -26,6 +27,7 @@ export function createMessageIdentities(runtimeId: string): {
   /** Qualify the next real append of this exact object at the persistence boundary. */
   expectAppend(message: object, validate: () => boolean): () => MessageEntry | undefined
 } {
+  const nativeDisplay = process.env[NATIVE_USER_APPEND_ENV] === '1'
   let sequence = 0, generation = 0
   let active = true, disposed = false
   let owner: AgentSession | undefined
@@ -100,7 +102,27 @@ export function createMessageIdentities(runtimeId: string): {
     const originalSubscribe = session.subscribe
     const originalDispose = session.dispose
     let observing = true
-    const subscriptions = new Set<() => void>()
+    const subscriptions = new Map<() => void, Parameters<AgentSession['subscribe']>[0]>()
+    const current = (source: Source, message: object) => observing && active && !retired.has(message)
+      && source.generation === generation && session.sessionManager === manager && source.sessionId === manager.getSessionId()
+      && source.sessionPath === manager.getSessionFile() && source.cwd === manager.getCwd()
+    const publishUserAppend = (receipt: Receipt, message: object) => {
+      const { entry, inputId, entryId, cwd, sessionId, sessionPath } = receipt
+      if (!nativeDisplay || entry.message.role !== 'user' || !sessionPath) return
+      // The SDK emits message_end before appending and starts the model stream
+      // after it returns. Send straight to the live subscribers, not through SDK
+      // lifecycle hooks or a later turn/settlement event.
+      for (const stop of [...subscriptions.keys()]) {
+        const listener = subscriptions.get(stop)
+        if (!listener) continue
+        try {
+          if (!current(receipt, message) || manager.getEntry(entryId) !== entry || entry.id !== entryId
+            || entry.message !== message || !uniqueEntry(manager.getBranch(), entryId, message, entry)) return
+          const display = nativeUserAppendEvent(entry, message, inputId, { cwd, sessionId, sessionPath, runtimeId })
+          if (display && subscriptions.has(stop)) listener(display)
+        } catch { /* One failed display subscriber cannot affect persistence or the other subscribers. */ }
+      }
+    }
     const append: typeof manager.appendMessage = function (this: typeof manager, message) {
       let source: Source | undefined
       let inputId: string | undefined
@@ -120,9 +142,7 @@ export function createMessageIdentities(runtimeId: string): {
       try { id = originalAppend.call(this, message) }
       catch (error) { retire(message); throw error }
       try {
-        if (source && inputId && observing && active && !retired.has(message) && source.generation === generation
-          && session.sessionManager === manager && source.sessionId === manager.getSessionId()
-          && source.sessionPath === manager.getSessionFile() && source.cwd === manager.getCwd()) {
+        if (source && inputId && current(source, message)) {
           const entry = manager.getEntry(id)
           if (entry?.type === 'message' && entry.id === id && entry.message === message
             && uniqueEntry(manager.getBranch(), id, message, entry)) {
@@ -131,6 +151,7 @@ export function createMessageIdentities(runtimeId: string): {
             pending.set(message, witness ? { ...receipt, witness } : receipt)
             confirmed.set(inputId, receipt)
             if (confirmed.size > 2048) confirmed.delete(confirmed.keys().next().value!)
+            publishUserAppend(receipt, message)
           }
           else retire(message)
         }
@@ -142,9 +163,12 @@ export function createMessageIdentities(runtimeId: string): {
       const unsubscribe = originalSubscribe.call(this, event => {
         if (!observing || !listening) return
         // Strip caller-supplied annotations; only this exact append owner mints one.
-        if ('_pionSdkToolEntry' in event) {
-          event = { ...event }
-          delete (event as unknown as Record<string, unknown>)._pionSdkToolEntry
+        if ('_pionSdkToolEntry' in event || '_pionSdkUserAppend' in event || '_pionSdkUserAppendSource' in event) {
+          const clean = { ...event } as unknown as Record<string, unknown>
+          delete clean._pionSdkToolEntry
+          delete clean._pionSdkUserAppend
+          delete clean._pionSdkUserAppendSource
+          event = clean as unknown as AgentSessionEvent
         }
         let toolEntry: { id: string; message: Record<string, unknown> } | undefined
         // The settled identity notice follows the actual append. Revalidate the
@@ -183,10 +207,17 @@ export function createMessageIdentities(runtimeId: string): {
         }
         if (event.type === 'message_start' || event.type === 'message_end') {
           const inputId = token(getDisplaySource(event.message))
+          const packet = event as typeof event & { parentToolCallId?: unknown }
+          const appendSource = nativeDisplay && event.message.role === 'user' && packet.parentToolCallId == null
+            ? { _pionSdkUserAppendSource: true } : undefined
           if (inputId) {
             const message = { ...event.message, _pionEntryInputId: inputId }
             rememberDisplaySource(message, event.message)
-            listener({ ...event, message })
+            listener({ ...event, ...appendSource, message })
+            return
+          }
+          if (appendSource) {
+            listener({ ...event, ...appendSource })
             return
           }
         }
@@ -198,14 +229,14 @@ export function createMessageIdentities(runtimeId: string): {
         subscriptions.delete(stop)
         unsubscribe.call(this)
       }
-      if (listening) subscriptions.add(stop)
-      else unsubscribe.call(this)
+      if (listening && observing) subscriptions.set(stop, listener)
+      else { listening = false; unsubscribe.call(this) }
       return stop
     }
     const dispose: AgentSession['dispose'] = function (this: AgentSession) {
       if (!observing) return
       observing = false; disposed = true; active = false; reset()
-      for (const unsubscribe of subscriptions) {
+      for (const unsubscribe of subscriptions.keys()) {
         try { unsubscribe.call(this) } catch { console.warn('[message-identities] subscription cleanup failed') }
       }
       if (manager.appendMessage === append) manager.appendMessage = originalAppend

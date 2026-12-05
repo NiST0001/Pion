@@ -14,6 +14,7 @@ use gpui_base::{Button, Dialog, DialogBackdrop, DialogPopup};
 use pion_native_dev::theme::NativePalette;
 use pion_ui::animation::ScalarTransition;
 
+use pion_native_dev::p4_models::panel_style::hover_tint;
 use crate::{
     chat_view::{OverlayGlass, overlay_glass_layer}, controls::primary_activation,
     backend_media::DraftPreview, draft_media::{DraftMedia, DraftMediaItem},
@@ -391,8 +392,9 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
             format!("media-dialog-{control:?}").into(), input,
         ))
             .track_focus(&focus).accessibility_label(name).h(px(32.)).px_3().flex_none().rounded(px(8.))
-            .border_1().border_color(rgb(c.border)).bg(rgb(c.panel)).text_color(rgb(c.text)).text_size(px(12.))
-            .focus_visible(move |s| s.border_color(rgb(c.accent)).underline())
+            .border_0().when(forced, |b| b.border_1().border_color(rgb(c.border)).bg(rgb(c.panel)))
+            .text_color(rgb(c.text)).text_size(px(12.))
+            .focus_visible(|s| s.underline())
             .styles(|s| s.disabled(|s| s.opacity(if forced { 1. } else { 0.45 })))
             .disabled(disabled).child(text);
         if disabled || !window.is_window_active() { return button; }
@@ -428,9 +430,8 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
             }
             this.activate(control, window, cx);
         }));
-        if forced || self.reduced_motion || cx.reduce_motion() {
-            return button.hover(move |s| s.bg(rgb(c.surface)).border_color(rgb(c.accent)).underline());
-        }
+        if forced { return button.hover(move |s| s.bg(rgb(c.raised))); }
+        if self.reduced_motion || cx.reduce_motion() { return button.hover(|s| s.bg(hover_tint(0.23))); }
         let hover = open.hover.entry(control).or_default();
         let now = self.clock.elapsed().as_secs_f64();
         let hovered = hover.observed.get();
@@ -438,11 +439,10 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
             hover.fade.retarget(now, if hovered { 1. } else { 0. }, if hovered { 0.160 } else { 0.220 });
             hover.hovered = hovered;
         }
-        let mut tint = rgb(c.surface);
-        tint.a = hover.fade.sample(now);
+        let tint = hover_tint(hover.fade.sample(now) * 0.23);
         if hover.fade.active(now) { window.request_animation_frame(); }
         let observed = hover.observed.clone();
-        button.bg(rgb(c.panel).blend(tint)).on_hover(cx.listener(move |_, over: &bool, _, cx| {
+        button.bg(tint).on_hover(cx.listener(move |_, over: &bool, _, cx| {
             if observed.replace(*over) != *over { cx.notify(); }
         }))
     }

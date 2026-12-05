@@ -1,21 +1,29 @@
+use std::{cell::RefCell, rc::Rc};
+
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, ContentMask, Div, Element, ElementId, GlobalElementId,
-    InspectorElementId, LayoutId, Pixels, Role, Style, Window, point, prelude::*, px, relative,
-    size,
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, Div, Pixels, Role, Window,
+    point, prelude::*, px, size,
 };
 use gpui_base::Button;
+use pion_raytrace_lab::glass_surface::ChatGlassSurface;
+use super::{card::CardFace, selected_glass};
 use super::super::{SidebarView, tree::Row};
+
+#[derive(Clone)]
+pub(super) enum RowGlass {
+    Selected(crate::chat_view::OverlayGlass),
+    Card(Rc<RefCell<Vec<ChatGlassSurface>>>),
+}
 
 /// The scroll layout keeps the full occupied row. The session marker and title
 /// share one measured button, menu, focus and optical span; guides stay inert.
 pub(super) struct MeasuredRow {
-    pub button: Option<Button>,
+    pub button: Button,
     pub presentation: Option<Div>,
     pub button_x: f32,
     pub button_width: Option<f32>,
-    pub glass: Option<crate::chat_view::OverlayGlass>,
+    pub glass: Option<RowGlass>,
     pub menu: Option<(gpui::Entity<SidebarView>, Row)>,
-    pub occupied: f32,
     pub height: f32,
     pub offset: [f32; 2],
     pub enabled: bool,
@@ -23,7 +31,7 @@ pub(super) struct MeasuredRow {
 
 /// Test the displaced full button against both the inherited clip and the
 /// stationary disclosure aperture. The occupied layout slot stays unchanged.
-fn has_visible_area(
+pub(super) fn has_visible_area(
     bounds: Bounds<Pixels>,
     height: f32,
     offset: [f32; 2],
@@ -65,18 +73,36 @@ mod tests {
 
     #[test]
     fn session_actions_include_marker_and_title_while_guides_and_right_inset_stay_inert() {
-        let row = rect(0., 80., 416., 46.);
+        let row = rect(0., 80., 416., 70.);
         let (left, width) = super::super::session_span(416., 77.);
-        let action = action_bounds(row, 46., [7., -10.], left, Some(width));
-        assert_eq!(action, rect(82., 70., 331., 46.));
+        let action = action_bounds(row, 60., [7., -10.], left, Some(width));
+        assert_eq!(action, rect(82., 70., 331., 60.));
         assert!(action.contains(&point(px(85.), px(90.))));
         assert!(action.contains(&point(px(120.), px(90.)))); // Title.
         assert!(action.contains(&point(px(412.), px(90.))));
         assert!(!action.contains(&point(px(81.), px(90.)))); // Guides.
         assert!(!action.contains(&point(px(414.), px(90.)))); // Right inset.
-        assert_eq!(action_bounds(row, 46., [7., -10.], 0., None), rect(7., 70., 416., 46.));
+        assert_eq!(action_bounds(row, 60., [7., -10.], 0., None), rect(7., 70., 416., 60.));
+        assert!(action.contains(&point(px(120.), px(129.999))));
+        for y in [130.001, 135., 139.999] {
+            assert!(!action.contains(&point(px(120.), px(y))));
+        }
+        let next = action_bounds(rect(0., 150., 416., 70.), 60., [7., -10.], left, Some(width));
+        assert_eq!(next.top() - action.bottom(), px(10.));
         let aperture = rect(0., 80., 416., 12.);
         assert_eq!(action.intersect(&aperture), rect(82., 80., 331., 12.));
+    }
+
+    #[test]
+    fn only_visible_gap_skips_the_button_but_any_visible_face_keeps_it() {
+        let row = rect(0., 0., 416., 70.);
+        for clip in [rect(0., 60., 416., 10.), rect(0., 65., 416., 5.), rect(0., 70., 416., 1.)] {
+            assert!(!has_visible_area(row, 60., [0., 0.], clip, false));
+        }
+        assert!(has_visible_area(row, 60., [0., 0.], rect(0., 59.999, 416., 10.), false));
+        // A partial slot's aperture remains stationary, including its trailing gap.
+        assert!(!has_visible_area(rect(0., 0., 416., 65.), 60., [0., 65.], rect(0., 0., 416., 100.), true));
+        assert!(has_visible_area(rect(0., 0., 416., 35.), 60., [0., 0.], rect(0., 0., 416., 100.), true));
     }
 
     #[test]
@@ -104,75 +130,40 @@ mod tests {
     }
 }
 
-impl IntoElement for MeasuredRow {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
+pub(super) struct PaintedRow {
+    presentation: Option<AnyElement>,
+    button: AnyElement,
+    aperture: Option<ContentMask<Pixels>>,
 }
 
-impl Element for MeasuredRow {
-    type RequestLayoutState = ();
-    type PrepaintState = Option<(Vec<AnyElement>, Option<ContentMask<Pixels>>)>;
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        let style = Style {
-            size: size(relative(1.).into(), px(self.occupied).into()),
-            flex_shrink: 0.,
-            ..Style::default()
-        };
-        (window.request_layout(style, [], cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
+impl MeasuredRow {
+    pub(super) fn prepaint(
+        self,
         bounds: Bounds<Pixels>,
-        _: &mut (),
+        partial: bool,
         window: &mut Window,
         cx: &mut App,
-    ) -> Self::PrepaintState {
-        if !has_visible_area(
-            bounds, self.height, self.offset, window.content_mask().bounds,
-            self.occupied < self.height,
-        ) {
-            return None;
-        }
-        let button = self.button.take()?;
-        let aperture = (self.occupied < self.height).then_some(ContentMask { bounds });
+    ) -> PaintedRow {
+        let aperture = partial.then_some(ContentMask { bounds });
         let origin = bounds.origin + point(px(self.offset[0]), px(self.offset[1]));
         let button_bounds = action_bounds(bounds, self.height, self.offset, self.button_x, self.button_width);
-        if let Some(glass) = &self.glass {
+        if let Some(RowGlass::Selected(glass)) = &self.glass {
             let mut clip = window.content_mask().bounds;
             if let Some(aperture) = &aperture { clip = clip.intersect(&aperture.bounds); }
-            glass.set(super::selected_glass::measure(button_bounds, clip, window));
+            glass.set(selected_glass::measure(button_bounds, clip, window));
         }
-        let enabled = window.is_visible()
-            && window.is_window_active()
-            && self.enabled
-            && window.content_mask().bounds.intersects(&button_bounds);
-        let button = button.disabled(!enabled)
+        // The root Button snaps its position and explicit dimensions. Use that
+        // same rectangle for admission and the keyboard/menu hit area.
+        let mut visible = window.pixel_snap_bounds(button_bounds).intersect(&window.content_mask().bounds);
+        if let Some(aperture) = &aperture {
+            visible = visible.intersect(&aperture.bounds);
+        }
+        let enabled = self.enabled && visible.size.width > px(0.) && visible.size.height > px(0.);
+        let button = self.button.disabled(!enabled)
             .when(enabled, |b| b.cursor_pointer())
             .when(!enabled, |b| b.role(None::<Role>));
         let mut child = button.when(enabled, |button| {
-            let Some((owner, row)) = self.menu.take() else { return button; };
-            let visible = button_bounds.intersect(&window.content_mask().bounds);
+            let Some((owner, row)) = self.menu else { return button; };
             let keyboard_anchor = point(visible.left() + px(12.), visible.bottom());
             let mouse_owner = owner.clone();
             let mouse_row = row.clone();
@@ -182,8 +173,8 @@ impl Element for MeasuredRow {
                         view.open_row_menu(&mouse_row, event.position, window, cx);
                         window.prevent_default();
                         cx.stop_propagation();
-                    } else {
-                        view.guard_project_press(event, window, cx);
+                    } else if visible.contains(&event.position) {
+                        view.guard_row_press(&mouse_row, event, window, cx);
                     }
                 });
             }).on_key_down(move |event, window, cx| {
@@ -199,44 +190,38 @@ impl Element for MeasuredRow {
                 }
             })
         }).w(button_bounds.size.width).into_any_element();
-        let mut children = Vec::with_capacity(2);
+        let mut presentation = self.presentation.map(IntoElement::into_any_element);
         window.with_content_mask(aperture.clone(), |window| {
-            if let Some(presentation) = self.presentation.take() {
-                let mut presentation = presentation.into_any_element();
+            if let Some(presentation) = presentation.as_mut() {
                 presentation.prepaint_as_root(origin, size(
                     AvailableSpace::Definite(bounds.size.width),
                     AvailableSpace::Definite(px(self.height)),
                 ), window, cx);
-                children.push(presentation);
             }
-            child.prepaint_as_root(
-                button_bounds.origin,
-                size(
-                    AvailableSpace::Definite(button_bounds.size.width),
-                    AvailableSpace::Definite(px(self.height)),
-                ),
-                window,
-                cx,
-            );
+            let space = size(AvailableSpace::Definite(button_bounds.size.width),
+                AvailableSpace::Definite(px(self.height)));
+            if let Some(RowGlass::Card(cards)) = &self.glass {
+                // Use the same device-snapped size as the button's full-bleed
+                // canvas, keeping the optical edges aligned at fractional DPI.
+                let size = child.layout_as_root(space, window, cx);
+                let face = CardFace::new(Bounds { size, ..button_bounds });
+                if let Some(card) = face.measure(window.content_mask().bounds, window) {
+                    cards.borrow_mut().push(card);
+                }
+                child.prepaint_at(button_bounds.origin, window, cx);
+            } else {
+                child.prepaint_as_root(button_bounds.origin, space, window, cx);
+            }
         });
-        children.push(child);
-        Some((children, aperture))
+        PaintedRow { presentation, button: child, aperture }
     }
+}
 
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        prepaint: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        if let Some((children, aperture)) = prepaint {
-            window.with_content_mask(aperture.clone(), |window| {
-                for child in children { child.paint(window, cx); }
-            });
-        }
+impl PaintedRow {
+    pub(super) fn paint(&mut self, window: &mut Window, cx: &mut App) {
+        window.with_content_mask(self.aperture.clone(), |window| {
+            if let Some(presentation) = self.presentation.as_mut() { presentation.paint(window, cx); }
+            self.button.paint(window, cx);
+        });
     }
 }

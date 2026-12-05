@@ -4,8 +4,12 @@ use anyhow::Context as _;
 #[cfg(not(target_family = "wasm"))]
 use gpui_util::ResultExt;
 use parking_lot::Mutex;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+#[cfg(not(target_family = "wasm"))]
+use std::{future::poll_fn, task::{Poll, Waker}};
+
+#[path = "device_poll.rs"]
+mod device_poll;
 use wgpu::TextureFormat;
 
 #[derive(Clone)]
@@ -18,6 +22,8 @@ pub struct WgpuContext {
     dual_source_blending: bool,
     color_texture_format: wgpu::TextureFormat,
     errors: Arc<DeviceErrorState>,
+    #[cfg(not(target_family = "wasm"))]
+    gpu_frame_profile_requested: bool,
 }
 
 /// Errors reported by wgpu's device-wide callbacks.
@@ -28,7 +34,10 @@ pub struct WgpuContext {
 /// produced it has been dropped for recovery.
 #[derive(Default)]
 pub struct DeviceErrorState {
-    lost: AtomicBool,
+    lost: Arc<OnceLock<String>>,
+    completion_unknown: OnceLock<String>,
+    #[cfg(not(target_family = "wasm"))]
+    fault_waiter: Mutex<Option<Waker>>,
     last_error: Mutex<(u64, Option<String>)>,
 }
 
@@ -38,9 +47,13 @@ impl DeviceErrorState {
         device.set_device_lost_callback({
             let errors = Arc::clone(&errors);
             move |reason, message| {
-                log::error!("wgpu device lost: reason={reason:?}, message={message}");
+                // Ignore the callback from intentional destruction during teardown.
                 if reason != wgpu::DeviceLostReason::Destroyed {
-                    errors.lost.store(true, Ordering::Relaxed);
+                    let reason = format!("{reason:?}: {message}");
+                    log::error!("wgpu device lost: {reason}");
+                    let _ = errors.lost.set(reason);
+                    #[cfg(not(target_family = "wasm"))]
+                    errors.wake_fault_waiter();
                 }
             }
         });
@@ -53,7 +66,64 @@ impl DeviceErrorState {
 
     /// Returns true if the GPU device was lost (e.g., due to driver crash, suspend/resume).
     pub fn device_lost(&self) -> bool {
-        self.lost.load(Ordering::Relaxed)
+        self.lost.get().is_some()
+    }
+
+    /// Share the original device's loss latch with its material renderer, without
+    /// installing a second callback over the context's callback.
+    pub fn loss_state(&self) -> Arc<OnceLock<String>> {
+        Arc::clone(&self.lost)
+    }
+
+    pub(crate) fn completion_is_unknown(&self) -> bool {
+        self.device_lost() || self.completion_unknown.get().is_some()
+    }
+
+    pub fn completion_error(&self) -> Option<String> {
+        self.completion_unknown.get().cloned().or_else(|| {
+            self.lost.get().map(|reason| format!("GPU completion unknown: device lost ({reason})"))
+        })
+    }
+
+    /// Retain the first failed resize barrier; no subsequent poll or reconfigure
+    /// can turn that result into a completion receipt for the original work.
+    pub(crate) fn record_completion_unknown(&self, error: String) {
+        if self.completion_unknown.set(error.clone()).is_ok() {
+            log::error!("{error}");
+        }
+        #[cfg(not(target_family = "wasm"))]
+        self.wake_fault_waiter();
+    }
+
+    pub fn poll(&self, device: &wgpu::Device, request: wgpu::PollType, stage: &str) -> Result<wgpu::PollStatus, String> {
+        if let Some(error) = self.completion_unknown.get() {
+            return Err(error.clone());
+        }
+        device_poll::poll_with_loss(&self.lost, || device.poll(request))
+            .map_err(|error| format!("{stage}: GPU completion unknown: {error}"))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn wake_fault_waiter(&self) {
+        let waiter = self.fault_waiter.lock().take();
+        if let Some(waiter) = waiter { waiter.wake(); }
+    }
+
+    /// The shared-window owner observes faults even when no frame can present.
+    /// There is one foreground waiter for this window/device pair.
+    #[cfg(not(target_family = "wasm"))]
+    pub async fn wait_for_completion_error(errors: std::sync::Weak<Self>) -> Option<String> {
+        poll_fn(|cx| {
+            let Some(errors) = errors.upgrade() else { return Poll::Ready(None); };
+            let mut waiter = errors.fault_waiter.lock();
+            if let Some(error) = errors.completion_error() {
+                *waiter = None;
+                Poll::Ready(Some(error))
+            } else {
+                *waiter = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }).await
     }
 
     fn record(&self, error: String) {
@@ -127,6 +197,11 @@ pub struct CompositorGpuHint {
     pub device_id: u32,
 }
 
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn is_gpu_frame_profile(value: Option<&std::ffi::OsStr>) -> bool {
+    value == Some(std::ffi::OsStr::new("gpu"))
+}
+
 impl WgpuContext {
     #[cfg(not(target_family = "wasm"))]
     pub fn new(
@@ -134,7 +209,9 @@ impl WgpuContext {
         surface: &wgpu::Surface<'_>,
         compositor_gpu: Option<CompositorGpuHint>,
     ) -> anyhow::Result<Self> {
-        Self::new_with_options(instance, surface, compositor_gpu, false)
+        let gpu_frame_profile =
+            is_gpu_frame_profile(std::env::var_os("PION_FRAME_PROFILE").as_deref());
+        Self::new_with_options(instance, surface, compositor_gpu, false, gpu_frame_profile)
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -143,7 +220,8 @@ impl WgpuContext {
         surface: &wgpu::Surface<'_>,
         compositor_gpu: Option<CompositorGpuHint>,
     ) -> anyhow::Result<Self> {
-        Self::new_with_options(instance, surface, compositor_gpu, true)
+        // Recovery is for renderers without a shared underlay; keep its original feature set.
+        Self::new_with_options(instance, surface, compositor_gpu, true, false)
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -152,6 +230,7 @@ impl WgpuContext {
         surface: &wgpu::Surface<'_>,
         compositor_gpu: Option<CompositorGpuHint>,
         reject_software: bool,
+        gpu_frame_profile: bool,
     ) -> anyhow::Result<Self> {
         let device_id_filter = Self::device_id_filter();
 
@@ -164,6 +243,7 @@ impl WgpuContext {
                 surface,
                 compositor_gpu.as_ref(),
                 reject_software,
+                gpu_frame_profile,
             ))?;
 
         Ok(Self::from_native_adapter_and_device(
@@ -173,6 +253,7 @@ impl WgpuContext {
             queue,
             dual_source_blending,
             color_texture_format,
+            gpu_frame_profile,
         ))
     }
 
@@ -220,7 +301,7 @@ impl WgpuContext {
                         continue;
                     };
 
-                    match Self::create_device(&adapter).await {
+                    match Self::create_device(&adapter, false).await {
                         Ok((device, queue, dual_source_blending, color_texture_format)) => {
                             #[cfg(feature = "bench-support")]
                             if adapter_info.device_type == wgpu::DeviceType::Cpu {
@@ -259,6 +340,7 @@ impl WgpuContext {
                 queue,
                 dual_source_blending,
                 color_texture_format,
+                false,
             ),
             target_format,
         ))
@@ -295,6 +377,7 @@ impl WgpuContext {
         queue: wgpu::Queue,
         dual_source_blending: bool,
         color_texture_format: TextureFormat,
+        gpu_frame_profile_requested: bool,
     ) -> Self {
         let errors = DeviceErrorState::install(&device);
 
@@ -314,7 +397,14 @@ impl WgpuContext {
             dual_source_blending,
             color_texture_format,
             errors,
+            gpu_frame_profile_requested,
         }
+    }
+
+    /// The startup opt-in used for this device, independent of timestamp support.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn gpu_frame_profile_requested(&self) -> bool {
+        self.gpu_frame_profile_requested
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -395,7 +485,7 @@ impl WgpuContext {
         };
 
         let (device, queue, dual_source_blending, color_texture_format) =
-            Self::create_device(&adapter).await?;
+            Self::create_device(&adapter, false).await?;
         let errors = DeviceErrorState::install(&device);
         log::info!(
             "Browser graphics initialized: requested={preference:?}, selected={backend:?}, \
@@ -419,12 +509,16 @@ impl WgpuContext {
 
     async fn create_device(
         adapter: &wgpu::Adapter,
+        gpu_frame_profile: bool,
     ) -> anyhow::Result<(wgpu::Device, wgpu::Queue, bool, TextureFormat)> {
-        let dual_source_blending = adapter
-            .features()
-            .contains(wgpu::Features::DUAL_SOURCE_BLENDING);
+        let available_features = adapter.features();
+        let dual_source_blending = available_features.contains(wgpu::Features::DUAL_SOURCE_BLENDING);
 
         let mut required_features = wgpu::Features::empty();
+        if gpu_frame_profile {
+            // Pass-boundary timestamps only. Lack of support does not disqualify the adapter.
+            required_features |= available_features & wgpu::Features::TIMESTAMP_QUERY;
+        }
         if dual_source_blending {
             required_features |= wgpu::Features::DUAL_SOURCE_BLENDING;
         } else {
@@ -508,6 +602,7 @@ impl WgpuContext {
         surface: &wgpu::Surface<'_>,
         compositor_gpu: Option<&CompositorGpuHint>,
         reject_software: bool,
+        gpu_frame_profile: bool,
     ) -> anyhow::Result<(
         wgpu::Adapter,
         wgpu::Device,
@@ -556,7 +651,7 @@ impl WgpuContext {
 
             log::info!("Testing adapter: {} ({:?})...", info.name, info.backend);
 
-            match Self::try_adapter_with_surface(&adapter, surface).await {
+            match Self::try_adapter_with_surface(&adapter, surface, gpu_frame_profile).await {
                 Ok((device, queue, dual_source_blending, color_atlas_texture_format)) => {
                     log::info!(
                         "Selected GPU (passed configuration test): {} ({:?})",
@@ -644,6 +739,7 @@ impl WgpuContext {
     async fn try_adapter_with_surface(
         adapter: &wgpu::Adapter,
         surface: &wgpu::Surface<'_>,
+        gpu_frame_profile: bool,
     ) -> anyhow::Result<(wgpu::Device, wgpu::Queue, bool, TextureFormat)> {
         let caps = surface.get_capabilities(adapter);
         if caps.formats.is_empty() {
@@ -654,7 +750,7 @@ impl WgpuContext {
         }
 
         let (device, queue, dual_source_blending, color_atlas_texture_format) =
-            Self::create_device(adapter).await?;
+            Self::create_device(adapter, gpu_frame_profile).await?;
         let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
 
         let test_config = wgpu::SurfaceConfiguration {

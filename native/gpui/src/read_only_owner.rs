@@ -1,7 +1,7 @@
 //! UI-independent connection owner. Default constructors remain strictly read-only.
 use std::{collections::BTreeMap,thread,time::Duration};
 use serde_json::Value;
-use crate::{agent_client::{ClientEvent,ReadOnlyClient,ReadOnlyPaths},agent_wire::{AgentMethod,AgentMode,Incoming,ReadMethod,Response,validate_request}};
+use crate::{agent_client::{ClientEvent,HistoryWakeReceiver,HistoryWakeSender,ReadOnlyClient,ReadOnlyPaths},agent_wire::{AgentMethod,AgentMode,Incoming,ReadMethod,Response,validate_request}};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum OwnerState {Dormant,Connecting,Ready,Closing,Closed,Failed}
@@ -14,6 +14,7 @@ pub enum OwnerEvent {
 pub struct ReadOnlyOwner {
     epoch:u64,state:OwnerState,client:Option<ReadOnlyClient>,retired:bool,mode:AgentMode,
     pending:BTreeMap<u64,ReadMethod>,queued:Vec<OwnerEvent>,failure:Option<&'static str>,
+    history_wake:Option<HistoryWakeSender>,
     // A failed close keeps the conservative pending indication, even after its thread ended.
     close_observed:bool,clean_close:bool,
 }
@@ -23,7 +24,15 @@ impl ReadOnlyOwner {
     pub fn new_interactive(epoch:u64)->Self {Self::with_mode(epoch,AgentMode::Interactive)}
     fn with_mode(epoch:u64,mode:AgentMode)->Self {
         Self {epoch,state:OwnerState::Dormant,client:None,retired:false,mode,pending:BTreeMap::new(),
-            queued:Vec::new(),failure:None,close_observed:false,clean_close:false}
+            queued:Vec::new(),failure:None,history_wake:None,close_observed:false,clean_close:false}
+    }
+    /// Attach the ordinary GPUI pump before connect. This port only carries hints.
+    pub fn attach_history_wake(&mut self)->Option<HistoryWakeReceiver> {
+        if self.mode!=AgentMode::Interactive || self.retired || self.state!=OwnerState::Dormant
+            || self.history_wake.is_some() {return None;}
+        let (tx,rx)=HistoryWakeSender::channel();
+        self.history_wake=Some(tx);
+        Some(rx)
     }
     pub fn state(&self)->OwnerState {self.state}
     pub fn connection_epoch(&self)->u64 {self.epoch}
@@ -36,9 +45,10 @@ impl ReadOnlyOwner {
     pub fn is_pending(&self)->bool {self.client.is_some() && !self.clean_close}
     pub fn connect(&mut self,paths:ReadOnlyPaths)->Result<(),&'static str> {
         if self.retired || self.state!=OwnerState::Dormant {return Err("owner already used or retired");}
+        let history_wake=self.history_wake.take();
         let result=if self.epoch==0 {Err("missing connection epoch")} else {match self.mode {
             AgentMode::ReadOnly=>ReadOnlyClient::spawn(paths,self.epoch),
-            AgentMode::Interactive=>ReadOnlyClient::spawn_interactive(paths,self.epoch),
+            AgentMode::Interactive=>ReadOnlyClient::spawn_interactive_with_history_wake(paths,self.epoch,history_wake),
         }};
         match result {
             Ok(client)=>{self.client=Some(client);self.state=OwnerState::Connecting;Ok(())},
@@ -76,6 +86,7 @@ impl ReadOnlyOwner {
     }
     pub fn request_shutdown(&mut self) {
         self.retired=true;
+        self.history_wake=None;
         self.queued.retain(|event|match event {
             OwnerEvent::Response(r)=>r.method==AgentMethod::ClipboardAck,
             OwnerEvent::Domain(Incoming::Event {channel,..})=>channel=="pion:native-clipboard",

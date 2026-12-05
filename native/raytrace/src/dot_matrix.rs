@@ -1,148 +1,162 @@
-//! Host-prefitted text/SVG alpha masks; no font, file or media ownership.
-use wgpu::util::DeviceExt;
+//! Full-viewport procedural Dawn and host-rasterized color SVG canvases.
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u32)]
+/// Identifies the authored SVG path. Both spellings install the same color canvas;
+/// the host supplies any animation frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DotAnimation {
-    #[default]
-    Cycle = 0,
-    Wave = 1,
-    Scan = 2,
-    Ripple = 3,
-    Orbit = 4,
-    Static = 5,
-}
-impl std::str::FromStr for DotAnimation {
-    type Err = String;
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "cycle" => Ok(Self::Cycle), "wave" => Ok(Self::Wave), "scan" => Ok(Self::Scan),
-            "ripple" => Ok(Self::Ripple), "orbit" => Ok(Self::Orbit), "static" => Ok(Self::Static),
-            _ => Err(format!("unknown dot matrix animation: {value}")),
-        }
-    }
+    Svg,
+    /// Compatibility spelling for GPUI's SVG upload API.
+    Dawn,
 }
 
-fn validate_mask(width: u32, height: u32, alpha: &[u8], limit: u32) -> Result<(), String> {
-    let bytes = u64::from(width) * u64::from(height);
-    if width == 0 || height == 0 || width > limit || height > limit || bytes > 4 * 1024 * 1024
-        || bytes != alpha.len() as u64 {
-        return Err("dot matrix alpha mask dimensions or byte budget invalid".into());
+fn validate_color(width: u32, height: u32, rgba: &[u8], limit: u32) -> Result<u32, String> {
+    let stride = width.checked_mul(4).ok_or("SVG canvas RGBA stride overflow")?;
+    let bytes = u64::from(stride) * u64::from(height);
+    if width == 0 || height == 0 || width > limit || height > limit
+        || bytes > 16 * 1024 * 1024 || u64::try_from(rgba.len()).ok() != Some(bytes) {
+        return Err("SVG canvas dimensions or RGBA byte budget invalid".into());
     }
-    Ok(())
+    Ok(stride)
 }
 
-/// Dot energy and palette settings. Direction is clockwise in screen degrees.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DotStyle {
-    pub brightness: f32,
-    pub bloom: f32,
-    pub gradient_direction: f32,
-    pub gradient_animated: bool,
-}
-impl Default for DotStyle {
-    fn default() -> Self {
-        Self { brightness: 2.2, bloom: 1.0, gradient_direction: 0.0, gradient_animated: true }
+fn validate_color_update(installed: wgpu::Extent3d, width: u32, height: u32, rgba: &[u8]) -> Result<u32, String> {
+    if (width, height) != (installed.width, installed.height) {
+        return Err("SVG background frame dimensions changed".into());
     }
+    validate_color(width, height, rgba, installed.width.max(installed.height))
 }
-impl DotStyle {
-    pub fn validate(self) -> Result<(), String> {
-        for (name, value, max) in [("brightness", self.brightness, 4.0),
-            ("bloom", self.bloom, 3.0), ("gradient direction", self.gradient_direction, 360.0)] {
-            if !value.is_finite() || !(0.0..=max).contains(&value) {
-                return Err(format!("dot matrix {name} must be finite and within 0..={max}"));
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameKey {
+    Svg([u32; 2]),
+    DawnProcedural([u32; 8]),
+}
+impl FrameKey {
+    fn new((width, height): (u32, u32), seconds: f64, seed: Option<u32>) -> Self {
+        match seed {
+            Some(seed) => {
+                let time = seconds.rem_euclid(256.0) as f32;
+                // Keep Dawn's original 32-byte uniform, including its reserved lane.
+                Self::DawnProcedural([width, height, time.to_bits(), 10, seed, 0, 0, 0])
             }
+            None => Self::Svg([width, height]),
         }
-        Ok(())
+    }
+    fn uniform_bytes(&self) -> &[u8] {
+        match self {
+            Self::Svg(words) => bytemuck::cast_slice(words),
+            Self::DawnProcedural(words) => bytemuck::cast_slice(words),
+        }
     }
 }
 
-fn frame_key(animation: DotAnimation, style: DotStyle, size: (u32, u32), seconds: f64) -> [u32; 8] {
-    let time = if animation == DotAnimation::Static { 0.0 } else { seconds.rem_euclid(256.0) as f32 };
-    [size.0, size.1, time.to_bits(), animation as u32, style.brightness.to_bits(),
-        style.bloom.to_bits(), style.gradient_direction.to_bits(),
-        (if style.gradient_animated { 1.0_f32 } else { 0.0_f32 }).to_bits()]
+fn write_canvas(queue: &wgpu::Queue, canvas: &wgpu::Texture, rgba: &[u8], size: wgpu::Extent3d, stride: u32) {
+    queue.write_texture(canvas.as_image_copy(), rgba, wgpu::TexelCopyBufferLayout {
+        offset: 0, bytes_per_row: Some(stride), rows_per_image: Some(size.height),
+    }, size);
+}
+
+enum DotSource {
+    Svg(wgpu::Texture),
+    DawnProcedural { seed: u32 },
 }
 
 pub(crate) struct DotMatrix {
-    _mask: wgpu::Texture,
-    pub(crate) uniform: wgpu::Buffer,
+    source: DotSource,
+    uniform: wgpu::Buffer,
     group: wgpu::BindGroup,
     pipeline: wgpu::RenderPipeline,
-    animation: DotAnimation,
-    style: DotStyle,
-    accepted: Option<[u32; 8]>,
+    accepted: Option<FrameKey>,
 }
 impl DotMatrix {
-    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height: u32,
-        alpha: &[u8], animation: DotAnimation) -> Result<Self, String> {
-        validate_mask(width, height, alpha, device.limits().max_texture_dimension_2d)?;
-        let mask = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("dot-matrix-alpha"), size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+    pub(crate) fn new_svg(device: &wgpu::Device, queue: &wgpu::Queue, width: u32, height: u32,
+        rgba: &[u8]) -> Result<Self, String> {
+        let stride = validate_color(width, height, rgba, device.limits().max_texture_dimension_2d)?;
+        let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+        let canvas = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("svg-background-canvas"), size,
             mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[],
         });
-        queue.write_texture(mask.as_image_copy(), alpha, wgpu::TexelCopyBufferLayout {
-            offset: 0, bytes_per_row: Some(width), rows_per_image: Some(height),
-        }, wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
-        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("dot-matrix-uniform"), contents: &[0; 32],
+        write_canvas(queue, &canvas, rgba, size, stride);
+        Ok(Self::new_fullscreen(device, DotSource::Svg(canvas)))
+    }
+    pub(crate) fn new_dawn_procedural(device: &wgpu::Device, seed: u32) -> Self {
+        Self::new_fullscreen(device, DotSource::DawnProcedural { seed })
+    }
+    pub(crate) fn update_svg(&self, queue: &wgpu::Queue, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+        let DotSource::Svg(canvas) = &self.source else { return Err("SVG background unavailable".into()); };
+        let size = canvas.size();
+        let stride = validate_color_update(size, width, height, rgba)?;
+        write_canvas(queue, canvas, rgba, size, stride);
+        Ok(())
+    }
+    fn new_fullscreen(device: &wgpu::Device, source: DotSource) -> Self {
+        let (label, shader, view, uniform_size) = match &source {
+            DotSource::Svg(canvas) => ("svg-background", include_str!("shaders/dot_matrix.wgsl"),
+                Some(canvas.create_view(&Default::default())), 8),
+            DotSource::DawnProcedural { .. } => ("dawn-procedural", include_str!("shaders/dawn_procedural.wgsl"), None, 32),
+        };
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label), size: uniform_size, mapped_at_creation: false,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
+        let mut bindings = vec![wgpu::BindGroupLayoutEntry { binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None }];
+        let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }];
+        if let Some(view) = &view {
+            bindings.push(wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None });
+            entries.push(wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) });
+        }
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("dot-matrix-layout"), entries: &[
-                wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
-                wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
-            ],
+            label: Some(label), entries: &bindings,
         });
-        let view = mask.create_view(&Default::default());
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("dot-matrix-group"), layout: &layout, entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
-            ],
+            label: Some(label), layout: &layout, entries: &entries,
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("dot-matrix"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dot_matrix.wgsl").into()),
+            label: Some(label), source: wgpu::ShaderSource::Wgsl(shader.into()),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("dot-matrix"), bind_group_layouts: &[Some(&layout)], immediate_size: 0,
+            label: Some(label), bind_group_layouts: &[Some(&layout)], immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("dot-matrix"), layout: Some(&pipeline_layout),
+            label: Some(label), layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
             fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba16Float, blend: None, write_mask: wgpu::ColorWrites::ALL })] }),
             primitive: Default::default(), depth_stencil: None, multisample: Default::default(), multiview_mask: None, cache: None,
         });
-        Ok(Self { _mask: mask, uniform, group, pipeline, animation, style: DotStyle::default(), accepted: None })
+        Self { source, uniform, group, pipeline, accepted: None }
     }
-    pub(crate) fn animated(&self) -> bool { self.animation != DotAnimation::Static }
-    pub(crate) fn set_animation(&mut self, animation: DotAnimation) {
-        if self.animation != animation { self.animation = animation; self.accepted = None; }
+    pub(crate) fn is_dawn_procedural(&self) -> bool { matches!(self.source, DotSource::DawnProcedural { .. }) }
+    pub(crate) fn set_dawn_procedural_seed(&mut self, seed: u32) -> Result<bool, String> {
+        let DotSource::DawnProcedural { seed: current } = &mut self.source else {
+            return Err("procedural Dawn background unavailable".into());
+        };
+        if *current == seed { return Ok(false); }
+        *current = seed;
+        self.accepted = None;
+        Ok(true)
     }
-    pub(crate) fn style(&self) -> DotStyle { self.style }
-    pub(crate) fn set_style(&mut self, style: DotStyle) -> Result<(), String> {
-        style.validate()?;
-        if self.style != style { self.style = style; self.accepted = None; }
-        Ok(())
-    }
-    fn payload(&self, size: (u32, u32), seconds: f64) -> [u32; 8] {
-        frame_key(self.animation, self.style, size, seconds)
+    fn payload(&self, size: (u32, u32), seconds: f64) -> FrameKey {
+        let seed = match &self.source { DotSource::DawnProcedural { seed } => Some(*seed), DotSource::Svg(_) => None };
+        FrameKey::new(size, seconds, seed)
     }
     pub(crate) fn dirty(&self, size: (u32, u32), seconds: f64) -> bool {
         self.accepted != Some(self.payload(size, seconds))
     }
     pub(crate) fn encode(&self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView, size: (u32, u32), seconds: f64) {
-        let mut uniform = self.payload(size, seconds);
-        uniform[6] = self.style.gradient_direction.to_radians().to_bits();
-        queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&uniform));
+        target: &wgpu::TextureView, size: (u32, u32), seconds: f64,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
+        queue.write_buffer(&self.uniform, 0, self.payload(size, seconds).uniform_bytes());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("dot-matrix-background"), color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            label: Some("dot-matrix-background"), timestamp_writes,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target, depth_slice: None, resolve_target: None,
                 ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
             })], ..Default::default()
@@ -155,44 +169,40 @@ impl DotMatrix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn frame_keys_follow_only_visible_dot_inputs() {
-        let key = |mode, size, seconds| frame_key(mode, DotStyle::default(), size, seconds);
-        assert_eq!(key(DotAnimation::Static, (800, 600), 0.0), key(DotAnimation::Static, (800, 600), 14.0));
-        assert_ne!(key(DotAnimation::Wave, (800, 600), 0.0), key(DotAnimation::Wave, (800, 600), 0.1));
-        assert_ne!(key(DotAnimation::Static, (800, 600), 0.0), key(DotAnimation::Static, (900, 600), 0.0));
-        assert_eq!(key(DotAnimation::Cycle, (800, 600), 1.0), key(DotAnimation::Cycle, (800, 600), 257.0));
+    fn svg_canvas_budget_and_frame_keys() {
+        assert_eq!(validate_color(2, 2, &[255; 16], 4096), Ok(8));
+        for (width, height, bytes, limit) in [(0, 2, 0, 4096), (2, 2, 15, 4096),
+            (2, 2, 16, 1), (4096, 4096, 0, 4096), (u32::MAX, u32::MAX, 0, u32::MAX)] {
+            assert!(validate_color(width, height, &vec![0; bytes], limit).is_err());
+        }
+        let key = FrameKey::new((1600, 900), 0., None);
+        assert_eq!(key, FrameKey::Svg([1600, 900]));
+        assert_eq!(key.uniform_bytes().len(), 8);
+        assert_eq!(key, FrameKey::new((1600, 900), 12., None));
+        assert_ne!(key, FrameKey::new((900, 1600), 0., None));
     }
     #[test]
-    fn style_validation_and_frame_invalidation() {
-        let style = DotStyle::default();
-        assert!(style.validate().is_ok());
-        let key = frame_key(DotAnimation::Static, style, (800, 600), 0.0);
-        assert_eq!(key.len() * std::mem::size_of::<u32>(), 32);
-        for changed in [DotStyle { brightness: 4.0, ..style }, DotStyle { bloom: 0.0, ..style },
-            DotStyle { gradient_direction: 90.0, ..style }, DotStyle { gradient_animated: false, ..style }] {
-            assert!(changed.validate().is_ok());
-            assert_ne!(key, frame_key(DotAnimation::Static, changed, (800, 600), 0.0));
-            assert_eq!(frame_key(DotAnimation::Static, changed, (800, 600), 0.0),
-                frame_key(DotAnimation::Static, changed, (800, 600), 22.0));
-        }
-        for bad in [DotStyle { brightness: f32::NAN, ..style }, DotStyle { brightness: -0.1, ..style },
-            DotStyle { bloom: 3.1, ..style }, DotStyle { gradient_direction: f32::INFINITY, ..style },
-            DotStyle { gradient_direction: 360.1, ..style }] {
-            assert!(bad.validate().is_err());
-        }
+    fn svg_upload_requires_the_installed_color_extent() {
+        let size = wgpu::Extent3d { width: 3, height: 2, depth_or_array_layers: 1 };
+        assert_eq!(validate_color_update(size, 3, 2, &[0; 24]), Ok(12));
+        assert!(validate_color_update(size, 2, 3, &[0; 24]).is_err());
+        assert!(validate_color_update(size, 3, 2, &[0; 23]).is_err());
+        assert!(validate_color_update(size, 3, 2, &[0; 25]).is_err());
     }
     #[test]
-    fn alpha_and_animation_contract() {
-        assert!(validate_mask(2, 2, &[0; 4], 4096).is_ok());
-        assert!(validate_mask(0, 2, &[], 4096).is_err());
-        assert!(validate_mask(2, 2, &[0; 3], 4096).is_err());
-        assert!(validate_mask(4096, 4096, &[], 4096).is_err());
-        for (name, mode) in [("cycle", DotAnimation::Cycle), ("wave", DotAnimation::Wave),
-            ("scan", DotAnimation::Scan), ("ripple", DotAnimation::Ripple),
-            ("orbit", DotAnimation::Orbit), ("static", DotAnimation::Static)] {
-            assert_eq!(name.parse::<DotAnimation>().unwrap(), mode);
-        }
-        assert!("Wave".parse::<DotAnimation>().is_err());
+    fn dawn_procedural_key_keeps_the_raw_seed_and_wrapped_clock() {
+        let key = |size, seconds, seed| FrameKey::new(size, seconds, Some(seed));
+        let size = (1600, 900);
+        let seed = 0xdead_beef;
+        let initial = key(size, 1.0, seed);
+        assert_eq!(initial, FrameKey::DawnProcedural([1600, 900, 1.0_f32.to_bits(), 10, seed, 0, 0, 0]));
+        assert_eq!(initial.uniform_bytes().len(), 32);
+        assert_eq!(initial, key(size, 257.0, seed));
+        assert_ne!(initial, key(size, 1.1, seed));
+        assert_ne!(initial, key((900, 1600), 1.0, seed));
+        assert_ne!(initial, key(size, 1.0, 619));
+        assert_ne!(key(size, 0.0, 0), FrameKey::new(size, 0.0, None));
     }
 }

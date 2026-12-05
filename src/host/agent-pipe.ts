@@ -8,12 +8,27 @@ import { isDesktopShutdown } from '../shared/desktop-protocol/profile'
 import { agentReadOnlyMode, isAgentReadOnlyMethod } from './agent-read-only'
 import { nativeDisplayPayload, type NativeDisplaySuccessMethod } from './native/conversation/display-payload'
 import { historyImages } from './native/conversation/history-user-images'
+import { historyPublications, type HistoryPublication } from './native/conversation/history-transfer'
+import type { NativeHistoryPageResponse } from '../shared/desktop-protocol/native-history'
 
 export const AGENT_FRAME_BYTES = 1024 * 1024
 const OUTPUT_BUDGET = 4 * AGENT_FRAME_BYTES
 const MAX_REQUESTS = 32
 const RESERVED_REPLIES = 4
 const utf8 = new TextDecoder('utf-8', { fatal: true })
+
+const serialize = (value: unknown, method?: NativeDisplaySuccessMethod, images = false) =>
+  Buffer.from(JSON.stringify(nativeDisplayPayload(value, method, images)))
+const failedRead = (id: number) => encodeFrame(serialize({ kind: 'response', id, ok: false, error: 'operation-failed' }), AGENT_FRAME_BYTES)
+
+function retiredRead(publication: HistoryPublication | undefined): boolean {
+  if (!publication) return false
+  try { publication.current(); return false } catch { publication.canReuse = false; return true }
+}
+// Only legacy pages with live receipts need their projection again after enqueue.
+function legacyFallback(value: unknown, page: object) {
+  return () => historyImages(page) ? undefined : encodeFrame(serialize(value, 'session.history.page'), AGENT_FRAME_BYTES)
+}
 
 /** One inherited byte stream. Requests run concurrently; publication is bounded and ordered. */
 export async function serveAgentPipe(input: Readable, output: Writable, paths: AgentServicePaths,
@@ -34,25 +49,34 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
   const timeout = setTimeout(() => { retire() }, 5000)
   input.on('end', disconnected); input.on('close', disconnected); input.on('error', retire)
   output.on('error', retire); output.on('close', disconnected)
-  const enqueue = (value: unknown, successfulMethod?: NativeDisplaySuccessMethod, viewReadId?: number): Promise<void> => {
+  const enqueue = (value: unknown, successfulMethod?: NativeDisplaySuccessMethod, viewReadId?: number,
+    catalogPublished?: (published: boolean) => void): Promise<void> => {
     if (!alive) return Promise.reject(new Error('Transport retired'))
     const page = successfulMethod === 'session.history.page' && value && typeof value === 'object' && 'value' in value
       && value.value && typeof value.value === 'object' ? value.value : undefined
-    let withImages = !!(page && historyImages(page))
-    const serialize = (includeHistoryImages: boolean) =>
-      Buffer.from(JSON.stringify(nativeDisplayPayload(value, successfulMethod, includeHistoryImages)))
+    const publication = page ? historyPublications.get(page) : undefined
+    // The dispatch owns the ID; the private map authenticates the response object.
+    const readId = publication ? (value as { id: number }).id : undefined
+    const last = publication && (page as NativeHistoryPageResponse).transfer!.done
+    let legacy: ReturnType<typeof legacyFallback> | undefined
     let frame: Uint8Array
     try {
-      let payload = serialize(withImages)
-      if (withImages && (payload.byteLength > AGENT_FRAME_BYTES || outputBytes + payload.byteLength + 4 > OUTPUT_BUDGET)) {
-        // Preserve the original history projection, including file-change receipts.
-        withImages = false
-        payload = serialize(false)
+      if (readId !== undefined && retiredRead(publication)) frame = failedRead(readId)
+      else {
+        const withImages = !!(page && historyImages(page))
+        let payload = serialize(value, successfulMethod, withImages)
+        if (withImages && (payload.byteLength > AGENT_FRAME_BYTES || outputBytes + payload.byteLength + 4 > OUTPUT_BUDGET)) {
+          // Optional output degradation, not selection loss. Finish this read
+          // with its text/file receipts but never certify it as a complete base.
+          if (publication) publication.canReuse = false
+          payload = serialize(value, successfulMethod)
+        } else if (withImages && !publication && page) legacy = legacyFallback(value, page)
+        frame = encodeFrame(payload, AGENT_FRAME_BYTES)
       }
-      frame = encodeFrame(payload, AGENT_FRAME_BYTES)
     } catch (error) {
       // These retained views handle a rejected read without losing their current page.
       // Apply this only to projection/encoding failure, not to transport failure.
+      catalogPublished?.(false)
       if (viewReadId !== undefined) return enqueue({ kind: 'response', id: viewReadId, ok: false, error: 'operation-failed' })
       retire(); return Promise.reject(error)
     }
@@ -61,9 +85,16 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
     outputBytes += reserved
     const written = tail.then(async () => {
       if (!alive) throw new Error('Transport retired')
-      // A prior write may have held the queue across a selection retirement.
-      if (withImages && page && !historyImages(page)) frame = encodeFrame(serialize(false), AGENT_FRAME_BYTES)
-      await new Promise<void>((resolve, reject) => output.write(frame, error => error ? reject(error) : resolve()))
+      // Check immediately before write, including a zero suffix or an already
+      // stripped frame. Replace in this queue slot; release its original reservation.
+      if (readId !== undefined && retiredRead(publication)) frame = failedRead(readId)
+      else if (legacy) frame = legacy() ?? frame
+      await new Promise<void>((resolve, reject) => output.write(frame, error => {
+        if (!error && last) publication!.publishedLast()
+        catalogPublished?.(!error && alive && state === 'ready')
+        if (error) reject(error)
+        else resolve()
+      }))
       if (!alive) throw new Error('Transport retired')
     })
     tail = written.finally(() => { outputBytes -= reserved })
@@ -136,19 +167,29 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
           }
           inFlight++
           const business = request.method === 'business.request' ? request.params as { domain: string; operation: string } : undefined
-          const viewReadId = request.method === 'project.list' || (business?.domain === 'git' && business.operation === 'history') ? request.id : undefined
-          void service!.request(request).then(
+          const viewReadId = request.method === 'project.list' || request.method === 'project.catalog'
+            || (business?.domain === 'git' && business.operation === 'history') ? request.id : undefined
+          let catalogPublished: ((published: boolean) => void) | undefined
+          const settleCatalog = (published: boolean) => {
+            const settle = catalogPublished
+            catalogPublished = undefined
+            settle?.(published)
+          }
+          const result = request.method === 'project.catalog'
+            ? service!.request(request, settle => { catalogPublished = settle })
+            : service!.request(request)
+          void result.then(
             value => (state === 'ready' || state === 'stopping' && request.method === 'clipboard.ack') && alive ? enqueue({ kind: 'response', id: request.id, ok: true, value: value ?? null },
               request.method === 'attachments.preview' || request.method === 'generated.preview' || request.method === 'resources.preview'
                 || request.method === 'session.history.page' || request.method === 'session.state' || request.method === 'session.list'
                 ? request.method : undefined,
-              viewReadId) : undefined,
+              viewReadId, catalogPublished && settleCatalog) : undefined,
             (error: unknown) => (state === 'ready' || state === 'stopping' && request.method === 'clipboard.ack') && alive ? enqueue({
               kind: 'response', id: request.id, ok: false,
               error: request.method === 'attachments.importClipboard' && (error as { closeUnknown?: boolean } | null)?.closeUnknown === true
                 ? 'operation-close-unknown' : 'operation-failed'
             }) : undefined
-          ).catch(retire).finally(() => { inFlight-- })
+          ).catch(retire).finally(() => { settleCatalog(false); inFlight-- })
         } else throw new Error('Connection stopping')
       }
     }

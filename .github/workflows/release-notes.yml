@@ -1,62 +1,49 @@
-name: release-notes
+name: Bundled release notes check (read-only)
 
 on:
-  workflow_run:
-    workflows: [release]
-    types: [completed]
   push:
-    branches: [main]
-    paths: ['.github/workflows/release-notes.yml']
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Existing release tag, e.g. v0.1.33'
-        required: true
-        type: string
+    branches: ['**']
+    tags: ['v*']
+    paths:
+      - package.json
+      - src/shared/release-notes.ts
+      - .github/workflows/release-notes.yml
+  pull_request:
+    paths:
+      - package.json
+      - src/shared/release-notes.ts
+      - .github/workflows/release-notes.yml
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  sync:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+  notes:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
-      - name: Read bundled release notes
+          node-version: '24'
+      - name: Check bundled notes against package version and tag, if present
         run: |
-          node --experimental-strip-types --input-type=module <<'JS'
-          import fs from 'node:fs';
-          import { RELEASE_NOTES } from './src/shared/release-notes.ts';
-          const version = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
-          const note = RELEASE_NOTES.find(item => item.version === version);
-          if (!note) throw new Error(`Missing bundled notes for ${version}`);
-          fs.writeFileSync('release-note.json', JSON.stringify({
-            tag: `v${version}`,
-            body: `## 更新内容\n\n${note.changes.map(change => `- ${change}`).join('\n')}`
-          }));
-          JS
-      - name: Synchronize GitHub Release description
-        uses: actions/github-script@v8
-        with:
-          script: |
-            const fs = require('node:fs');
-            const note = JSON.parse(fs.readFileSync('release-note.json', 'utf8'));
-            // A packaging matrix may still be uploading its first artifact.
-            let release;
-            for (let attempt = 0; attempt < 30; attempt++) {
-              try {
-                release = (await github.rest.repos.getReleaseByTag({ ...context.repo, tag: note.tag })).data;
-                break;
-              } catch (error) {
-                if (error.status !== 404 || attempt === 29) throw error;
-                await new Promise(resolve => setTimeout(resolve, 10000));
-              }
-            }
-            await github.rest.repos.updateRelease({ ...context.repo, release_id: release.id, body: note.body });
-            core.info(`Synchronized ${release.html_url}`);
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { RELEASE_NOTES } from './src/shared/release-notes.ts'
+
+          const { version } = JSON.parse(readFileSync('package.json', 'utf8'))
+          assert.ok(typeof version === 'string' && version.trim().length > 0, 'Missing package version')
+          if (process.env.GITHUB_REF_TYPE === 'tag') {
+            assert.equal(process.env.GITHUB_REF, `refs/tags/v${version}`, 'Tag must match the package version')
+          }
+          const latest = RELEASE_NOTES[0]
+          assert.equal(latest?.version, version, 'Latest bundled notes must match the package version')
+          assert.ok(Array.isArray(latest.changes) && latest.changes.length > 0 &&
+            latest.changes.every(change => typeof change === 'string' && change.trim().length > 0),
+            'Latest bundled notes must contain changes')
+          NODE
+          echo 'Bundled notes check only. No package, release, or license approval.' >> "$GITHUB_STEP_SUMMARY"

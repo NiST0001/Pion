@@ -2,11 +2,12 @@
 
 ## 当前入口
 
-- [开发说明](../development.md#光追开发窗口linux-wayland)：`scripts/dev-native.mjs` 经 `native/gpui` 的 GPUI 窗口共享光追 renderer。
+- [GPUI 切换台账](gpui-transition-ledger.md)：当前入口、旧桌面功能取舍与验收门。
+- [开发说明](../development.md#光追开发窗口linux-wayland)：`./dev.sh` 启动 GPUI 窗口，共享光追 renderer；`npm run build` 只准备原生开发目标及 Node 服务。
 - [光追说明](../../native/raytrace/README.md)：背景光栅、玻璃局部光追及同 surface F12 面板。
 - [本地输入框接线](gpui-glass-composer.md)：现成 GPUI 输入组件、可复用光追玻璃底板与同帧合成。
 - [背景迭代记录](../gpui-ui-background-reset.md)：图形实现与所属快照收据。
-- [开发约定](../../AGENTS.md)与当前源码给出最新状态。当前输入框仅本地编辑，业务后端休眠；Node 诊断、业务适配及 GPUI 纯库、主题和 clipboard 适配保留。
+- [开发约定](../../AGENTS.md)与当前源码给出最新状态。日常启动连接 Node 业务 sidecar；仅显式诊断预览使用本地草稿、保持业务关闭。
 
 ## 迁移和验收
 

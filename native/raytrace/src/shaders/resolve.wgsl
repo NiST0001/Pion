@@ -8,14 +8,18 @@ struct Uniforms {
     quality: vec4f,
     reserved1: vec4u,
     post: vec4f,
-    fog_min: vec4f,
-    fog_size: vec4f,
+    glass_optics: vec4f, reserved2: vec4f,
+    chat_patches: array<ChatPatch, CHAT_CAPACITY>,
 }
 @group(0) @binding(0) var<uniform> u: Uniforms;
-// Glass-only inputs: T+R with an optics key in alpha, unchanged surface guide, and R.
+@group(0) @binding(4) var<storage, read> primitives: array<Primitive>;
+@group(0) @binding(5) var<storage, read> materials: array<Material>;
+@group(0) @binding(14) var<uniform> lens_source: LensInput;
+// Glass-only inputs: T+R with an optics key in alpha, surface guide, and R.
 // 0 = protected bevel/mixed footprint, 1 = exterior, 2..5 = flat structural owner.
 // 6..69 = flat chat owners; 3100..3163 are their frame-local guide IDs.
-// Negative keys are also protected: [-2,-1] = joined rail coverage, -3 = veto.
+// Negative keys are also protected: [-2,-1] = joined rail, -3 = veto.
+// [-5,-4] carries mixed Oneiron composer coverage; reflection alpha has transient coverage.
 @group(0) @binding(1) var hdr: texture_2d<f32>;
 @group(0) @binding(2) var guide: texture_2d<f32>;
 @group(0) @binding(3) var reflection: texture_2d<f32>;
@@ -111,7 +115,38 @@ fn sharpened(center: vec3f, original: vec3f, n: vec3f, s: vec3f, e: vec3f, w: ve
     let change = sign(detail)*room*magnitude/(room+magnitude);
     return clamp(center*(1.0+change/light),vec3f(0.0),vec3f(1.0));
 }
-fn antialias(p: vec2f, last: vec2i, key: f32, center: vec3f, n: vec3f, s: vec3f, e: vec3f, w: vec3f) -> vec3f {
+struct CardinalHdr {
+    n: vec4f,
+    s: vec4f,
+    e: vec4f,
+    w: vec4f,
+}
+fn native_tangent_color(p: vec2f, last: vec2i, pixel: vec2i, base: vec4f, raw: CardinalHdr, center: vec3f) -> vec3f {
+    let tap = bilinear_at(p,last);
+    // Reuse only the original center/cardinals on a proven 3x3 footprint.
+    // Keep the original floor/ceil and fractions, including at clamps.
+    if (any(tap.lo < pixel-vec2i(1)) || any(tap.hi > pixel+vec2i(1)) ||
+        any(tap.lo > pixel) || any(tap.hi < pixel)) {
+        return display_color(p,last,base.w,center);
+    }
+    let lower = tap.lo < pixel;
+    let varies = tap.lo != tap.hi;
+    let x = select(base,select(raw.e,raw.w,lower.x),varies.x);
+    let y = select(base,select(raw.s,raw.n,lower.y),varies.y);
+    if (x.w != base.w || y.w != base.w) { return center; }
+    var xy = select(y.xyz,x.xyz,varies.x);
+    if (all(varies)) {
+        let diagonal = textureLoad(hdr,select(tap.hi,tap.lo,lower),0);
+        if (diagonal.w != base.w) { return center; }
+        xy = diagonal.xyz;
+    }
+    // Restore the original horizontal, then vertical interpolation order.
+    let row = mix(select(base.xyz,x.xyz,lower.x),select(x.xyz,base.xyz,lower.x),tap.f.x);
+    let peer = mix(select(y.xyz,xy,lower.x),select(xy,y.xyz,lower.x),tap.f.x);
+    return tone(mix(select(row,peer,lower.y),select(peer,row,lower.y),tap.f.y));
+}
+fn antialias(p: vec2f, last: vec2i, base: vec4f, raw: CardinalHdr, reuse: bool,
+             center: vec3f, n: vec3f, s: vec3f, e: vec3f, w: vec3f) -> vec3f {
     let strength = clamp(u.quality.w,0.0,1.0);
     if (u.post.w < 0.5 || strength <= 0.0) { return center; }
     let lc = luma(center); let ln = luma(n); let ls = luma(s); let le = luma(e); let lw = luma(w);
@@ -126,12 +161,26 @@ fn antialias(p: vec2f, last: vec2i, key: f32, center: vec3f, n: vec3f, s: vec3f,
     }
     let tangent = vec2f(-normal.y,normal.x)/magnitude;
     let offset = tangent*clamp(u.post.z,0.5,2.0)*0.5;
-    let filtered = (display_color(p-offset,last,key,center)+display_color(p+offset,last,key,center))*0.5;
+    var filtered: vec3f;
+    if (reuse) {
+        let pixel = vec2i(p);
+        filtered = (native_tangent_color(p-offset,last,pixel,base,raw,center)+
+                    native_tangent_color(p+offset,last,pixel,base,raw,center))*0.5;
+    } else {
+        filtered = (display_color(p-offset,last,base.w,center)+display_color(p+offset,last,base.w,center))*0.5;
+    }
     return clamp(mix(center,filtered,strength),vec3f(0.0),vec3f(1.0));
+}
+fn guide_material_id(p: vec2i) -> f32 {
+    // The fraction is reserved for the host's foreground replay coverage.
+    return floor(textureLoad(guide,p,0).w);
+}
+fn guide_hit(p: vec2i, id: f32) -> f32 {
+    return select(0.0,1.0,guide_material_id(p) == id);
 }
 fn mask_load(p: vec2i, id: f32) -> f32 {
     let q = clamp(p,vec2i(0),vec2i(textureDimensions(guide))-vec2i(1));
-    return select(0.0,1.0,textureLoad(guide,q,0).w == id);
+    return guide_hit(q,id);
 }
 fn mask_bilinear(uv: vec2f, id: f32) -> f32 {
     let p = uv*vec2f(textureDimensions(guide))-vec2f(0.5); let b = vec2i(floor(p)); let f = fract(p);
@@ -148,6 +197,40 @@ fn glass_mask(uv: vec2f, id: f32) -> f32 {
     let nearest = mask_load(vec2i(uv*vec2f(textureDimensions(guide))),id);
     return mix(nearest,coverage,clamp(u.quality.w,0.0,1.0));
 }
+fn single_coat_mask(uv: vec2f, id: f32, pixel: vec2i, extent: vec2u, reuse: bool) -> f32 {
+    if (!reuse) { return glass_mask(uv,id); }
+    // id was read at the same nearest texel. With AA, share that center
+    // and the cardinals across the four original bilinear footprints.
+    if (u.post.w < 0.5 || u.quality.w <= 0.0) { return 1.0; }
+    if (any(pixel <= vec2i(0)) || any(pixel >= vec2i(extent)-vec2i(1))) { return glass_mask(uv,id); }
+    let size = vec2f(extent);
+    let d = 0.5/size;
+    let lo = (uv-d)*size-vec2f(0.5);
+    let hi = (uv+d)*size-vec2f(0.5);
+    let p = vec2f(pixel);
+    // UV normalization can round even at native size (e.g. odd extents).
+    // Prove the original floors and keep their actual, unrounded fractions.
+    if (!all(lo >= p-vec2f(1.0)) || !all(lo < p) || !all(hi >= p) || !all(hi < p+vec2f(1.0))) {
+        return glass_mask(uv,id);
+    }
+    let a = fract(lo);
+    let b = fract(hi);
+    let nw = guide_hit(pixel+vec2i(-1,-1),id);
+    let n  = guide_hit(pixel+vec2i( 0,-1),id);
+    let ne = guide_hit(pixel+vec2i( 1,-1),id);
+    let w  = guide_hit(pixel+vec2i(-1, 0),id);
+    let e  = guide_hit(pixel+vec2i( 1, 0),id);
+    let sw = guide_hit(pixel+vec2i(-1, 1),id);
+    let s  = guide_hit(pixel+vec2i( 0, 1),id);
+    let se = guide_hit(pixel+vec2i( 1, 1),id);
+    let ml = mix(w,1.0,a.x);
+    let mr = mix(1.0,e,b.x);
+    let tl = mix(mix(nw,n,a.x),ml,a.y);
+    let tr = mix(mix(n,ne,b.x),mr,a.y);
+    let bl = mix(ml,mix(sw,s,a.x),b.y);
+    let br = mix(mr,mix(s,se,b.x),b.y);
+    return mix(1.0,(tl+tr+bl+br)*0.25,clamp(u.quality.w,0.0,1.0));
+}
 fn reflected_color(p: vec2f, last: vec2i, native_pixel: bool) -> vec3f {
     if (native_pixel) { return textureLoad(reflection,vec2i(p),0).xyz; }
     // R shares the optics extent and must use the same reconstruction as T+R.
@@ -162,7 +245,7 @@ fn is_coat_seam(key: f32) -> bool { return key <= -1.0 && key >= -2.0; }
 fn coat_donor(q: vec2i, key: f32) -> f32 {
     if (key == -3.0) { return -1.0; }
     if (is_coat_seam(key)) { return -1.0-key; }
-    let id = textureLoad(guide,q,0).w;
+    let id = guide_material_id(q);
     if (id == 3002.0) { return 1.0; }
     if (id == 3003.0) { return 0.0; }
     return -1.0;
@@ -201,15 +284,66 @@ fn compose_coating(front: DisplayCore, reflected: vec3f, tint: vec3f, alpha: f32
     let lit = clamp(mix(front.lit,tone_exposed(incident+front.tab)+tint,alpha),vec3f(0.0),vec3f(1.0));
     return mix(dark,lit,front.coverage);
 }
-fn coat(front: DisplayCore, uv: vec2f, p: vec2f, last: vec2i, key: f32, native_pixel: bool) -> vec3f {
+fn composer_coat_donor(q: vec2i, key: f32) -> vec3f {
+    if (key <= COMPOSER_MIX) {
+        return vec3f(COMPOSER_MIX - key, textureLoad(reflection,q,0).a, 1.0);
+    }
+    let id = guide_material_id(q);
+    if (id == 3000.0) { return vec3f(1.0,0.0,1.0); }
+    if (id >= 3100.0 && id < 3164.0) { return vec3f(0.0,1.0,0.0); }
+    if (id >= 3001.0 && id <= 3003.0) { return vec3f(0.0,0.0,-1.0); }
+    return vec3f(0.0);
+}
+fn composer_coat_weights(p: vec2f, last: vec2i, key: f32, native_pixel: bool, native_alpha: f32) -> vec2f {
+    if (native_pixel) {
+        if (key <= COMPOSER_MIX) { return vec2f(COMPOSER_MIX-key,native_alpha); }
+        return vec2f(-1.0);
+    }
+    if (key > 0.0 || ui_style.appearances[0].extra.z != 1.0 || ui_style.appearances[0].optical.w <= 0.0) {
+        return vec2f(-1.0);
+    }
+    let tap = bilinear_at(p,last);
+    let bq = vec2i(tap.hi.x,tap.lo.y);
+    let cq = vec2i(tap.lo.x,tap.hi.y);
+    let a = composer_coat_donor(tap.lo,textureLoad(hdr,tap.lo,0).w);
+    let b = composer_coat_donor(bq,textureLoad(hdr,bq,0).w);
+    let c = composer_coat_donor(cq,textureLoad(hdr,cq,0).w);
+    let d = composer_coat_donor(tap.hi,textureLoad(hdr,tap.hi,0).w);
+    let donor = vec4f(a.z,b.z,c.z,d.z);
+    if (any(donor < vec4f(0.0)) || !any(donor > vec4f(0.0))) { return vec2f(-1.0); }
+    return mix(mix(a.xy,b.xy,tap.f.x),mix(c.xy,d.xy,tap.f.x),tap.f.y);
+}
+fn coat(front: DisplayCore, uv: vec2f, p: vec2f, last: vec2i, key: f32, native_pixel: bool, reuse: bool) -> vec3f {
     let mapped = mix(front.dark,front.lit,front.coverage);
-    let guide_p = clamp(vec2i(uv*vec2f(textureDimensions(guide))),vec2i(0),vec2i(textureDimensions(guide))-vec2i(1));
-    let id = textureLoad(guide,guide_p,0).w;
+    let guide_extent = textureDimensions(guide);
+    let guide_p = clamp(vec2i(uv*vec2f(guide_extent)),vec2i(0),vec2i(guide_extent)-vec2i(1));
+    let id = guide_material_id(guide_p);
+    var mixed_reflection = vec4f(0.0);
+    if (native_pixel && key <= COMPOSER_MIX) {
+        // R is allocated at the HDR extent; both native uses address vec2i(p).
+        mixed_reflection = textureLoad(reflection,vec2i(p),0);
+    }
+    let visible = composer_coat_weights(p,last,key,native_pixel,mixed_reflection.a);
+    if (visible.x >= 0.0) {
+        // The center guide still reports picking depth/normal, but its ID
+        // cannot stretch a bubble or front menu tint over other owners' taps.
+        let composer = ui_style.appearances[0].coating;
+        let chat = bitcast<vec4f>(u.reserved0[0]);
+        let op = clamp(vec2f(composer.a,chat.a),vec2f(0.0),vec2f(1.0));
+        let weights = visible*op*op;
+        let total = weights.x+weights.y;
+        if (total <= 0.0) { return mapped; }
+        let tint = (weights.x*composer.rgb+weights.y*chat.rgb)*(0.08/total);
+        var reflected = mixed_reflection.xyz;
+        if (!native_pixel) { reflected = reflected_color(p,last,native_pixel); }
+        return compose_coating(front,max(reflected,vec3f(0.0)),tint,min(1.0,total));
+    }
+    let reuse_center = reuse && key > 1.0 && all(guide_extent == vec2u(last+vec2i(1))) && all(vec2f(guide_p) == p);
     if (id >= 3100.0 && id < 3164.0) {
         let coating = bitcast<vec4f>(u.reserved0[0]);
         let opacity = clamp(coating.a,0.0,1.0);
         if (opacity <= 0.0) { return mapped; }
-        let alpha = opacity*opacity*glass_mask(uv,id);
+        let alpha = opacity*opacity*single_coat_mask(uv,id,guide_p,guide_extent,reuse_center);
         let tint = clamp(coating.rgb,vec3f(0.0),vec3f(1.0))*0.08;
         let reflected = max(reflected_color(p,last,native_pixel),vec3f(0.0));
         return compose_coating(front,reflected,tint,alpha);
@@ -242,7 +376,7 @@ fn coat(front: DisplayCore, uv: vec2f, p: vec2f, last: vec2i, key: f32, native_p
         if (soft) { alpha *= min(1.0,glass_mask(uv,3002.0)+glass_mask(uv,3003.0)); }
     } else {
         if (opacity <= 0.0) { return mapped; }
-        var mask = glass_mask(uv,id);
+        var mask = single_coat_mask(uv,id,guide_p,guide_extent,reuse_center);
         if (soft && rail_weight == -1.0 && mask < 1.0 &&
             (is_coat_seam(hdr_load(guide_p-vec2i(1,0),last).w) || is_coat_seam(hdr_load(guide_p+vec2i(1,0),last).w))) {
             // Next to the seam, the screen mask may straddle its center IDs
@@ -275,6 +409,8 @@ fn coat(front: DisplayCore, uv: vec2f, p: vec2f, last: vec2i, key: f32, native_p
     let last = vec2i(hdr_extent)-vec2i(1);
     let native_pixel = all(target_extent == hdr_extent);
     let pixel = vec2i(in.position.xy);
+    let reuse = native_pixel && all(in.position.xy == vec2f(pixel)+vec2f(0.5)) &&
+        all(pixel >= vec2i(0)) && all(pixel <= last);
     var p = vec2f(pixel);
     var base: vec4f;
     if (native_pixel) { base = textureLoad(hdr,pixel,0); }
@@ -286,20 +422,26 @@ fn coat(front: DisplayCore, uv: vec2f, p: vec2f, last: vec2i, key: f32, native_p
     let key = base.w;
     let center = tone(base_hdr);
     var mapped = center;
-    if (key > 0.0 && (u.quality.z > 0.0 || (u.post.w >= 0.5 && u.quality.w > 0.0))) {
+    // Key 1 is the uncovered backdrop. At native size, keep Dawn's snapped
+    // faces exact while retaining the spatial filter on glass and other modes.
+    let hard_pixels = native_pixel && key == 1.0 && (u.counts.w & 4u) != 0u;
+    if (!hard_pixels && key > 0.0 && (u.quality.z > 0.0 || (u.post.w >= 0.5 && u.quality.w > 0.0))) {
         var n: vec3f; var s: vec3f; var e: vec3f; var w: vec3f;
+        var raw: CardinalHdr;
         if (native_pixel) {
-            n = compatible_color(hdr_load(pixel+vec2i(0,-1),last),key,center);
-            s = compatible_color(hdr_load(pixel+vec2i(0,1),last),key,center);
-            e = compatible_color(hdr_load(pixel+vec2i(1,0),last),key,center);
-            w = compatible_color(hdr_load(pixel+vec2i(-1,0),last),key,center);
+            raw = CardinalHdr(hdr_load(pixel+vec2i(0,-1),last),hdr_load(pixel+vec2i(0,1),last),
+                              hdr_load(pixel+vec2i(1,0),last),hdr_load(pixel+vec2i(-1,0),last));
+            n = compatible_color(raw.n,key,center);
+            s = compatible_color(raw.s,key,center);
+            e = compatible_color(raw.e,key,center);
+            w = compatible_color(raw.w,key,center);
         } else {
             n = display_color(p+vec2f(0.0,-1.0),last,key,center);
             s = display_color(p+vec2f(0.0,1.0),last,key,center);
             e = display_color(p+vec2f(1.0,0.0),last,key,center);
             w = display_color(p+vec2f(-1.0,0.0),last,key,center);
         }
-        let aa_center = antialias(p,last,key,center,n,s,e,w);
+        let aa_center = antialias(p,last,base,raw,reuse,center,n,s,e,w);
         mapped = sharpened(aa_center,center,n,s,e,w);
     }
     // Direct finite coverage is composed after the spatial glass filter.
@@ -320,7 +462,7 @@ fn coat(front: DisplayCore, uv: vec2f, p: vec2f, last: vec2i, key: f32, native_p
     // colors before area mixing. Clipping a coverage-scaled hot lamp would
     // prematurely saturate partial pixels. Encode the result only once.
     let front = DisplayCore(mapped,lit,exposed_front,exposed_tab,coverage);
-    mapped = coat(front,(p+vec2f(0.5))/vec2f(hdr_extent),p,last,key,native_pixel);
+    mapped = coat(front,(p+vec2f(0.5))/vec2f(hdr_extent),p,last,key,native_pixel,reuse);
     if ((u.counts.w & 1u) != 0u) { mapped = srgb(mapped); }
     return vec4f(mapped,1.0);
 }

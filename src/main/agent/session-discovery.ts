@@ -25,12 +25,20 @@ export class SessionDiscoveryError extends Error {
 interface CachedFile {
   identity: string
   stamp: string
+  exactHeaderCwd: boolean
   meta: SessionMeta
+}
+
+// Private discovery evidence follows the actual Bridge list result, not an ID
+// supplied by the peer or an LRU entry that a later scan may replace.
+const discoveryProofs = new WeakMap<SessionMeta, () => Promise<void>>()
+export function captureSessionDiscoveryProof(meta: SessionMeta): (() => Promise<void>) | undefined {
+  return discoveryProofs.get(meta)
 }
 interface Bucket {
   identity?: string
   files: Map<string, CachedFile>
-  pending?: Promise<SessionMeta[]>
+  pending?: Promise<{ file: CachedFile; verified: boolean; bucketIdentity: string }[]>
 }
 
 /**
@@ -83,10 +91,24 @@ export class SessionDiscovery {
     options?.signal?.throwIfAborted()
     if (root !== resolve(this.agentDir())) throw new SessionDiscoveryError()
     // Header ownership remains exact even when Windows/Unix bucket names collide.
-    return sessions.filter((session) => session.projectCwd === owner).map((session) => ({ ...session }))
+    return sessions.flatMap(({ file, verified, bucketIdentity }) => {
+      if (file.meta.projectCwd !== owner) return []
+      const session = { ...file.meta }
+      if (verified && file.exactHeaderCwd) {
+        const { path } = file.meta, expected = file.stamp
+        discoveryProofs.set(session, async () => {
+          const parent = await lstat(directory, { bigint: true })
+          const named = await lstat(path, { bigint: true })
+          if (!parent.isDirectory() || identity(parent) !== bucketIdentity || !named.isFile() || stamp(named) !== expected) {
+            throw new SessionDiscoveryError(true)
+          }
+        })
+      }
+      return [session]
+    })
   }
 
-  private async scan(directory: string, bucket: Bucket): Promise<SessionMeta[]> {
+  private async scan(directory: string, bucket: Bucket) {
     let before: BigIntStats
     try {
       before = await lstat(directory, { bigint: true })
@@ -106,6 +128,7 @@ export class SessionDiscovery {
     const previousFiles = bucket.identity === identity(before) ? bucket.files : new Map<string, CachedFile>()
     const names = (await readdir(directory)).filter((name) => name.endsWith('.jsonl')).sort((a, b) => b.localeCompare(a))
     const discovered = new Map<string, CachedFile>()
+    const retained = new Set<string>()
     let failed = false
     for (const name of names) {
       const path = join(directory, name)
@@ -119,7 +142,7 @@ export class SessionDiscovery {
             if (!current.isFile() || identity(current) !== previous.identity) previous = undefined
           } catch { previous = undefined }
         } else previous = undefined
-        if (previous) discovered.set(path, previous)
+        if (previous) { discovered.set(path, previous); retained.add(path) }
         failed = true
       }
       await this.yieldRead()
@@ -132,8 +155,8 @@ export class SessionDiscovery {
     bucket.files = discovered
     // An unreadable bucket stays unknown; healthy files can still advance.
     if (!discovered.size && failed) throw new SessionDiscoveryError()
-    const result = [...discovered.values()].map((file) => file.meta).sort((a, b) => b.mtime - a.mtime)
-    return result
+    return [...discovered.values()].sort((a, b) => b.meta.mtime - a.meta.mtime)
+      .map(file => ({ file, verified: !retained.has(file.meta.path), bucketIdentity: identity(before) }))
   }
 
   private async readFile(path: string, cached?: CachedFile): Promise<CachedFile> {
@@ -142,19 +165,20 @@ export class SessionDiscovery {
     const expected = stamp(named)
     if (cached?.stamp === expected) return cached
     let handle: FileHandle | undefined
-    let sourceChanged = false
+    let sourceChanged = false, exactHeaderCwd = false
     try {
       handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       const before = await handle.stat({ bigint: true })
       if (!before.isFile() || stamp(before) !== expected) throw new SessionDiscoveryError()
-      const meta = await readMetadata(handle, path, before.size, this.yieldRead, header => {
+      const meta = await readMetadata(handle, path, before.size, this.yieldRead, (header, rawCwd) => {
+        exactHeaderCwd = header?.projectCwd === rawCwd
         sourceChanged = !header || !!cached && (header.id !== cached.meta.id
           || header.projectCwd !== cached.meta.projectCwd || header.timestamp !== cached.meta.timestamp)
       })
       const after = await handle.stat({ bigint: true })
       const current = await lstat(path, { bigint: true })
       if (!after.isFile() || !current.isFile() || stamp(after) !== expected || stamp(current) !== expected) throw new SessionDiscoveryError()
-      return { identity: identity(before), stamp: expected, meta }
+      return { identity: identity(before), stamp: expected, exactHeaderCwd, meta }
     } catch (error) {
       if (sourceChanged) throw new SessionDiscoveryError(true)
       throw error
@@ -170,7 +194,7 @@ export class SessionDiscovery {
 
 /** Only the currently decoded JSONL line is retained, plus the 120-char preview. */
 async function readMetadata(
-  handle: FileHandle, path: string, size: bigint, yieldRead: () => Promise<void>, onHeader: (header?: SessionMeta) => void
+  handle: FileHandle, path: string, size: bigint, yieldRead: () => Promise<void>, onHeader: (header?: SessionMeta, rawCwd?: string) => void
 ): Promise<SessionMeta> {
   let meta: SessionMeta | undefined
   let headerTime = 0
@@ -193,7 +217,7 @@ async function readMetadata(
       // symlink aliases; a realpath lookup would merge distinct worktree owners.
       meta = { projectCwd: resolve(entry.cwd), path, id: entry.id, timestamp: new Date(headerTime).toISOString(),
         mtime: headerTime, preview: '(no messages)', messageCount: 0 }
-      onHeader(meta)
+      onHeader(meta, entry.cwd)
       return
     }
     if (entry.type === 'session') throw new SessionDiscoveryError()

@@ -146,14 +146,20 @@ mod tests {
             image::ImageFormat::Bmp, image::ImageFormat::Gif, image::ImageFormat::Ico,
             image::ImageFormat::Tiff, image::ImageFormat::WebP] {
             let mut bytes = std::io::Cursor::new(Vec::new());
-            // The existing JPEG encoder takes RGB; other codecs retain alpha.
-            source.to_rgb8().write_to(&mut bytes, format).expect("existing raster encoder");
-            let (width, height, png) = thumbnail(bytes.get_ref()).expect("raster preview");
-            assert_eq!((width, height), (4, 2));
-            assert!(png.len() <= PNG_BYTES);
+            // ICO embeds a PNG; its decoder requires that PNG to be RGBA8.
+            let encoded = if format == image::ImageFormat::Ico {
+                source.write_to(&mut bytes, format)
+            } else {
+                source.to_rgb8().write_to(&mut bytes, format)
+            };
+            encoded.unwrap_or_else(|err| panic!("{format:?} fixture encoder: {err}"));
+            let (width, height, png) = thumbnail(bytes.get_ref())
+                .unwrap_or_else(|err| panic!("{format:?} raster preview: {err}"));
+            assert_eq!((width, height), (4, 2), "{format:?} preview dimensions");
+            assert!(png.len() <= PNG_BYTES, "{format:?} preview exceeds PNG budget");
             let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
-                .expect("derived PNG decodes independently");
-            assert_eq!((decoded.width(), decoded.height()), (width, height));
+                .unwrap_or_else(|err| panic!("{format:?} derived PNG decode: {err}"));
+            assert_eq!((decoded.width(), decoded.height()), (width, height), "{format:?} derived PNG dimensions");
         }
     }
 

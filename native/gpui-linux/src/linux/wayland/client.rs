@@ -1340,7 +1340,7 @@ impl WaylandConnection {
         if window.0.toplevel().is_some() {
             state.consume_startup_activation_token(&window.0.surface());
         }
-        state.windows.insert(surface_id, window.0.clone());
+        state.windows.insert(surface_id, window.0.as_ref().clone());
 
         Ok(Box::new(window))
     }
@@ -1677,7 +1677,7 @@ delegate_noop!(WaylandClientStatePtr: ignore wp_viewport::WpViewport);
 impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
     fn event(
         state: &mut WaylandClientStatePtr,
-        _: &wl_callback::WlCallback,
+        callback: &wl_callback::WlCallback,
         event: wl_callback::Event,
         surface_id: &ObjectId,
         _: &Connection,
@@ -1691,7 +1691,7 @@ impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
         drop(state);
 
         if let wl_callback::Event::Done { callback_data } = event {
-            window.frame_callback_fired(PlatformFrameSignal::capture(|| {
+            window.frame_callback_fired(callback, PlatformFrameSignal::capture(|| {
                 frame_callback_signal_at(callback_data)
             }));
         }

@@ -74,7 +74,7 @@ impl State {
         let Some(edit) = edit else { return; };
         self.settle_clock();
         if edit.control == Control::Paused { self.paused = edit.value > 0.5; }
-        if edit.control == Control::Defaults { self.paused = false; }
+        if edit.control == Control::Defaults && self.renderer.as_ref().is_some_and(|r| r.selected_target() == 0) { self.paused = false; }
         if let Some(r) = self.renderer.as_mut() {
             if let Err(e) = r.apply_panel_edit(edit) { self.error = Some(e); self.running = false; }
         }
@@ -120,8 +120,12 @@ impl State {
             let handles = Arc::new(Handles { connection: conn.clone(), surface: surface.clone() });
             let gpu_surface = instance.create_surface(handles).map_err(|e| format!("Wayland GPU surface: {e}"))?;
             let mut renderer = pollster::block_on(Renderer::new(instance, gpu_surface, width, height, self.options))?;
+            if !self.preferences.forced_colors {
+                // Use the same procedural dawn and default seed as the GPUI wallpaper.
+                renderer.set_dawn_procedural_background(619)?;
+            }
             if self.comparison { renderer.apply_panel_edit(PanelEdit::scalar(Control::Glass, 0.0))?; }
-            if let Some(capture) = self.capture.take() { renderer.request_capture(capture)?; }
+            if let Some(capture) = &self.capture { renderer.request_capture(capture.clone())?; }
             self.renderer = Some(renderer);
             self.resized = false;
             self.dirty = true;
@@ -141,6 +145,9 @@ impl State {
             if self.panel.motion_animating() { self.scroll_last = Some(now); }
         }
         let animating = self.animating();
+        // The existing readback accepts a settled frame at the requested surface size.
+        let capture_ready = self.capture.as_ref().is_some_and(|request|
+            request.expected_size.is_none_or(|size| size == (width, height)));
         let renderer = self.renderer.as_mut().ok_or("renderer unavailable")?;
         renderer.set_scene_time(self.scene_time);
         if self.resized { renderer.resize(width, height)?; self.resized = false; self.dirty = true; }
@@ -154,7 +161,8 @@ impl State {
         } else { self.callback_urgent_used = true; }
         let values = renderer.panel_values(self.paused);
         let panel = self.panel.draw(self.desired, &values, self.preferences.forced_colors);
-        renderer.render(animating, &panel, self.scale as f32, self.preferences.forced_colors)?;
+        renderer.render(animating && !capture_ready, &panel, self.scale as f32, self.preferences.forced_colors)?;
+        if capture_ready { self.capture = None; }
         self.dirty = false; self.urgent = false;
         if let Some(top) = &self.top { top.set_title(format!("Pion Raytrace Lab — F12 {} — {}", if self.panel.is_open() { "panel open" } else { "controls" }, if self.paused { "paused" } else if animating { "running" } else { "frozen" })); }
         Ok(())

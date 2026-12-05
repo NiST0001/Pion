@@ -10,10 +10,6 @@ const sdk = vi.hoisted(() => ({
   settingsPath: vi.fn(() => '/fixture/subagents.json'),
   questionPath: vi.fn(() => '/fixture/questions.json')
 }))
-vi.mock('electron', async (original) => ({
-  ...await original<typeof import('electron')>(),
-  app: { getPath: () => '/fixture/profile' }
-}))
 vi.mock('@earendil-works/pi-coding-agent', async (original) => {
   const actual = await original<typeof import('@earendil-works/pi-coding-agent')>()
   return { ...actual, RpcClient: class extends actual.RpcClient {

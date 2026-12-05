@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 // Development-only launcher. Uses an explicit Node executable, never Electron.
 import { spawn } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative } from 'node:path'
+import { existsSync, realpathSync, statSync } from 'node:fs'
+import { dirname, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { nativeBuildRuntime, nativeCatalogArguments, nativeDefaultWorkspace, nativeNodeOutputs, nativeNodeTools, nativePionDirectories, nativeRuntimeConfig, nativeWorkspaceArguments } from './native-dev-runtime.mjs'
+import { nativeBuildRuntime, nativeCargoArguments, nativeCatalogArguments, nativeDefaultWorkspace,
+  nativeEsbuildOverride, nativeLocalDependency, nativePionDirectories, nativeRuntimeConfig, nativeViteEntry,
+  nativeWorkspaceArguments, requireNativeNodeVersion } from './native-dev-runtime.mjs'
+import { nativeDevInputs, ownNativeDevStage, preparedNativeDevOutputs, restoreNativeDevCache } from './native-dev-cache.mjs'
 
 const root = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..'))
 const args = process.argv.slice(2)
@@ -79,8 +82,8 @@ function binaryStamp(executable) {
 
 async function cargoBinary(build) {
   let artifact, ambiguous = false, finished = false
-  await runBuild('Cargo', build.cargo, ['build', '--offline', '--locked', '--manifest-path', manifest,
-    '--bin', 'pion-native-dev', '--message-format=json-render-diagnostics'], build.env, dirname(manifest), line => {
+  await runBuild('Cargo', build.cargo, [...nativeCargoArguments(manifest), '--message-format=json-render-diagnostics'],
+    build.env, dirname(manifest), line => {
     let message
     try { message = JSON.parse(line) } catch { console.error(line); return }
     if (message?.reason === 'compiler-message' && message.message?.rendered) process.stderr.write(message.message.rendered)
@@ -98,54 +101,61 @@ async function cargoBinary(build) {
   return { executable: artifact.executable, stamp }
 }
 
-function localDependency(path) {
-  const absolute = join(root, path)
-  const resolved = relative(root, realpathSync(absolute))
-  if (resolved === '..' || resolved.startsWith('../') || isAbsolute(resolved)) {
-    throw new Error(`Expected dependency within this worktree: ${absolute}`)
+function localFile(path) {
+  const file = nativeLocalDependency(root, path)
+  if (!statSync(file).isFile()) throw new Error(`Expected a regular file: ${file}`)
+  return file
+}
+
+function nodeInputSnapshot() {
+  try { return nativeDevInputs(root) } catch (error) {
+    throw new Error(`Native Node build input check failed: ${error.message}`)
   }
-  return absolute
 }
 
 async function checkLocalChatDependencies() {
   const sdkPath = 'node_modules/@earendil-works/pi-coding-agent'
   const worktree = `'${root.replaceAll("'", "'\\''")}'`
   const reinstall = `From this worktree, run:\n  cd -- ${worktree} && npm ci --include=dev --ignore-scripts=false\nThen retry your launch.`
-  for (const tool of nativeNodeTools) {
-    try { localDependency(tool) } catch (error) { throw new Error(`Local build dependency unavailable: ${tool}. ${error.message}\n${reinstall}`) }
+  try { localFile(nativeViteEntry) } catch (error) {
+    throw new Error(`Local build dependency unavailable: ${nativeViteEntry}. ${error.message}\n${reinstall}`)
+  }
+
+  function sdkCheckError(error) {
+    if (error.code === 'SDK_PATCH_PRISTINE') {
+      return new Error(`The Pi SDK host patch required for chat is missing. Apply it from this worktree:\n  cd -- ${worktree} && node scripts/apply-sdk-patches.mjs --sdk-dir ${sdkPath}\nThen retry your launch.`)
+    }
+    if (error.code === 'SDK_PATCH_MIXED') {
+      return new Error(`The Pi SDK host patch is incomplete. Reinstall the locked dependencies to restore both files.\n${reinstall}`)
+    }
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+      return new Error(`Local Pi SDK dependency missing or incomplete: ${error.path ?? sdkPath}.\n${reinstall}`)
+    }
+    return new Error(`Pi SDK host patch check failed: ${error.message}`)
   }
 
   // Only the default sidecar uses this worktree's dependencies. Do not resolve through parent directories.
-  const { checkSdkPatch } = await import('./apply-sdk-patches.mjs')
+  let sdk, patchEntry, configEntry
   try {
-    const sdk = localDependency(sdkPath)
+    sdk = nativeLocalDependency(root, sdkPath)
     // Keep the byte preflight local even if a file inside the package is linked out.
     for (const file of ['package.json', 'dist/modes/rpc/rpc-client.js', 'dist/modes/rpc/rpc-client.d.ts']) {
-      localDependency(`${sdkPath}/${file}`)
+      localFile(`${sdkPath}/${file}`)
     }
+    patchEntry = localFile('scripts/apply-sdk-patches.mjs')
+    configEntry = localFile(`${sdkPath}/dist/config.js`)
+  } catch (error) { throw sdkCheckError(error) }
+
+  // Capture the inputs before the asynchronous patch check; report snapshot errors separately.
+  const inputs = nodeInputSnapshot()
+  try {
+    const { checkSdkPatch } = await import(pathToFileURL(patchEntry))
     await checkSdkPatch(sdk)
-  } catch (error) {
-    if (error.code === 'SDK_PATCH_PRISTINE') {
-      throw new Error(`The Pi SDK host patch required for chat is missing. Apply it from this worktree:\n  cd -- ${worktree} && node scripts/apply-sdk-patches.mjs --sdk-dir ${sdkPath}\nThen retry your launch.`)
-    }
-    if (error.code === 'SDK_PATCH_MIXED') {
-      throw new Error(`The Pi SDK host patch is incomplete. Reinstall the locked dependencies to restore both files.\n${reinstall}`)
-    }
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
-      throw new Error(`Local Pi SDK dependency missing or incomplete: ${error.path ?? sdkPath}.\n${reinstall}`)
-    }
-    throw new Error(`Pi SDK host patch check failed: ${error.message}`)
-  }
+  } catch (error) { throw sdkCheckError(error) }
+  return { inputs, configEntry }
 }
 
-function createBuildStage() {
-  const out = join(root, 'out')
-  try { mkdirSync(out) } catch (error) { if (error.code !== 'EEXIST') throw error }
-  if (!lstatSync(out).isDirectory()) throw new Error(`Expected a local build directory without symlinks: ${out}`)
-  return mkdtempSync(join(out, '.pion-native-build-'))
-}
-
-let stage, directories, stageQuiescent = true, launched = false, cleanExit = false
+let stage, directories, inputs, cacheKey, esbuild, stageQuiescent = true, launched = false, cleanExit = false
 const pending = []
 try {
   const runtimeConfig = nativeRuntimeConfig(root)
@@ -160,43 +170,61 @@ try {
   let usesDefaultWorkspace = false
   const launch = nativeWorkspaceArguments(args, launchConfig, () => { usesDefaultWorkspace = true; return [] })
   if (launch.binary && !existsSync(launch.binary)) throw new Error(`Explicit native binary missing: ${launch.binary}`)
-  if (usesDefaultWorkspace || launch.mode === 'interactive' || launch.mode === 'read-only') {
-    const [major, minor] = process.versions.node.split('.').map(Number)
-    if (major < 22 || (major === 22 && minor < 19)) {
-      throw new Error(`Native workspace requires Node >= 22.19 for the Pi SDK; found ${process.versions.node}`)
-    }
-  }
+  if (usesDefaultWorkspace || launch.mode === 'interactive' || launch.mode === 'read-only') requireNativeNodeVersion()
   if (usesDefaultWorkspace) {
     log('SDK preflight: checking local dependencies and host patch')
-    await checkLocalChatDependencies()
-    // Import only the SDK path helpers, not its entrypoint, settings manager or auth storage.
-    const configEntry = localDependency('node_modules/@earendil-works/pi-coding-agent/dist/config.js')
-    const { getAgentDir } = await import(pathToFileURL(configEntry))
-    directories = nativePionDirectories(getAgentDir)
+    const checked = await checkLocalChatDependencies()
+    inputs = checked.inputs
     log('SDK preflight: ready')
+    esbuild = nativeEsbuildOverride(root, process.env.ESBUILD_BINARY_PATH)
+    const skipReason = esbuild ? 'explicit ESBUILD_BINARY_PATH' : inputs.skipReason
+    if (skipReason) log(`Node backend: bypassing cache (${skipReason})`)
+    else cacheKey = inputs.snapshot
+    // Import only the SDK path helpers, not its entrypoint, settings manager or auth storage.
+    const { getAgentDir } = await import(pathToFileURL(checked.configEntry))
+    directories = nativePionDirectories(getAgentDir)
   }
   checkInterrupted()
   const build = launch.binary ? undefined : nativeBuildRuntime(root, process.env, runtimeConfig)
-  if (usesDefaultWorkspace) stage = createBuildStage()
+  if (usesDefaultWorkspace) {
+    stage = ownNativeDevStage(root)
+    if (stage.fallback) log(`Node backend: using private staging under ${stage.out}`)
+  }
   if (build) log(`offline Cargo cache: ${build.env.CARGO_HOME ?? 'default'}`)
   const rust = build ? cargoBinary(build) : Promise.resolve({ executable: launch.binary })
   pending.push(rust)
   const backend = stage && (async () => {
-    const worker = 'await (await import(process.argv[1])).buildNativeNode(process.cwd(), process.argv[2])'
-    stageQuiescent = false
-    await runBuild('Node backend', node, ['--input-type=module', '--eval', worker,
-      new URL('./native-dev-runtime.mjs', import.meta.url).href, stage],
-    { ...process.env, npm_config_offline: 'true' }, root, undefined, closed => { stageQuiescent = closed })
-    const outputs = nativeNodeOutputs(stage)
-    log('Node backend: ready')
-    return outputs
+    const cacheHit = !!cacheKey && restoreNativeDevCache(stage, cacheKey)
+    if (!cacheHit) {
+      stage.check()
+      const worker = 'await (await import(process.argv[1])).buildNativeDevStage(process.cwd(), process.argv[2], process.argv[3])'
+      stageQuiescent = false
+      // Only a validated explicit esbuild override gets through the fixed build environment.
+      const env = { PATH: '/usr/bin:/bin', HOME: stage.path, TMPDIR: stage.path, NODE_ENV: 'production', npm_config_offline: 'true' }
+      if (esbuild) env.ESBUILD_BINARY_PATH = esbuild
+      await runBuild('Node backend', node, ['--input-type=module', '--eval', worker,
+        new URL('./native-dev-cache.mjs', import.meta.url).href, stage.path, stage.identity], env,
+      root, undefined, closed => { stageQuiescent = closed })
+    }
+    return { cacheHit, ...preparedNativeDevOutputs(stage, cacheKey, cacheHit) }
   })()
   pending.push(backend)
-  const [{ executable, stamp }, outputs] = await Promise.all(pending)
+  const [{ executable, stamp }, prepared] = await Promise.all(pending)
   checkInterrupted()
-  if (outputs) {
+  if (prepared) {
+    stage.check()
+    const checkInputs = () => {
+      if (nodeInputSnapshot().snapshot !== inputs.snapshot) throw new Error('Native Node inputs changed while preparing launch; retry')
+    }
+    checkInputs()
+    let cacheUpdated = false
+    if (prepared.publish) {
+      try { cacheUpdated = prepared.publish() } catch { /* A private stage is already ready. */ }
+      checkInputs()
+    }
+    log(`Node backend: ready (${prepared.cacheHit ? 'cache hit' : cacheUpdated ? 'built and cached' : cacheKey ? 'built, cache unavailable' : 'built, uncached'})`)
     log('Using the regular Pion profile and Pi agent directory.')
-    launch.argv.splice(1, 0, ...nativeDefaultWorkspace(outputs, directories))
+    launch.argv.splice(1, 0, ...nativeDefaultWorkspace(prepared.outputs, directories))
   }
   console.error(`[pion-native] starting ${launch.mode === 'interactive' ? 'Pion development window' : launch.mode}`)
   // Interactive workspaces inherit the ordinary desktop/agent environment, as main does.
@@ -206,9 +234,11 @@ try {
     'XDG_DATA_DIRS', 'XDG_CONFIG_DIRS', 'FONTCONFIG_PATH', 'FONTCONFIG_FILE',
     ...(usesDefaultWorkspace ? ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'TMPDIR', 'SHELL'] : []),
     'VK_ICD_FILENAMES', 'VK_DRIVER_FILES', 'DRI_PRIME', 'LIBGL_DRIVERS_PATH',
-    'PION_NATIVE_REDUCED_MOTION', 'PION_NATIVE_FORCED_COLORS', 'PION_FRAME_PROFILE'
+    'PION_NATIVE_REDUCED_MOTION', 'PION_NATIVE_FORCED_COLORS', 'PION_FRAME_PROFILE',
+    ...(!launch.probe ? ['PION_NATIVE_GLASS_REFLECTIONS'] : [])
   ].includes(key)))
   checkInterrupted()
+  stage?.check()
   if (stamp && binaryStamp(executable) !== stamp) {
     throw new Error('Cargo: executable changed while preparing launch; use a separate CARGO_TARGET_DIR for each active worktree')
   }
@@ -231,11 +261,11 @@ try {
   process.off('SIGTERM', interrupt)
   if (stage) {
     if (stageQuiescent && (!launched || cleanExit)) {
-      try { rmSync(stage, { recursive: true, force: true }) } catch (error) {
-        console.error(`[pion-native] temporary build retained at ${stage}: ${error.message}`)
+      try { stage.remove() } catch (error) {
+        log(`temporary build retained at ${stage.path}: ${error.message}`)
       }
     } else {
-      log(`build or application exit unconfirmed; temporary build retained at ${stage}`)
+      log(`build or application exit unconfirmed; temporary build retained at ${stage.path}`)
     }
   }
 }

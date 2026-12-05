@@ -6,8 +6,6 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { openAgentService } from '../../../../src/host/agent-service'
 import * as nativeConversation from '../../../../src/host/native/conversation/conversation'
 import { AgentBridge } from '../../../../src/main/agent/agent-bridge'
-import { captureIpcOwner } from '../../../../src/main/ipc/owner'
-import type { IpcMainInvokeEvent } from 'electron'
 import type { CapabilitySettingsSnapshot } from '../../../../src/shared/capability-settings'
 import { parseAgentRequest } from '../../../../src/shared/desktop-protocol/agent'
 import { GitService } from '../../../../src/main/git-service'
@@ -31,7 +29,8 @@ it('reports cached status without opening SDK or taking a profile-wide lease', a
   const service = await openAgentService(paths, () => {})
   try {
     const status = await service.request({ kind: 'request', id: 1, method: 'control.status', params: null })
-    expect(status).toMatchObject({ agentEnabled: true, clipboard: 'unavailable', externalUrl: 'unavailable', hardware: 'unavailable' })
+    expect(status).toMatchObject({ agentEnabled: true, clipboard: 'unavailable',
+      externalUrl: process.platform === 'linux' ? 'available' : 'unavailable', hardware: 'unavailable' })
     await expect(lstat(sdkAgentDir)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await service.request({ kind: 'request', id: 2, method: 'question.settings.get', params: null })).toEqual({ timeoutMinutes: 10 })
     await service.request({ kind: 'request', id: 3, method: 'question.settings.set', params: { timeoutMinutes: null } })
@@ -308,24 +307,37 @@ it('routes domain calls and fences all domain event sinks on retirement', async 
   }
 })
 
-it('routes start and cancel through the owned domain instances', async () => {
+it('reserves verification start, leaves cancel independent, and preserves domain failures', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pion-agent-domain-routing-')); roots.push(root)
-  const spies = [
-    vi.spyOn(VerificationService.prototype, 'start').mockRejectedValue(new Error('verification start')),
-    vi.spyOn(VerificationService.prototype, 'cancel').mockRejectedValue(new Error('verification cancel'))
-  ]
+  const startError = new Error('verification start'), cancelError = new Error('verification cancel')
+  const start = vi.spyOn(VerificationService.prototype, 'start').mockRejectedValue(startError)
+  const cancel = vi.spyOn(VerificationService.prototype, 'cancel').mockImplementation(() => { throw cancelError })
+  const reserve = vi.spyOn(AgentBridge.prototype, 'withSessionOperation')
   const service = await openAgentService({ userData: join(root, 'profile'), sdkAgentDir: join(root, 'sdk'),
     nodeExecutable: join(root, 'node'), runtimeEntry: join(root, 'entry') }, () => {})
+  const params = { cwd: root, options: { kinds: ['test'] } }
+  const requestStart = (id: number) => service.request({ kind: 'request', id, method: 'verification.start', params })
+  let admit!: () => void
+  const admitted = new Promise<void>(resolve => { admit = resolve })
   try {
-    const cases = [
-      { method: 'verification.start' as const, params: { cwd: root, options: { kinds: ['test'] } }, args: [root, { kinds: ['test'] }] },
-      { method: 'verification.cancel' as const, params: { runId: 'v' }, args: ['v'] }
-    ]
-    for (const [index, item] of cases.entries()) {
-      await expect(service.request({ kind: 'request', id: index + 1, method: item.method, params: item.params })).rejects.toThrow()
-      expect(spies[index]).toHaveBeenCalledWith(...item.args)
-    }
-  } finally { await service.shutdown(); for (const spy of spies) spy.mockRestore() }
+    await expect(requestStart(1)).rejects.toBe(startError)
+    expect(start).toHaveBeenCalledExactlyOnceWith(root, params.options)
+    expect(reserve).toHaveBeenCalledOnce()
+    await expect(service.request({ kind: 'request', id: 2, method: 'verification.cancel', params: { runId: 'v' } })).rejects.toBe(cancelError)
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('v')
+    expect(reserve).toHaveBeenCalledOnce()
+
+    reserve.mockImplementationOnce(async operation => { await admitted; return operation() })
+    const late = expect(requestStart(3)).rejects.toThrow('Desktop connection retired')
+    expect(reserve).toHaveBeenCalledTimes(2)
+    service.retire()
+    admit()
+    await late
+    expect(start).toHaveBeenCalledOnce()
+  } finally {
+    admit()
+    try { await service.shutdown() } finally { reserve.mockRestore(); cancel.mockRestore(); start.mockRestore() }
+  }
 })
 
 it('drains domain producers before store shutdown and rejects unknown shutdown', async () => {
@@ -385,16 +397,4 @@ it('accepts only the bounded domain method schemas', () => {
     ['workflow.cancel', { id: 'x' }],
     ['workflow.merge', { id: 'x' }]
   ] as const) expect(() => parse(method, params)).toThrow()
-})
-
-it('rejects a foreign or retired source frame before and after asynchronous work', () => {
-  const frame = { detached: false }, other = { detached: false }
-  const sender = { id: 1, mainFrame: frame, isDestroyed: () => false }
-  const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent
-  const check = captureIpcOwner(event, () => 1)
-  sender.mainFrame = other
-  expect(check).toThrow()
-  expect(() => captureIpcOwner(event, () => 1)).toThrow()
-  sender.mainFrame = frame; frame.detached = true
-  expect(check).toThrow()
 })

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Reflected finite UI lamps; requires lens_area.wgsl, the viewport uniform u,
-// and lens_blocked(origin: vec3f, end: vec3f, skip: u32).
+// Reflected finite UI lamps; requires lens_area.wgsl, LENS_REFLECTION_QUALITY,
+// the viewport uniform u and lens_blocked(origin: vec3f, end: vec3f, skip: u32).
 
 // The projected TR/GGX density is a²/(pi*(r²+a²)²), of unit mass on the plane.
 // The disk integral is (1+u/q)/2 with u=R²-d²-a², q²=u²+4*a²*R².
@@ -58,12 +58,33 @@ fn lens_ggx_rect(d: vec2f, x: vec2f, y: vec2f, a: f32) -> f32 {
          + lens_ggx_edge(x+y-d,-2.0*x,a)+lens_ggx_edge(-x+y-d,-2.0*y,a);
 }
 
+// Circular boundary flux (before division by 2*pi) on one outward semicircle.
+// With p = center+r*n, its numerator r*(r+center.n) is half of
+// |p|²+a² plus (r²-|center|²-a²)/2. The half-angle primitive of the
+// reciprocal denominator over this half-turn is 2*atan2(q,b)/q.
+fn lens_ggx_semicircle(center: vec2f, outward_r: vec2f, r: f32, a: f32) -> f32 {
+    let d = length(center);
+    let u_cap = (r-d)*(r+d)-a*a;
+    let v = 2.0*a*r;
+    let q = length(vec2f(u_cap,v));
+    let c = u_cap/q;
+    let b = 2.0*dot(center,outward_r);
+    let tilt = atan2(b,q); // pi/2 - atan2(q,b), stable in the distant tail.
+    var gain = 1.0+c;
+    if (c < 0.0) { let s = v/q; gain = s*s/(1.0-c); }
+    return tilt + gain*(0.5*LENS_LIGHT_PI-tilt);
+}
+
 fn lens_ggx_capsule(d: vec2f, edge: vec2f, span: f32, r: f32, a: f32) -> f32 {
     if (span <= 1.0e-10) { return lens_ggx_disk(length(d),r,a); }
     let axis_r = edge*(r/span);
     let side_r = lens_light_perp(axis_r);
     var flux = lens_ggx_edge(-side_r-d,edge,a)+lens_ggx_edge(edge+side_r-d,-edge,a);
-    // Same inscribed cap geometry as the core's join approximation.
+    if (LENS_REFLECTION_QUALITY >= LENS_QUALITY_BALANCED) {
+        flux += lens_ggx_semicircle(edge-d,axis_r,r,a)+lens_ggx_semicircle(-d,-axis_r,r,a);
+        return clamp(flux/(2.0*LENS_LIGHT_PI),0.0,1.0);
+    }
+    // Full retains the core's original inscribed cap geometry.
     var p = -side_r;
     var angle = vec2f(1.0,0.0);
     for (var i = 1u; i <= 12u; i++) {
@@ -100,7 +121,15 @@ fn lens_light_nearest_rect(d: vec2f, a: vec2f, b: vec2f) -> vec2f {
 struct LensLampLobe {
     spot: vec2f, width: f32, rough_mix: f32,
     axis: vec2f, stretch: f32, alpha: f32, k: f32, jacobian: f32,
-    plane_z: f32,
+    plane_z: f32, cross_ratio: f32,
+    clear_up: bool, // only this receiver's certified filtered facet
+}
+
+fn lens_lamp_blocked(origin: vec3f, end: vec3f, slot: u32, clear_up: bool) -> bool {
+    // Use the actual endpoint, including mounts. Ordinary receivers and
+    // non-ascending segments always retain the baseline visibility query.
+    if (LENS_REFLECTION_QUALITY == LENS_QUALITY_COARSE && clear_up && end.z > origin.z) { return false; }
+    return lens_blocked(origin,end,slot);
 }
 
 fn lens_lamp_metric(lobe: LensLampLobe, d: vec2f) -> vec2f {
@@ -112,7 +141,7 @@ fn lens_lamp_gain(origin: vec3f, n: vec3f, point: vec2f, slot: u32,
     let end = vec3f(point,lobe.plane_z);
     let delta = end-origin;
     let cosine = dot(n,delta);
-    if (!(coverage > 0.0 && cosine > 0.0) || lens_blocked(origin,end,slot)) { return 0.0; }
+    if (!(coverage > 0.0 && cosine > 0.0) || lens_lamp_blocked(origin,end,slot,lobe.clear_up)) { return 0.0; }
     return lens_lamp_visible_gain(delta,cosine,n,point,lobe,coverage);
 }
 
@@ -127,7 +156,8 @@ fn lens_lamp_visible_gain(delta: vec3f, cosine: f32, n: vec3f, point: vec2f,
     let alpha2 = lobe.alpha*lobe.alpha;
     // Smith G1(i)*G1(v), with the view cosine cancelled against the
     // reflected BRDF denominator. The remaining factor sqrt(k) comes
-    // from normalizing the half-slope density below.
+    // from normalizing the half-slope density below. On a filtered strip
+    // keep masking/shadowing at its meridional roughness (an approximation).
     let g = (2.0*lobe.k/(n.z+lobe.k)) *
             (2.0*ni/(ni+sqrt(alpha2+(1.0-alpha2)*ni*ni)));
     // Correct the affine area estimate at its representative emitter point
@@ -136,21 +166,195 @@ fn lens_lamp_visible_gain(delta: vec3f, cosine: f32, n: vec3f, point: vec2f,
     let s = h/half_z;
     let t = cross(n,s);
     let nh = lobe.alpha*dot(n,s);
-    let actual = dot(t,t)+nh*nh;
+    var actual = dot(t,t)+nh*nh;
+    var stretch0 = lobe.stretch;
+    if (lobe.cross_ratio < 1.0) {
+        let r2 = lobe.cross_ratio*lobe.cross_ratio;
+        let sb = dot(s.xy,lens_light_perp(lobe.axis));
+        actual = r2*actual + (1.0-r2)*sb*sb;
+        // The affine mass already includes det(M)*width², i.e. r³.
+        // Undo only the *original* peak differential in the correction.
+        stretch0 /= lobe.cross_ratio;
+    }
     let d = lens_lamp_metric(lobe,point-lobe.spot);
     let approx = (dot(d,d)+lobe.width*lobe.width)*lobe.jacobian;
     let jac = (delta.z/distance)/(half_z*half_z);
-    let adjust = jac/(lobe.jacobian*lobe.stretch/lobe.k) * (approx/actual)*(approx/actual);
+    let adjust = jac/(lobe.jacobian*stretch0/lobe.k) * (approx/actual)*(approx/actual);
     return fresnel*min(1.0,coverage*mix(1.0,g*adjust,lobe.rough_mix));
 }
 
-fn lens_lamp_chords(light: UiLight, shape: LensRegularArea, bounds: vec4f,
-                    lobe: LensLampLobe, contact: vec3f) -> f32 {
-    if (ui_is_graded_segment(light)) {
-        return lens_graded_ggx(light,shape,bounds,lobe.width,contact,lobe.axis,lobe.stretch);
+fn lens_lamp_resident(i: u32) -> bool {
+    return lens_lamp_masked && (lens_lamp_bits[i / 32u] & (1u << (i % 32u))) != 0u;
+}
+
+fn lens_coarse_capsule(light: UiLight) -> bool {
+    // ID250 keeps its reference shoulder sampling, including clipped rows.
+    return LENS_REFLECTION_QUALITY == LENS_QUALITY_COARSE && light.shape.x == 2.0 && light.shape.y != 1.0;
+}
+
+// Integral and first moment of the truncated GGX marginal. Both capsule
+// rules retain the whole narrow interval; only the conditional is sampled.
+fn lens_coarse_slab(lo: f32, hi: f32, center: f32, a: f32, sy: f32) -> vec2f {
+    let z = sy*(vec2f(lo,hi)-center);
+    let h = sqrt(vec2f(a*a)+z*z);
+    let unit_z = z/h;
+    let v = vec2f(a/h.x+a/h.y,unit_z.y-unit_z.x);
+    let slab = 0.25*(sy*(hi-lo)/(h.x+h.y))*dot(v,v);
+    return vec2f(clamp(mix(lo,hi,h.x/(h.x+h.y)),lo,hi),slab);
+}
+
+// Same conditional primitive, with a single atan2 and factored small tail.
+fn lens_coarse_chord(row: vec2f, x: f32, h: f32) -> f32 {
+    if (!(row.y > row.x)) { return 0.0; }
+    let inv = 1.0/h;
+    return lens_graded_ggx_chord((row-x)*inv,(row.y-row.x)*inv);
+}
+
+fn lens_coarse_mass(shape: LensRegularArea, b: vec4f, lobe: LensLampLobe) -> f32 {
+    let edge = shape.edge;
+    let d = shape.d;
+    let axis = lobe.axis;
+    let r = shape.outer;
+    let len = length(edge);
+    let side = lens_light_perp(edge)*(r/max(len,1.0e-20));
+
+    // Exact projection of capsule ∩ crop onto Y. Its lower envelope in X
+    // is convex (upper concave); restricting X moves an excluded extremum
+    // to the nearest vertical crop face. Y scroll alone needs neither chord.
+    let ends = select(vec2f(0.0,edge.x),vec2f(edge.x,0.0),edge.y < 0.0);
+    let face = clamp(ends,vec2f(b.x),vec2f(b.z));
+    var lo = min(0.0,edge.y)-r;
+    var hi = max(0.0,edge.y)+r;
+    if (face.x != ends.x) { lo = lens_clip_capsule_prepared(edge.yx,side.yx,r,face.x).x; }
+    if (face.y != ends.y) { hi = lens_clip_capsule_prepared(edge.yx,side.yx,r,face.y).y; }
+    lo = max(lo,b.y);
+    hi = min(hi,b.w);
+    if (!(hi > lo)) { return 0.0; }
+
+    // Complete the ellipse's square along X. Integrate its Y marginal
+    // exactly, replacing only the conditional chord by its value at the
+    // truncated marginal's mean. For z=sy*(y-d.y), the marginal CDF is
+    // (1+z/hypot(a,z))/2. Factor the difference to keep thin distant tails.
+    let stretch = lobe.stretch;
+    let sx = length(vec2f(stretch*axis.x,axis.y));
+    let sy = stretch/sx;
+    let a = lobe.width;
+    let slab = lens_coarse_slab(lo,hi,d.y,a,sy);
+    let y = slab.x;
+    let chord = lens_clip_capsule_prepared(edge,side,r,y);
+    let row = vec2f(max(b.x,chord.x),min(b.z,chord.y));
+    if (!(row.y > row.x)) { return 0.0; }
+    let dy = y-d.y;
+    let x = d.x-((stretch*stretch-1.0)*axis.x*axis.y/(sx*sx))*dy;
+    return slab.y*lens_coarse_chord(row,x,length(vec2f(a,sy*dy))/sx);
+}
+
+// Distances cut off the natural AABB. Only use physical crop faces:
+// world-to-local subtraction at a nominally coincident face may round.
+fn lens_coarse_trim(shape: LensRegularArea, b: vec4f) -> vec4f {
+    let low = min(shape.edge,vec2f(0.0))-shape.outer;
+    let high = max(shape.edge,vec2f(0.0))+shape.outer;
+    return select(vec4f(0.0),max(vec4f(b.xy-low,high-b.zw),vec4f(0.0)),shape.clip < vec4f(1.0e30));
+}
+
+fn lens_coarse_circular(light: UiLight, shape: LensRegularArea, a: f32) -> f32 {
+    if (light.shape.x == 1.0) { return lens_ggx_ring(shape.r,light.shape.y,light.shape.z,a); }
+    if (light.shape.x == 2.0) { return lens_ggx_capsule(shape.d,shape.edge,length(shape.edge),shape.outer,a); }
+    return lens_ggx_disk(shape.r,shape.outer,a);
+}
+
+fn lens_coarse_trim_mass(light: UiLight, shape: LensRegularArea, b: vec4f, lobe: LensLampLobe, raw: f32) -> f32 {
+    if (lobe.stretch <= 0.94) { return raw; }
+    let trim = lens_coarse_trim(shape,b);
+    let depth = max(max(trim.x,trim.y),max(trim.z,trim.w));
+    if (depth >= shape.outer) { return raw; }
+    let a = lobe.width;
+    var whole = lens_coarse_circular(light,shape,a);
+    if (light.shape.x == 2.0 && light.shape.y == 1.0) {
+        // Use the same eight-point shoulder as the uncut circular limit.
+        var point = lobe.spot;
+        if (shape.r > shape.outer) { point = (point-shape.radial)+(shape.radial/shape.r)*shape.outer; }
+        whole *= lens_lamp_segment_profile(light,shape,a,point);
     }
-    if (lobe.stretch == 1.0) { return lens_clipped_ggx(light,shape,bounds,lobe.width,contact); }
-    return lens_ellipse_ggx(light,shape,bounds,lobe.width,contact,lobe.axis,lobe.stretch);
+    // The missing set is contained in four removed strips. The isotropic
+    // marginal peaks at a²/(2*h³) on each, h=hypot(a,nearest distance).
+    // This bounds the isotropic loss even for a hidden narrow highlight.
+    // For ID250 the eight-point whole is itself an emission approximation.
+    let gap = select(vec4f(0.0),max(vec4f(0.0),max(shape.clip,-shape.clip-trim)),trim > vec4f(0.0));
+    let h = sqrt(vec4f(a*a)+gap*gap);
+    let q = a/h;
+    let loss = 0.5*dot(trim/h,q*q);
+    let anchored = clamp(raw,max(0.0,whole-loss),whole);
+    let circular = mix(anchored,raw,smoothstep(0.0,shape.outer,depth));
+    // At zero trim this interpolates the whole source. The same limit on
+    // both sides of first clip also holds for a nearly circular ellipse.
+    return mix(raw,circular,smoothstep(0.94,1.0,lobe.stretch));
+}
+
+fn lens_coarse_graded(light: UiLight, shape: LensRegularArea, lobe: LensLampLobe,
+                      src: LensGradedSource, bound: f32) -> f32 {
+    let hi = min(src.end,src.span); // The excess has no emitting end cap.
+    if (!(hi > src.y0 && src.span > 0.0)) { return 0.0; }
+    let axis = vec2f(dot(lobe.axis,src.side),dot(lobe.axis,src.along));
+    let d = vec2f(dot(shape.d,src.side),dot(shape.d,src.along));
+    let sx = length(vec2f(lobe.stretch*axis.x,axis.y));
+    let sy = lobe.stretch/sx;
+    let slab = lens_coarse_slab(src.y0,hi,d.y,lobe.width,sy);
+    let y = slab.x;
+    let cap = max(0.0,-y);
+    let r = shape.outer;
+    let row = lens_graded_crop_row(y,sqrt(max(0.0,(r-cap)*(r+cap))),src);
+    let dy = y-d.y;
+    let x = d.x-((lobe.stretch*lobe.stretch-1.0)*axis.x*axis.y/(sx*sx))*dy;
+    let mass = slab.y*lens_coarse_chord(row,x,length(vec2f(lobe.width,sy*dy))/sx);
+    return min(bound,mass)*smoothstep(0.0,1.0,(src.span-y)*src.inv_span);
+}
+
+fn lens_coarse_capsule_mass(i: u32, light: UiLight, shape: LensRegularArea, bounds: vec4f,
+                            lobe: LensLampLobe, distance2: f32, area: f32) -> f32 {
+    let clipped = any(shape.clip < vec4f(1.0e30));
+    let inv = 1.0/(lobe.width*lobe.width+lobe.stretch*lobe.stretch*distance2);
+    let bound = min(1.0,(lobe.stretch*area*inv)*(lobe.width*lobe.width*inv)/LENS_LIGHT_PI);
+    var floor_ratio = 1.0;
+    var graded = 0.0;
+    if (light.shape.y > 0.0) {
+        // Split radiance into a uniform floor and an excess fading to black.
+        // Both limiting powers and an exactly axial rotation use the same rule.
+        floor_ratio = select(light.shape.y,0.0,light.shape.y >= 1.0);
+        var src: LensGradedSource;
+        if (clipped && lens_lamp_resident(i)) { src = lens_lamp_sources[i]; }
+        else { src = lens_graded_source(light,shape.edge,shape.outer,bounds,clipped,true); }
+        graded = lens_coarse_graded(light,shape,lobe,src,bound);
+        if (floor_ratio == 0.0) { return graded; }
+    }
+    var uniform_mass: f32;
+    if (lobe.stretch == 1.0 && !clipped) { uniform_mass = lens_coarse_circular(light,shape,lobe.width); }
+    else {
+        uniform_mass = min(bound,lens_coarse_mass(shape,bounds,lobe));
+        uniform_mass = lens_coarse_trim_mass(light,shape,bounds,lobe,uniform_mass);
+    }
+    return mix(graded,uniform_mass,floor_ratio);
+}
+
+fn lens_lamp_chords(i: u32, light: UiLight, shape: LensRegularArea, bounds: vec4f,
+                    lobe: LensLampLobe, contact: vec3f, area: f32) -> f32 {
+    if (lens_coarse_capsule(light)) { return lens_coarse_capsule_mass(i,light,shape,bounds,lobe,contact.z,area); }
+    let quality = select(LENS_REFLECTION_QUALITY,LENS_QUALITY_MINIMAL,LENS_REFLECTION_QUALITY == LENS_QUALITY_COARSE);
+    if (ui_is_graded_segment(light)) {
+        let clipped = any(shape.clip < vec4f(1.0e30));
+        var src: LensGradedSource;
+        if (clipped && lens_lamp_resident(i)) { src = lens_lamp_sources[i]; }
+        else { src = lens_graded_source(light,shape.edge,shape.outer,bounds,clipped,false); }
+        return lens_graded_integral(light,shape,lobe.width,contact,lobe.axis,lobe.stretch,src,quality);
+    }
+    var source_slot = LENS_SOURCE_MISS;
+    if (light.shape.x == 2.0 && lens_lamp_resident(i)) { source_slot = i; }
+    let axis = select(lobe.axis,vec2f(1.0,0.0),lobe.stretch == 1.0);
+    let mass = lens_ellipse_integral(light,shape,bounds,lobe.width,contact,axis,lobe.stretch,source_slot,quality);
+    if (LENS_REFLECTION_QUALITY == LENS_QUALITY_COARSE) {
+        return lens_coarse_trim_mass(light,shape,bounds,lobe,mass);
+    }
+    return mass;
 }
 
 fn lens_lamp_tail(lobe: LensLampLobe, distance: f32, area: f32, peak: f32) -> f32 {
@@ -175,8 +379,11 @@ fn lens_lamp_segment_profile(light: UiLight, shape: LensRegularArea, a: f32, poi
     if (hi-lo <= 1.0e-6) { return lens_profile(light,point); }
     var weighted = 0.0;
     var mass = 0.0;
-    for (var i = 0u; i < 8u; i++) {
-        let theta = mix(lo,hi,(f32(i)+0.5)/8.0);
+    // Four midpoints can all land on the dark cap; keep Full's eight
+    // emission samples on tiers using the reference shoulder rule.
+    let taps = 8u;
+    for (var i = 0u; i < taps; i++) {
+        let theta = mix(lo,hi,(f32(i)+0.5)/f32(taps));
         let x = clamp(along+h*tan(theta),-shape.outer,span+shape.outer);
         let cap = (x-clamp(x,0.0,span))/shape.outer;
         let c = cos(theta);
@@ -264,16 +471,24 @@ fn lens_ggx_trapezoid(light: UiLight, shape: UiTrapezoid, lobe: LensLampLobe, d:
             let inv = 1.0/(dot(gap,gap)+width*width);
             let bound = (area*inv)*(width*width*inv)/LENS_LIGHT_PI;
             if (bound <= 1.0e-7) { continue; }
-            let step = ui_trapezoid_fillet_step(fillet);
+            var step = ui_trapezoid_fillet_step(fillet);
+            var chords = fillet.chords;
+            // A double-angle chord preserves both tangent endpoints. Keep
+            // the finer polygon if its removed sliver could resolve the lobe:
+            // in the contracted metric the sagitta is at most r*(1-cos(step)).
+            if (LENS_REFLECTION_QUALITY >= LENS_QUALITY_BALANCED && shape.radius*(1.0-step.x) <= 0.125*width) {
+                step = vec2f(step.x*step.x-step.y*step.y,2.0*step.x*step.y);
+                chords /= 2u;
+            }
             let first = lens_lamp_metric(lobe,a);
             let last = lens_lamp_metric(lobe,b);
             let corner = lens_lamp_metric(lobe,vertex);
             var cut = lens_ggx_edge(last,corner-last,width)+lens_ggx_edge(corner,first-corner,width);
             var normal = fillet.normal_in;
             var prev = first;
-            for (var j = 1u; j <= fillet.chords; j++) {
+            for (var j = 1u; j <= chords; j++) {
                 normal = step.x*normal+step.y*lens_light_perp(normal);
-                let next = select(lens_lamp_metric(lobe,center+shape.radius*normal),last,j == fillet.chords);
+                let next = select(lens_lamp_metric(lobe,center+shape.radius*normal),last,j == chords);
                 cut += lens_ggx_edge(prev,next-prev,width);
                 prev = next;
             }
@@ -304,12 +519,54 @@ fn lens_light_trapezoid(light: UiLight, delta_hit: bool, support: f32,
     return rgb*(support*lens_lamp_gain(origin,n,lobe.spot-contact.offset,slot,lobe,coverage));
 }
 
+// The mirror sees a disk aperture on the emitter plane. Keep the front
+// core's independent center mask. Only a crop crossing the aperture needs
+// any extra work here. Bounds and chord endpoints are all source-local.
+fn lens_coarse_delta(kind: f32, shape: LensRegularArea, b: vec4f, ap: f32) -> f32 {
+    var uncut = shape;
+    uncut.clip = vec4f(1.0e30);
+    let whole = lens_regular_coverage(kind,uncut,ap);
+    if (!(whole > 0.0) || all(shape.clip >= vec4f(ap))) { return whole; }
+    let lo = max(-vec2f(ap),b.xy-shape.d);
+    let hi = min(vec2f(ap),b.zw-shape.d);
+    if (any(lo >= hi)) { return 0.0; }
+    let faces = vec4f(shape.d-b.xy,b.zw-shape.d);
+    let crossed = faces < vec4f(ap);
+    var box_mass: f32;
+    if (dot(select(vec4f(0.0),vec4f(1.0),crossed),vec4f(1.0)) == 1.0) {
+        // Ordinary scroll edge: a single circular segment is exact.
+        let c = min(min(faces.x,faces.y),min(faces.z,faces.w));
+        box_mass = lens_light_cap(max(0.0,ap+c),ap,ap);
+    } else {
+        let half = 0.5*(hi-lo);
+        box_mass = lens_light_rect_coverage(-0.5*(lo+hi),vec2f(half.x,0.0),vec2f(0.0,half.y),ap);
+    }
+    if (whole == 1.0) { return box_mass; }
+    let trim = lens_coarse_trim(shape,b);
+    let overlap = clamp(vec4f(ap)-shape.clip,vec4f(0.0),trim);
+    let loss = min(1.0-box_mass,2.0*dot(overlap,vec4f(1.0))/(LENS_LIGHT_PI*ap));
+    // Positive aperture × emitter intervals, keeping the ring hole. The
+    // loss bound pins the first cut to the uncut area; the crop's own disk
+    // intersection also forces a vanishing upper bound on the final sliver.
+    var area = 0.0;
+    for (var j = 0u; j < 3u; j++) {
+        let dy = mix(lo.y,hi.y,LENS_AREA_GL3[j].x);
+        let w = sqrt(max(0.0,(ap-dy)*(ap+dy)));
+        let row = lens_clip_intervals(shape.edge,vec2f(shape.inner,shape.outer),shape.d.y+dy,
+            shape.d.x+vec2f(max(lo.x,-w),min(hi.x,w)));
+        area += LENS_AREA_GL3[j].y*(max(0.0,row.y-row.x)+max(0.0,row.w-row.z));
+    }
+    let upper = min(whole,box_mass);
+    return clamp(2.0*(hi.y-lo.y)/ap*(area/ap)/LENS_LIGHT_PI,min(upper,max(0.0,whole-loss)),upper);
+}
+
 fn lens_light_clipped(i: u32, light: UiLight, shape: LensRegularArea, delta_hit: bool, support: f32,
                       lobe: LensLampLobe, aperture: f32, origin: vec3f, n: vec3f, slot: u32) -> vec3f {
     let bounds = light.params-light.position.xyxy;
     let rgb = lens_light_rgb(light);
     let rough_mix = lobe.rough_mix;
     let graded = ui_is_graded_segment(light);
+    let box_contact = graded || lens_coarse_capsule(light);
     let r = shape.outer;
     var area = 0.0;
     var cap = vec2f(0.0);
@@ -318,7 +575,7 @@ fn lens_light_clipped(i: u32, light: UiLight, shape: LensRegularArea, delta_hit:
         area = LENS_LIGHT_PI*r*r+2.0*r*length(shape.edge);
         if (light.shape.x == 1.0) { area = LENS_LIGHT_PI*light.shape.z*(r+shape.inner); }
         area = min(area,ext.x*ext.y);
-        if (graded && !delta_hit) {
+        if (box_contact && !delta_hit) {
             // The intersection is at least as far as either closed set.
             // Allow f32 rounding headroom; keep the exact contact and
             // original fade whenever the upper bound could reach it.
@@ -330,7 +587,7 @@ fn lens_light_clipped(i: u32, light: UiLight, shape: LensRegularArea, delta_hit:
         }
     }
     var contact = vec3f(0.0,0.0,1.0e30);
-    if (graded && !delta_hit) {
+    if (box_contact && !delta_hit) {
         // If the box projection lies in the capsule, it is also the
         // nearest point in the intersection. Leave grazing contacts to
         // the original clip-edge search.
@@ -341,38 +598,29 @@ fn lens_light_clipped(i: u32, light: UiLight, shape: LensRegularArea, delta_hit:
     if (contact.z >= 1.0e30) { return vec3f(0.0); }
     let point = light.position.xy+contact.xy;
     var coverage = 0.0;
-    // Share the front core's center mask for the antialiased delta. Check
-    // the true nearest point as well: the crop may expose only ring corners.
     if (delta_hit && contact.z < aperture*aperture) {
-        let sample_xy = select(point,lobe.spot,graded);
-        coverage = (1.0-rough_mix)*lens_regular_coverage(light.shape.x,shape,aperture)*lens_profile(light,sample_xy);
+        if (LENS_REFLECTION_QUALITY == LENS_QUALITY_COARSE) {
+            coverage = (1.0-rough_mix)*lens_coarse_delta(light.shape.x,shape,bounds,aperture)*lens_profile(light,point);
+        } else {
+            let sample_xy = select(point,lobe.spot,graded);
+            coverage = (1.0-rough_mix)*lens_regular_coverage(light.shape.x,shape,aperture)*lens_profile(light,sample_xy);
+        }
     }
     var tail = 0.0;
     if (rough_mix > 0.0) {
         tail = lens_lamp_tail(lobe,sqrt(contact.z),area,lens_light_peak(rgb)*support);
     }
     if (coverage <= 0.0 && tail == 0.0) { return vec3f(0.0); }
-    // The nearest retained point represents direction and occlusion. For
-    // graded sources test the same ray before the more expensive quadrature.
-    if (graded && tail > 0.0) {
-        let end = vec3f(point,lobe.plane_z);
-        let delta = end-origin;
-        let cosine = dot(n,delta);
-        if (!(cosine > 0.0) || lens_blocked(origin,end,slot)) { return vec3f(0.0); }
-        var src: LensGradedSource;
-        if (lens_lamp_masked && (lens_lamp_bits[i / 32u] & (1u << (i % 32u))) != 0u) {
-            src = lens_graded_sources[i];
-        } else {
-            src = lens_graded_source(light,shape.edge,r,bounds,true);
-        }
-        coverage += rough_mix*tail*lens_graded_ggx_source(light,shape,bounds,lobe.width,contact,lobe.axis,lobe.stretch,src,true);
-        if (!(coverage > 0.0)) { return vec3f(0.0); }
-        return rgb*(support*lens_lamp_visible_gain(delta,cosine,n,point,lobe,coverage));
-    }
+    // The nearest retained point represents direction and occlusion.
+    let end = vec3f(point,lobe.plane_z);
+    let delta = end-origin;
+    let cosine = dot(n,delta);
+    if (!(cosine > 0.0) || lens_lamp_blocked(origin,end,slot,lobe.clear_up)) { return vec3f(0.0); }
     if (tail > 0.0) {
-        coverage += rough_mix*tail*lens_lamp_chords(light,shape,bounds,lobe,contact);
+        coverage += rough_mix*tail*lens_lamp_chords(i,light,shape,bounds,lobe,contact,area);
     }
-    return rgb*(support*lens_lamp_gain(origin,n,point,slot,lobe,coverage));
+    if (!(coverage > 0.0)) { return vec3f(0.0); }
+    return rgb*(support*lens_lamp_visible_gain(delta,cosine,n,point,lobe,coverage));
 }
 
 fn lens_film_ggx(p: array<vec2f,4>, lobe: LensLampLobe) -> f32 {
@@ -427,7 +675,7 @@ fn lens_light_film(light: UiLight, lobe: LensLampLobe, aperture: f32,
     let end = vec3f(point,lobe.plane_z);
     let delta = end-origin;
     let cosine = dot(n,delta);
-    if (!(cosine > 0.0) || lens_blocked(origin,end,slot)) { return vec3f(0.0); }
+    if (!(cosine > 0.0) || lens_lamp_blocked(origin,end,slot,lobe.clear_up)) { return vec3f(0.0); }
     if (tail > 0.0) { coverage += lobe.rough_mix*tail*lens_film_ggx(p,lobe); }
     if (!(coverage > 0.0)) { return vec3f(0.0); }
     return rgb*(support*lens_lamp_visible_gain(delta,cosine,n,point,lobe,coverage));
@@ -435,13 +683,13 @@ fn lens_light_film(light: UiLight, lobe: LensLampLobe, aperture: f32,
 
 // One bit per buffer slot, rebuilt in the current optical dispatch.
 const LENS_LAMP_MASK_CAPACITY: u32 = 128u;
-// 128 × 112 bytes, plus 24 bytes for the existing lamp/chat masks.
-var<workgroup> lens_graded_sources: array<LensGradedSource,128>;
 var<workgroup> lens_lamp_tile_bits: array<atomic<u32>, 4>;
 var<private> lens_lamp_bits: vec4u;
 var<private> lens_lamp_tile_lo: vec2f;
 var<private> lens_lamp_tile_hi: vec2f;
 var<private> lens_lamp_masked: bool;
+// Populated once per invocation from the registered 3000, before XY overlap culling.
+var<private> lens_composer_front_z: f32 = -1.0e30;
 
 fn lens_lamp_tile_test(i: u32, lo: vec2f, hi: vec2f, half_pixel: f32) {
     let light = ui_lights[i];
@@ -450,9 +698,18 @@ fn lens_lamp_tile_test(i: u32, lo: vec2f, hi: vec2f, half_pixel: f32) {
     let margin = LENS_LAMP_SUPPORT_PX * light.shape.w + half_pixel;
     if (lens_light_enabled(light) && all(hi >= light.params.xy - margin) &&
             all(lo <= light.params.zw + margin)) {
-        if (ui_is_graded_segment(light) && any(ui_light_clip_planes(light))) {
-            lens_graded_sources[i] = lens_graded_source(light,light.position.zw-light.position.xy,
-                0.5*light.shape.z,light.params-light.position.xyxy,true);
+        if (light.shape.x == 2.0) {
+            let edge = light.position.zw-light.position.xy;
+            let r = 0.5*light.shape.z;
+            let bounds = light.params-light.position.xyxy;
+            let coarse = lens_coarse_capsule(light);
+            if (ui_is_graded_segment(light)) {
+                if (any(ui_light_clip_planes(light))) {
+                    lens_lamp_sources[i] = lens_graded_source(light,edge,r,bounds,true,coarse);
+                }
+            } else if (!coarse) {
+                lens_lamp_sources[i] = lens_ellipse_source(edge,r,bounds);
+            }
         }
         atomicOr(&lens_lamp_tile_bits[i / 32u], 1u << (i % 32u));
     }
@@ -489,60 +746,60 @@ fn lens_lamp_next(it: ptr<function, LensLampIter>) -> u32 {
     return 32u * word + firstTrailingBit(live);
 }
 
-// Receiver quadrature groups, never source gain. The ordinary rule uses
-// every light. On the composer's upper roll only the finite capsules across
-// its top edge need the finer rule. The two sums are disjoint, including
-// when a producer emits a uniform (equal-power) segment instead of a gradient.
-const LENS_ALL: u32 = 0u;
-const LENS_EXCEPT_RAILS: u32 = 1u;
-const LENS_ONLY_RAILS: u32 = 2u;
-fn lens_overhead_rail(light: UiLight, edge: vec3f) -> bool {
-    return light.shape.x == 2.0 && light.shape.y != 1.0 && light.params.y >= edge.z &&
-        light.params.z > edge.x && light.params.x < edge.y;
-}
-
-fn lens_light_sum(shared_lobe: LensLampLobe, aperture: f32, origin: vec3f, n: vec3f, slot: u32,
-                  group: u32, edge: vec3f) -> vec3f {
-    var sum = vec3f(0.0);
-    if (group != LENS_ONLY_RAILS) { sum = lens_light_cross(shared_lobe,aperture,origin,n,slot); }
+// The same ordered sum at every receiver: Cross first, then live buffer slots.
+fn lens_light_sum(shared_lobe: LensLampLobe, aperture: f32, origin: vec3f, n: vec3f, slot: u32) -> vec3f {
+    var sum = lens_light_cross(shared_lobe,aperture,origin,n,slot);
     var lamps = lens_lamp_iter(origin.xy);
     for (var i = lens_lamp_next(&lamps); i != 0xffffffffu; i = lens_lamp_next(&lamps)) {
         let light = ui_lights[i];
         if (!lens_light_enabled(light)) { continue; }
-        if (group != LENS_ALL && lens_overhead_rail(light,edge) != (group == LENS_ONLY_RAILS)) { continue; }
         if (!lens_light_aabb(light,origin.xy,LENS_LAMP_SUPPORT_PX*light.shape.w)) { continue; }
         if (light.shape.x == UI_LIGHT_FILM_BAND) {
             sum += lens_light_film(light,shared_lobe,aperture,origin,n,slot);
             continue;
         }
         let tab = ui_is_trapezoid(light);
-        var lobe = shared_lobe;
-        if (tab && light.position.w > 0.0) {
-            let plane_z = lens_topbar_plane(light);
+        var lobe = shared_lobe; // preserves receiver-local clear_up across mount reprojection
+        let corner = light.shape.x == 2.0 && light.shape.y < 0.0;
+        if (corner || (tab && light.position.w > 0.0)) {
+            var plane_z: f32;
+            if (corner) { plane_z = lens_composer_corner_plane(light); }
+            else { plane_z = lens_topbar_plane(light); }
             let gap = plane_z-origin.z;
             if (!(gap > 0.0)) { continue; }
             // Similar horizontal planes share the same half-slope mapping up
             // to a uniform XY scale. Project the shared affine GGX kernel
-            // and its area Jacobian onto the tab's actual mounting plane.
+            // and its area Jacobian onto the actual mounting plane.
             let ratio = gap/(shared_lobe.plane_z-origin.z);
             lobe.plane_z = plane_z;
             lobe.spot = origin.xy+ratio*(shared_lobe.spot-origin.xy);
             lobe.width *= ratio;
             lobe.jacobian /= ratio*ratio;
-            lobe.rough_mix = smoothstep(0.25*aperture,aperture,lobe.width);
+            lobe.rough_mix = smoothstep(0.25*aperture,aperture,lobe.width/lobe.cross_ratio);
         }
         let rough_mix = lobe.rough_mix;
         let spot = lobe.spot;
         let a_ggx = lobe.width;
         let delta_hit = rough_mix < 1.0 && lens_light_aabb(light,spot,aperture);
         if (!delta_hit && rough_mix == 0.0) { continue; }
-        let support = ui_regular_support(light,origin.xy);
-        if (!(support > 0.0)) { continue; }
-        if (tab) {
-            sum += lens_light_trapezoid(light,delta_hit,support,lobe,aperture,origin,n,slot);
-            continue;
+        var shape: LensRegularArea;
+        var support: f32;
+        if (LENS_REFLECTION_QUALITY == LENS_QUALITY_COARSE && light.shape.x == 2.0 && all(spot == origin.xy)) {
+            // On a flat receiver the mounted mirror spot is still the receiver XY.
+            // Its capsule projection serves both the support fade and the finite area.
+            shape = lens_regular_area(light,spot);
+            let clip_distance = length(max(vec2f(0.0),max(light.params.xy-origin.xy,origin.xy-light.params.zw)));
+            support = ui_support_window(max(clip_distance,shape.r-shape.outer),light.shape.w);
+            if (!(support > 0.0)) { continue; }
+        } else {
+            support = ui_regular_support(light,origin.xy);
+            if (!(support > 0.0)) { continue; }
+            if (tab) {
+                sum += lens_light_trapezoid(light,delta_hit,support,lobe,aperture,origin,n,slot);
+                continue;
+            }
+            shape = lens_regular_area(light,spot);
         }
-        let shape = lens_regular_area(light,spot);
         let outer = shape.outer;
         let inner = shape.inner;
         if (!(outer > 0.0)) { continue; }
@@ -563,7 +820,10 @@ fn lens_light_sum(shared_lobe: LensLampLobe, aperture: f32, origin: vec3f, n: ve
         var coverage = 0.0;
         if (delta_hit) {
             coverage = (1.0-rough_mix)*lens_regular_coverage(light.shape.x,shape,aperture);
-            if (graded && coverage > 0.0) { coverage *= lens_profile(light,spot); }
+            if (graded && coverage > 0.0) {
+                let sample_xy = select(spot,point,LENS_REFLECTION_QUALITY == LENS_QUALITY_COARSE);
+                coverage *= lens_profile(light,sample_xy);
+            }
             if (fading && coverage > 0.0) { coverage *= lens_profile(light,point); }
         }
         if (rough_mix > 0.0) {
@@ -582,7 +842,7 @@ fn lens_light_sum(shared_lobe: LensLampLobe, aperture: f32, origin: vec3f, n: ve
                 if (graded || lobe.stretch < 1.0) {
                     let bounds = light.params-light.position.xyxy;
                     let offset = point-light.position.xy;
-                    mass = lens_lamp_chords(light,shape,bounds,lobe,vec3f(offset,dot(point-spot,point-spot)));
+                    mass = lens_lamp_chords(i,light,shape,bounds,lobe,vec3f(offset,dot(point-spot,point-spot)),area);
                 } else if (ring) {
                     mass = lens_ggx_ring(r,light.shape.y,light.shape.z,a_ggx);
                 } else if (segment) {
@@ -603,6 +863,14 @@ fn lens_light_sum(shared_lobe: LensLampLobe, aperture: f32, origin: vec3f, n: ve
 // Conservative pixel-wide reject for the existing receiver locality bounds.
 const LENS_LAMP_SUPPORT_PX: f32 = 256.0;
 
+fn lens_lamp_table_empty(xy: vec2f, radius: f32) -> bool {
+    let marked = ui_style.indices.w;
+    if (marked == 0u || marked - 1u != ui_material.indices.w) { return false; }
+    if (!(radius >= 0.0 && radius <= 1.0)) { return false; }
+    let bounds = ui_style.light_span_bounds[0];
+    return any(xy < bounds.xy-radius) || any(xy > bounds.zw+radius);
+}
+
 fn lens_lamp_near_pixel(xy: vec2f, pixel_radius: f32) -> bool {
     let cross = ui_material;
     if (any(lens_cross_rgb(cross) > vec3f(0.0))) {
@@ -610,6 +878,7 @@ fn lens_lamp_near_pixel(xy: vec2f, pixel_radius: f32) -> bool {
         if (all(abs(xy - cross.position.xy) < shape.ext +
                 LENS_LAMP_SUPPORT_PX * ui_style.emission_color.w + pixel_radius)) { return true; }
     }
+    if (lens_lamp_table_empty(xy,pixel_radius)) { return false; }
     var lamps = lens_lamp_iter(xy);
     for (var i = lens_lamp_next(&lamps); i != 0xffffffffu; i = lens_lamp_next(&lamps)) {
         let light = ui_lights[i];
@@ -621,14 +890,22 @@ fn lens_lamp_near_pixel(xy: vec2f, pixel_radius: f32) -> bool {
 
 fn lens_lamp_lobe(pos: vec3f, n: vec3f, alpha: f32, plane_z: f32, aperture: f32) -> LensLampLobe {
     let dz = plane_z-pos.z;
-    var lobe = LensLampLobe(pos.xy,0.0,0.0,vec2f(1.0,0.0),1.0,alpha,1.0,1.0,plane_z);
-    let r = reflect(-LENS_VIEW,n);
+    var lobe = LensLampLobe(pos.xy,0.0,0.0,vec2f(1.0,0.0),1.0,alpha,1.0,1.0,plane_z,1.0,false);
     if (alpha == 0.0) {
+        let r = reflect(-LENS_VIEW,n);
         if (r.z <= 0.0) {
             lobe.spot = vec2f(1.0e30); // No intersection with the front emitter plane.
             return lobe;
         }
         lobe.spot += (dz/r.z)*r.xy;
+        return lobe;
+    }
+    if (LENS_REFLECTION_QUALITY == LENS_QUALITY_COARSE && alpha > 0.0 && dz > 0.0 && all(n == vec3f(0.0,0.0,1.0))) {
+        // At normal incidence m=s=qa=0, k=stretch=1 and distance=dz.
+        // Keep the general path's reciprocal order at the reconstruction thresholds.
+        let jb = 1.0/(dz+dz);
+        lobe.jacobian = jb*jb;
+        lobe.width = alpha/jb;
     } else {
         // With v=+Z, write s=wi.xy/(1+wi.z) and h=(s,1)/sqrt(1+s²).
         // D_GGX(h) * d(wi)/4 is a single 2D density in s. Its denominator
@@ -661,59 +938,41 @@ fn lens_lamp_lobe(pos: vec3f, n: vec3f, alpha: f32, plane_z: f32, aperture: f32)
         lobe.jacobian = jb*jb;
         lobe.spot += (qa+(m-k*s)/(k*ja))*lobe.axis;
         lobe.width = alpha/(k*jb);
-        // Both estimates share the same peak; cross-fade only subpixel
-        // reconstruction, never two independently positioned reflections.
-        lobe.rough_mix = smoothstep(0.25*aperture,aperture,lobe.width);
     }
+    // Both estimates share the same peak; cross-fade only subpixel reconstruction.
+    lobe.rough_mix = smoothstep(0.25*aperture,aperture,lobe.width);
     return lobe;
 }
 
-fn lens_topbar_plane(light: UiLight) -> f32 {
-    let index = ui_style.indices.y;
-    if (index >= min(u.counts.x,arrayLength(&primitives))) { return UI_EMITTER_PLANE_Z; }
-    let bar = lens_panel(index,3u);
-    if (!lens_registered(bar,3u)) { return UI_EMITTER_PLANE_Z; }
-    let shape = lens_shape(bar);
-    // Start from the highest point of glass under the source in Y, including
-    // the joined bar's recessed seat. The mount only changes the source Z.
-    let y = clamp(bar.a.y, light.params.y, light.params.w);
-    let top = lens_face(vec2f(0.0, light.params.w - bar.a.y), shape);
-    let seat = bar.a.z + lens_face(vec2f(0.0, y - bar.a.y), shape).height;
-    let bottom = bar.a.y - bar.b.y;
-    // The flush lip and tab come from the same layout edge, rounded through
-    // different center/extent arithmetic. The tolerance covers that tie only.
-    let tie = 4.7683716e-7 * max(1.0, abs(bar.a.y) + bar.b.y);
-    if (abs(light.params.y - bottom) <= tie) {
-        let lip = bar.a.z + shape.half_size.z - shape.edge;
-        // A shallow bracket three tab heights above the lip keeps the
-        // emitter near the roll. A deeper shoulder can lift that bracket
-        // just enough to clear the highest glass beneath the source.
-        let package_depth = 6.0 * light.shape.z;
-        let clearance = min(0.125 * light.shape.w, 0.25 * light.shape.z);
-        return min(UI_EMITTER_PLANE_Z, max(lip + package_depth, seat + clearance));
-    }
-    // Preserve the mount for non-flush trapezoid records. Rounded records
-    // reuse the stand-off lane for their signed radius.
-    let standoff = select(light.position.w, 64.0 * light.shape.w, light.shape.x == UI_LIGHT_ROUNDED_TRAPEZOID);
-    let raised = min(seat + standoff, UI_EMITTER_PLANE_Z);
-    let ray = reflect(-LENS_VIEW, top.normal);
-    if (ray.y >= 0.0) { return raised; }
-    let travel = 1.5 * light.shape.z;
-    if ((raised - bar.a.z - top.height) * (-ray.y) <= travel * ray.z) { return raised; }
-    let overlap_z = bar.a.z + top.height + travel * max(ray.z, 0.0) / (-ray.y);
-    return min(raised, max(seat + light.shape.w, overlap_z));
+// One finite source at one Z for *all* receivers, including exposed bubbles
+// beside/below the composer. The owner supplies the seat, never the shading tap.
+fn lens_composer_corner_plane(light: UiLight) -> f32 {
+    return lens_corner_mount_plane(light, lens_composer_front_z);
 }
 
-fn lens_lamp_group_radiance(pos: vec3f, n: vec3f, optical: vec2f, slot: u32, group: u32, edge: vec3f) -> vec3f {
+fn lens_lamp_band_radiance(pos: vec3f, n: vec3f, optical: vec2f, slot: u32, cross_ratio: f32, clear_up: bool) -> vec3f {
     let strength = clamp(optical.x,0.0,4.0);
     if (!(strength > 0.0 && n.z > 0.0 && UI_EMITTER_PLANE_Z > pos.z)) { return vec3f(0.0); }
+    // Test the actual receiver, including transformed bevel taps. The Cross
+    // is independent of the table and can still illuminate other slots.
+    if (lens_lamp_table_empty(pos.xy,0.0) &&
+        (slot == 1u || !(ui_material.shape.w > 0.0))) { return vec3f(0.0); }
     if (optical.y <= 0.0 && reflect(-LENS_VIEW,n).z <= 0.0) { return vec3f(0.0); }
     let aperture = lens_light_aperture(1.0/max(f32(u.viewport.y),1.0));
-    let roughness = clamp(optical.y,0.0,1.0);
-    let lobe = lens_lamp_lobe(pos,n,roughness*roughness,UI_EMITTER_PLANE_Z,aperture);
-    return lens_light_sum(lobe,aperture,pos,n,slot,group,edge)*(strength/LENS_F0);
+    // The strip supplies sqrt(A) after filtering a clamped material width.
+    let roughness = select(clamp(optical.y,0.0,1.0),optical.y,cross_ratio < 1.0);
+    var lobe = lens_lamp_lobe(pos,n,roughness*roughness,UI_EMITTER_PLANE_Z,aperture);
+    lobe.clear_up = clear_up;
+    if (cross_ratio < 1.0) {
+        // Meridional width = width/stretch stays fixed. Contract the
+        // transverse width; the positive determinant normalizes the mass.
+        lobe.width *= cross_ratio;
+        lobe.stretch *= cross_ratio;
+        lobe.cross_ratio = cross_ratio;
+    }
+    return lens_light_sum(lobe,aperture,pos,n,slot)*(strength/LENS_F0);
 }
 
 fn lens_lamp_radiance(pos: vec3f, n: vec3f, optical: vec2f, slot: u32) -> vec3f {
-    return lens_lamp_group_radiance(pos,n,optical,slot,LENS_ALL,vec3f(0.0));
+    return lens_lamp_band_radiance(pos,n,optical,slot,1.0,false);
 }

@@ -1,8 +1,11 @@
+import { mkdtemp, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { createNativeDraftService, type NativeDraftServicePorts } from '../../../../src/host/native/conversation/draft-service'
 import { NativeAttachmentStore } from '../../../../src/host/native/media/attachments'
 import { NativeTextReferenceStore } from '../../../../src/host/native/media/text-references'
-import type { NativeDraftSnapshot } from '../../../../src/host/native/conversation/draft-store'
+import { NativeDraftStore, type NativeDraftSnapshot } from '../../../../src/host/native/conversation/draft-store'
 import type { NativeConversationTarget } from '../../../../src/shared/desktop-protocol/native-conversation'
 import { parseNativeDraftListParams, type NativeDraftKey, type NativeDraftListPage, type NativeDraftWriteReceipt } from '../../../../src/shared/desktop-protocol/native-drafts'
 import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
@@ -23,6 +26,7 @@ function fixture(snapshot: NativeDraftSnapshot | null = null) {
     load: vi.fn(async (k, g) => { g(); return { key: k, revision: 0, present: snapshot !== null, snapshot } }),
     save: vi.fn(async (p, resolve, g) => { g(); resolve(JSON.parse(p as string), g); return { key: JSON.parse(p as string).key, revision: 1, present: true } }),
     clear: vi.fn(async (p, g) => { g(); return { key: JSON.parse(p as string).key, revision: 1, present: false } }),
+    discardLocal: vi.fn(async (p, g) => { g(); const { key, expectedRevision } = JSON.parse(p as string); return { key, revision: expectedRevision + 1, present: false } }),
     list: vi.fn(async g => { g(); return [{ key: key(), revision: 0, present: false }] }),
     hasPending: () => false
   }
@@ -43,16 +47,102 @@ function fixture(snapshot: NativeDraftSnapshot | null = null) {
 }
 
 describe('native draft owner-bound composition', () => {
-  it('pages full long-path metadata with real envelope admission and a captured source', async () => {
+  it('discards a cold local key while preserving a different selected draft receipt and actual pending', async () => {
+    const f = fixture()
+    const local = { ...a, sessionPath: null, sessionId: null }
+    const cold = key(local)
+    f.choose(a)
+    await f.service.execute('drafts.load', raw({ target: a, key: key() }))
+    vi.mocked(f.store.list).mockResolvedValueOnce([{ key: cold, revision: 4, present: true }])
+    await f.service.execute('drafts.list', 'null')
+    let finish!: () => void
+    vi.mocked(f.store.discardLocal).mockImplementationOnce((params, guard) => new Promise(resolve => {
+      guard()
+      expect(JSON.parse(params as string)).toEqual({ key: cold, expectedRevision: 4 })
+      finish = () => { guard(); resolve({ key: cold, revision: 5, present: false }) }
+    }))
+    const pending = f.service.execute('drafts.discardLocal', raw({ key: cold, expectedRevision: 4 }))
+    expect(f.service.hasPending()).toBe(true)
+    await expect(f.service.execute('drafts.discardLocal', raw({ key: cold, expectedRevision: 4 }))).rejects.toThrow()
+    await expect(f.service.execute('drafts.save', save())).resolves.toMatchObject({ key: key(), present: true })
+    finish()
+    await expect(pending).resolves.toEqual({ key: cold, revision: 5, present: false })
+    expect(f.service.hasPending()).toBe(false)
+    expect(f.store.clear).not.toHaveBeenCalled()
+    f.choose({ ...local, selectionRevision: 3 })
+    await expect(f.service.execute('drafts.load', raw({ key: cold, target: { ...local, selectionRevision: 3 } }))).rejects.toThrow()
+    expect(f.store.load).toHaveBeenCalledTimes(1)
+    await expect(f.service.execute('drafts.discardLocal', raw({ key: key(), expectedRevision: 1 }))).rejects.toThrow()
+  })
+  it('needs discard provenance and leaves zero-CAS absence and latest CAS to the real Store', async () => {
+    const f = fixture()
+    const root = await mkdtemp(join(tmpdir(), 'pion-draft-service-'))
+    const store = new NativeDraftStore(root)
+    vi.mocked(f.store.discardLocal).mockImplementation((params, guard) => store.discardLocal(params, guard))
+    vi.mocked(f.store.list).mockImplementation(guard => store.list(guard))
+    const cold = key({ ...a, sessionPath: null, sessionId: null })
+    const blank = { ...cold, localDraftId: '22222222-2222-4222-8222-222222222222' }
+    const discard = (k: NativeDraftKey, expectedRevision: number) => f.service.execute('drafts.discardLocal', raw({ key: k, expectedRevision }))
+    const seed = (cas: number) => store.save(raw({ key: cold, expectedRevision: cas, text: 'saved', attachmentIds: [], referenceIds: [] }),
+      () => ({ attachments: [], references: [] }), () => {})
+    try {
+      await expect(discard(blank, 0)).resolves.toEqual({ key: blank, revision: 0, present: false })
+      await expect(stat(join(root, 'native-drafts'))).rejects.toMatchObject({ code: 'ENOENT' })
+      await seed(0)
+      await expect(discard(cold, 1)).rejects.toThrow('Native draft source rejected')
+      expect(f.store.discardLocal).toHaveBeenCalledTimes(1)
+      await expect(discard(cold, 0)).rejects.toThrow()
+      expect(f.store.discardLocal).toHaveBeenCalledTimes(2)
+      await f.service.execute('drafts.list', 'null')
+      await seed(1)
+      await expect(discard(cold, 1)).rejects.toThrow() // Listed CAS is stale; the Store sees revision 2.
+      expect(f.store.discardLocal).toHaveBeenCalledTimes(3)
+      await expect(discard(cold, 2)).rejects.toThrow('Native draft source rejected')
+      await f.service.execute('drafts.list', 'null')
+      await expect(discard(cold, 2)).resolves.toEqual({ key: cold, revision: 3, present: false })
+    } finally {
+      await store.shutdown()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['drafts.load', 'drafts.bind'] as const)('accepts exact hidden discard evidence from successful %s', async method => {
+    const f = fixture()
+    const local = { ...a, sessionPath: null, sessionId: null }
+    const k = key(local)
+    const load = raw({ target: local, key: k })
+    const discard = (key: NativeDraftKey, expectedRevision: number) => f.service.execute('drafts.discardLocal', raw({ key, expectedRevision }))
+    f.choose(local)
+    if (method === 'drafts.bind') {
+      vi.mocked(f.store.load).mockRejectedValueOnce(new Error('load failed'))
+      await expect(f.service.execute('drafts.load', load)).rejects.toThrow()
+      await expect(discard(k, 3)).rejects.toThrow()
+    }
+    vi.mocked(f.store.load).mockResolvedValueOnce({ key: k, revision: 3, present: false, snapshot: null })
+    await f.service.execute(method, load)
+    f.choose(b)
+    await expect(discard({ ...k, cwd: '/other' }, 3)).rejects.toThrow()
+    await expect(discard(k, 4)).rejects.toThrow()
+    expect(f.store.discardLocal).not.toHaveBeenCalled()
+    vi.mocked(f.store.discardLocal).mockResolvedValueOnce({ key: k, revision: 3, present: false })
+    await expect(discard(k, 3)).resolves.toEqual({ key: k, revision: 3, present: false })
+  })
+
+  it('pages full long-path metadata and admits discard only after that page has returned', async () => {
     const f = fixture()
     const rows: NativeDraftWriteReceipt[] = Array.from({ length: 90 }, (_, i) => ({
       key: { ...key(), cwd: `/${'界'.repeat(1300)}/${i}`, sessionPath: `/${'路'.repeat(1300)}/${i}` }, revision: i, present: true
     }))
+    rows[rows.length - 1].key = key({ ...a, sessionPath: null, sessionId: null })
     vi.mocked(f.store.list).mockResolvedValueOnce(rows)
     let page = await f.service.execute('drafts.list', 'null') as NativeDraftListPage
     expect(page.drafts.length).toBeGreaterThan(0)
     expect(page.drafts.length).toBeLessThan(rows.length)
     const captured = rows.map(r => ({ ...r, key: { ...r.key } }))
+    const cold = captured[captured.length - 1]
+    const discard = raw({ key: cold.key, expectedRevision: cold.revision })
+    await expect(f.service.execute('drafts.discardLocal', discard)).rejects.toThrow()
+    expect(f.store.discardLocal).not.toHaveBeenCalled()
     // Later Store changes leave the old in-process display snapshot intact.
     rows[rows.length - 1].revision += 1
     rows[rows.length - 1].key.cwd = '/changed'
@@ -65,6 +155,9 @@ describe('native draft owner-bound composition', () => {
     }
     expect(collected).toEqual(captured)
     expect(f.store.list).toHaveBeenCalledTimes(1)
+    const other = fixture()
+    await expect(other.service.execute('drafts.discardLocal', discard)).rejects.toThrow()
+    await expect(f.service.execute('drafts.discardLocal', discard)).resolves.toEqual({ key: cold.key, revision: cold.revision + 1, present: false })
   })
 
   it('requires exact cursor syntax and retires old cursors on a fresh list or owner', async () => {
@@ -261,6 +354,44 @@ describe('native draft owner-bound composition', () => {
     await expect(f.service.execute('drafts.save', save(actual, key(actual), 1))).resolves.toMatchObject({ present: true })
     await expect(f.service.execute('drafts.clear', raw({ target: actual, key: originalKey, expectedRevision: 0 }))).rejects.toThrow()
     await expect(f.service.execute('drafts.save', save(original, originalKey, 1))).rejects.toThrow()
+  })
+
+  it.each(['same allocation', 'A-B-A'] as const)('fences a clear already in flight across %s', async order => {
+    const f = fixture()
+    const local = { ...a, sessionPath: null, sessionId: null }
+    const originalKey = key(local)
+    const fresh = { ...a, selectionRevision: 3 }
+    const request = (target: NativeConversationTarget) => raw({ target, key: originalKey, expectedRevision: 7 })
+    f.choose(local)
+    vi.mocked(f.store.load).mockResolvedValueOnce({ key: originalKey, revision: 7, present: true,
+      snapshot: { text: 'already sent', attachments: [], references: [] } })
+    await f.service.execute('drafts.load', raw({ target: local, key: originalKey }))
+    f.bind(a)
+    f.service.acceptedSend(local, a)
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    vi.mocked(f.store.clear).mockImplementationOnce(async (params, guard) => {
+      guard()
+      expect(JSON.parse(params as string)).toEqual({ key: originalKey, expectedRevision: 7 })
+      await gate
+      guard()
+      return { key: originalKey, revision: 8, present: false }
+    })
+    const pending = f.service.execute('drafts.clear', request(a))
+    expect(f.service.hasPending()).toBe(true)
+    if (order === 'A-B-A') f.choose(b)
+    f.choose(fresh)
+    await expect(f.service.execute('drafts.clear', request(a))).rejects.toThrow()
+    await expect(f.service.execute('drafts.clear', request(fresh))).rejects.toThrow()
+    await expect(f.service.execute('drafts.discardLocal', raw({ key: originalKey, expectedRevision: 7 }))).rejects.toThrow()
+    expect(f.store.clear).toHaveBeenCalledOnce()
+    release()
+    if (order === 'same allocation') {
+      await expect(pending).resolves.toEqual({ key: originalKey, revision: 8, present: false, target: a })
+    } else {
+      await expect(pending).rejects.toThrow()
+    }
+    expect(f.service.hasPending()).toBe(false)
   })
 
   it('retires non-Send ABA clears and revokes accepted inheritance across another actual scope', async () => {

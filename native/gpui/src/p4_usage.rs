@@ -5,14 +5,14 @@ use gpui::{div, prelude::*, px, rgb, Context, EventEmitter, FocusHandle, Role, S
 use gpui_base::{actions::{Cancel, SelectDown, SelectUp}, Popup, Select};
 use serde_json::{json, Value};
 use crate::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRequest, BusinessScope},
-    theme::NativePalette};
+    p4_models::panel_style, theme::NativePalette};
 
 fn panel_button(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, palette: NativePalette) -> gpui_base::Button {
     let label = label.into();
     let c = palette.colors();
     gpui_base::Button::new(id).accessibility_label(label.clone()).px_2().py_1().rounded(px(6.))
-        .border_1().border_color(rgb(c.border)).text_color(rgb(c.text))
-        .focus_visible(move |style| style.border_color(rgb(c.accent))).child(label)
+        .border_0().when(palette == NativePalette::Contrast, |b| b.border_1().border_color(rgb(c.border)))
+        .text_color(rgb(c.text)).focus_visible(move |style| style.border_1().border_color(rgb(c.accent)).underline()).child(label)
 }
 
 const CARD_RADIUS: f32 = 8.;
@@ -145,26 +145,35 @@ impl UsagePanel {
         }
         cx.notify();
     }
-    fn picker(&mut self, kind: Picker, id: &'static str, title: String, choices: Vec<Choice>, enabled: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn picker(&mut self, kind: Picker, id: &'static str, title: String, choices: Vec<Choice>, enabled: bool, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let c = self.palette.colors();
+        let high_contrast = self.palette == NativePalette::Contrast;
         let open = self.menu == Some(kind) && enabled && self.state.scope().active;
+        let focus = &self.focus[kind as usize];
+        let focused = enabled && self.state.scope().active && window.is_window_active()
+            && window.last_input_was_keyboard() && focus.is_focused(window);
         let count = choices.len(); let confirm_choices = choices.clone();
-        let trigger = div().id((id, 0usize)).px_3().py_2().rounded(px(CARD_RADIUS)).border_1().border_color(rgb(c.border))
-            .text_color(rgb(if enabled { c.text } else { c.muted })).bg(rgb(c.surface)).child(format!("{title} ▾"))
+        let trigger = panel_style::raised(div().id((id, 0usize)).px_3().py_2(), self.palette, c.surface, CARD_RADIUS, cx)
+            .when(high_contrast, |d| d.border_1().border_color(rgb(c.border)))
+            .text_color(rgb(if enabled { c.text } else { c.muted })).child(format!("{title} ▾"))
+            .when(focused, |d| d.underline().text_color(rgb(c.accent)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if enabled && this.state.scope().active { this.menu = if this.menu == Some(kind) { None } else { Some(kind) }; this.highlighted = 0; cx.notify(); }
             }));
         let mut popup = Popup::new(id, trigger);
         if open {
+            let menu = panel_style::raised(div(), self.palette, c.panel, CARD_RADIUS, cx);
             let mut rows = div().id((id, 1usize)).role(Role::ListBox).max_h(px(220.)).overflow_y_scroll().track_scroll(&self.menu_scroll)
-                .p_1().bg(rgb(c.panel)).border_1().border_color(rgb(c.border)).rounded(px(CARD_RADIUS));
+                .p_1().rounded(px(CARD_RADIUS))
+                .when(high_contrast, |d| d.border_1().border_color(rgb(c.border)));
             for (index, choice) in choices.into_iter().enumerate() {
-                rows = rows.child(div().id((id, index + 2)).role(Role::ListBoxOption).aria_selected(self.highlighted == index)
-                    .when(self.highlighted == index, |row| row.bg(rgb(c.raised))).px_2().py_1().text_color(rgb(c.text))
-                    .hover(move |style| style.bg(rgb(c.raised))).child(choice.label)
+                let key = gpui::ElementId::from((id, index + 2));
+                let selected = self.highlighted == index;
+                let row = div().id(key.clone()).role(Role::ListBoxOption).aria_selected(selected).px_2().py_1().text_color(rgb(c.text));
+                rows = rows.child(panel_style::picker_row(row, key, selected, self.palette, window, cx).child(choice.label)
                     .on_click(cx.listener(move |this, _, _, cx| this.choose(kind, choice.value.clone(), cx))));
             }
-            popup = popup.content(rows);
+            popup = popup.content(menu.child(rows));
         }
         let entity = cx.entity(); let confirm = cx.entity();
         div().on_action(cx.listener(move |this, _: &SelectDown, _, cx| {
@@ -172,7 +181,7 @@ impl UsagePanel {
         })).on_action(cx.listener(move |this, _: &SelectUp, _, cx| {
             if this.menu == Some(kind) && count > 0 { this.highlighted = (this.highlighted + count - 1) % count; this.menu_scroll.scroll_to_item(this.highlighted); cx.notify(); }
         })).on_action(cx.listener(move |this, _: &Cancel, _, cx| { if this.menu == Some(kind) { this.menu = None; cx.notify(); } }))
-            .child(Select::new(id).open(open).disabled(!enabled || !self.state.scope().active).focus_handle(&self.focus[kind as usize]).accessibility_label(title)
+            .child(Select::new(id).open(open).disabled(!enabled || !self.state.scope().active).focus_handle(focus).accessibility_label(title)
             .on_open_change(move |open, _, cx| entity.update(cx, |this, cx| {
                 this.menu = if open && enabled && this.state.scope().active { Some(kind) } else { None }; this.highlighted = 0; cx.notify();
             })).on_confirm(move |_, cx| confirm.update(cx, |this, cx| {
@@ -262,11 +271,12 @@ fn period_label(v: &Value) -> String {
     "账期待确认".into()
 }
 impl Render for UsagePanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.palette.colors(); let busy = self.state.busy();
         let disabled = busy || !self.state.scope().active;
         let mut root = div().id("p4-usage").size_full().overflow_y_scroll().flex().flex_col().gap(px(8.)).p(px(12.))
-            .rounded(px(CARD_RADIUS)).bg(rgb(c.panel)).text_color(rgb(c.text))
+            .rounded(px(CARD_RADIUS)).when(self.palette == NativePalette::Contrast, |d| d.bg(rgb(c.panel)))
+            .text_color(rgb(c.text))
             .child("使用总览 · 全局本地账本 · SDK美元估算")
             .child("覆盖已可靠去重的落盘用量，可能包含共用 SDK 目录的历史。提供商账单、生图额度及未报告的外部用量另计。")
             .child(div().flex().flex_wrap().gap(px(6.))
@@ -284,11 +294,11 @@ impl Render for UsagePanel {
             (Picker::Month, "usage-month", "UTC月账期", "availableMonths"), (Picker::Date, "usage-date", "UTC日期", "availableDates")] {
             let choices = self.snapshot.as_ref().and_then(|s| s[candidate_key].as_array()).map(|values| values.iter().filter_map(|v| v.as_str().map(|text| Choice { label: text.into(), value: v.clone() })).collect::<Vec<_>>()).unwrap_or_default();
             let enabled = self.state.scope().active && !choices.is_empty() && self.background.is_some();
-            root = root.child(self.picker(kind, id, label.into(), choices, enabled, cx));
+            root = root.child(self.picker(kind, id, label.into(), choices, enabled, window, cx));
         }
         let starts = (1..=31).map(|n| Choice { label: n.to_string(), value: json!(n) }).collect();
         root = root.child(self.picker(Picker::StartDay, "usage-start", format!("月起始日 {} · 短月截月末", count(&self.query["startDay"])), starts,
-            !disabled && self.preference_available, cx));
+            !disabled && self.preference_available, window, cx));
         if !self.preference_available && self.background.is_some() { root = root.child("持久起始日偏好 unavailable；保留宿主设置来源。"); }
         if let Some(error) = self.error { root = root.child(error); }
         if let Some(v) = self.snapshot.clone() {
@@ -317,8 +327,8 @@ impl Render for UsagePanel {
             let active = self.state.scope().active;
             root = root.child(self.distribution(0, "byProject", "项目分布", &v, cx))
                 .child("提供商与模型筛选仅作用于模型分布；账期总计、项目、每日及覆盖维持原账本口径。")
-                .child(self.picker(Picker::Provider, "usage-provider", format!("提供商：{provider}"), providers, active, cx))
-                .child(self.picker(Picker::Model, "usage-model", format!("模型：{model}"), models, active, cx))
+                .child(self.picker(Picker::Provider, "usage-provider", format!("提供商：{provider}"), providers, active, window, cx))
+                .child(self.picker(Picker::Model, "usage-model", format!("模型：{model}"), models, active, window, cx))
                 .child(self.distribution(1, "byModel", "模型分布（来源/提供商/模型）", &v, cx))
                 .child(self.distribution(2, "daily", "每日明细（UTC日期排序）", &v, cx));
         } else { root = root.child("尚未读取账本，费用与覆盖待更新。点击采集并刷新后读取完整历史聚合。"); }

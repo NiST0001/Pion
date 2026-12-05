@@ -1,7 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { resolve } from 'node:path'
 import { realpath } from 'node:fs/promises'
-import type { BrowserWindow } from 'electron'
 import { TerminalService } from '../../../src/main/terminal-service'
 import { IPC_EVENTS } from '../../../src/shared/ipc'
 
@@ -28,13 +27,13 @@ function setup() {
   const service = new TerminalService()
   const send = vi.fn()
   let destroyed = false
-  const closed: Array<() => void> = []
-  service.bind({ webContents: { id: 1, send, isDestroyed: () => destroyed }, once: (_event: string, callback: () => void) => closed.push(callback) } as unknown as BrowserWindow)
-  service.bind({ webContents: { id: 2, send: vi.fn(), isDestroyed: () => false }, once: vi.fn() } as unknown as BrowserWindow)
-  const bindOwner = (owner: number): void => service.bind({
-    webContents: { id: owner, send: vi.fn(), isDestroyed: () => false }, once: vi.fn()
-  } as unknown as BrowserWindow)
-  return { service, send, processes, bindOwner, closeWindow: () => { destroyed = true; closed.forEach((callback) => callback()) } }
+  const bindOwner = (owner: number): void => service.bindOwner(owner, { send: vi.fn(), isDestroyed: () => false })
+  service.bindOwner(1, { send, isDestroyed: () => destroyed })
+  bindOwner(2)
+  return { service, send, processes, bindOwner, closeWindow: () => {
+    destroyed = true
+    void service.disposeOwner(1)
+  } }
 }
 
 it('retains a closing PTY and its exit listener until actual exit releases its cwd', async () => {

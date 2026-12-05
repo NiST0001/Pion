@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
-import { NATIVE_P4_MODEL_OPERATIONS, NATIVE_P4_MODELS_PAGE_SIZE, nativeModelText, parseNativeP4ModelsArgs, type NativeP4ModelIdentity, type NativeP4ModelOption, type NativeP4ModelsSnapshot, type NativeP4Provider, type NativeP4SubagentSettings } from '../../../shared/desktop-protocol/native-p4-models'
+import { NATIVE_P4_MODEL_OPERATIONS, NATIVE_P4_MODELS_PAGE_SIZE, nativeModelDisplayName, nativeModelText, parseNativeP4ModelsArgs, type NativeP4ModelIdentity, type NativeP4ModelOption, type NativeP4ModelsSnapshot, type NativeP4Provider, type NativeP4SubagentSettings } from '../../../shared/desktop-protocol/native-p4-models'
 import { SUBAGENT_LIMITS, validateSubagentSettings, type SubagentSettings } from '../../../shared/subagents'
 import type { SubagentSettingsStore } from '../../../main/subagent-settings'
 import type { NativeBusinessContext, NativeBusinessDomain } from './types'
@@ -35,6 +35,9 @@ export interface NativeP4ModelsPorts {
    * constructor/status/selection never call it. Reader lifecycle belongs to host. */
   readCatalog?(): Promise<NativeModelCatalogMetadata | null>
   readProviders(): Promise<readonly NativeP4Provider[] | null>
+  /** Bind the profile's existing ProviderVisibilityStore.filterModels. Optional
+   * for non-session compositions; without a successful read no cards are shown. */
+  filterVisibleModels?(models: NativeP4ModelOption[]): Promise<NativeP4ModelOption[]>
   readSubagentModels(): Promise<readonly { provider: string; id: string }[] | null>
   setProviderVisible(provider: string, visible: boolean, assertCurrent: () => void): Promise<void>
   subagents: Pick<SubagentSettingsStore, 'get'>
@@ -44,6 +47,7 @@ export interface NativeP4ModelsPorts {
 }
 const sameModel = (a: NativeP4ModelIdentity, b: NativeP4ModelIdentity) => a.provider === b.provider && a.id === b.id && a.transport === b.transport
 const cleanModel = (model: NativeP4ModelIdentity): NativeP4ModelIdentity => ({ provider: nativeModelText(model.provider, 128), id: nativeModelText(model.id), transport: nativeModelText(model.transport, 64) })
+const modelKey = ({ provider, id, transport }: NativeP4ModelIdentity) => JSON.stringify([provider, id, transport])
 function label(value: unknown): string {
   if (typeof value !== 'string' || !value.length || value.length > 256 || /[\u0000-\u001f\u007f]/u.test(value)) throw new Error('Invalid model label')
   return value
@@ -70,6 +74,18 @@ function subagentModelUnion(...sources: unknown[]): { provider: string; id: stri
     }
   }
   return models
+}
+
+function projectProviders(catalog: NativeModelCatalogMetadata | null, saved: NativeP4Provider[] | null): NativeP4Provider[] {
+  if (!saved) return []
+  if (!catalog) return saved
+  // Catalogue order (including duplicates) wins; the first saved row for an
+  // exact ID supplies visibility. Append only the first saved-only row per ID.
+  const remaining = new Map<string, NativeP4Provider>()
+  for (const row of saved) if (!remaining.has(row.id)) remaining.set(row.id, row)
+  const rows = catalog.providers.map(row => ({ ...row, visible: remaining.get(row.id)?.visible ?? true }))
+  for (const row of rows) remaining.delete(row.id)
+  return [...rows, ...remaining.values()]
 }
 
 export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBusinessDomain {
@@ -148,21 +164,30 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
       if (typeof p.visible !== 'boolean' || (typeof p.configured !== 'boolean' && p.configured !== 'unknown')) throw new Error('Invalid provider metadata')
       return { id: nativeModelText(p.id, 128), name: label(p.name), visible: p.visible, configured: p.configured }
     }) ?? null, assertCurrent)
-    const providers: NativeP4Provider[] = providerSnapshot === null ? [] : catalog ? catalog.providers.map(provider => ({ ...provider,
-      visible: providerSnapshot.find(saved => saved.id === provider.id)?.visible ?? true
-    })) : [...providerSnapshot]
-    for (const provider of providerSnapshot ?? []) if (!providers.some(item => item.id === provider.id)) providers.push(provider)
+    const providers = projectProviders(catalog, providerSnapshot)
     const subagents = await optional(async () => validateSubagentSettings(await ports.subagents.get()), assertCurrent)
     const subagentSnapshot = await readSubagentModels(assertCurrent)
     const subagentModels = subagentModelUnion(catalog?.models, subagentSnapshot)
     if ((runtime?.thinkingLevels.length ?? 0) > 32) throw new Error('Invalid thinking levels metadata')
+    // Keep SDK order, multiplicity and authority. The profile filter only
+    // decorates card visibility; neither the catalog nor provider labels can
+    // substitute for it. Names are optional metadata from the captured SDK.
+    const runtimeModels = (runtime?.models ?? []).map(m => {
+      const name = nativeModelDisplayName(m.name)
+      return { ...cleanModel(m), ...(name === undefined ? {} : { name }), reasoning: m.reasoning === true }
+    })
+    const visibleKeys = runtimeModels.length && ports.filterVisibleModels ? await optional(async () => {
+      const shown = await ports.filterVisibleModels!(runtimeModels.map(model => ({ ...model })))
+      if (!Array.isArray(shown)) throw new Error('Invalid visible models metadata')
+      return new Set(shown.map(model => modelKey(cleanModel(model))))
+    }, assertCurrent) : null
     const value: FullSnapshot = {
       availability: runtime ? 'available' : 'unavailable', backendId: lease ? nativeModelText(lease.backendId) : null,
       catalogAvailability: catalog ? 'available' : 'unavailable', catalog,
       providersAvailability: providerSnapshot !== null ? 'available' : 'unavailable',
       subagentModelsAvailability: catalog || subagentSnapshot !== null ? 'available' : 'unavailable',
       providers,
-      models: (runtime?.models ?? []).filter(m => !providers.some(p => p.id === m.provider && !p.visible)).map(m => ({ ...cleanModel(m), ...(m.name ? { name: label(m.name) } : {}), reasoning: m.reasoning === true })),
+      models: runtimeModels.map(model => ({ ...model, visible: visibleKeys?.has(modelKey(model)) ?? false })),
       subagentModels: subagentModels.map(m => ({ provider: nativeModelText(m.provider, 128), id: nativeModelText(m.id) })),
       thinkingLevels: (runtime?.thinkingLevels ?? []).map(level => nativeModelText(level, 64)),
       selected: runtime?.selected ? cleanModel(runtime.selected) : null, thinking: runtime?.thinking ? nativeModelText(runtime.thinking, 64) : null,
@@ -240,10 +265,9 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
       const metadata = await lease.read(); assertCurrent()
       const argument = args.arg as string
       if (args.kind === 'models') {
-        const slash = argument.indexOf('/')
-        const choices = metadata.models.filter(model => slash < 0 ? model.id === argument
-          : model.provider === argument.slice(0, slash) && model.id === argument.slice(slash + 1))
-        if (choices.length !== 1) throw new Error('Exact model unavailable or ambiguous')
+        // Either spelling can collide: both provider and id may contain slashes.
+        const choices = metadata.models.filter(({ provider, id }) => argument === `${provider}/${id}` || argument === id)
+        if (choices.length !== 1) throw new Error('Exact model unavailable or ambiguous; command not applied')
         const choice = cleanModel(choices[0])
         // Transport comes solely from the exact runtime row, never command text.
         await lease.setModel(choice)

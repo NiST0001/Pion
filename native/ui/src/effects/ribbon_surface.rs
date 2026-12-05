@@ -5,16 +5,15 @@ use super::{bezier::{BezierKnot, BezierSpline}, geometry::Point};
 pub struct RibbonSurface { left: BezierSpline, right: BezierSpline }
 impl RibbonSurface {
     pub fn new(left: BezierSpline, right: BezierSpline) -> Option<Self> {
-        let valid = |s: &BezierSpline| s.knots.len() >= 2 && s.knots.iter().all(|k|
-            k.position.is_finite() && k.incoming.is_finite() && k.outgoing.is_finite());
-        if !valid(&left) || !valid(&right) || left.knots.len() != right.knots.len() { return None; }
+        if !left.is_valid() || !right.is_valid() || left.knots.len() != right.knots.len() { return None; }
         Some(Self { left, right })
     }
     pub fn left(&self) -> &BezierSpline { &self.left }
     pub fn right(&self) -> &BezierSpline { &self.right }
     pub fn sample(&self, u: f32, v: f32) -> Option<Point> {
         if !u.is_finite() || !v.is_finite() { return None; }
-        let point = self.left.sample(u).lerp(self.right.sample(u), v.clamp(0.0, 1.0));
+        // Construction validated both guides; the surface exposes no mutable access.
+        let point = self.left.sample_validated(u).lerp(self.right.sample_validated(u), v.clamp(0.0, 1.0));
         point.is_finite().then_some(point)
     }
     /// Exact cubic isoline, suitable as the editable reference guide.

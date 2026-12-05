@@ -6,7 +6,6 @@ import { createNativeP4CommandSource } from '../../../../src/host/native/busines
 import { createNativeP4CommandsDomain } from '../../../../src/host/native/business/commands'
 import type { BackendRecord } from '../../../../src/main/agent/types'
 
-vi.mock('electron', async original => ({ ...await original<typeof import('electron')>(), app: { getPath: () => '/fixture/profile' } }))
 
 function harness() {
   const target = { cwd: '/fixture/project', sessionPath: '/fixture/A.jsonl', sessionId: 'A', selectionRevision: 1 }

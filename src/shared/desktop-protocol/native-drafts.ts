@@ -15,6 +15,7 @@ export interface NativeDraftParameters {
   'drafts.bind': { key: NativeDraftKey }
   'drafts.save': { key: NativeDraftKey; expectedRevision: number; text: string; attachmentIds: string[]; referenceIds: string[] }
   'drafts.clear': { key: NativeDraftKey; expectedRevision: number }
+  'drafts.discardLocal': { key: NativeDraftKey; expectedRevision: number }
 }
 export type NativeDraftMethod = keyof NativeDraftParameters
 export interface NativeDraftWriteReceipt { key: NativeDraftKey; revision: number; present: boolean }
@@ -48,10 +49,11 @@ export function validateNativeDraftKey(value: unknown): NativeDraftKey {
 export function parseNativeDraftParams<M extends NativeDraftMethod>(method: M, raw: unknown): NativeDraftParameters[M] {
   const parsed = parseDesktopJson(raw, method === 'drafts.save' && typeof raw === 'string' ? Math.max(192 * 1024, raw.length) : 192 * 1024)
   const p = parsed.ok ? parsed.value as Record<string, unknown> : undefined
-  const fields = method === 'drafts.load' || method === 'drafts.bind' ? ['key'] : method === 'drafts.clear' ? ['key', 'expectedRevision']
+  const fields = method === 'drafts.load' || method === 'drafts.bind' ? ['key'] : (method === 'drafts.clear' || method === 'drafts.discardLocal') ? ['key', 'expectedRevision']
     : method === 'drafts.save' ? ['key', 'expectedRevision', 'text', 'attachmentIds', 'referenceIds'] : fail()
   if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).length !== fields.length || !fields.every(k => Object.hasOwn(p, k))) fail()
   const key = validateNativeDraftKey(p.key)
+  if (method === 'drafts.discardLocal' && key.localDraftId === null) fail()
   if (method !== 'drafts.load' && method !== 'drafts.bind' && (!Number.isSafeInteger(p.expectedRevision) || (p.expectedRevision as number) < 0)) fail()
   if (method === 'drafts.save') {
     if (typeof p.text !== 'string' || p.text.includes('\0')) fail()

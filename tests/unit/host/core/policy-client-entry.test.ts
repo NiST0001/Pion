@@ -1,8 +1,4 @@
-import { readFile, mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { build } from 'esbuild'
+import { readFile } from 'node:fs/promises'
 import { expect, it } from 'vitest'
 import { parseAgentRequest } from '../../../../src/shared/desktop-protocol/agent'
 import { parseDesktopJson } from '../../../../src/shared/desktop-protocol/handshake'
@@ -17,16 +13,12 @@ it('accepts escaped business text within its frame budget without enlarging hand
 })
 
 it('preserves the generated gate API at the actual configured policy-client entry', async () => {
-  const config = await readFile('electron.vite.config.ts', 'utf8')
-  const entry = /'policy-client':\s*'([^']+)'/.exec(config)?.[1]
-  expect(entry).toBe('src/host/policy-client.ts')
+  const config = await readFile(new URL('../../../../scripts/native-dev-runtime.mjs', import.meta.url), 'utf8')
+  expect(config).toMatch(/'policy-client':\s*'src\/host\/policy-client\.ts'/)
   expect(config).toContain("preserveEntrySignatures: 'strict'")
-  const root = await mkdtemp(join(tmpdir(), 'pion-policy-entry-'))
-  try {
-    const target = join(root, 'policy-client.mjs')
-    await build({ entryPoints: [resolve(entry!)], outfile: target, bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent' })
-    const module = await import(/* @vite-ignore */ pathToFileURL(target).href)
-    expect(typeof module.recordPermissionIntent).toBe('function')
-    expect(typeof module.takePermissionIntent).toBe('function')
-  } finally { await rm(root, { recursive: true, force: true }) }
+  expect(config).toMatch(/outputs\.get\('policy-client\.mjs'\)/)
+  expect(config).toMatch(/\['recordPermissionIntent', 'takePermissionIntent'\]\.some\(name => !policy\.exports\.includes\(name\)\)/)
+  const policy = await import('../../../../src/host/policy-client')
+  expect(typeof policy.recordPermissionIntent).toBe('function')
+  expect(typeof policy.takePermissionIntent).toBe('function')
 })

@@ -23,6 +23,8 @@ mod workbench_host;
 mod markdown_links;
 mod workbench_navigation;
 mod project_picker;
+mod catalog_navigation;
+mod session_menu;
 mod organizer_projection;
 mod resume;
 use organizer_projection::SidebarOrganizer;
@@ -91,9 +93,9 @@ impl Startup {
         let models = BackendModels::new(self.owner.clone(), self.chat.tickets());
         let auth = BackendAuth::new(self.owner.clone(), self.chat.tickets());
         let sidebar_organizer = SidebarOrganizer::load(&self.paths.user_data, if self.chat.has_workspace() { self.chat.cwd() } else { "" });
-        Workspace { terminal, sidebar_organizer, owner: self.owner, paths: Some(self.paths), chat: self.chat, panel, reading, drafts, draft_catalog,
+        Workspace { terminal, sidebar_organizer, session_menu: None, owner: self.owner, paths: Some(self.paths), chat: self.chat, panel, reading, drafts, draft_catalog,
             workbench: WorkbenchHost::default(), workbench_navigation: WorkbenchNavigation::default(), clone_drawer: None,
-            project_picker: Default::default(),
+            project_picker: Default::default(), project_catalog: Default::default(), published_catalog_revision: 0,
             markdown_flight: None, markdown_notice: None,
             tool_image_intents: Default::default(), tool_image_display: BTreeMap::new(),
             auth, auth_panel, auth_revision: 0, auth_notice: None, auth_surface: false, displayed_auth_text: None,
@@ -101,7 +103,7 @@ impl Startup {
             reference_cancelled: false, reference_request: None, reference_notice: None,
             media_dialog, preview: None, removed: None, models, model_scope: None, model_recovery: None, model_command: None, commands, command_draft: None, slash_modes,
             resume_picker: Default::default(),
-            command_notice: None, command_reading_visibility: None, pending_command_pane: None, recovered_drafts: None, consumed_drafts: BTreeSet::new(), draft_debounce: BTreeMap::new(),
+            command_notice: None, command_reading_visibility: None, pending_command_pane: None, recovered_drafts: None, consumed_drafts: BTreeSet::new(), discarded_drafts: BTreeMap::new(), draft_debounce: BTreeMap::new(),
             snapshots: BTreeMap::new(), pending_jump: None, unread: Default::default(), unread_selection: None, favorites: Default::default(), favorites_published: None, panel_scope: None, queue_page: None, queue_actions: QueueActions::default(),
             queue_input_blocked: false, queue_error: None, queue_edit_capture: None, rows: Vec::new(), notice: None,
             projected_draft_routes: BTreeSet::new(), accepted_drafts: Vec::new(),
@@ -495,7 +497,9 @@ struct ChatRowsKey {
     source: Option<String>,
     leaf: Option<String>,
     start: Option<u64>,
-    turn_files: Vec<TurnFileChanges>,
+    // Last change to the file receipts, plus settlement under the current root.
+    // display_revision separately covers the published rows and their anchors.
+    turn_files: Option<(u64, bool)>,
     images: Vec<(ToolImageSource, bool, bool)>,
     image_display: Vec<(u64, Option<usize>)>,
     intents: tool_group_view::ImageIntents,
@@ -503,9 +507,9 @@ struct ChatRowsKey {
 
 struct ProjectedChat {
     key: ChatRowsKey,
-    rows: Rc<[BackendRow]>,
-    notes: Rc<std::collections::HashMap<u64, BackendNote>>,
-    publication: Option<(u8, String, bool)>,
+    // The view owns the projected text. Track its buffer without retaining a
+    // second transcript, and reproject after route/entity replacement.
+    rows: std::rc::Weak<Vec<BackendRow>>,
 }
 
 pub struct Workspace {
@@ -513,8 +517,11 @@ pub struct Workspace {
     workbench: WorkbenchHost,
     clone_drawer: Option<clone_slash::DrawerLease>,
     sidebar_organizer: SidebarOrganizer,
+    session_menu: Option<session_menu::Followup>,
     workbench_navigation: WorkbenchNavigation,
     pub(crate) project_picker: project_picker::ProjectPicker,
+    project_catalog: crate::project_catalog::CatalogReader,
+    published_catalog_revision: u64,
     owner: Rc<RefCell<ReadOnlyOwner>>,
     paths: Option<ReadOnlyPaths>,
     chat: BackendChat,
@@ -554,11 +561,12 @@ pub struct Workspace {
     pending_command_pane: Option<(CommandIntent, CommandPane)>,
     recovered_drafts: Option<Vec<String>>,
     consumed_drafts: BTreeSet<String>,
+    discarded_drafts: BTreeMap<String, BTreeSet<String>>,
     draft_debounce: BTreeMap<String, (u64, Instant)>,
     snapshots: BTreeMap<u64, InteractionSnapshotReceipt>,
     pending_jump: Option<(u64, u64, PendingJump)>,
     unread: crate::sidebar::footer_unread::UnreadSessions,
-    unread_selection: Option<(Selection, u64, u64)>,
+    unread_selection: Option<(Selection, crate::sidebar::footer_unread::UnreadReceipt, u64)>,
     favorites: crate::backend_favorites::Favorites,
     favorites_published: Option<(u64, crate::sidebar::favorites::FavoritesProjection)>,
     panel_scope: Option<PanelScope>,
@@ -587,6 +595,10 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    pub(crate) fn attach_history_wake(&self) -> Option<pion_native_dev::agent_client::HistoryWakeReceiver> {
+        self.owner.borrow_mut().attach_history_wake()
+    }
+
     pub fn initialize_sidebar(&mut self, sidebar: &Entity<SidebarView>, cx: &mut App) {
         sidebar.update(cx, |view, _| {
             view.start_in_sessions();
@@ -594,6 +606,7 @@ impl Workspace {
             view.set_backend_interactive(false);
         });
         self.favorites_published = None;
+        self.published_catalog_revision = 0;
         self.sidebar_organizer.routes_published.set(None);
         self.sync_sidebar_organizer(sidebar, cx);
     }
@@ -602,6 +615,7 @@ impl Workspace {
         if active == self.active { return false; }
         self.active = active;
         if !active {
+            self.retire_session_menu();
             self.retire_recovery_display(cx);
             self.set_auth_surface(false, cx);
             self.retire_inline_references(cx);
@@ -621,18 +635,25 @@ impl Workspace {
     /// A sidebar click is an intent. Metadata responses may select a first row
     /// but never dispatch a Send, approval or other write.
     pub fn select(&mut self, requested: Option<&str>, cx: &mut App) {
-        self.select_intent(requested, None, false, cx);
+        self.retire_session_menu();
+        let _ = self.select_intent(requested, false, true, cx);
     }
 
     pub(crate) fn select_new_draft(&mut self, route: &str, cx: &mut App) {
-        self.select_intent(Some(route), None, true, cx);
+        self.retire_session_menu();
+        let _ = self.select_intent(Some(route), true, true, cx);
     }
 
-    pub(crate) fn open_unread(&mut self, jump: &crate::sidebar::footer_unread::UnreadTarget, cx: &mut App) {
-        self.select_intent(jump.route.as_deref(), Some(jump), false, cx);
+    fn local_draft_discarded(&self, cwd: &str, route: &str) -> bool {
+        self.discarded_drafts.get(cwd).is_some_and(|routes| routes.contains(route))
     }
 
-    fn select_intent(&mut self, requested: Option<&str>, unread: Option<&crate::sidebar::footer_unread::UnreadTarget>, new_draft: bool, cx: &mut App) {
+    fn select_intent(&mut self, requested: Option<&str>, new_draft: bool, resume: bool, cx: &mut App) -> bool {
+        if requested.is_some_and(|route| self.local_draft_discarded(self.chat.cwd(), route)
+            || self.drafts.discarding(self.chat.cwd(), route)) {
+            self.workbench_notice("草稿已删除或正在删除。");
+            return false;
+        }
         self.unread_selection = None;
         let history_floor = self.chat.tickets().get();
         self.notice = None;
@@ -645,28 +666,25 @@ impl Workspace {
             self.removed = None;
             self.retire_command_display();
         }
-        let result = match (requested, unread) {
-            (Some(route), _) if new_draft => self.chat.select_new_draft(route),
-            (Some(route), _) if self.chat.is_unallocated_route(route) => self.chat.select_draft(route),
-            (Some(route), _) => self.chat.open_session_row(route),
-            (None, Some(jump)) => jump.session_id.as_deref().ok_or("unverified unread identity")
-                .and_then(|id| self.chat.select_unread_target(&jump.cwd, &jump.path, id)),
-            (None, None) => self.chat.clear_selection(),
+        let result = match requested {
+            Some(route) if new_draft => self.chat.select_new_draft(route),
+            Some(route) if self.chat.is_unallocated_route(route) => self.chat.select_draft(route),
+            Some(route) if resume => self.chat.open_session_row(route),
+            Some(route) => self.chat.select(route),
+            None => self.chat.clear_selection(),
         };
         if let Err(reason) = result { self.notice = Some(reason); }
-        else if let Some(selection) = self.chat.selection().filter(|selection| {
-            unread.map_or(requested == Some(selection.route.as_str()), |jump|
-                selection.target.cwd == jump.cwd && selection.target.session_path.as_deref() == Some(jump.path.as_str()))
-        }).cloned()
-            && let Some(generation) = selection.target.session_path.as_deref().and_then(|path|
-                self.unread.generation_for(&selection.target.cwd, path, selection.target.session_id.as_deref()))
-            && unread.is_none_or(|jump| jump.generation == generation)
+        else if let Some(selection) = self.chat.selection()
+            .filter(|selection| requested == Some(selection.route.as_str())).cloned()
+            && let Some(receipt) = selection.target.session_path.as_deref().and_then(|path|
+                self.unread.receipt_for(&selection.target.cwd, path, selection.target.session_id.as_deref()))
             && let Ok(ticket) = self.chat.unread_history_ticket(history_floor)
         {
-            self.unread_selection = Some((selection, generation, ticket));
+            self.unread_selection = Some((selection, receipt, ticket));
         }
         self.update_panel(cx);
         self.dirty = true;
+        result.is_ok()
     }
 
     pub fn composer(&mut self, event: &BackendComposerEvent, content: &Entity<MainView>, sidebar: &Entity<SidebarView>,
@@ -870,7 +888,11 @@ impl Workspace {
     }
 
     fn model_controls_idle(&self, cx: &App) -> bool {
-        !self.commands.pending() && !self.models.pending() && !self.chat.busy()
+        !self.models.pending() && self.model_controls_context_idle(cx)
+    }
+
+    fn model_controls_context_idle(&self, cx: &App) -> bool {
+        !self.commands.pending() && !self.chat.busy()
             && !self.chat.send_unknown() && !self.chat.stop_unknown() && !self.chat.resume_unknown()
             && !self.drafts.transaction_pending() && !self.media_active(cx) && !self.reference_preparing()
             && !self.panel.read(cx).resolution_pending()
@@ -901,7 +923,7 @@ impl Workspace {
             session_model && self.chat.model_runtime_pending());
         if result.is_ok() {
             // Adopt each admitted opening, including reopening the same picker after a fold.
-            content.update(cx, |view, cx| { view.open_command_drawer(route, cx); });
+            content.update(cx, |view, cx| { view.show_model_picker_page(route, cx); });
         }
         // A local pre-dispatch error can still leave a picker with a Refresh action.
         self.model_scope = (result.is_ok() || self.models.controls().is_some()).then_some(selection);
@@ -1048,8 +1070,6 @@ impl Workspace {
             WorkspaceAction::RetrySessions => return,
             WorkspaceAction::RetryHistory | WorkspaceAction::EarlierHistory | WorkspaceAction::LaterHistory
                 => self.page_history(request.action, content, cx),
-            WorkspaceAction::RefreshRuntime if self.chat.can_retry_draft_start() => self.chat.retry_draft_start().map(|_| 0),
-            WorkspaceAction::RefreshRuntime => self.chat.refresh_state(),
             WorkspaceAction::RefreshGates => self.chat.refresh_gates().map(|_| 0),
             WorkspaceAction::RetryDraft => {
                 // A failed rewind draft load keeps the original editor frozen.
@@ -1078,8 +1098,14 @@ impl Workspace {
                 let allowed = if action == ModelAction::Close { self.model_selection() } else { self.model_action_selection(cx) };
                 let selection = allowed.filter(|s| Some(*s) == self.model_scope.as_ref()
                     && content.read(cx).active_backend_media_route(cx) == Some(s.route.as_str())).cloned();
-                let result = selection.ok_or("model controls retired")
-                    .and_then(|s| self.models.act(&s, token, action));
+                let opening = self.models.search();
+                let result = selection.as_ref().ok_or("model controls retired")
+                    .and_then(|s| self.models.act(s, token, action));
+                if result.is_ok() && matches!(action, ModelAction::Choose(_) | ModelAction::Current(_))
+                    && let (Some(opening), Some(selection)) = (opening, selection.as_ref())
+                {
+                    content.update(cx, |view, cx| view.park_model_choice_focus(&selection.route, opening, window, cx));
+                }
                 if result.is_ok() && action == ModelAction::Close { self.model_scope = None; }
                 self.sync_selection_hold();
                 result.map(|_| 0)
@@ -1546,6 +1572,7 @@ impl Workspace {
         }
         self.workbench_navigation_tick(content, window, cx);
         self.project_picker_tick(content, window, cx);
+        self.catalog_navigation_tick(history_input_allowed, content, window, cx);
         if frame_submitted && let Some(paths) = self.paths.take() {
             let _ = self.owner.borrow_mut().connect(paths);
             changed = true;
@@ -1579,6 +1606,8 @@ impl Workspace {
         for event in events {
             self.recheck_markdown_link(history_input_allowed, content, window, cx);
             self.markdown_link_event(&event);
+            changed |= self.project_catalog.observe(&event);
+            self.catalog_navigation_event(&event, history_input_allowed, content, window, cx);
             if self.terminal.update(cx, |pane, cx| pane.owner_event(&event, cx)) { continue; }
             changed = true;
             self.workbench_owner_event(&event, content, window, cx);
@@ -1617,8 +1646,9 @@ impl Workspace {
             self.reading.wire_event(self.chat.epoch(), &event);
             if let Some(result) = self.draft_catalog.handle_event(self.chat.epoch(), &event) {
                 match result {
-                    Ok(routes) => self.recovered_drafts = Some(routes),
-                    Err(_) => self.notice = Some("草稿列表未载入 · 已有草稿保留"),
+                    Ok(routes) if self.draft_catalog.cwd() == self.chat.cwd() => self.recovered_drafts = Some(routes),
+                    Err(_) if self.draft_catalog.cwd() == self.chat.cwd() => self.notice = Some("草稿列表未载入 · 已有草稿保留"),
+                    _ => {},
                 }
             }
             if let Some(output) = self.drafts.handle_event(self.chat.epoch(), &event) {
@@ -1670,6 +1700,7 @@ impl Workspace {
             }
             // Retire invalid captures even when several receipts arrive before the next paint.
             self.recheck_queue_actions();
+            self.recheck_session_menu_selection();
             if let Some(output) = output {
                 self.update_panel(cx);
                 match output {
@@ -1743,15 +1774,13 @@ impl Workspace {
                 }
             }
         }
-        if let Some((selection, generation, ticket)) = self.unread_selection.as_ref() {
+        if let Some((selection, _, ticket)) = self.unread_selection.as_ref() {
             if self.chat.selection() != Some(selection) { self.unread_selection = None; }
             else if self.active && history_visible && window.is_window_active()
                 && (!self.chat.interactive() || selection.target.cwd != self.chat.cwd() || self.chat.draft_selection_ready())
-                && self.chat.history().is_some_and(|history| history.image_page_ticket() == Some(*ticket))
-                && let Some(path) = selection.target.session_path.as_deref() {
-                self.unread.read(path, *generation);
-                self.unread_selection = None;
-                changed = true;
+                && self.chat.history().is_some_and(|history| history.completed_read_ticket() == Some(*ticket))
+                && let Some((_, receipt, _)) = self.unread_selection.take() {
+                changed |= self.unread.read(receipt);
             }
         }
         if let Some((selection, jump, result)) = pending_target
@@ -1799,7 +1828,8 @@ impl Workspace {
         changed |= self.recheck_auth_text(cx);
         changed |= self.settle_accepted_drafts(content, window, cx);
         changed |= self.draft_cycle(content, window, cx, history_visible);
-        if history_visible && !self.rewind_holds_selection() && !self.workbench_preclose_pending() {
+        if history_visible && !self.rewind_holds_selection() && !self.workbench_preclose_pending()
+            && !self.chat.selection().is_some_and(|s| self.drafts.discarding(&s.target.cwd, &s.route)) {
             changed |= self.chat.advance_draft_start();
         }
         changed |= self.advance_prepared_models(history_visible, cx);
@@ -1833,6 +1863,7 @@ impl Workspace {
             self.notice = None;
             changed = true;
         }
+        changed |= self.project_catalog.tick(&mut self.owner.borrow_mut(), &self.chat.tickets(), self.active && self.chat.interactive());
         if self.active && self.chat.interactive() && self.chat.has_workspace() {
             let tickets = self.chat.tickets();
             if self.draft_catalog.tick(&mut self.owner.borrow_mut(), &tickets).is_err() {
@@ -1860,8 +1891,33 @@ impl Workspace {
     }
 
     fn adopt_draft_event(&mut self, event: DraftEvent, content: &Entity<MainView>, window: &mut Window, visible: bool, cx: &mut App) {
-        let DraftEvent::Restore(update) = event;
-        if !visible || !self.chat.draft_selection_ready() || self.chat.selection() != Some(&update.selection) {
+        let update = match event {
+            DraftEvent::Restore(update) => update,
+            DraftEvent::DiscardLocal { cwd, route, result } => {
+                if result.is_err() {
+                    self.workbench_notice("草稿删除未确认，已保留侧栏项目。");
+                    return;
+                }
+                let current = self.chat.selection().is_some_and(|s| s.route == route && s.target.cwd == cwd);
+                if !self.chat.retire_local_draft(&cwd, &route) { return; }
+                self.discarded_drafts.entry(cwd).or_default().insert(route.clone());
+                self.draft_debounce.remove(&route);
+                content.update(cx, |view, cx| view.discard_backend_draft_editor(&route, window, cx));
+                if current {
+                    self.retire_inline_references(cx);
+                    self.media.retire();
+                    self.retire_command_display();
+                    self.update_panel(cx);
+                }
+                self.dirty = true;
+                return;
+            }
+        };
+        // A catalog reservation retains the exact original editor until its
+        // receipt. An already admitted draft read can still restore there;
+        // a changed draft then retires the catalog display intent.
+        if !visible || !(self.chat.draft_selection_ready() || self.chat.preserves_catalog_draft())
+            || self.chat.selection() != Some(&update.selection) {
             let _ = self.drafts.set_selection(None);
             return;
         }
@@ -1886,8 +1942,12 @@ impl Workspace {
         if !self.chat.interactive() { return false; }
         let mut changed = false;
         let tickets = self.chat.tickets();
+        // Chat has already correlated the selection ACK, even if this cycle
+        // will not adopt a visible editor. Keep the unconfirmed intent too so
+        // cleanup does not race a newly submitted allocation selection.
+        let selection = self.chat.selection().map(|s| (s, self.chat.draft_selection_ready()));
         for s in self.drafts.pending_clears() {
-            match self.drafts.flush_clear(&mut self.owner.borrow_mut(), &tickets, &s) {
+            match self.drafts.flush_clear(&mut self.owner.borrow_mut(), &tickets, &s, selection) {
                 Ok(Some(_)) => { changed = true; break; }
                 Ok(None) => {}
                 Err(reason) => { self.drafts.lock_source(&s, reason); changed = true; }
@@ -1899,7 +1959,7 @@ impl Workspace {
         // bind or staged rewind load must continue on the normal draft lane.
         let visible = self.chat.selection().filter(|s| exposed && !self.rewind_holds_selection() && self.chat.draft_selection_ready()
             && BackendDrafts::scope(s).is_some()).cloned();
-        if visible.is_some() || !self.preserve_rewind_draft_selection() {
+        if visible.is_some() || !(self.preserve_rewind_draft_selection() || exposed && self.chat.preserves_catalog_draft()) {
             let _ = self.drafts.set_selection(visible.as_ref());
         }
         if let Some(s) = visible.as_ref().filter(|_| !self.drafts.is_pending()) {
@@ -1939,9 +1999,12 @@ impl Workspace {
     /// Window close retires the UI and the existing owner directly.
     /// Autosave stays on the normal edit cycle; closing starts no draft work.
     pub fn begin_close(&mut self, cx: &mut App) {
+        self.retire_session_menu();
         self.retire_inline_references(cx);
         self.media.retire();
         self.draft_catalog.retire();
+        self.project_catalog.retire();
+        self.chat.retire_catalog_open(false);
         self.reading.retire(&mut self.chat);
         self.retire_command_display();
         self.auth.hide();
@@ -1956,6 +2019,7 @@ impl Workspace {
 
     pub(crate) fn request_pending_jump(&mut self, jump: PendingJump, cx: &mut App) {
         if !self.active || self.pending_jump.is_some() || !self.admits_pending_jump(&jump, cx) { return; }
+        self.retire_session_menu();
         let tickets = self.chat.tickets();
         let Some(ticket) = tickets.get().checked_add(1) else { return; };
         tickets.set(ticket);
@@ -1979,35 +2043,35 @@ impl Workspace {
         Some((selection, jump, result))
     }
 
-    fn unread_routes(&self) -> impl Iterator<Item = (crate::sidebar::footer_unread::UnreadTarget, String)> {
-        use crate::sidebar::footer_unread::UnreadTarget;
-        // Only unread arrivals can appear in the projection. Check them before
-        // verifying the route or allocating any owned strings.
-        self.chat.pending_routes().filter(move |(cwd, path, route, _)| *cwd == self.chat.cwd()
-            && self.unread.generation(path).is_some() && self.chat.listed_sidebar_route(route))
-            .filter_map(move |(cwd, path, route, title)| Some((UnreadTarget { cwd: cwd.into(), path: path.into(),
-                route: Some(route.into()), session_id: Some(self.chat.unread_row_id(route)?.into()), generation: 0 }, title.into())))
-    }
-
-    pub(crate) fn admits_unread_jump(&self, jump: &crate::sidebar::footer_unread::UnreadTarget) -> bool {
-        if self.owner.borrow().state() != OwnerState::Ready || self.unread.generation(&jump.path) != Some(jump.generation)
-            || self.pending_jump.is_some() || self.workbench_destination_pending() || self.project_picker.pending() { return false; }
-        self.unread.rows(self.unread_routes().filter(|(target, _)| target.path == jump.path))
-            .iter().any(|row| row.target.as_ref() == Some(jump))
-    }
-
-    pub fn project_sidebar(&mut self, sidebar: &Entity<SidebarView>, allow_favorite_intent: bool, cx: &mut App) {
+    pub fn project_sidebar(&mut self, sidebar: &Entity<SidebarView>, allow_sidebar_intent: bool, cx: &mut App) {
+        let refresh_enabled = self.chat.interactive() && self.active && self.owner.borrow().state() == OwnerState::Ready;
+        if sidebar.update(cx, |view, _| view.take_project_catalog_refresh()) && allow_sidebar_intent && refresh_enabled {
+            self.refresh_project_catalog();
+        }
+        let revision = self.project_catalog.revision();
+        sidebar.update(cx, |view, cx| {
+            let mut changed = view.sync_project_catalog_notice(self.project_catalog.notice(), refresh_enabled);
+            if revision != self.published_catalog_revision && let Some(catalog) = self.project_catalog.snapshot() {
+                let layouts = self.sidebar_organizer.catalog_layouts(self.chat.epoch(), catalog);
+                changed |= view.set_project_catalog(catalog, &layouts);
+                self.published_catalog_revision = revision;
+            }
+            if changed { cx.notify(); }
+        });
         if !self.chat.has_workspace() { return; }
         let intent = sidebar.update(cx, |view, _| view.take_favorite_intent()).filter(|intent| {
             use crate::sidebar::favorites::FavoriteIntent;
-            allow_favorite_intent && match intent {
+            allow_sidebar_intent && match intent {
                 FavoriteIntent::Reload => true,
-                FavoriteIntent::Set { route, cwd, path, .. } => self.chat.route() == Some(route.as_str())
-                    && self.chat.pending_routes().any(|(c, p, r, _)| c == cwd && p == path && r == route),
+                FavoriteIntent::Set { route, cwd, path, session_id, .. } => self.chat.registered_session_targets().any(|(r, target)|
+                    r == route && target.cwd == *cwd && target.session_path.as_ref() == Some(path)
+                        && target.session_id.as_ref() == Some(session_id)),
             }
         });
+        if intent.is_some() { self.retire_session_menu(); }
         self.favorites.sync(&mut self.owner.borrow_mut(), &self.chat.tickets(), self.chat.cwd(), intent);
         let catalog_scope_changed = self.sidebar_organizer.catalog_cwd != self.chat.cwd();
+        let mut row_targets = None;
         if !catalog_scope_changed {
             let revision = self.chat.route_catalog_revision();
             let favorites = self.favorites.project();
@@ -2016,11 +2080,14 @@ impl Workspace {
                     || snapshot.writable_snapshot != favorites.writable_snapshot || !Rc::ptr_eq(&snapshot.paths, &favorites.paths))
             {
                 sidebar.update(cx, |view, cx| {
-                    let targets = self.chat.pending_routes().filter(|(cwd, path, route, _)| *cwd == self.chat.cwd()
-                        && !route.starts_with("local-draft:") && crate::backend_favorites::valid_path(path))
-                        .map(|(_, path, route, _)| (route.into(), path.into()));
+                    let targets = self.chat.registered_session_targets()
+                        .filter(|(route, _)| !route.starts_with("local-draft:"))
+                        .filter_map(|(route, target)| target.session_path.as_ref()
+                            .filter(|path| crate::backend_favorites::valid_path(path)).map(|path| (route.to_owned(), path.clone())));
                     if view.project_favorites(favorites.clone(), targets) { cx.notify(); }
                 });
+                row_targets = Some(self.chat.allocated_local_draft_targets().chain(self.chat.registered_session_targets())
+                    .map(|(route, target)| (route.to_owned(), target.clone())).collect());
                 self.favorites_published = Some((revision, favorites));
             }
         }
@@ -2043,14 +2110,19 @@ impl Workspace {
         }).collect();
         let verified = ready && nav.verified();
         sidebar.update(cx, |view, cx| view.set_pending_rows(pending, verified, cx));
-        let unread = self.unread.rows(self.unread_routes());
-        sidebar.update(cx, |view, cx| view.set_unread_rows(unread, ready && self.unread.verified(), cx));
+        let unread = if ready { self.unread.summary() } else { None };
+        sidebar.update(cx, |view, cx| view.set_unread_summary(unread, cx));
         let route = self.chat.route();
         let recovered = self.recovered_drafts.take().map(|mut routes| {
-            routes.retain(|route| !self.consumed_drafts.contains(route) && self.chat.is_unallocated_route(route));
+            routes.retain(|route| !self.consumed_drafts.contains(route) && self.chat.is_unallocated_route(route)
+                && !self.local_draft_discarded(self.chat.cwd(), route));
             routes
         });
-        if !catalog_scope_changed && !self.dirty && recovered.is_none() && sidebar.read(cx).active_session().as_deref() == route {
+        let selection_matches = sidebar.read(cx).matches_backend_selection(route);
+        if !catalog_scope_changed && !self.dirty && recovered.is_none() && selection_matches {
+            sidebar.update(cx, |view, cx| {
+                if view.set_backend_sessions_listed(self.chat.cwd(), self.chat.listed()) { cx.notify(); }
+            });
             self.sync_sidebar_organizer(sidebar, cx);
             return;
         }
@@ -2059,7 +2131,7 @@ impl Workspace {
         let rows_changed = catalog_scope_changed || self.chat.sidebar_rows()
             .ne(self.rows.iter().map(|(key, name)| (key.as_str(), name.as_str())));
         let interactive = self.chat.has_workspace() && self.chat.interactive() && self.owner.borrow().state() == OwnerState::Ready;
-        if rows_changed || recovered.is_some() || sidebar.read(cx).active_session().as_deref() != route {
+        if rows_changed || recovered.is_some() || !selection_matches {
             if rows_changed {
                 self.rows = self.chat.sidebar_rows().map(|(key, name)| (key.into(), name.into())).collect();
             }
@@ -2079,11 +2151,21 @@ impl Workspace {
             sidebar.update(cx, |view, _| view.set_backend_interactive(interactive));
         }
         sidebar.update(cx, |view, cx| {
+            if let Some(discarded) = self.discarded_drafts.get(self.chat.cwd())
+                && view.remove_backend_local_drafts(self.chat.cwd(), discarded) {
+                cx.notify();
+            }
+            // A successful empty list can leave all labels unchanged. Keep its authority
+            // separate from rows and from the independent read-only directory.
+            let listed_changed = view.set_backend_sessions_listed(self.chat.cwd(), self.chat.listed());
             let facts = self.chat.sidebar_session_facts().map(|(route, running, mtime, tokens)|
                 (route.to_owned(), running, mtime, tokens));
             let changed = view.project_session_facts(self.chat.cwd(), facts);
             let gate_changed = view.set_row_task_history_available(self.chat.row_history_available());
-            if changed || gate_changed { cx.notify(); }
+            let (selected, epoch, selection, active) = self.workbench_scope_parts(true);
+            let row_changed = view.project_row_menu_sources(interactive.then_some(epoch), self.chat.cwd(),
+                selected.filter(|_| active).map(|target| (selection, target.clone())), row_targets);
+            if changed || listed_changed || gate_changed || row_changed { cx.notify(); }
         });
         self.sync_sidebar_organizer(sidebar, cx);
     }
@@ -2305,7 +2387,7 @@ impl Workspace {
             source: history.and_then(|view| view.source_revision().map(str::to_owned)),
             leaf: history.and_then(|view| view.cursor()?.leaf_id.clone()),
             start: history.and_then(|view| view.cursor().map(|cursor| cursor.start)),
-            turn_files: self.chat.turn_file_changes(),
+            turn_files: history.and_then(|view| view.turn_file_changes_key(|| self.chat.turn_file_changes_settled())),
             images: self.chat.tool_activity_groups().iter().flat_map(|group| group.calls.iter().filter_map(|call| {
                 let source = self.chat.tool_image_source(group.assistant_key, call)?;
                 let ready = self.chat.tool_image_preview(&source).is_some();
@@ -2316,8 +2398,10 @@ impl Workspace {
                 (*key, image.as_ref().map(|image| std::sync::Arc::as_ptr(image) as usize))).collect(),
             intents: self.tool_image_intents.clone(),
         };
-        let rows_changed = self.projected_chat.as_ref().is_none_or(|cache| cache.key != row_key);
-        if rows_changed {
+        let rows_changed = self.projected_chat.as_ref().is_none_or(|cache| cache.key != row_key
+            || !content.read(cx).backend_publication(route).is_some_and(|(rows, stage)|
+                cache.rows.ptr_eq(&rows) && stage == &history_state));
+        let document = if rows_changed {
         let mut admitted_image_keys = BTreeSet::new();
         let mut notes = std::collections::HashMap::new();
         let rows = history.map_or_else(Vec::new, |view| {
@@ -2404,10 +2488,14 @@ impl Workspace {
                 && self.owner.borrow().state() == OwnerState::Ready
                 && let (Some(revision), Some(cursor)) = (view.source_revision(), view.cursor())
                 && let Some(leaf) = &cursor.leaf_id
+                && let Some((_, latest_settled)) = row_key.turn_files
             {
-                let scope = Rc::new(TurnCardScope { epoch: self.chat.epoch(), selection: self.chat.selection_revision(),
-                    revision: revision.to_owned(), leaf: leaf.clone(), window_start: cursor.start, cwd: view.target().cwd.clone() });
-                attach_turn_cards(&mut rows, scope, row_key.turn_files.clone());
+                let changes = view.turn_file_changes(latest_settled);
+                if !changes.is_empty() {
+                    let scope = Rc::new(TurnCardScope { epoch: self.chat.epoch(), selection: self.chat.selection_revision(),
+                        revision: revision.to_owned(), leaf: leaf.clone(), window_start: cursor.start, cwd: view.target().cwd.clone() });
+                    attach_turn_cards(&mut rows, scope, changes);
+                }
             }
             rows
         });
@@ -2416,8 +2504,8 @@ impl Workspace {
         let mut row_key = row_key;
         row_key.image_display = self.tool_image_display.iter().map(|(key, image)|
             (*key, image.as_ref().map(|image| std::sync::Arc::as_ptr(image) as usize))).collect();
-        self.projected_chat = Some(ProjectedChat { key: row_key, rows: rows.into(), notes: Rc::new(notes), publication: None });
-        }
+        Some((row_key, rows, notes))
+        } else { None };
         let link_scope = self.markdown_link_scope().filter(|s| s.selection.route == route);
         if self.markdown_notice.as_ref().is_some_and(|(s, _)| Some(s) != link_scope.as_ref()) {
             self.markdown_notice = None;
@@ -2465,7 +2553,7 @@ impl Workspace {
         let editor = scoped_draft.and_then(|s| content.read(cx).backend_draft_receipt(&s.route, cx));
         let draft_ready = scoped_draft.is_none_or(|s| editor.as_ref().is_some_and(|d|
             self.drafts.can_send(s, d) || (self.drafts.editor_ready(s) && empty_draft(d))));
-        let freeze_draft = scoped_draft.is_some_and(|s| self.drafts.rewind_frozen(s)
+        let freeze_draft = scoped_draft.is_some_and(|s| self.drafts.discarding(&s.target.cwd, &s.route) || self.drafts.rewind_frozen(s)
             || self.chat.current_queue_edit_pending() || self.drafts.transaction_pending()
             || (self.active && owner_state == OwnerState::Ready && self.chat.error().is_none()
                 && !self.drafts.editor_ready(s) && self.drafts.error(s).is_none()
@@ -2496,6 +2584,30 @@ impl Workspace {
             else if self.chat.busy() || self.chat.resume_pending() || self.chat.draft_start_pending()
                 || owner_state == OwnerState::Connecting { Admit::Waiting }
             else { Admit::Unavailable };
+        // Compute business status before the view update borrows the mutable projection.
+        let selection = self.chat.selection().filter(|s| self.active && s.route == route
+            && s.revision == self.chat.selection_revision());
+        let cwd = selection.map(|s| s.target.cwd.as_str()).or_else(||
+            (self.active && route.is_empty() && self.chat.has_workspace()).then(|| self.chat.cwd()));
+        let project = cwd.map(|cwd| self.project_picker.rows.as_ref()
+            .and_then(|rows| rows.iter().find(|row| row.cwd == cwd)).map_or(cwd, |row| row.name.as_str()))
+            .unwrap_or_default().to_owned();
+        // Window/composer visibility is checked at activation; the projected
+        // freeze state is stable across layout and settings transitions.
+        let (can_mode, can_model, can_think) = self.status_control_admission(route, freeze_draft, cx);
+        let prepared = selection.and_then(|s| self.prepared_model_status(s));
+        let session_controls = crate::chat_view::SessionControls {
+            project,
+            mode: selection.and_then(|_| self.chat.status_mode()),
+            model: prepared.and_then(|p| p.model.as_deref()).or_else(|| selection
+                .filter(|s| s.target.session_path.is_some()).and_then(|_| self.chat.status_model())).unwrap_or_default().into(),
+            thinking: prepared.and_then(|p| p.thinking.as_deref()).or_else(|| selection
+                .filter(|s| s.target.session_path.is_some()).and_then(|_| self.chat.status_thinking())).unwrap_or_default().into(),
+            can_mode,
+            can_model,
+            can_think,
+            revision: self.chat.selection_revision(),
+        };
         let placement = self.placement.take().filter(|flight|
             flight.route == route && flight.selection == self.chat.selection_revision());
         content.update(cx, |view, cx| {
@@ -2510,48 +2622,14 @@ impl Workspace {
                 .and_then(|browser| self.history_navigation.rail(browser, self.chat.selection_revision()));
             let rail_changed = view.set_history_rail(rail);
             let links_changed = view.set_markdown_link_scope(link_scope);
-            let cache = self.projected_chat.as_mut().expect("chat projection prepared");
-            let state_key = match &history_state {
-                BackendHistory::Unloaded => 0, BackendHistory::Loading => 1,
-                BackendHistory::Ready => 2, BackendHistory::Error(_) => 3, BackendHistory::WithNotes(_, _) => unreachable!(),
-            };
-            let publication = (state_key, label.to_owned(), self.chat.busy());
-            let chat_changed = if cache.publication.as_ref() != Some(&publication) {
-                let history_state = if cache.notes.is_empty() { history_state }
-                    else { BackendHistory::WithNotes(Box::new(history_state), cache.notes.as_ref().clone()) };
-                let changed = view.set_backend_chat(route, cache.rows.to_vec(), history_state, label.into(), self.chat.busy());
-                cache.publication = Some(publication);
+            let chat_changed = if let Some((key, rows, notes)) = document {
+                let history_state = if notes.is_empty() { history_state }
+                    else { BackendHistory::WithNotes(Box::new(history_state), notes) };
+                let changed = view.set_backend_chat(route, rows, history_state, label.into(), self.chat.busy());
+                self.projected_chat = view.backend_publication(route).map(|(rows, _)| ProjectedChat { key, rows });
                 changed
-            } else { false };
-            let selection = self.chat.selection().filter(|s| self.active && s.route == route
-                && s.revision == self.chat.selection_revision());
-            let cwd = selection.map(|s| s.target.cwd.as_str()).or_else(||
-                (self.active && route.is_empty() && self.chat.has_workspace()).then(|| self.chat.cwd()));
-            let project = cwd.map(|cwd| self.project_picker.rows.as_ref()
-                .and_then(|rows| rows.iter().find(|row| row.cwd == cwd)).map_or(cwd, |row| row.name.as_str()))
-                .unwrap_or_default().to_owned();
-            // Window/composer visibility is checked at activation; the projected
-            // freeze state is stable across layout and settings transitions.
-            let can_model = selection.is_some() && !freeze_draft
-                && !self.slash_modes.busy() && !self.workbench_preclose_pending()
-                && !self.rewind_holds_selection() && self.removed.is_none() && self.model_read_selection(cx).is_some();
-            let can_pick_draft_mode = can_model && self.chat.status_can_mode()
-                && selection.is_some_and(|s| s.target.session_path.is_none());
-            let can_mode = can_pick_draft_mode || (can_model && self.chat.status_can_mode()
-                && selection.is_some_and(|s| self.slash_idle_saved_session(s, cx)));
-            let prepared = selection.and_then(|s| self.prepared_model_status(s));
-            let controls_changed = view.set_session_controls(route, crate::chat_view::SessionControls {
-                project,
-                mode: selection.and_then(|_| self.chat.status_mode()),
-                model: prepared.and_then(|p| p.model.as_deref()).or_else(|| selection
-                    .filter(|s| s.target.session_path.is_some()).and_then(|_| self.chat.status_model())).unwrap_or_default().into(),
-                thinking: prepared.and_then(|p| p.thinking.as_deref()).or_else(|| selection
-                    .filter(|s| s.target.session_path.is_some()).and_then(|_| self.chat.status_thinking())).unwrap_or_default().into(),
-                can_mode,
-                can_model,
-                can_think: can_model && selection.is_some_and(|s| self.can_choose_thinking(s)),
-                revision: self.chat.selection_revision(),
-            });
+            } else { view.set_backend_status(route, label, self.chat.busy()) };
+            let controls_changed = view.set_session_controls(route, session_controls);
             if chat_changed || links_changed || rail_changed || controls_changed { cx.notify(); }
             if let Some(flight) = placement
                 && view.history_viewport(route) == flight.viewport
@@ -2598,6 +2676,12 @@ impl Workspace {
         let runnable_models = self.model_action_selection(cx).is_some_and(|s| s.route == route);
         let model_controls = model_scope.filter(|s| Some(*s) == self.model_scope.as_ref())
             .and_then(|_| self.models.controls());
+        let model_search = model_scope.filter(|s| Some(*s) == self.model_scope.as_ref())
+            .and_then(|_| self.models.search());
+        let completed_search = model_scope.filter(|s| Some(*s) == self.model_scope.as_ref())
+            .and_then(|_| self.models.completed_search());
+        let thinking_scale = model_scope.filter(|s| Some(*s) == self.model_scope.as_ref())
+            .and_then(|_| self.models.thinking_scale());
         let recovery = model_scope.is_some_and(|s| Some(s) == self.model_recovery.as_ref());
         if recovery && runnable_models && model_controls.is_none() {
             actions.push((WorkspaceAction::OpenModels, "检查可用模型（保留草稿）".into()));
@@ -2637,8 +2721,11 @@ impl Workspace {
         });
         self.panel.update(cx, |view, cx| {
             view.set_clone_label(clone_label, cx);
+            view.set_model_search(route, model_search, cx);
             view.set_controls(controls, cx);
+            view.set_thinking_scale(thinking_scale, cx);
         });
+        content.update(cx, |view, cx| view.set_model_search_completion(route, completed_search, cx));
     }
 
     pub(super) fn project_auth(&mut self, cx: &mut App) {
@@ -2714,7 +2801,7 @@ impl Workspace {
 
     fn panel_event(&mut self, event: OwnerEvent, cx: &mut App) {
         // Prime the existing owner-wide snapshots once, even with no selected
-        // route or when Chat is hidden. Opening the footer performs no reads.
+        // route or when Chat is hidden. The footer performs no reads.
         if matches!(event, OwnerEvent::Ready { epoch } if epoch == self.chat.epoch()) {
             self.seed_pending_navigation(cx);
         }
@@ -2722,8 +2809,8 @@ impl Workspace {
             && *connection_epoch == self.chat.epoch() && channel == "pion:agent-unread-sessions"
         {
             self.unread.observe(value);
-            if self.unread_selection.as_ref().is_some_and(|(selection, generation, _)|
-                selection.target.session_path.as_deref().and_then(|path| self.unread.generation(path)) != Some(*generation)) {
+            // A newer completion can extend the selected prefix while history is still in flight.
+            if self.unread_selection.as_ref().is_some_and(|(_, receipt, _)| !self.unread.can_read(receipt)) {
                 self.unread_selection = None;
             }
             self.dirty = true;

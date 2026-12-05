@@ -337,10 +337,6 @@ pub(crate) struct LayoutPort {
 use pion_native_dev::{agent_wire::{AgentMethod as Method, AgentMode}, read_only_owner::{OwnerEvent, OwnerState, ReadOnlyOwner}};
 impl LayoutPort {
     pub fn bind(&mut self, dock: DockHandle) { self.dock = Some(dock); }
-    pub fn save_pending(&self) -> bool {
-        self.flight.as_ref().is_some_and(|(_, method, _)| *method == Method::DisplayLayoutSet)
-            || self.dock.as_ref().is_some_and(|dock| dock.0.borrow().profile.as_ref().is_some_and(|p| p.edit.is_some()))
-    }
     pub fn pump(&mut self, owner: &mut ReadOnlyOwner, tickets: &std::cell::Cell<u64>) {
         let Some(dock) = &self.dock else { return; };
         if self.flight.is_some() || owner.state() != OwnerState::Ready { return; }

@@ -5,7 +5,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AppSettings } from '../../../src/main/app-settings'
 
 const state = vi.hoisted(() => ({ root: '' }))
-vi.mock('electron', () => ({ app: { getPath: () => state.root } }))
 beforeEach(async () => { state.root = await mkdtemp(join(tmpdir(), 'pion-app-settings-schema-')) })
 afterEach(async () => { await rm(state.root, { recursive: true, force: true }) })
 

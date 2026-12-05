@@ -112,6 +112,8 @@ pub struct ChatState {
     serial: u64, live_revision: u64, live_versions: BTreeMap<EntryId, (u64, u64)>,
     pending: BTreeMap<u64, HistoryTicket>, latest_history: Option<HistoryTicket>,
     history_loaded: bool, history_error: Option<HistoryError>, has_newer: bool,
+    /// Accepted window whose rows and metadata are still solely disk-owned.
+    stable_window: Option<u64>,
     anchor: Option<ReadAnchor>, follow: bool, gesture: u64, restore: Option<RestoreTicket>,
 }
 impl ChatState {
@@ -119,7 +121,7 @@ impl ChatState {
         if !scope.valid() { return Err("invalid display scope"); }
         Ok(Self { scope, entries: Vec::new(), draft: String::new(), render_keys: BTreeMap::new(), times: BTreeMap::new(), thinking_summaries: BTreeMap::new(), assistant_errors: BTreeMap::new(), serial: 0, live_revision: 0,
             live_versions: BTreeMap::new(), pending: BTreeMap::new(), latest_history: None,
-            history_loaded: false, history_error: None, has_newer: false,
+            history_loaded: false, history_error: None, has_newer: false, stable_window: None,
             anchor: None, follow: false, gesture: 0, restore: None })
     }
     fn serial(&mut self) -> Result<u64, &'static str> {
@@ -131,6 +133,7 @@ impl ChatState {
     pub fn message_time(&self, id: &EntryId) -> Option<&MessageTime> { self.times.get(id) }
     pub fn assistant_error(&self, id: &EntryId) -> Option<&'static str> { self.assistant_errors.get(id).copied() }
     pub(crate) fn set_assistant_error(&mut self, id: &EntryId, detail: Option<&'static str>) {
+        self.stable_window = None;
         self.assistant_errors.remove(id);
         if let Some(detail) = detail.filter(|_| self.entries.iter().any(|row| &row.id == id && row.role == Role::Assistant && row.final_body)) {
             self.assistant_errors.insert(id.clone(), detail);
@@ -145,6 +148,7 @@ impl ChatState {
     pub fn thinking_summary(&self, id: &EntryId) -> Option<&ThinkingSummary> { self.thinking_summaries.get(id) }
     pub(crate) fn apply_thinking_summary(&mut self, scope: &ChatScope, id: &EntryId, summary: ThinkingSummary) {
         if scope != &self.scope || !self.entries.iter().any(|entry| &entry.id == id && entry.role == Role::Assistant) { return; }
+        self.stable_window = None;
         if let Some(merged) = ThinkingSummary::merge_verified(Some(&summary), self.thinking_summaries.get(id)) {
             self.thinking_summaries.insert(id.clone(), merged);
         }
@@ -160,6 +164,7 @@ impl ChatState {
     }
     pub fn apply_time(&mut self, scope: &ChatScope, id: &EntryId, time: MessageTime) -> bool {
         if scope != &self.scope || !self.entries.iter().any(|entry| &entry.id == id && entry.role == Role::User) { return false; }
+        self.stable_window = None;
         self.times.entry(id.clone()).or_default().merge(time); true
     }
     /// Parent uses this in place of finish_history after a verified projection.
@@ -213,7 +218,7 @@ impl ChatState {
         if next.selection <= self.scope.selection { return Err("selection epoch must advance"); }
         let backend_changed = next.connection != self.scope.connection || next.backend != self.scope.backend || next.branch != self.scope.branch;
         let gesture = self.gesture.checked_add(1).ok_or("gesture exhausted")?;
-        self.scope = next; self.latest_history = None; self.restore = None; self.follow = false;
+        self.scope = next; self.latest_history = None; self.stable_window = None; self.restore = None; self.follow = false;
         self.gesture = gesture;
         // A fresh projection has its own producer counter. Retain body authority
         // and local history ordering while retiring the previous producer floor.
@@ -234,11 +239,31 @@ impl ChatState {
         self.pending.insert(ticket.token, ticket.clone()); self.latest_history = Some(ticket.clone());
         Ok(ticket)
     }
-    /// Called on an actual response, never merely on timeout/cancel/selection retirement.
-    pub fn finish_history(&mut self, ticket: &HistoryTicket, result: Result<HistoryWindow, HistoryError>) -> Result<bool, &'static str> {
+    fn take_history_receipt(&mut self, ticket: &HistoryTicket) -> Result<bool, &'static str> {
         if self.pending.get(&ticket.token) != Some(ticket) { return Err("unknown history receipt"); }
         self.pending.remove(&ticket.token);
-        if ticket.scope != self.scope || self.latest_history.as_ref() != Some(ticket) { return Ok(false); }
+        Ok(ticket.scope == self.scope && self.latest_history.as_ref() == Some(ticket))
+    }
+    fn history_committed(&mut self, ticket: &HistoryTicket, has_newer: bool) {
+        self.has_newer = has_newer;
+        if self.has_newer { self.follow = false; }
+        self.history_loaded = true; self.history_error = None;
+        self.stable_window = self.live_versions.is_empty().then_some(ticket.token);
+    }
+    /// A changed display must run the ordinary disk/live merge, even for the
+    /// same source revision and row count. Reading gestures leave this intact.
+    pub(crate) fn can_reuse_history(&self, accepted: u64) -> bool {
+        self.stable_window == Some(accepted) && self.history_loaded && !self.has_newer
+    }
+    pub(crate) fn finish_reused_history(&mut self, ticket: &HistoryTicket, accepted: u64) -> Result<bool, &'static str> {
+        if !self.can_reuse_history(accepted) { return Err("history window changed"); }
+        if !self.take_history_receipt(ticket)? { return Ok(false); }
+        self.history_committed(ticket, false);
+        Ok(true)
+    }
+    /// Called on an actual response, never merely on timeout/cancel/selection retirement.
+    pub fn finish_history(&mut self, ticket: &HistoryTicket, result: Result<HistoryWindow, HistoryError>) -> Result<bool, &'static str> {
+        if !self.take_history_receipt(ticket)? { return Ok(false); }
         let window = match result {
             Err(error) => { self.history_error = Some(error); return Ok(false); }
             Ok(window) => window,
@@ -312,9 +337,8 @@ impl ChatState {
         self.thinking_summaries.retain(|id, _| render_keys.contains_key(id));
         self.assistant_errors.retain(|id, _| render_keys.contains_key(id));
         self.render_keys = render_keys; self.serial = serial;
-        self.entries = merged; self.has_newer = window.has_newer;
-        if self.has_newer { self.follow = false; }
-        self.history_loaded = true; self.history_error = None;
+        self.entries = merged;
+        self.history_committed(ticket, window.has_newer);
         Ok(true)
     }
     /// Revision is producer display ordering, not a fabricated SDK timestamp.
@@ -336,6 +360,7 @@ impl ChatState {
         let local = self.live_revision.checked_add(1).ok_or("display revision exhausted")?;
         let render_key = if existing.is_none() { Some(self.serial.checked_add(1).ok_or("display serial exhausted")?) } else { None };
         if let Some(key) = render_key { self.serial = key; self.render_keys.insert(entry.id.clone(), key); }
+        self.stable_window = None;
         self.live_revision = local;
         self.live_versions.insert(entry.id.clone(), (revision, self.live_revision));
         if let Some(old) = self.entries.iter_mut().find(|old| old.id == entry.id) { *old = entry; }
@@ -370,6 +395,7 @@ impl ChatState {
         self.entries[position] = entry;
         self.entries.retain(|entry| &entry.id != live);
         self.render_keys.remove(live); self.render_keys.insert(sdk.clone(), key);
+        self.stable_window = None;
         self.live_revision = local;
         if let Some((revision, _)) = self.live_versions.remove(live) { self.live_versions.insert(sdk.clone(), (revision, local)); }
         else { self.live_versions.insert(sdk.clone(), (1, local)); }

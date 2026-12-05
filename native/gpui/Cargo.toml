@@ -17,6 +17,8 @@ gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.10" }
 anyhow = "=1.0.104"
 pollster = "=0.4.0"
 raw-window-handle = "=0.6.2"
+# Same XML parser already locked by GPUI's SVG rasterizer.
+roxmltree = "=0.21.2"
 
 # Fixed-byte replay only; no PTY or shell is constructed.
 alacritty_terminal = "=0.26.0"
@@ -38,6 +40,8 @@ libc = "=0.2.191"
 gpui_linux = { package = "gpui-pre-linux", version = "=0.3.10", default-features = false, features = ["wayland"] }
 
 [patch.crates-io]
+# Vulkan buffer/value layout fix; same pinned compiler as the standalone renderer.
+naga = { path = "../naga" }
 gpui-pre-wgpu = { path = "../gpui-wgpu" }
 gpui-pre-linux = { path = "../gpui-linux" }
 
@@ -53,6 +57,14 @@ opt-level = 2
 [profile.dev.package.gpui-base]
 opt-level = 2
 [profile.dev.package.gpui-pre-wgpu]
+opt-level = 2
+# Command encoding and submission run in these crates on every native frame.
+# Keep dev assertions/overflow checks; shader quality and frame pacing are unchanged.
+[profile.dev.package.wgpu]
+opt-level = 2
+[profile.dev.package.wgpu-core]
+opt-level = 2
+[profile.dev.package.wgpu-hal]
 opt-level = 2
 [profile.dev.package.taffy]
 opt-level = 2

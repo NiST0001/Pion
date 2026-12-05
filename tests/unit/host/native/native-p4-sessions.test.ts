@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { resolve } from 'node:path'
-import { createNativeP4SessionsDomain, type NativeP4SessionSourcePort } from '../../../../src/host/native/business/sessions'
-import { parseNativeP4SessionsArgs } from '../../../../src/shared/desktop-protocol/native-p4-sessions'
+import { createNativeP4SessionsDomain, type NativeP4SessionsPorts, type NativeP4SessionSourcePort } from '../../../../src/host/native/business/sessions'
+import { createNativeBusinessService } from '../../../../src/host/native/business/registry'
+import { createNativeSessionRewind } from '../../../../src/host/native/business/session-rewind'
+import { createNativeConversationService } from '../../../../src/host/native/conversation/conversation'
+import { isNativeP4RevertTicket, parseNativeP4SessionsArgs, type NativeP4RevertReceipt } from '../../../../src/shared/desktop-protocol/native-p4-sessions'
 import { applySessionOrganizationChange, type SessionOrganization } from '../../../../src/shared/session-organization'
 import type { NativeBusinessContext } from '../../../../src/host/native/business/types'
 
@@ -11,7 +14,7 @@ const path = resolve('/isolated/sessions/real-file.jsonl')
 const second = resolve('/isolated/sessions/another-file.jsonl')
 const context = (): NativeBusinessContext => ({ ownerId: 1, intentRevision: 1,
   target: { cwd, sessionPath: path, sessionId: 'real-header-id', selectionRevision: 1 }, assertCurrent() {} })
-function fixture(initial?: SessionOrganization, source?: NativeP4SessionSourcePort) {
+function fixture(initial?: SessionOrganization, source?: NativeP4SessionSourcePort, rewind?: NativeP4SessionsPorts['rewind']) {
   let state: SessionOrganization = initial ?? { version: 1, revision: 0, folders: [], sessions: [] }
   const organization = {
     get: vi.fn(async () => structuredClone(state)),
@@ -20,7 +23,7 @@ function fixture(initial?: SessionOrganization, source?: NativeP4SessionSourcePo
     })
   }
   const listSessions = vi.fn(async () => [{ cwd, path, title: 'Real title', secret: 'private' }, { cwd, path: second }])
-  return { domain: createNativeP4SessionsDomain({ organization, listSessions, source }), organization, listSessions, state: () => state }
+  return { domain: createNativeP4SessionsDomain({ organization, listSessions, source, rewind }), organization, listSessions, state: () => state }
 }
 const patch = (expectedRevision: number, change: unknown) => ({ expectedRevision, change })
 
@@ -117,14 +120,14 @@ describe('native P4 metadata sessions domain', () => {
 
 describe('native P4 source session leases', () => {
   const intent = { selectionEpoch: 4, selectionIntent: 1, confirmed: true as const }
-  function sourceFixture() {
+  function sourceFixture(rewind?: NativeP4SessionsPorts['rewind']) {
     const invoke = vi.fn(async () => ({ phase: 'accepted' as const,
       effect: { effectId: 'private-effect', adoptedTarget: { cwd, sessionPath: second, sessionId: 'fresh-sdk-id', selectionRevision: 2 } } }))
     const capture = vi.fn((_op: unknown, _args: unknown, _context: unknown, guard: () => void) => { guard(); return { invoke } })
     const record = vi.fn()
     const source: NativeP4SessionSourcePort = { mutations: ['copy', 'fork', 'revert', 'rename'], capture, record,
       forkPoints: vi.fn(async () => ({ points: [{ entryId: 'real-entry', preview: 'same text' }, { entryId: 'other-real-entry', preview: 'same text' }], leafId: 'real-leaf' })) }
-    return { ...fixture(undefined, source), source, invoke, capture, record }
+    return { ...fixture(undefined, source, rewind), source, invoke, capture, record }
   }
   it('injects exact captured target and returns only SDK fresh adoption effect; metadata remains untouched', async () => {
     const f = sourceFixture(); const ctx = context()
@@ -134,11 +137,83 @@ describe('native P4 source session leases', () => {
     expect(f.record).toHaveBeenCalledWith(result)
     expect(f.organization.update).not.toHaveBeenCalled()
   })
-  it('preserves actual distinct entry IDs despite equal previews and passes expected leaf unchanged', async () => {
-    const f = sourceFixture()
-    expect(await f.domain.execute('forkPoints', {}, context())).toEqual({ points: [{ entryId: 'real-entry', preview: 'same text' }, { entryId: 'other-real-entry', preview: 'same text' }], leafId: 'real-leaf' })
-    await f.domain.execute('revert', { ...intent, entryId: 'other-real-entry', expectedLeafId: 'real-leaf' }, context())
-    expect(f.capture.mock.calls[0][1]).toEqual({ ...intent, entryId: 'other-real-entry', expectedLeafId: 'real-leaf' })
+  it('rewinds the selected entry with its exact leaf through authorized prepare and one confirmed commit', async () => {
+    type RewindPorts = Parameters<typeof createNativeSessionRewind>[0]
+    type RewindLease = ReturnType<RewindPorts['bridge']['captureNativeRewindIntent']>
+    const ctx = context()
+    const target = ctx.target!
+    const key = { cwd, sessionPath: path, sessionId: target.sessionId, localDraftId: null }
+    const conversation = createNativeConversationService({ assertCurrent: ctx.assertCurrent,
+      invoke: vi.fn(async () => { throw new Error('unexpected runtime RPC') }),
+      prepare: vi.fn(async () => { throw new Error('unexpected startup') }), validateTarget: vi.fn(async () => {}) })
+    await conversation.request('conversation.select', JSON.stringify({ target, viewEpoch: intent.selectionEpoch }))
+    const selection = Object.freeze({ connection: {}, selection: {}, target, ownerId: ctx.ownerId,
+      selectionEpoch: intent.selectionEpoch, assertCurrent: conversation.assertSelected(target) })
+    const content = { text: 'same text', images: [], digest: 'source-digest', parentId: 'parent-entry' }
+    const prepareRevert = vi.fn<RewindLease['prepareRevert']>(async (_entry, _leaf, guard) => { guard(); return content })
+    const commitRevert = vi.fn<RewindLease['commitRevert']>(async (entryId, previousLeafId, proof, guard) => {
+      guard(); proof.beforeAppend()
+      return { sessionPath: path, sessionId: 'real-header-id', entryId, previousLeafId, leafId: 'rewound-leaf', text: content.text, images: [] }
+    })
+    const captureNativeRewindIntent = vi.fn<RewindPorts['bridge']['captureNativeRewindIntent']>((_target, _owner, guard) => {
+      guard(); return { prepareRevert, commitRevert, assertIdle: vi.fn() }
+    })
+    const captureDraft = vi.fn<RewindPorts['captureDraft']>(() => conversation.assertSelected(target))
+    const checkRewindEmpty = vi.fn<RewindPorts['store']['checkRewindEmpty']>(async (_key, _revision, guard) => { guard() })
+    const beforeAppend = vi.fn()
+    const commitRewind = vi.fn<RewindPorts['store']['commitRewind']>(async (key, ticket, revision, _snapshot, guard, assertOwner, append) => {
+      guard(); assertOwner()
+      const leafId = await append(beforeAppend)
+      if (!leafId) throw new Error('missing append receipt')
+      return { phase: 'accepted', ticket, leafId, draft: { key, revision: revision + 1, present: true } }
+    })
+    const rewind = createNativeSessionRewind({ bridge: { captureNativeRewindIntent }, conversation,
+      store: { checkRewindEmpty, commitRewind, rewindStatus: async () => ({ phase: 'none' }),
+        recoverRewind: async () => { throw new Error('unexpected recovery') } },
+      assertOwner: ctx.assertCurrent, selection: () => selection, captureDraft,
+      assertMedia: (_target, _snapshot, guard) => guard() })
+    const f = sourceFixture(rewind)
+    const business = createNativeBusinessService({ domains: [f.domain], ownerId: ctx.ownerId,
+      assertCurrent: ctx.assertCurrent, assertTarget: conversation.assertSelected })
+    let intentRevision = 0
+    const request = async (operation: string, args: unknown, selected = target) =>
+      (await business.request(JSON.stringify({ domain: 'sessions', operation, args, target: selected, intentRevision: ++intentRevision }))).payload
+
+    expect(await request('forkPoints', {})).toEqual({ points: [{ entryId: 'real-entry', preview: 'same text' }, { entryId: 'other-real-entry', preview: 'same text' }], leafId: 'real-leaf' })
+    const args = { entryId: 'other-real-entry', expectedLeafId: 'real-leaf', selectionEpoch: intent.selectionEpoch,
+      selectionIntent: intent.selectionIntent, expectedDraftRevision: 7 }
+    await expect(request('revert', { ...args, confirmed: true })).rejects.toThrow('Unsupported native business operation')
+    await expect(request('revert.prepare', { ...args, selectionEpoch: args.selectionEpoch + 1 })).rejects.toThrow('rewind source')
+    expect(captureNativeRewindIntent).not.toHaveBeenCalled()
+    expect(captureDraft).not.toHaveBeenCalled()
+
+    const prepared = await request('revert.prepare', args) as NativeP4RevertReceipt
+    if (prepared.phase !== 'prepared') throw new Error('missing prepared receipt')
+    const { ticket } = prepared
+    expect(isNativeP4RevertTicket(ticket)).toBe(true)
+    expect(captureNativeRewindIntent).toHaveBeenCalledExactlyOnceWith(target, ctx.ownerId, expect.any(Function))
+    expect(captureDraft).toHaveBeenCalledExactlyOnceWith(target, key, args.expectedDraftRevision)
+    expect(prepareRevert).toHaveBeenCalledExactlyOnceWith(args.entryId, args.expectedLeafId, expect.any(Function))
+    expect(checkRewindEmpty).toHaveBeenCalledExactlyOnceWith(key, args.expectedDraftRevision, expect.any(Function))
+
+    await expect(request('revert.commit', { ticket })).rejects.toThrow('Invalid sessions arguments')
+    await expect(request('revert.commit', { ticket, confirmed: false })).rejects.toThrow('Invalid rewind ticket intent')
+    await expect(request('revert.commit', { ticket, confirmed: true }, { ...target, sessionPath: second })).rejects.toThrow('stale-selection')
+    expect(commitRewind).not.toHaveBeenCalled()
+    expect(commitRevert).not.toHaveBeenCalled()
+
+    expect(await request('revert.commit', { ticket, confirmed: true })).toEqual({ phase: 'accepted', ticket,
+      leafId: 'rewound-leaf', draft: { key, revision: 8, present: true } })
+    await expect(request('revert.commit', { ticket, confirmed: true })).rejects.toThrow('rewind source')
+    expect(commitRewind).toHaveBeenCalledExactlyOnceWith(key, ticket, args.expectedDraftRevision,
+      { text: content.text, attachments: [], references: [] }, expect.any(Function), ctx.assertCurrent, expect.any(Function))
+    expect(commitRevert).toHaveBeenCalledExactlyOnceWith(args.entryId, args.expectedLeafId,
+      { cwd, prepared: content, beforeAppend: expect.any(Function) }, expect.any(Function))
+    expect(beforeAppend).toHaveBeenCalledOnce()
+    expect(conversation.selectedTarget()).toEqual(target)
+    expect(f.capture).not.toHaveBeenCalled()
+    expect(f.invoke).not.toHaveBeenCalled()
+    expect(f.organization.update).not.toHaveBeenCalled()
     expect(() => parseNativeP4SessionsArgs('fork', { ...intent, position: 1 })).toThrow()
   })
   it('blocks stale generation before source capture and rejects retired owner after metadata awaits', async () => {

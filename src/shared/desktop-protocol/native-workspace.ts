@@ -1,12 +1,30 @@
 import { parseDesktopJson } from './handshake'
 import type { ProjectMeta } from '../types'
 
-/** Read-only directory queries. Revisions correlate UI selection, not authority. */
-export const NATIVE_WORKSPACE_METHODS = ['project.list', 'project.worktrees'] as const
+/** Read-only directory queries. Revisions and generations correlate views, not authority. */
+export const NATIVE_WORKSPACE_METHODS = ['project.list', 'project.worktrees', 'project.catalog'] as const
 export type NativeWorkspaceMethod = typeof NATIVE_WORKSPACE_METHODS[number]
 export interface NativeWorkspaceParameters {
   'project.list': { selectionRevision: number }
   'project.worktrees': { cwd: string; selectionRevision: number }
+  'project.catalog': { generation: number; offset: number }
+}
+export const NATIVE_PROJECT_CATALOG_PAGE_ITEMS = 512
+export const NATIVE_PROJECT_CATALOG_LABEL_POINTS = 120
+export const NATIVE_PROJECT_CATALOG_WIRE_BYTES = 128 * 1024
+
+export type NativeProjectCatalogItem =
+  | { kind: 'project'; cwd: string; name: string }
+  | { kind: 'worktree'; projectCwd: string; cwd: string; name: string }
+  | { kind: 'session'; cwd: string; path: string; id: string; label: string; mtime?: number; totalTokens?: number }
+  | { kind: 'unavailable'; cwd: string }
+  | { kind: 'topologyUnavailable'; cwd: string }
+export interface NativeProjectCatalogPage {
+  generation: number
+  offset: number
+  /** Only the next issued offset is usable. Empty items means an empty catalog at offset 0. */
+  nextOffset: number | null
+  items: NativeProjectCatalogItem[]
 }
 export interface NativeWorkspaceWorktree {
   cwd: string
@@ -19,6 +37,7 @@ export interface NativeWorkspaceWorktree {
   gitBranch?: string
 }
 export interface NativeWorkspaceResponses {
+  'project.catalog': NativeProjectCatalogPage
   'project.list': { selectionRevision: number; projects: ProjectMeta[] }
   'project.worktrees': {
     selectionRevision: number
@@ -41,6 +60,12 @@ export function parseNativeWorkspaceParams<M extends NativeWorkspaceMethod>(
 ): NativeWorkspaceParameters[M] {
   const parsed = parseDesktopJson(input, 16 * 1024)
   const p = parsed.ok ? parsed.value : undefined
+  if (method === 'project.catalog') {
+    if (!fields(p, ['generation', 'offset']) || typeof p.generation !== 'number'
+      || !Number.isSafeInteger(p.generation) || p.generation < 1 || typeof p.offset !== 'number'
+      || !Number.isSafeInteger(p.offset) || p.offset < 0) throw new Error('Invalid project catalog parameters')
+    return p as unknown as NativeWorkspaceParameters[M]
+  }
   const worktrees = method === 'project.worktrees'
   if ((!worktrees && method !== 'project.list')
     || !fields(p, worktrees ? ['cwd', 'selectionRevision'] : ['selectionRevision'])

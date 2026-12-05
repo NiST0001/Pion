@@ -2,6 +2,10 @@
 // Finite emitter geometry and one-pixel area coverage, shared by optics and
 // resolve. The aperture is supplied in world units by the calling raster.
 const LENS_LIGHT_PI: f32 = 3.14159265;
+const LENS_QUALITY_BALANCED: u32 = 1u;
+const LENS_QUALITY_PERFORMANCE: u32 = 2u;
+const LENS_QUALITY_MINIMAL: u32 = 3u;
+const LENS_QUALITY_COARSE: u32 = 4u;
 
 fn lens_light_aperture(pixel_width: f32) -> f32 {
     // Equal-area disk for a square physical pixel in the orthographic plane.
@@ -251,7 +255,7 @@ fn lens_graded_profile(light: UiLight, t: f32) -> f32 {
 
 // One source-plane radiance profile for both front cores and reflections.
 fn lens_profile(light: UiLight, source_xy: vec2f) -> f32 {
-    if (light.shape.x != 2.0 || light.shape.y == 0.0) { return 1.0; }
+    if (light.shape.x != 2.0 || light.shape.y <= 0.0) { return 1.0; }
     let edge = light.position.zw-light.position.xy;
     let span = max(abs(edge.x),abs(edge.y));
     if (!(span > 0.0)) { return 0.0; }
@@ -304,33 +308,35 @@ fn lens_clip_chord(center: vec2f, radius: f32, y: f32) -> vec2f {
     return center.x+vec2f(-dx,dx);
 }
 
-fn lens_clip_capsule_chord(edge: vec2f, r: f32, y: f32) -> vec2f {
+fn lens_clip_strip_edge(chord: vec2f, a: vec2f, b: vec2f, y: f32) -> vec2f {
+    if (!(y >= min(a.y,b.y) && y <= max(a.y,b.y))) { return chord; }
+    if (a.y == b.y) {
+        return vec2f(min(chord.x,min(a.x,b.x)),max(chord.y,max(a.x,b.x)));
+    }
+    let x = mix(a.x,b.x,(y-a.y)/(b.y-a.y));
+    return vec2f(min(chord.x,x),max(chord.y,x));
+}
+
+fn lens_clip_capsule_prepared(edge: vec2f, side: vec2f, r: f32, y: f32) -> vec2f {
     let cap0 = lens_clip_chord(vec2f(0.0),r,y);
     let cap1 = lens_clip_chord(edge,r,y);
-    var lo = min(cap0.x,cap1.x);
-    var hi = max(cap0.y,cap1.y);
-    // Intersect the rectangular portion with this scanline. The capsule is
-    // convex, so its two caps and this strip give one contiguous interval.
+    var chord = vec2f(min(cap0.x,cap1.x),max(cap0.y,cap1.y));
+    // Visit the same four strip edges in the original order.
+    chord = lens_clip_strip_edge(chord,side,-side,y);
+    chord = lens_clip_strip_edge(chord,-side,edge-side,y);
+    chord = lens_clip_strip_edge(chord,edge-side,edge+side,y);
+    chord = lens_clip_strip_edge(chord,edge+side,side,y);
+    return chord;
+}
+
+fn lens_clip_capsule_chord(edge: vec2f, r: f32, y: f32) -> vec2f {
     let span = length(edge);
-    if (span > 0.0) {
-        let side = lens_light_perp(edge)*(r/span);
-        let p = array<vec2f,4>(side,-side,edge-side,edge+side);
-        for (var i = 0u; i < 4u; i++) {
-            let a = p[i];
-            let b = p[(i+1u)%4u];
-            if (y >= min(a.y,b.y) && y <= max(a.y,b.y)) {
-                if (a.y == b.y) {
-                    lo = min(lo,min(a.x,b.x));
-                    hi = max(hi,max(a.x,b.x));
-                } else {
-                    let x = mix(a.x,b.x,(y-a.y)/(b.y-a.y));
-                    lo = min(lo,x);
-                    hi = max(hi,x);
-                }
-            }
-        }
+    if (!(span > 0.0)) {
+        let cap0 = lens_clip_chord(vec2f(0.0),r,y);
+        let cap1 = lens_clip_chord(edge,r,y);
+        return vec2f(min(cap0.x,cap1.x),max(cap0.y,cap1.y));
     }
-    return vec2f(lo,hi);
+    return lens_clip_capsule_prepared(edge,lens_light_perp(edge)*(r/span),r,y);
 }
 
 // Two positive intervals for an annulus, one for a disc/capsule. Avoid
@@ -432,6 +438,23 @@ const LENS_GRADED_TAPS = array<vec2f,6>(
     vec2f(0.8535533906,0.0925600612116), vec2f(0.9829629131,0.0338793337793),
 );
 
+// Gauss-Legendre directly on the transformed angular band [0,1]. The
+// weights include the 1/2 from the analytic GGX chord marginal, and sum
+// to 1/2; these nodes do not take the Full cosine-map sine Jacobian.
+const LENS_AREA_GL1 = vec2f(0.5,0.5);
+const LENS_AREA_GL2 = array<vec2f,2>(
+    vec2f(0.2113248654,0.25), vec2f(0.7886751346,0.25),
+);
+const LENS_AREA_GL3 = array<vec2f,3>(
+    vec2f(0.1127016654,0.1388888889), vec2f(0.5,0.2222222222),
+    vec2f(0.8872983346,0.1388888889),
+);
+const LENS_AREA_GL6 = array<vec2f,6>(
+    vec2f(0.0337652429,0.0428311231), vec2f(0.1693953068,0.0901903933),
+    vec2f(0.3806904070,0.1169784836), vec2f(0.6193095930,0.1169784836),
+    vec2f(0.8306046932,0.0901903933), vec2f(0.9662347571,0.0428311231),
+);
+
 // Only source geometry is reusable between receiver quadrature nodes.
 struct LensGradedSource {
     along: vec2f, side: vec2f, cuts: array<f32,12>,
@@ -440,7 +463,7 @@ struct LensGradedSource {
     inv_span: f32, flags: u32,
 }
 
-fn lens_graded_source(light: UiLight, edge: vec2f, r: f32, bounds: vec4f, clipped: bool) -> LensGradedSource {
+fn lens_graded_source(light: UiLight, edge: vec2f, r: f32, bounds: vec4f, clipped: bool, coarse: bool) -> LensGradedSource {
     let span = length(edge);
     var along = vec2f(0.0);
     if (span > 0.0) { along = edge/span; }
@@ -448,7 +471,7 @@ fn lens_graded_source(light: UiLight, edge: vec2f, r: f32, bounds: vec4f, clippe
     var cuts: array<f32,12>;
     cuts[0] = 0.0;
     cuts[1] = span;
-    var count = 2u;
+    var count = select(2u,0u,coarse);
     var y0 = -r;
     var end = span+r;
     if (clipped) {
@@ -457,7 +480,18 @@ fn lens_graded_source(light: UiLight, edge: vec2f, r: f32, bounds: vec4f, clippe
         // interval even when the GGX peak is in the hidden part of the lamp.
         y0 = max(y0,dot(select(bounds.zw,bounds.xy,along >= vec2f(0.0)),along));
         end = min(end,dot(select(bounds.xy,bounds.zw,along >= vec2f(0.0)),along));
+        // For Coarse only the projection of the retained convex set is
+        // needed. Its extrema are either the two axial tips or endpoints
+        // of retained crop-face chords (including corners inside the lamp).
         let planes = ui_light_clip_planes(light);
+        if (coarse) {
+            let tip0 = -r*along;
+            let tip1 = edge+r*along;
+            let cut0 = (planes.xy & (tip0 < bounds.xy)) | (planes.zw & (tip0 > bounds.zw));
+            let cut1 = (planes.xy & (tip1 < bounds.xy)) | (planes.zw & (tip1 > bounds.zw));
+            y0 = select(-r,1.0e30,any(cut0));
+            end = select(span+r,-1.0e30,any(cut1));
+        }
         for (var face = 0u; face < 4u; face++) {
             if (!planes[face]) { continue; }
             let swap = face % 2u == 0u;
@@ -469,9 +503,16 @@ fn lens_graded_source(light: UiLight, edge: vec2f, r: f32, bounds: vec4f, clippe
             let lo = max(chord.x,b.x);
             let hi = min(chord.y,b.z);
             if (lo > hi) { continue; }
-            cuts[count] = dot(vec2f(lo,fixed),v);
-            cuts[count+1u] = dot(vec2f(hi,fixed),v);
-            count += 2u;
+            let u0 = dot(vec2f(lo,fixed),v);
+            let u1 = dot(vec2f(hi,fixed),v);
+            if (coarse) {
+                y0 = min(y0,min(u0,u1));
+                end = max(end,max(u0,u1));
+            } else {
+                cuts[count] = u0;
+                cuts[count+1u] = u1;
+                count += 2u;
+            }
         }
     }
     // Sort source-only endpoints with the same f32 ordering used by band scans.
@@ -485,7 +526,7 @@ fn lens_graded_source(light: UiLight, edge: vec2f, r: f32, bounds: vec4f, clippe
         }
         cuts[j] = value;
     }
-    var unique = 1u;
+    var unique = min(1u,count);
     for (var i = 1u; i < count; i++) {
         if (cuts[i] > cuts[unique-1u]) {
             cuts[unique] = cuts[i];
@@ -502,17 +543,29 @@ fn lens_graded_source(light: UiLight, edge: vec2f, r: f32, bounds: vec4f, clippe
         select(bounds.yw,bounds.wy,side.y < 0.0),1.0/span,flags);
 }
 
-// Scan perpendicular to the graded capsule axis. Each retained chord has
-// constant emission, so only the axial direction needs profile quadrature.
-fn lens_graded_ggx(light: UiLight, shape: LensRegularArea, bounds: vec4f, a: f32,
-                   contact: vec3f, axis: vec2f, stretch: f32) -> f32 {
-    let clipped = any(shape.clip < vec4f(1.0e30));
-    let src = lens_graded_source(light,shape.edge,shape.outer,bounds,clipped);
-    return lens_graded_ggx_source(light,shape,bounds,a,contact,axis,stretch,src,clipped);
+fn lens_graded_crop_row(y: f32, half_width: f32, src: LensGradedSource) -> vec2f {
+    var row = vec2f(-half_width,half_width);
+    let side = src.side;
+    let fast_side = vec2<bool>((src.flags & 4u) != 0u,(src.flags & 8u) != 0u);
+    if ((src.flags & 1u) != 0u) {
+        let b = src.clip_bound_x-y*src.along.x;
+        var extent = b*src.inv_side.x;
+        if (!fast_side.x) { extent = b/side.x; }
+        row = vec2f(max(row.x,extent.x),min(row.y,extent.y));
+    }
+    if ((src.flags & 2u) != 0u) {
+        let b = src.clip_bound_y-y*src.along.y;
+        var extent = b*src.inv_side.y;
+        if (!fast_side.y) { extent = b/side.y; }
+        row = vec2f(max(row.x,extent.x),min(row.y,extent.y));
+    }
+    return row;
 }
 
-fn lens_graded_ggx_source(light: UiLight, shape: LensRegularArea, bounds: vec4f, a: f32,
-                   contact: vec3f, axis: vec2f, stretch: f32, src: LensGradedSource, clipped: bool) -> f32 {
+// Scan perpendicular to the graded capsule axis. Each retained chord has
+// constant emission, so only the axial direction needs profile quadrature.
+fn lens_graded_integral(light: UiLight, shape: LensRegularArea, a: f32, contact: vec3f,
+                        axis: vec2f, stretch: f32, src: LensGradedSource, quality: u32) -> f32 {
     let span = src.span;
     if (!(span > 0.0 && a > 0.0)) { return 0.0; }
     let along = src.along;
@@ -527,12 +580,6 @@ fn lens_graded_ggx_source(light: UiLight, shape: LensRegularArea, bounds: vec4f,
     // Clip rows in capsule coordinates. Keep the subtraction before
     // applying the reciprocal, so a nearly parallel crop keeps its sliver.
     // Exactly parallel faces already constrain y0/end above.
-    let clip_x = (src.flags & 1u) != 0u;
-    let clip_y = (src.flags & 2u) != 0u;
-    let fast_side = vec2<bool>((src.flags & 4u) != 0u,(src.flags & 8u) != 0u);
-    let inv_side = src.inv_side;
-    let clip_bound_x = src.clip_bound_x;
-    let clip_bound_y = src.clip_bound_y;
     let local_axis = vec2f(dot(axis,side),dot(axis,along));
     let k = stretch*stretch-1.0;
     let sx = sqrt(max(stretch*stretch,1.0+k*local_axis.x*local_axis.x));
@@ -545,7 +592,12 @@ fn lens_graded_ggx_source(light: UiLight, shape: LensRegularArea, bounds: vec4f,
     let sy2 = sy*sy;
     let inv_span = src.inv_span;
     var sum = 0.0;
-    // At most 13 bands × 6 positive taps; unclipped uses at most five bands.
+    let reduced = quality >= LENS_QUALITY_BALANCED;
+    let performance = quality == LENS_QUALITY_PERFORMANCE;
+    let minimal = quality == LENS_QUALITY_MINIMAL;
+    let regular_count = select(select(6u,3u,reduced),2u,performance);
+    let tap_count = select(regular_count,1u,minimal);
+    // Every rule visits the contact, cap and crop bands separately.
     for (var band = 0u; band <= count+2u && y0 < end; band++) {
         var y1 = end;
         while (cursor < count) {
@@ -564,8 +616,12 @@ fn lens_graded_ggx_source(light: UiLight, shape: LensRegularArea, bounds: vec4f,
         let angle_span = atan2(h*(y1-y0),h2+dy0*dy1);
         let strip = y0 >= 0.0 && y1 <= span;
         let scale = axial_scale*angle_span;
-        for (var i = 0u; i < 6u; i++) {
-            let tap = LENS_GRADED_TAPS[i];
+        for (var i = 0u; i < tap_count; i++) {
+            var tap: vec2f;
+            if (minimal) { tap = LENS_AREA_GL1; }
+            else if (performance) { tap = LENS_AREA_GL2[i]; }
+            else if (reduced) { tap = LENS_AREA_GL3[i]; }
+            else { tap = LENS_GRADED_TAPS[i]; }
             let dy = clamp(h*tan(theta0+tap.x*angle_span),dy0,dy1);
             let y = clamp(d.y+dy,y0,y1);
             let emission = lens_graded_profile(light,y*inv_span);
@@ -575,19 +631,7 @@ fn lens_graded_ggx_source(light: UiLight, shape: LensRegularArea, bounds: vec4f,
                 let cap = abs(y-clamp(y,0.0,span));
                 half_width = sqrt(max(0.0,(r-cap)*(r+cap)));
             }
-            var row = vec2f(-half_width,half_width);
-            if (clip_x) {
-                let b = clip_bound_x-y*along.x;
-                var extent = b*inv_side.x;
-                if (!fast_side.x) { extent = b/side.x; }
-                row = vec2f(max(row.x,extent.x),min(row.y,extent.y));
-            }
-            if (clip_y) {
-                let b = clip_bound_y-y*along.y;
-                var extent = b*inv_side.y;
-                if (!fast_side.y) { extent = b/side.y; }
-                row = vec2f(max(row.x,extent.x),min(row.y,extent.y));
-            }
+            let row = lens_graded_crop_row(y,half_width,src);
             if (row.x >= row.y) { continue; }
             let dy2 = dy*dy;
             let row_metric = a2+sy2*dy2;
@@ -602,49 +646,99 @@ fn lens_graded_ggx_source(light: UiLight, shape: LensRegularArea, bounds: vec4f,
     return clamp(sum,0.0,1.0);
 }
 
+const LENS_SOURCE_MISS: u32 = 0xffffffffu;
+// Each resident light uses either the graded record or the ellipse subset
+// (side, cuts, count). 128 × 112 bytes, plus 24 bytes for lamp/chat masks.
+var<workgroup> lens_lamp_sources: array<LensGradedSource,128>;
+
+fn lens_capsule_cuts(edge: vec2f, r: f32, len: f32, bounds: vec4f) -> array<f32,8> {
+    let side = lens_light_perp(edge)*(r/max(len,1.0e-20));
+    let left = lens_clip_capsule_chord(edge.yx,r,bounds.x);
+    let right = lens_clip_capsule_chord(edge.yx,r,bounds.z);
+    return array<f32,8>(side.y,-side.y,edge.y+side.y,edge.y-side.y,left.x,left.y,right.x,right.y);
+}
+
+fn lens_ellipse_source(edge: vec2f, r: f32, bounds: vec4f) -> LensGradedSource {
+    var src: LensGradedSource;
+    let len = length(edge);
+    src.count = LENS_SOURCE_MISS;
+    if (!(len > 0.0 && len < 1.0e30 && r > 0.0 && r < 1.0e30)) { return src; }
+    src.side = lens_light_perp(edge)*(r/len);
+    let fixed = lens_capsule_cuts(edge,r,len,bounds);
+    var count = 0u;
+    for (var i = 0u; i < 8u; i++) {
+        let y = fixed[i];
+        // Keep the original min chain for signed-zero ties, including a tie
+        // at the upper bound. Ordinary equal endpoints add no interval.
+        if (y == 0.0 && y > bounds.y && y <= bounds.w) { return src; }
+        if (!(y > bounds.y && y < bounds.w)) { continue; }
+        var j = count;
+        while (j > 0u && src.cuts[j-1u] > y) { j--; }
+        if (j > 0u && src.cuts[j-1u] == y) { continue; }
+        for (var k = count; k > j; k--) { src.cuts[k] = src.cuts[k-1u]; }
+        src.cuts[j] = y;
+        count++;
+    }
+    src.count = count;
+    return src;
+}
+
 fn lens_clipped_ggx(light: UiLight, shape: LensRegularArea, bounds: vec4f, a: f32, contact: vec3f) -> f32 {
-    return lens_ellipse_ggx(light,shape,bounds,a,contact,vec2f(1.0,0.0),1.0);
+    return lens_ellipse_ggx(light,shape,bounds,a,contact,vec2f(1.0,0.0),1.0,LENS_SOURCE_MISS);
 }
 
 fn lens_ellipse_ggx(light: UiLight, shape: LensRegularArea, bounds: vec4f, a: f32,
-                    contact: vec3f, axis: vec2f, stretch: f32) -> f32 {
+                    contact: vec3f, axis: vec2f, stretch: f32, source_slot: u32) -> f32 {
+    return lens_ellipse_integral(light,shape,bounds,a,contact,axis,stretch,source_slot,0u);
+}
+
+fn lens_ellipse_integral(light: UiLight, shape: LensRegularArea, bounds: vec4f, a: f32,
+                         contact: vec3f, axis: vec2f, stretch: f32, source_slot: u32, quality: u32) -> f32 {
     if (contact.z >= 1.0e30 || !(a > 0.0)) { return 0.0; }
     let segment = light.shape.x == 2.0;
+    let fading = segment && light.shape.y == 1.0;
+    // Horizontal bands split at geometry and contact, but an oblique
+    // fade can reach zero inside a band. Keep its endpoint-clustered rule.
+    let reduced = quality >= LENS_QUALITY_BALANCED && !fading;
+    let performance = quality == LENS_QUALITY_PERFORMANCE && !fading;
+    let minimal = quality == LENS_QUALITY_MINIMAL && !fading;
     let edge = shape.edge;
     let radii = vec2f(shape.inner,shape.outer);
-    // Partition at clip intersections and radial/cap extrema. In particular
-    // a tiny visible cap or annulus tip has its own interval and gets sampled.
+    var fixed_count = LENS_SOURCE_MISS;
+    if (source_slot != LENS_SOURCE_MISS) { fixed_count = lens_lamp_sources[source_slot].count; }
+    let packed = fixed_count != LENS_SOURCE_MISS;
+    var capsule_rows = packed;
+    var row_side = vec2f(0.0);
+    // Fallback partitions at the original clip and radial/cap extrema.
     var cuts: array<f32,14>;
-    cuts[0] = contact.y;
-    cuts[1] = shape.d.y;
     var count = 2u;
-    if (segment) {
-        // Capsule: the strip/cap joins and crossings of the vertical crop.
-        // The two outer cap extrema are already in the packed AABB.
-        let side = lens_light_perp(edge)*(shape.outer/max(length(edge),1.0e-20));
-        let left = lens_clip_capsule_chord(edge.yx,shape.outer,bounds.x);
-        let right = lens_clip_capsule_chord(edge.yx,shape.outer,bounds.z);
-        cuts[2] = side.y;
-        cuts[3] = -side.y;
-        cuts[4] = edge.y+side.y;
-        cuts[5] = edge.y-side.y;
-        cuts[6] = left.x;
-        cuts[7] = left.y;
-        cuts[8] = right.x;
-        cuts[9] = right.y;
-        count = 10u;
+    if (packed) {
+        count += fixed_count;
+        row_side = lens_lamp_sources[source_slot].side;
     } else {
-        for (var i = 0u; i < 2u; i++) {
-            let r = radii[i];
-            if (!(r > 0.0)) { continue; }
-            cuts[count] = -r;
-            cuts[count+1u] = r;
-            count += 2u;
-            for (var side = 0u; side < 2u; side++) {
-                let chord = lens_clip_chord(vec2f(0.0),r,bounds[2u*side]);
-                cuts[count] = chord.x;
-                cuts[count+1u] = chord.y;
+        let edge_len = length(edge);
+        capsule_rows = edge_len > 0.0 && radii.x == 0.0;
+        if (edge_len > 0.0) { row_side = lens_light_perp(edge)*(shape.outer/edge_len); }
+        cuts[0] = contact.y;
+        cuts[1] = shape.d.y;
+        if (segment) {
+            // Strip/cap joins and crossings of both vertical crop planes.
+            let fixed = lens_capsule_cuts(edge,shape.outer,edge_len,bounds);
+            for (var i = 0u; i < 8u; i++) { cuts[i+2u] = fixed[i]; }
+            count = 10u;
+        } else {
+            for (var i = 0u; i < 2u; i++) {
+                let r = radii[i];
+                if (!(r > 0.0)) { continue; }
+                cuts[count] = -r;
+                cuts[count+1u] = r;
                 count += 2u;
+                for (var side = 0u; side < 2u; side++) {
+                    let chord = lens_clip_chord(vec2f(0.0),r,bounds[2u*side]);
+                    cuts[count] = chord.x;
+                    cuts[count+1u] = chord.y;
+                    count += 2u;
+                }
             }
         }
     }
@@ -657,37 +751,72 @@ fn lens_ellipse_ggx(light: UiLight, shape: LensRegularArea, bounds: vec4f, a: f3
     let sy = stretch/sx;
     let h = length(vec2f(a,stretch*sqrt(contact.z)))/sy;
     var y0 = bounds.y;
+    if (!(y0 < bounds.w)) { return 0.0; }
+    // Reduced tiers use constant rules. Keep Full's original
+    // once-per-receiver f32 trig, multiplication order and cosine map.
+    let regular_count = select(select(12u,6u,reduced),2u,performance);
+    let tap_count = select(regular_count,1u,minimal);
+    var taps: array<vec2f,12>;
+    if (!reduced) {
+        for (var i = 0u; i < 12u; i++) {
+            let angle = LENS_LIGHT_PI*(f32(i)+0.5)/12.0;
+            taps[i] = vec2f(cos(angle),sin(angle));
+        }
+    }
     var sum = 0.0;
+    var cursor = 0u;
     for (var band = 0u; band <= count && y0 < bounds.w; band++) {
         var y1 = bounds.w;
-        for (var i = 0u; i < count; i++) {
-            if (cuts[i] > y0) { y1 = min(y1,cuts[i]); }
+        if (packed) {
+            // Same dynamic order as the full scan. Consume a fixed cut only
+            // when this band reaches it; the cursor always points above y0.
+            if (contact.y > y0) { y1 = min(y1,contact.y); }
+            if (shape.d.y > y0) { y1 = min(y1,shape.d.y); }
+            if (cursor < fixed_count) {
+                let fixed = lens_lamp_sources[source_slot].cuts[cursor];
+                if (fixed <= y1) {
+                    y1 = fixed;
+                    cursor++;
+                }
+            }
+        } else {
+            for (var i = 0u; i < count; i++) {
+                if (cuts[i] > y0) { y1 = min(y1,cuts[i]); }
+            }
         }
         // Transform by the projected lobe width even for a very narrow peak.
-        // The cosine map clusters nodes near both ends of each angular band
-        // to resolve the square-root variation at a circle tangent.
         let dy0 = y0-shape.d.y;
         let dy1 = y1-shape.d.y;
         let theta0 = atan2(dy0,h);
         let span = atan2(h*(y1-y0),h*h+dy0*dy1);
-        for (var i = 0u; i < 12u; i++) {
-            let angle = LENS_LIGHT_PI*(f32(i)+0.5)/12.0;
-            let theta = theta0+(0.5-0.5*cos(angle))*span;
+        for (var i = 0u; i < tap_count; i++) {
+            var tap: vec2f;
+            if (minimal) { tap = LENS_AREA_GL1; }
+            else if (performance) { tap = LENS_AREA_GL2[i]; }
+            else if (reduced) { tap = LENS_AREA_GL6[i]; }
+            else { tap = vec2f(0.5-0.5*taps[i].x,(LENS_LIGHT_PI/48.0)*taps[i].y); }
+            let theta = theta0+tap.x*span;
             let dy = clamp(h*tan(theta),dy0,dy1);
             let y = clamp(shape.d.y+dy,y0,y1);
-            let row = lens_clip_intervals(edge,radii,y,bounds.xz);
+            var row: vec4f;
+            if (capsule_rows) {
+                let chord = lens_clip_capsule_prepared(edge,row_side,radii.y,y);
+                row = vec4f(max(bounds.x,chord.x),min(bounds.z,chord.y),1.0,-1.0);
+            } else {
+                row = lens_clip_intervals(edge,radii,y,bounds.xz);
+            }
             if (row.x >= row.y && row.z >= row.w) { continue; }
             let row_h = length(vec2f(a,sy*dy));
             let x = shape.d.x-(shear/sx)*dy;
             var mass = lens_clip_ggx_chord(sx*(row.xy-x),0.0,row_h)+lens_clip_ggx_chord(sx*(row.zw-x),0.0,row_h);
-            if (segment && light.shape.y == 1.0 && row.x < row.y) {
+            if (fading && row.x < row.y) {
                 // Exact across a row for a vertical rail; use the nearest X
                 // in the metric for the oblique capsule's emission profile.
                 mass *= lens_profile(light,light.position.xy+vec2f(clamp(x,row.x,row.y),y));
             }
             // dy/dtheta = (h²+dy²)/h, applied to sy*a²/(2*row_h³).
             let metric = length(vec2f(h,dy))/row_h;
-            sum += (LENS_LIGHT_PI/48.0)*sin(angle)*span*(a/row_h)*(a/row_h)*(sy*row_h/h)*metric*metric*mass;
+            sum += tap.y*span*(a/row_h)*(a/row_h)*(sy*row_h/h)*metric*metric*mass;
         }
         y0 = y1;
     }

@@ -4,11 +4,6 @@ import { DEFAULT_QUESTION_SETTINGS, QUESTION_SETTINGS_MAX_BYTES, validateQuestio
 import { settleJsonQueue, writeAtomicJson } from './atomic-json-file'
 
 export function questionSettingsFilePath(userData: string): string { return join(userData, 'pion-questions.json') }
-export function assertQuestionSettingsOwner(event: Electron.IpcMainInvokeEvent, ownerId: number | undefined): void {
-  if (event.sender.id !== ownerId || event.senderFrame !== event.sender.mainFrame || event.sender.isDestroyed()) {
-    throw new Error('只允许所属主窗口操作 AI 提问设置')
-  }
-}
 
 /** Deadlines stop waiting, not disk operations. Actual pending retains its slot. */
 export class QuestionSettingsStore {

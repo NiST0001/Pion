@@ -3,6 +3,7 @@ use std::{fs,io::{Read,Write},path::PathBuf,process::{Child,Command,Stdio},
     sync::{Arc,atomic::{AtomicBool,Ordering},mpsc::{self,Receiver,SyncSender,TryRecvError}},
     thread::{self,JoinHandle},time::Duration};
 use serde_json::{Value,json};
+use gpui_base::async_util::{self,Sender};
 use crate::clipboard_transfer::{self,Namespace,Staged};
 #[path = "text_transport.rs"]
 pub(crate) mod text_transport;
@@ -67,6 +68,21 @@ fn queue_write(tx:&Option<SyncSender<WriteFrame>>,bytes:Vec<u8>,control:bool)->b
     tx.as_ref().is_some_and(|tx|tx.try_send(WriteFrame {bytes,control}).is_ok())
 }
 
+pub type HistoryWakeReceiver=async_util::Receiver<()>;
+
+// gpui-base exposes an async unbounded channel. The guardian is its sole
+// producer and only sends into an empty queue, so at most one hint is buffered.
+pub(crate) struct HistoryWakeSender(Sender<()>);
+impl HistoryWakeSender {
+    pub(crate) fn channel()->(Self,HistoryWakeReceiver) {
+        let (tx,rx)=async_util::unbounded();
+        (Self(tx),rx)
+    }
+    fn signal(&self) {
+        if self.0.is_empty() {let _=self.0.try_send(());}
+    }
+}
+
 pub struct ReadOnlyClient {
     commands:SyncSender<ReadCommand>,events:Receiver<ClientEvent>,closed:Receiver<Result<CloseReceipt,CloseFailure>>,
     closing:Arc<AtomicBool>,guardian:Option<JoinHandle<()>>,epoch:u64,mode:AgentMode,
@@ -74,12 +90,15 @@ pub struct ReadOnlyClient {
 }
 impl ReadOnlyClient {
     pub fn spawn(paths:ReadOnlyPaths,epoch:u64)->Result<Self,&'static str> {
-        Self::spawn_mode(paths,epoch,AgentMode::ReadOnly)
+        Self::spawn_mode(paths,epoch,AgentMode::ReadOnly,None)
     }
     pub fn spawn_interactive(paths:ReadOnlyPaths,epoch:u64)->Result<Self,&'static str> {
-        Self::spawn_mode(paths,epoch,AgentMode::Interactive)
+        Self::spawn_interactive_with_history_wake(paths,epoch,None)
     }
-    fn spawn_mode(paths:ReadOnlyPaths,epoch:u64,mode:AgentMode)->Result<Self,&'static str> {
+    pub(crate) fn spawn_interactive_with_history_wake(paths:ReadOnlyPaths,epoch:u64,history_wake:Option<HistoryWakeSender>)->Result<Self,&'static str> {
+        Self::spawn_mode(paths,epoch,AgentMode::Interactive,history_wake)
+    }
+    fn spawn_mode(paths:ReadOnlyPaths,epoch:u64,mode:AgentMode,history_wake:Option<HistoryWakeSender>)->Result<Self,&'static str> {
         paths.validate()?;
         if mode==AgentMode::ReadOnly && (paths.preview_executable.is_some() || paths.external_opener.is_some() || paths.node_pty_root.is_some() || paths.notification_executable.is_some()) {return Err("read-only system executable forbidden");}
         if epoch==0 {return Err("missing connection epoch");}
@@ -89,7 +108,7 @@ impl ReadOnlyClient {
         let closing=Arc::new(AtomicBool::new(false)); let stop=closing.clone();
         // The guardian exists before Child::spawn; no child is handed to a failing thread spawn.
         let guardian=thread::Builder::new().name("pion-readonly-owner".into()).spawn(move || {
-            let result=own(paths,epoch,rx,tx,stop,mode);
+            let result=own(paths,epoch,rx,tx,stop,mode,history_wake);
             let _=close_tx.send(result);
         }).map_err(|_|"guardian start failed")?;
         Ok(Self {commands,events,closed,closing,guardian:Some(guardian),epoch,mode,close_result:None,close_delivered:false})
@@ -188,8 +207,17 @@ fn configure_command(command:&mut Command,paths:&ReadOnlyPaths,mode:AgentMode) {
 // Only the guardian blocks here, never the UI. Keep the bounded queue and
 // propagate pressure to the pipe reader instead of retiring on an ordinary burst.
 fn publish(tx:&SyncSender<ClientEvent>,event:ClientEvent)->bool {tx.send(event).is_ok()}
+fn publish_reply(tx:&SyncSender<ClientEvent>,method:AgentMethod,event:ClientEvent,
+    history_wake:Option<&HistoryWakeSender>,closing:&AtomicBool)->bool {
+    if !publish(tx,event) {return false;}
+    // Hints never carry a receipt or affect backpressure, pending or close.
+    if method==AgentMethod::HistoryPage && !closing.load(Ordering::SeqCst)
+        && let Some(wake)=history_wake {wake.signal();}
+    true
+}
 fn failure(epoch:u64,pid:Option<u32>,code:&'static str)->CloseFailure {CloseFailure {epoch,pid,code}}
-fn own(paths:ReadOnlyPaths,epoch:u64,commands:Receiver<ReadCommand>,events:SyncSender<ClientEvent>,closing:Arc<AtomicBool>,mode:AgentMode)
+fn own(paths:ReadOnlyPaths,epoch:u64,commands:Receiver<ReadCommand>,events:SyncSender<ClientEvent>,closing:Arc<AtomicBool>,mode:AgentMode,
+    history_wake:Option<HistoryWakeSender>)
     ->Result<CloseReceipt,CloseFailure> {
     // Before Child::spawn there is no process/stdio receipt to issue; preserve
     // the original pid=None startup failures, including an already-retired start.
@@ -258,7 +286,7 @@ fn own(paths:ReadOnlyPaths,epoch:u64,commands:Receiver<ReadCommand>,events:SyncS
         drop(stderr);let _=stderr_events.send(IoEvent::StderrEnd(eof));
     });
     drop(io_tx);
-    supervise(&mut child,epoch,pid,commands,events,closing,io_rx,Some(writer_tx),writer,reader,err_reader,!started,mode,clipboard)
+    supervise(&mut child,epoch,pid,commands,events,closing,io_rx,Some(writer_tx),writer,reader,err_reader,!started,mode,clipboard,history_wake.as_ref())
     }));
     match outcome {
         Ok(result)=>result,
@@ -284,8 +312,9 @@ fn reap_and_hold_unverified_io(child:&mut Child)->! {
 #[allow(clippy::too_many_arguments)]
 fn supervise(child:&mut Child,epoch:u64,pid:u32,commands:Receiver<ReadCommand>,events:SyncSender<ClientEvent>,closing:Arc<AtomicBool>,
     io:Receiver<IoEvent>,mut writer_tx:Option<SyncSender<WriteFrame>>,writer:JoinHandle<()>,reader:JoinHandle<()>,err_reader:JoinHandle<()>,mut bad:bool,mode:AgentMode,
-    clipboard:Option<(PathBuf,String)>)
+    clipboard:Option<(PathBuf,String)>,history_wake:Option<&HistoryWakeSender>)
     ->Result<CloseReceipt,CloseFailure> {
+    let reply=|method,event|publish_reply(&events,method,event,history_wake,&closing);
     let mut wire=match mode {
         AgentMode::ReadOnly=>Session::new_read_only(epoch),
         AgentMode::Interactive=>Session::new_interactive(epoch),
@@ -317,7 +346,7 @@ fn supervise(child:&mut Child,epoch:u64,pid:u32,commands:Receiver<ReadCommand>,e
             };
             let ack=command.method==AgentMethod::ClipboardAck && mode==AgentMode::Interactive && !stopped;
             if !ready || (closing.load(Ordering::SeqCst) && !ack) || bad {
-                if !publish(&events,ClientEvent::Rejected {ticket:command.ticket}){bad=true;} continue;
+                if !reply(command.method,ClientEvent::Rejected {ticket:command.ticket}){bad=true;} continue;
             }
             let params=if let Some((mime,bytes))=command.clipboard {
                 let prepared=(|| {
@@ -339,7 +368,7 @@ fn supervise(child:&mut Child,epoch:u64,pid:u32,commands:Receiver<ReadCommand>,e
             match text_transfers.start(&mut wire,command.method,&params,command.ticket) {
                 Ok(Some(frame))=>{if !queue_write(&writer_tx,frame,false){bad=true;}continue;},
                 Ok(None)=>{},
-                Err(_)=>{if !publish(&events,ClientEvent::Rejected {ticket:command.ticket}){bad=true;}continue;},
+                Err(_)=>{if !reply(command.method,ClientEvent::Rejected {ticket:command.ticket}){bad=true;}continue;},
             }
             match wire.read(command.method,params,command.ticket) {
                 Ok((_,frame))=>if !queue_write(&writer_tx,frame,ack){
@@ -355,7 +384,7 @@ fn supervise(child:&mut Child,epoch:u64,pid:u32,commands:Receiver<ReadCommand>,e
                         let (_,file)=staged.take().expect("staged transfer");
                         if namespace.as_ref().expect("created namespace").remove(&file).is_err(){bad=true;break;}
                     }
-                    if !publish(&events,ClientEvent::Rejected {ticket:command.ticket}){bad=true;}
+                    if !reply(command.method,ClientEvent::Rejected {ticket:command.ticket}){bad=true;}
                 },
             }
         }
@@ -387,7 +416,7 @@ fn supervise(child:&mut Child,epoch:u64,pid:u32,commands:Receiver<ReadCommand>,e
                         let (_,file)=staged.take().expect("matched transfer");
                         if namespace.as_ref().expect("created namespace").remove(&file).is_err(){bad=true;continue;}
                     }
-                    if !publish(&events,ClientEvent::Response(response)){bad=true;}
+                    if !reply(response.method,ClientEvent::Response(response)){bad=true;}
                 },
                 Ok(event@Incoming::Event {..})=>if !publish(&events,ClientEvent::Domain(event)){bad=true;},
                 Err(_)=>{let _=publish(&events,ClientEvent::Fault {epoch,code:"protocol retired"});bad=true;},
@@ -446,6 +475,44 @@ mod tests {
         }
     }
     use super::*;
+    #[test]
+    fn history_wake_coalesces_only_enqueued_receipts_without_affecting_delivery() {
+        let (tx,events)=mpsc::sync_channel(8);
+        let (wake,hints)=HistoryWakeSender::channel();
+        let (_other_wake,other_hints)=HistoryWakeSender::channel();
+        let closing=AtomicBool::new(false);
+        let history=AgentMethod::HistoryPage;
+        let page=Response {connection_epoch:3,ticket:2,id:11,method:history,result:Ok(Value::Null)};
+        let send=|method,event|publish_reply(&tx,method,event,Some(&wake),&closing);
+        assert!(send(AgentMethod::HistoryIndex,ClientEvent::Rejected {ticket:1}));
+        assert!(hints.try_recv().is_err());
+        assert!(send(history,ClientEvent::Response(page.clone())));
+        assert!(send(history,ClientEvent::Rejected {ticket:3}));
+        assert_eq!(hints.len(),1);
+        assert!(hints.try_recv().is_ok());
+        assert!(other_hints.try_recv().is_err());
+        assert!(matches!(events.try_recv(),Ok(ClientEvent::Rejected {ticket:1})));
+        assert!(matches!(events.try_recv(),Ok(ClientEvent::Response(response)) if response==page));
+        assert!(matches!(events.try_recv(),Ok(ClientEvent::Rejected {ticket:3})));
+        assert!(events.try_recv().is_err());
+
+        assert!(send(history,ClientEvent::Rejected {ticket:4}));
+        assert!(hints.try_recv().is_ok());
+        assert!(matches!(events.try_recv(),Ok(ClientEvent::Rejected {ticket:4})));
+        closing.store(true,Ordering::SeqCst);
+        assert!(send(history,ClientEvent::Rejected {ticket:5}));
+        assert!(hints.try_recv().is_err());
+        assert!(matches!(events.try_recv(),Ok(ClientEvent::Rejected {ticket:5})));
+        closing.store(false,Ordering::SeqCst);
+        drop(events);
+        assert!(!send(history,ClientEvent::Rejected {ticket:6}));
+        assert!(hints.try_recv().is_err());
+
+        drop(hints);
+        let (tx,events)=mpsc::sync_channel(1);
+        assert!(publish_reply(&tx,history,ClientEvent::Rejected {ticket:7},Some(&wake),&closing));
+        assert!(matches!(events.try_recv(),Ok(ClientEvent::Rejected {ticket:7})));
+    }
     #[test]
     #[ignore = "requires explicit isolated PION_READONLY_TEST_NODE/ENTRY/ROOT; no GUI or SDK client"]
     fn real_read_only_child_closes_all_stdio_and_releases_its_profile() {

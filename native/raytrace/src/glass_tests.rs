@@ -28,13 +28,14 @@ fn lens_uses_distinct_registered_surfaces_and_protects_reflection_and_core() {
     let optics = include_str!("shaders/lens_optics.wgsl");
     let resolve = include_str!("shaders/resolve.wgsl");
     assert!(optics.contains("vec4u(lens_input.x, ui_material.indices.x, ui_style.indices.xy)"));
-    assert!(optics.contains("p.data.w == 3000u + slot"));
+    assert!(include_str!("shaders/lens_geometry.wgsl").contains("p.data.w == 3000u + slot"));
     assert!(optics.contains("if (!lens_registered(p, slot)) { continue; }"));
     assert!(optics.contains("if (z > nearest_z)"));
     assert!(optics.contains("guide = vec4f(front.normal.xy, LENS_CAMERA_Z - z, f32(id))"));
     assert!(optics.contains("transmitted + reflected"));
-    assert!(optics.contains("textureStore(out_reflection, pixel, lens_hdr(reflected))"));
-    assert!(resolve.contains("tone_exposed(reflected*max(u.look.x,0.0)+exposed_core)"));
+    assert!(optics.contains("var reflection = lens_hdr(reflected)"));
+    assert!(optics.contains("textureStore(out_reflection, pixel, reflection)"));
+    assert!(resolve.contains("reflected*max(u.look.x,0.0)+front.exposed"));
 }
 
 #[test]

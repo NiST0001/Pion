@@ -55,8 +55,9 @@ describe('private native draft journal', () => {
     await next.shutdown()
   })
 
-  it('accepts reassembled draft text and retains NUL validation', () => {
-    expect(() => parseNativeDraftParams('drafts.save', save(0, 'x'.repeat(2 * 1024 * 1024)))).not.toThrow()
+  it('accepts large draft text within the raw JSON boundary and retains NUL validation', () => {
+    expect(() => parseNativeDraftParams('drafts.save', save(0, 'x'.repeat(256 * 1024)))).not.toThrow()
+    expect(() => parseNativeDraftParams('drafts.save', save(0, 'x'.repeat(2 * 1024 * 1024)))).toThrow()
     expect(() => parseNativeDraftParams('drafts.save', save(0, 'a\0b'))).toThrow()
   })
 
@@ -76,6 +77,30 @@ describe('private native draft journal', () => {
     await expect(third.save(save(), empty, guard)).rejects.toThrow()
     await third.save(save(2, 'new'), empty, guard)
     await third.shutdown()
+  })
+
+  it('cold discards only an exact local key and CAS; untouched blank drafts create no journal', async () => {
+    const store = new NativeDraftStore(root)
+    const peer = { ...key, cwd: '/other-worktree' } // Same UUID, distinct key.
+    const discard = (expectedRevision: number, target = key) => raw({ key: target, expectedRevision })
+    expect(await store.discardLocal(discard(0), guard)).toEqual({ key, revision: 0, present: false })
+    await expect(fs.stat(join(root, 'native-drafts'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await store.save(save(), empty, guard)
+    await store.save(raw({ ...JSON.parse(save()), key: peer }), empty, guard)
+    await store.save(save(1, 'newer'), empty, guard)
+    await store.shutdown()
+
+    const cold = new NativeDraftStore(root)
+    await expect(cold.discardLocal(discard(1), guard)).rejects.toThrow()
+    expect(await cold.discardLocal(discard(2), guard)).toEqual({ key, revision: 3, present: false })
+    const published = await fs.readFile(metadata(), 'utf8')
+    expect(await cold.discardLocal(discard(3), guard)).toEqual({ key, revision: 3, present: false })
+    expect(await fs.readFile(metadata(), 'utf8')).toBe(published)
+    await cold.shutdown()
+    const reopened = new NativeDraftStore(root)
+    expect(await reopened.list(guard)).toEqual([{ key: peer, revision: 1, present: true }])
+    expect((await reopened.load(peer, guard)).snapshot?.text).toBe('draft')
+    await reopened.shutdown()
   })
 
   it('persists original image/reference snapshots, restores fresh IDs and never reopens source files', async () => {
@@ -107,7 +132,8 @@ describe('private native draft journal', () => {
   it('preserves a leading BOM in an already decoded private reference snapshot', async () => {
     const content = '\ufeffkept after File.text decoding'
     const store = new NativeDraftStore(root)
-    await store.save(save(), () => ({ attachments: [], references: [{ name: 'source.txt', path: 'source.txt', content }] }), guard)
+    const params = raw({ ...JSON.parse(save()), referenceIds: ['reference-00000000-0000-4000-8000-000000000000'] })
+    await store.save(params, () => ({ attachments: [], references: [{ name: 'source.txt', path: 'source.txt', content }] }), guard)
     await store.shutdown()
     const reopened = new NativeDraftStore(root)
     expect((await reopened.load(key, guard)).snapshot?.references[0].content).toBe(content)

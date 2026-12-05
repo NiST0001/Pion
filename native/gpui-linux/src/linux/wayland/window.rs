@@ -2,7 +2,7 @@ use std::{
     cell::{Cell, Ref, RefCell, RefMut},
     ffi::c_void,
     ptr::NonNull,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::Arc,
     time::Instant,
 };
@@ -15,7 +15,7 @@ use raw_window_handle as rwh;
 use wayland_backend::client::ObjectId;
 use wayland_client::WEnum;
 use wayland_client::{
-    Proxy,
+    Connection, Proxy,
     protocol::{wl_callback, wl_output, wl_seat, wl_surface},
 };
 use wayland_protocols::wp::viewporter::client::wp_viewport;
@@ -757,9 +757,87 @@ enum FrameLoop {
     Scheduled,
     RetryScheduled,
     Parked,
+    StartupPaused,
+    StartupUnmapped,
 }
 
-pub(crate) struct WaylandWindow(pub WaylandWindowStatePtr);
+impl FrameLoop {
+    fn startup_parked(self) -> bool {
+        matches!(self, Self::StartupPaused | Self::StartupUnmapped)
+    }
+}
+
+pub(crate) struct WaylandWindow(pub Rc<WaylandWindowStatePtr>);
+
+thread_local! {
+    static STARTUP_TOPLEVELS: RefCell<FxHashMap<rwh::RawWindowHandle, Weak<WaylandWindowStatePtr>>> =
+        RefCell::new(FxHashMap::default());
+}
+
+/// Startup-only control of an owned Wayland toplevel. It never extends the
+/// lifetime of the platform window, surface, connection or GPU.
+#[derive(Clone)]
+pub struct StartupToplevel(Weak<WaylandWindowStatePtr>);
+
+pub fn startup_toplevel(window: &impl rwh::HasWindowHandle) -> Option<StartupToplevel> {
+    let handle = window.window_handle().ok()?.as_raw();
+    STARTUP_TOPLEVELS.with(|windows| windows.borrow().get(&handle).cloned().map(StartupToplevel))
+}
+
+impl StartupToplevel {
+    /// Bind the shutdown barrier to the surface's original GPU before drawing.
+    pub fn shared_gpu(&self) -> Option<(gpui_wgpu::wgpu::Device, std::sync::Arc<gpui_wgpu::DeviceErrorState>)> {
+        self.0.upgrade()?.state.borrow().renderer.as_ref()?.shared_gpu()
+    }
+
+    /// Called on a separate foreground turn after the shell's real present.
+    pub fn park(&self) -> bool {
+        let Some(window) = self.0.upgrade() else { return false; };
+        let mut state = window.state.borrow_mut();
+        if !matches!(state.presentation, PresentationState::Presented | PresentationState::RetryAfterPresent)
+            || window.frame_loop.get().startup_parked()
+        {
+            return false;
+        }
+        // A wl_callback has no client-side destroy request. Retire its identity:
+        // a late done must not consume the callback for the first material frame.
+        state.pending_frame_callback = None;
+        state.resize_throttle = false;
+        window.scheduled_frame_at.set(None);
+        window.frame_loop.set(FrameLoop::StartupPaused);
+        true
+    }
+
+    /// Reopen scheduling and wake for the owner's one explicit GPUI refresh.
+    /// Wayland has no GPUI invalidator waker; setting the dirty bit alone won't
+    /// wake a parked window. Do not arm a wl_callback or commit here.
+    pub fn wake_refresh(&self) {
+        let Some(window) = self.0.upgrade() else { return; };
+        if window.frame_loop.get() == FrameLoop::StartupPaused {
+            window.frame_loop.set(FrameLoop::Parked);
+        }
+        window.schedule_frame();
+    }
+
+    /// Permanently unmap the parked shell. Do not destroy the Wayland objects
+    /// that WGPU and the original window still own. No GPUI callbacks run here.
+    pub fn unmap(&self) {
+        let Some(window) = self.0.upgrade() else { return; };
+        if window.frame_loop.get() != FrameLoop::StartupPaused {
+            return;
+        }
+        window.frame_loop.set(FrameLoop::StartupUnmapped);
+        let mut state = window.state.borrow_mut();
+        state.visibility = WindowVisibility::Hidden;
+        state.surface.attach(None, 0, 0);
+        state.surface.commit();
+        // Try to send immediately, including before App-quit joins the worker.
+        // During WM close the running event loop can also flush a full socket.
+        if let Some(backend) = state.surface.backend().upgrade() {
+            let _ = Connection::from_backend(backend).flush();
+        }
+    }
+}
 pub enum ImeInput {
     InsertText(String),
     SetMarkedText(String),
@@ -770,6 +848,10 @@ pub enum ImeInput {
 impl Drop for WaylandWindow {
     fn drop(&mut self) {
         self.0.frame_loop.set(FrameLoop::Parked);
+        if let Ok(handle) = rwh::HasWindowHandle::window_handle(self) {
+            let _ = STARTUP_TOPLEVELS
+                .try_with(|windows| windows.borrow_mut().remove(&handle.as_raw()));
+        }
 
         let mut state = self.0.state.borrow_mut();
         let surface_id = state.surface.id();
@@ -860,7 +942,7 @@ impl WaylandWindow {
             .map(|viewporter| viewporter.get_viewport(&surface, &globals.qh, ()));
 
         let frame_ping = globals.frame_ping.clone();
-        let this = Self(WaylandWindowStatePtr {
+        let this = Self(Rc::new(WaylandWindowStatePtr {
             state: Rc::new(RefCell::new(WaylandWindowState::new(
                 handle,
                 surface.clone(),
@@ -878,7 +960,15 @@ impl WaylandWindow {
             frame_loop: Rc::new(Cell::new(FrameLoop::Unconfigured)),
             frame_ping,
             scheduled_frame_at: Rc::new(Cell::new(None)),
-        });
+        }));
+
+        if this.0.toplevel().is_some()
+            && let Ok(handle) = rwh::HasWindowHandle::window_handle(&this)
+        {
+            STARTUP_TOPLEVELS.with(|windows| {
+                windows.borrow_mut().insert(handle.as_raw(), Rc::downgrade(&this.0));
+            });
+        }
 
         // Kick things off
         surface.commit();
@@ -936,9 +1026,17 @@ impl WaylandWindowStatePtr {
     }
 
     pub fn frame(&self, signal_at: Option<Instant>, signal_source: FrameRequestSource) {
+        if self.frame_loop.get().startup_parked() {
+            return;
+        }
         self.frame_loop.set(FrameLoop::Ticking);
         let mut state = self.state.borrow_mut();
         state.resize_throttle = false;
+        if state.renderer.as_ref().is_some_and(WgpuRenderer::shared_gpu_failed) {
+            // Skip GPUI prepaint too: it can allocate from the now-broken atlas.
+            self.frame_loop.set(FrameLoop::Parked);
+            return;
+        }
         // GPUI may throttle this tick without calling draw, so leave the request
         // latched until a draw actually reaches the renderer.
         let force_render = state.redraw_requested;
@@ -966,7 +1064,7 @@ impl WaylandWindowStatePtr {
         let mut state = self.state.borrow_mut();
 
         let frame_loop = self.frame_loop.get();
-        if frame_loop == FrameLoop::AwaitingCallback {
+        if frame_loop.startup_parked() || frame_loop == FrameLoop::AwaitingCallback {
             return;
         }
 
@@ -1006,10 +1104,15 @@ impl WaylandWindowStatePtr {
         self.frame_loop.set(FrameLoop::Parked);
     }
 
-    pub fn frame_callback_fired(&self, signal_at: Option<Instant>) {
-        // Another wl_surface commit may have carried this callback while a retry
-        // timer owned the render-loop wakeup.
-        self.state.borrow_mut().pending_frame_callback = None;
+    pub fn frame_callback_fired(&self, callback: &wl_callback::WlCallback, signal_at: Option<Instant>) {
+        // An old shell callback can arrive even after a new callback is armed.
+        // Only the matching object can consume the current slot.
+        let mut state = self.state.borrow_mut();
+        if state.pending_frame_callback.as_ref() != Some(callback) {
+            return;
+        }
+        state.pending_frame_callback = None;
+        drop(state);
         if self.frame_loop.get() == FrameLoop::AwaitingCallback {
             self.frame(signal_at, FrameRequestSource::NativeCallback);
         }
@@ -1087,6 +1190,10 @@ impl WaylandWindowStatePtr {
 
     pub fn handle_xdg_surface_event(&self, event: xdg_surface::Event) {
         if let xdg_surface::Event::Configure { serial } = event {
+            if self.frame_loop.get() == FrameLoop::StartupUnmapped {
+                self.state.borrow().surface_state.ack_configure(serial);
+                return;
+            }
             {
                 let mut state = self.state.borrow_mut();
                 if let Some(window_controls) = state.in_progress_window_controls.take() {
@@ -1110,11 +1217,14 @@ impl WaylandWindowStatePtr {
                     let visibility_changed = state.visibility != configure.visibility;
                     state.visibility = configure.visibility;
                     // Limit interactive resizes to once per vblank
-                    let throttled = configure.resizing && state.resize_throttle;
+                    // With no frame ticks during startup, keep the latest logical
+                    // size from every configure. WGPU defers the drawable resize.
+                    let can_throttle = configure.resizing && !self.frame_loop.get().startup_parked();
+                    let throttled = can_throttle && state.resize_throttle;
                     if throttled {
                         state.surface_state.ack_configure(serial);
                     } else {
-                        if configure.resizing {
+                        if can_throttle {
                             state.resize_throttle = true;
                         }
                         if !configure.fullscreen && !configure.maximized {
@@ -2009,12 +2119,20 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn draw(&self, scene: &Scene) {
+        if self.0.frame_loop.get().startup_parked() {
+            return;
+        }
         let mut state = self.borrow_mut();
         let state = &mut *state;
         let Some(renderer) = &mut state.renderer else {
             return;
         };
 
+        if renderer.shared_gpu_failed() {
+            // The registered owner retains the original GPU and handles quit.
+            // Do not start recovery or request another draw on its behalf.
+            return;
+        }
         if renderer.device_lost() {
             let raw_window = RawWindow {
                 window: state.surface.id().as_ptr().cast::<std::ffi::c_void>(),

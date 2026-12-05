@@ -139,8 +139,10 @@ impl BackendReading {
 
     pub fn scope(&self) -> Option<ReadingScope> { self.active.as_ref().map(|active| active.scope) }
     pub fn is_pending(&self) -> bool { self.pending.is_some() }
-    pub fn write_pending(&self) -> bool { self.pending.as_ref().is_some_and(|p| p.write.is_some()) }
-    pub fn write_unknown(&self) -> bool { self.unknown_write.is_some() }
+    #[cfg(test)]
+    fn write_pending(&self) -> bool { self.pending.as_ref().is_some_and(|p| p.write.is_some()) }
+    #[cfg(test)]
+    fn write_unknown(&self) -> bool { self.unknown_write.is_some() }
 
     /// Call after forwarding the owner's final poll batch, including any real
     /// Closed event. A remaining save has no reply path; keep its exact request

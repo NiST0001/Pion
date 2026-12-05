@@ -1,5 +1,6 @@
-import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs'
-import { isAbsolute, join, resolve } from 'node:path'
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { isBuiltin } from 'node:module'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { homedir } from 'node:os'
 
@@ -61,35 +62,187 @@ function lstatIfPresent(path) {
   return lstatSync(path, { throwIfNoEntry: false })
 }
 
-const nodeEntries = ['agent-sidecar', 'agent-runtime', 'policy-client']
-export const nativeNodeTools = ['node_modules/electron-vite/dist/index.js', 'node_modules/vite/dist/node/index.js']
+const nodeEntries = {
+  'agent-sidecar': 'src/host/agent-sidecar.ts',
+  'agent-runtime': 'src/main/agent-runtime.ts',
+  'policy-client': 'src/host/policy-client.ts'
+}
+export const NATIVE_ENTRIES = Object.freeze({
+  ...nodeEntries,
+  'profile-sidecar': 'src/host/profile-sidecar.ts',
+  'diagnostic-sidecar': 'src/host/dev-sidecar.mjs',
+  'data-migration': 'src/host/native-data-migration-entry.ts'
+})
+export const NATIVE_NODE_ONLY_ENTRIES = Object.freeze(['profile-sidecar', 'diagnostic-sidecar', 'policy-client'])
+export const NATIVE_ENTRY_EXPORTS = Object.freeze({
+  'policy-client': Object.freeze(['recordPermissionIntent', 'takePermissionIntent']),
+  'data-migration': Object.freeze(['createMigrationTool', 'createNativeDataMigration'])
+})
+const nodePackages = ['@earendil-works/pi-coding-agent', '@earendil-works/pi-ai', 'node-pty', 'typebox']
+export const nativeRuntimePackage = id => nodePackages.find(name => id === name || id.startsWith(`${name}/`))
+// Preserve the SDK's own import.meta.url, lazy package imports and worker URLs.
+const external = id => isBuiltin(id) || nativeRuntimePackage(id) !== undefined
+export const nativeNodeSupportsSdk = version => {
+  const [major, minor] = version.replace(/^v/, '').split('.').map(Number)
+  return major > 22 || (major === 22 && minor >= 19)
+}
+export const retiredUiSource = path => /(?:^|\/)src\/(?:(?:preload|renderer)(?:\/|$)|main\/index(?:\.[cm]?[jt]sx?)?$)/.test(path.replaceAll('\\', '/'))
+const chunkName = /^pion-chunk-[\w-]+\.mjs$/
+export const nativeViteEntry = 'node_modules/vite/dist/node/index.js'
+export const nativeDevEntryFiles = Object.freeze(Object.keys(nodeEntries).map(name => `${name}.mjs`))
+export const nativeDevOutputName = name => nativeDevEntryFiles.includes(name) || chunkName.test(name)
+export const nativeDevSourceName = name => !name.startsWith('.') && /\.(?:[cm]?[jt]s|json)$/.test(name)
+export const nativeDevExtraSource = 'scripts/native-node-pty.mjs'
 
-/** Worker entry: reuse this checkout's electron-vite main presets and entry naming. */
-export async function buildNativeNode(root, stage) {
-  process.env.NODE_ENV_ELECTRON_VITE = 'production'
-  // The preset chooses ESM using Electron's major version. Use local package metadata,
-  // so an inherited Electron override cannot emit CommonJS into our .mjs entries.
-  delete process.env.ELECTRON_MAJOR_VER
-  const [electronVite, vite] = await Promise.all(nativeNodeTools.map(path => import(pathToFileURL(join(root, path)))))
+function devSourceGuard(root) {
+  const src = join(root, 'src')
+  return {
+    name: 'pion-native-dev-source', enforce: 'pre',
+    load: { order: 'pre', handler(id) {
+      // Enforce this boundary on every build, including builds with no reusable cache key.
+      const path = relative(src, id)
+      const local = isAbsolute(id) && path && !isAbsolute(path) && !path.includes('?') &&
+        !path.split(sep).some(name => name.startsWith('.')) && nativeDevSourceName(path)
+      if (!(local || id === join(root, nativeDevExtraSource)) || realpathSync(id) !== id || !lstatIfPresent(id)?.isFile()) {
+        throw new Error(`Unexpected module outside the native dev source boundary: ${id}. Use a regular module under src.`)
+      }
+      return null
+    } }
+  }
+}
+
+function insideWorktree(root, absolute) {
+  const path = relative(root, absolute)
+  return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path)
+}
+
+export function nativeWorktreeRealpath(root, absolute) {
+  const path = realpathSync(absolute)
+  if (!insideWorktree(root, path)) {
+    throw new Error(`Path resolves outside this worktree: ${absolute}. Use a worktree-local file or link.`)
+  }
+  return path
+}
+
+export function nativeLocalDependency(root, path) {
+  const absolute = join(root, path)
+  nativeWorktreeRealpath(root, absolute)
+  return absolute
+}
+
+export function nativeEsbuildOverride(root, value) {
+  if (!value) return undefined
+  try {
+    const absolute = resolve(root, value)
+    const path = realpathSync(absolute)
+    // An explicit standalone executable may live elsewhere; a link may only target this worktree.
+    if (path !== absolute && !insideWorktree(root, path)) throw new Error('link resolves outside this worktree')
+    // esbuild itself treats this path as a sentinel and ignores it.
+    if (path === '/usr/bin/esbuild') throw new Error('esbuild ignores /usr/bin/esbuild as an override')
+    if (!lstatIfPresent(path)?.isFile()) throw new Error('not a regular file')
+    accessSync(path, constants.X_OK)
+    return path
+  } catch (error) {
+    throw new Error(`Invalid ESBUILD_BINARY_PATH ${JSON.stringify(value)}: ${error.message}. Set it to a local executable file or unset it.`)
+  }
+}
+
+export function requireNativeNodeVersion() {
+  if (!nativeNodeSupportsSdk(process.versions.node)) {
+    throw new Error(`Native workspace requires Node >= 22.19 for the Pi SDK; found ${process.versions.node}`)
+  }
+}
+
+export function ensureNativeOutputDirectory(path) {
+  try { mkdirSync(path) } catch (error) { if (error.code !== 'EEXIST') throw error }
+  if (!lstatIfPresent(path)?.isDirectory()) throw new Error(`Expected a local build directory without symlinks: ${path}`)
+}
+
+export function createNativeNodeStage(root) {
+  const out = join(root, 'out')
+  ensureNativeOutputDirectory(out)
+  return mkdtempSync(join(out, '.pion-native-build-'))
+}
+
+/** Build the worktree's Node graph without importing or starting the built entries. */
+export async function buildNativeNode(root, stage, { production = false, checkStageOwner } = {}) {
+  const initialStage = lstatSync(stage, { bigint: true, throwIfNoEntry: false })
+  if (!initialStage?.isDirectory() || (!production && realpathSync(stage) !== stage)) {
+    throw new Error(`Invalid native Node build stage: ${stage}`)
+  }
+  const { build } = await import(pathToFileURL(nativeLocalDependency(root, nativeViteEntry)))
+  checkStageOwner?.()
   const outDir = join(stage, 'main')
-  // electron-vite writes a timestamped ESM config beside its `root` while loading.
-  // Use a private root for that file; the explicit config and Vite sources stay in the checkout.
-  const { config } = await electronVite.resolveConfig({
-    root: stage, configFile: join(root, 'electron.vite.config.ts'),
-    cacheDir: join(stage, '.vite-cache'), build: { outDir: stage }
-  }, 'build', 'production')
-  const main = config?.main
-  const options = main?.build?.rollupOptions
-  const input = options?.input
-  if (!input || typeof input !== 'object' || Array.isArray(input) || nodeEntries.some(name => typeof input[name] !== 'string')) {
-    throw new Error('Current electron-vite main config must define agent-sidecar, agent-runtime and policy-client entries')
+  const entries = production ? NATIVE_ENTRIES : nodeEntries
+  const entryFiles = Object.keys(entries).map(name => `${name}.mjs`)
+  const result = await build({
+    root, mode: 'production', configFile: false, envFile: false, publicDir: false,
+    cacheDir: join(stage, '.vite-cache'), ssr: { target: 'node' },
+    // Dev output is a function of the named worktree inputs, never Vite env/config discovery.
+    ...(!production && { envPrefix: [], css: { postcss: { plugins: [] } }, esbuild: { tsconfigRaw: '{}' }, plugins: [devSourceGuard(root)] }),
+    build: {
+      ssr: true, target: 'node22', outDir, write: false, watch: null, emptyOutDir: false,
+      copyPublicDir: false, modulePreload: false, minify: false,
+      rollupOptions: {
+        input: Object.fromEntries(Object.entries(entries).map(([name, source]) => [name, join(root, source)])),
+        external,
+        // The generated gate imports policy-client by file URL and shares its state with the runtime.
+        preserveEntrySignatures: 'strict',
+        // Keep chunks next to entries: runtime lookup also uses the caller's import.meta.url.
+        output: { format: 'es', entryFileNames: '[name].mjs', chunkFileNames: 'pion-chunk-[hash].mjs' }
+      }
+    }
+  })
+  const outputs = new Map(result.output.map(chunk => [chunk.fileName, chunk]))
+  if (outputs.size !== result.output.length) throw new Error('Duplicate native Node output')
+  if (entryFiles.some(name => !outputs.get(name)?.isEntry)) throw new Error('Missing native Node entry output')
+  for (const [name, chunk] of outputs) {
+    if (chunk.type !== 'chunk' || (!entryFiles.includes(name) && !chunkName.test(name))) {
+      throw new Error(`Unexpected native Node output: ${name}`)
+    }
+    if (chunk.isEntry && (!entryFiles.includes(name) || (chunk.facadeModuleId &&
+        resolve(chunk.facadeModuleId) !== join(root, entries[name.slice(0, -4)])))) {
+      throw new Error(`Unexpected native Node entry source: ${name}`)
+    }
+    for (const id of chunk.moduleIds ?? []) {
+      if (retiredUiSource(id) || /(?:^|[\\/])node_modules[\\/]/.test(relative(root, id))) {
+        throw new Error(`Unexpected bundled native Node module: ${id}`)
+      }
+    }
+    for (const id of [...chunk.imports, ...chunk.dynamicImports]) {
+      if (!outputs.has(id) && !external(id)) throw new Error(`Unexpected native Node import: ${id}`)
+    }
   }
-  if (main.build.outDir !== outDir || [options.output].flat().some(output => output?.dir || output?.file)) {
-    throw new Error('Native Node build must write only to its own stage')
+  for (const [name, required] of Object.entries(NATIVE_ENTRY_EXPORTS)) {
+    const chunk = outputs.get(`${name}.mjs`)
+    if (chunk && required.some(exported => !chunk.exports.includes(exported))) {
+      throw new Error(`Native Node build stripped ${name} exports`)
+    }
   }
-  options.input = Object.fromEntries(nodeEntries.map(name => [name, input[name]]))
-  main.build.watch = null
-  await vite.build(main)
+  // Keep lightweight endpoints and the generated permission gate SDK-free, even through lazy chunks.
+  for (const entry of NATIVE_NODE_ONLY_ENTRIES) {
+    const name = `${entry}.mjs`
+    if (!outputs.has(name)) continue
+    const reachable = new Set([name])
+    for (const id of reachable) {
+      const chunk = outputs.get(id)
+      for (const dependency of [...chunk.imports, ...chunk.dynamicImports]) {
+        if (outputs.has(dependency)) reachable.add(dependency)
+        else if (!isBuiltin(dependency)) throw new Error(`${name} must remain independent of ${dependency}`)
+      }
+    }
+  }
+  if (!production) {
+    const current = lstatSync(stage, { bigint: true })
+    if (!current.isDirectory() || current.dev !== initialStage.dev || current.ino !== initialStage.ino || realpathSync(stage) !== stage) {
+      throw new Error('Native Node build stage changed during build')
+    }
+    checkStageOwner?.()
+  }
+  mkdirSync(outDir)
+  for (const [name, chunk] of outputs) writeFileSync(join(outDir, name), chunk.code, { flag: 'wx' })
+  // Stable entry files can be published after their content-addressed dependencies.
+  return [...outputs.keys()].filter(name => !entryFiles.includes(name)).concat(entryFiles)
 }
 
 export function nativeNodeOutputs(buildDir) {
@@ -97,18 +250,18 @@ export function nativeNodeOutputs(buildDir) {
   if (!lstatIfPresent(buildDir)?.isDirectory() || !lstatIfPresent(main)?.isDirectory()) {
     throw new Error(`Missing native Node build directory: ${main}`)
   }
-  return nodeEntries.map(name => {
+  return Object.keys(nodeEntries).map(name => {
     const file = join(main, `${name}.mjs`)
     if (!lstatIfPresent(file)?.isFile()) throw new Error(`Missing or unsafe native Node build output: ${file}`)
     return file
   })
 }
 
-/** Resolve the local Electron install's Linux userData and the SDK's actual agent root. */
+/** Resolve the existing Linux Pion profile and the SDK's actual agent root. */
 export function nativePionDirectories(getAgentDir) {
   const override = process.env.PION_USER_DATA_DIR?.trim()
   const config = process.env.XDG_CONFIG_HOME
-  // install-local.sh launches package.json (`name: pion`) with Electron; XDG_DATA_HOME is for install files.
+  // Preserve the established Linux profile location, separate from XDG_DATA_HOME.
   const userData = override ? resolve(override) : join(config && isAbsolute(config) ? config : join(homedir(), '.config'), 'pion')
   const agentDir = getAgentDir()
   if (!agentDir || agentDir.includes('\0') || !isAbsolute(userData)) throw new Error('Invalid Pion workspace directories')
@@ -128,7 +281,7 @@ export function nativeWorkspaceArguments(args, config = {}, defaultWorkspace) {
     const flag = args[index]
     if (flag === '--background-mode' && backgroundMode === undefined) {
       backgroundMode = args[++index]
-      if (!['dots', 'media', 'scene'].includes(backgroundMode)) throw new Error('--background-mode requires dots, media or scene')
+      if (!['dots', 'media'].includes(backgroundMode)) throw new Error('--background-mode requires dots or media')
     } else if (flag === '--interactive' && !interactive) interactive = true
     else if (flag === '--probe-only' && !probe) probe = true
     else if (flag === '--diagnostics' && !diagnostics) diagnostics = true
@@ -164,7 +317,8 @@ export function nativeWorkspaceArguments(args, config = {}, defaultWorkspace) {
     const ffmpeg = values.get('--ffmpeg') ?? config.ffmpegPath
     const ffprobe = values.get('--ffprobe') ?? config.ffprobePath
     if (!video && (values.has('--ffmpeg') || values.has('--ffprobe'))) throw new Error('video helpers require background video')
-    const selected = image !== undefined ? [['--background-image', image]] : video !== undefined ? [['--background-video', video], ['--ffmpeg', ffmpeg], ['--ffprobe', ffprobe]] : []
+    if (image === undefined && video === undefined) throw new Error('media mode requires an explicit background image or video')
+    const selected = image !== undefined ? [['--background-image', image]] : [['--background-video', video], ['--ffmpeg', ffmpeg], ['--ffprobe', ffprobe]]
     for (const [flag, value] of selected) {
       if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\0')) throw new Error(`${flag} requires an absolute path`)
     }
@@ -192,7 +346,11 @@ export function nativeWorkspaceArguments(args, config = {}, defaultWorkspace) {
   ] }
 }
 
-/** Local development cache locations only; no downloads or global configuration changes. */
+export function nativeCargoArguments(manifest) {
+  return ['build', '--offline', '--locked', '--manifest-path', manifest, '--bin', 'pion-native-dev']
+}
+
+/** Local build cache locations only; no downloads or global configuration changes. */
 export function nativeBuildRuntime(root, inherited = process.env, config = nativeRuntimeConfig(root)) {
   nativeCatalogArguments(config)
   nativeSystemArguments(config)

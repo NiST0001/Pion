@@ -68,7 +68,6 @@ export interface QueuedMessagesSnapshot {
   queueScope?: { backendId: string; revision: number; cwd: string; sessionPath?: string }
 }
 
-export type { PionApi } from './pion-api'
 export type { SubagentSettings } from './subagents'
 export type {
   DurableRunCheckpoint,
@@ -689,7 +688,3 @@ export function contentToolCalls(content: WireContentPart[]): WireToolCall[] {
     .filter((part) => part.type === 'toolCall')
     .map((part) => part as unknown as WireToolCall)
 }
-
-// ---------------------------------------------------------------------------
-// Preload API surface (implemented in src/preload, consumed via window.pion)
-// ---------------------------------------------------------------------------

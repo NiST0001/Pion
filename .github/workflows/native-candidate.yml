@@ -12,7 +12,7 @@ on:
         type: boolean
         default: true
       run_node_tests:
-        description: Run full domain suite and native Node fixture suite
+        description: Run retained backend and native Node fixture suites
         type: boolean
         default: true
       run_rust:
@@ -70,13 +70,9 @@ jobs:
       - name: Full TypeScript checks
         if: inputs.run_types
         run: npm run typecheck
-      - name: Full domain tests (no GUI/provider invocation intended)
+      - name: Backend and native Node fixture tests (headless)
         if: inputs.run_node_tests
         run: npm test
-      - name: Native Node fixture and candidate schema 2 checks
-        if: inputs.run_node_tests
-        shell: bash
-        run: node --test tests/native/*.test.mjs
       - name: Source scope receipt (no candidate or OS probing)
         run: node scripts/native-webview-audit.mjs
 

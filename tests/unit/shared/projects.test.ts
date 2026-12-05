@@ -2,7 +2,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { runInNewContext } from 'node:vm'
 
 const mocks = {
   userData: '',
@@ -322,73 +321,10 @@ describe('project persistence failures', () => {
   })
 })
 
+})
+
 // Evaluate the actual push function in isolation; no Electron application,
 // user configuration, backend, or Git process is started by this harness.
-function pushHarness() {
-  const source = readFileSync(new URL('../../../src/main/index.ts', import.meta.url), 'utf8')
-  const start = source.indexOf('let projectsPushRevision = 0')
-  const end = source.indexOf('\nfunction createWindow()', start)
-  const pending: Array<(value: ProjectMeta[]) => void> = []
-  const context = {
-    projects: { listGrouped: () => new Promise<ProjectMeta[]>((resolve) => pending.push(resolve)) },
-    projectsPush: vi.fn(), mainWindowId: 1
-  }
-  const push = runInNewContext(source.slice(start, end).replace('(): Promise<void>', '()') + '\npushProjects', context) as () => Promise<void>
-  return { push, pending, context }
-}
-
-describe('project push ordering', () => {
-  it('observes a failed background startup push without publishing an empty list', async () => {
-    const source = readFileSync(new URL('../../../src/main/index.ts', import.meta.url), 'utf8')
-    const start = source.indexOf('  void pushProjects().catch(')
-    const end = source.indexOf('\n', start)
-    const error = vi.fn()
-    let recorded!: () => void
-    const observed = new Promise<void>((resolve) => { recorded = resolve })
-    const pushProjects = vi.fn(async () => { throw new Error('private read failure') })
-    runInNewContext(source.slice(start, end), { pushProjects, console: { error: (...args: unknown[]) => { error(...args); recorded() } } })
-    await observed
-    expect(pushProjects).toHaveBeenCalledTimes(1)
-    expect(error).toHaveBeenCalledExactlyOnceWith('[pion] 项目列表读取失败，已保留原文件。')
-  })
-
-  it.each(['older-first', 'newer-first'])('publishes only the latest requested snapshot (%s)', async (order) => {
-    const h = pushHarness()
-    const old = h.push()
-    const latest = h.push()
-    if (order === 'older-first') {
-      h.pending[0]([meta(root)])
-      await old
-      expect(h.context.projectsPush).not.toHaveBeenCalled()
-    }
-    h.pending[1]([meta(root), meta(ordinary)])
-    await latest
-    if (order === 'newer-first') {
-      h.pending[0]([meta(root)])
-      await old
-    }
-    expect(h.context.projectsPush).toHaveBeenCalledExactlyOnceWith([meta(root), meta(ordinary)])
-  })
-
-  it('drops a late snapshot for a replaced or closed owner window', async () => {
-    const h = pushHarness()
-    const previous = h.context.projectsPush
-    const old = h.push()
-    h.context.mainWindowId = 2
-    h.context.projectsPush = vi.fn()
-    h.pending[0]([meta(root)])
-    await old
-    expect(previous).not.toHaveBeenCalled()
-    expect(h.context.projectsPush).not.toHaveBeenCalled()
-    const closed = h.push()
-    h.context.mainWindowId = 0
-    h.pending[1]([meta(root)])
-    await closed
-    expect(h.context.projectsPush).not.toHaveBeenCalled()
-  })
-})
-})
-
 describe('project dependency cleanup', () => {
   it('leaves later process imports real, including their default export', async () => {
     const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process')

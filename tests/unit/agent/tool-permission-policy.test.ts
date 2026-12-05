@@ -16,12 +16,6 @@ vi.mock('node:fs/promises', async (original) => {
 })
 
 const testUserData = { dir: '' }
-vi.mock('electron', () => ({
-  app: {
-    getPath: () => testUserData.dir,
-    on: () => undefined
-  }
-}))
 
 const {
   ToolPermissionStore, toolPermissionExtensionSource, TOOL_PERMISSION_MARKER, RUN_CHECKPOINT_MARKER

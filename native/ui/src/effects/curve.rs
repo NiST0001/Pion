@@ -1,7 +1,7 @@
 //! Immutable sampled tracks shared by ribbons and particle systems.
 
 use std::{f32::consts::TAU, sync::Arc};
-use super::{appearance::{AppearanceId, unit}, bezier::BezierSpline, geometry::Point, motion::{Cycle, bump, envelope}, ribbon_surface::RibbonSurface};
+use super::{appearance::{AppearanceId, unit}, bezier::{BezierSpline, sample_cubic}, geometry::Point, motion::{Cycle, bump, envelope}, ribbon_surface::RibbonSurface};
 
 #[derive(Clone, Copy, Debug)]
 pub struct CurveNode {
@@ -50,12 +50,9 @@ impl CurveTrack {
     }
     pub fn cubic(points: [Point; 4], steps: usize, motion: Cycle) -> Option<Self> {
         if steps == 0 { return None; }
-        Self::new((0..=steps).map(|i| {
-            let t = i as f32/steps as f32;
-            let u = 1.0-t;
-            CurveNode::new(points[0].scale(u*u*u).add(points[1].scale(3.0*u*u*t))
-                .add(points[2].scale(3.0*u*t*t)).add(points[3].scale(t*t*t)))
-        }).collect(), motion)
+        Self::new((0..=steps).map(|i|
+            CurveNode::new(sample_cubic(points, i as f32/steps as f32))
+        ).collect(), motion)
     }
     pub fn distances(&self) -> &[f32] { &self.distances }
     pub fn motion(&self) -> Cycle { self.motion }

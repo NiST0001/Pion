@@ -22,7 +22,7 @@ pub(crate) enum FavoriteStatus {
 
 pub(crate) enum FavoriteIntent {
     Reload,
-    Set { route: String, cwd: String, path: String, snapshot: String, favorite: bool },
+    Set { route: String, cwd: String, path: String, session_id: String, snapshot: String, favorite: bool },
 }
 
 #[derive(Default)]
@@ -47,13 +47,14 @@ impl SidebarView {
     pub(crate) fn take_favorite_intent(&mut self) -> Option<FavoriteIntent> {
         self.backend_favorites.intent.take().filter(|intent| match intent {
             FavoriteIntent::Reload => self.tree.is_backend(),
-            FavoriteIntent::Set { route, cwd, path, snapshot, .. } => {
+            FavoriteIntent::Set { route, cwd, path, session_id, snapshot, .. } => {
                 let state = &self.backend_favorites;
                 self.tree.backend_project() == Some(cwd.as_str())
                     && state.projection.writable_snapshot.as_ref() == Some(snapshot)
                     && state.targets.get(route) == Some(path)
-                    && self.tree.selected().is_some_and(|key| !self.tree.is_archived(key)
-                        && matches!(key, SessionKey::Backend { route: selected, .. } if selected.as_ref() == route))
+                    && !self.tree.backend_path_archived(cwd, path)
+                    && self.project.row_targets.get(route).is_some_and(|target| target.cwd == *cwd
+                        && target.session_path.as_ref() == Some(path) && target.session_id.as_ref() == Some(session_id))
             }
         })
     }
@@ -78,13 +79,17 @@ impl SidebarView {
     }
 
     pub(super) fn activate_star(&mut self, key: &SessionKey, favorite: bool) {
-        if self.tree.selected() != Some(key) || self.tree.session(key).is_none() || self.tree.is_archived(key)
+        if self.tree.session(key).is_none() || self.tree.is_archived(key)
             || self.is_project_favorite(key) == favorite { return; }
         if !self.tree.is_backend() {
             self.tree.toggle_favorite(key);
         } else if self.can_star(key) && let SessionKey::Backend { project, route } = key {
+            let Some(path) = self.favorite_path(key) else { return; };
+            let Some(session_id) = self.project.row_targets.get(route.as_ref())
+                .filter(|target| target.cwd == project.as_ref() && target.session_path.as_deref() == Some(path))
+                .and_then(|target| target.session_id.clone()) else { return; };
             self.backend_favorites.intent = Some(FavoriteIntent::Set { route: route.to_string(), cwd: project.to_string(),
-                path: self.favorite_path(key).unwrap().to_owned(), snapshot: self.backend_favorites.projection.writable_snapshot.clone().unwrap(), favorite });
+                path: path.to_owned(), session_id, snapshot: self.backend_favorites.projection.writable_snapshot.clone().unwrap(), favorite });
         }
     }
 

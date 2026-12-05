@@ -10,7 +10,8 @@ fn chunk(request: &HistoryRequest, revision: &str, prefix: u64, offset: u64, nex
         result: Ok(json!({"target":request.params["target"],"sourceRevision":revision,
             "transfer":{"snapshotId":"history-11111111-1111-4111-8111-111111111111","baseRevision":request.params["transfer"]["baseRevision"],
                 "prefix":prefix,"offset":offset,"next":next,"total":total,"done":next == total},
-            "page":{"entries":rows,"toolResults":[],"start":offset,"end":next,"total":total,"leafId":"leaf","mode":"build"}})) }
+            "page":{"entries":rows,"toolResults":[],"start":offset,"end":next,"total":total,
+                "leafId":if total == 0 { Value::Null } else { json!("leaf") },"mode":"build"}})) }
 }
 #[test]
 fn stages_chunks_and_commits_once_with_local_full_index() {
@@ -40,27 +41,64 @@ fn stages_chunks_and_commits_once_with_local_full_index() {
     assert!(!browser.pending());
 }
 #[test]
-fn failed_suffix_keeps_full_cache_then_refresh_reuses_verified_prefix() {
+fn confirmed_unsent_root_preserves_the_verified_prefix() {
     let mut browser = browser();
     let first = browser.begin(HistoryAction::Latest, 1).unwrap();
     assert!(browser.receive(chunk(&first, "r1", 0, 0, 20, 20)));
     let old_key = browser.render_key(&EntryId::Sdk("entry-0".into()));
     let refresh = browser.begin(HistoryAction::Refresh { entry_id: "entry-0".into() }, 2).unwrap();
     assert_eq!(refresh.params["transfer"]["baseRevision"], "r1");
-    assert!(!browser.receive(chunk(&refresh, "r2", 20, 20, 21, 22)));
-    assert_eq!(browser.entries().len(), 20);
-    let next = browser.load_continuation(3).unwrap();
-    let mut failure = chunk(&next, "r2", 20, 21, 22, 22);
-    failure.result = Err("fixture failure".into());
-    assert!(!browser.receive(failure));
+    browser.admission_failed(refresh.ticket);
     assert_eq!(browser.source_revision(), Some("r1"));
     assert_eq!(browser.entries().len(), 20);
-    let retry = browser.begin(HistoryAction::Latest, 4).unwrap();
+    let retry = browser.begin(HistoryAction::Latest, 3).unwrap();
     assert_eq!(retry.params["transfer"]["baseRevision"], "r1");
     assert!(browser.receive(chunk(&retry, "r3", 20, 20, 22, 22)));
     assert_eq!(browser.entries().len(), 22);
     assert_eq!(browser.render_key(&EntryId::Sdk("entry-0".into())), old_key);
     assert_eq!(browser.accepted_prefix(), 20);
+}
+#[test]
+fn refreshed_index_uses_physical_prefix_across_skipped_slots() {
+    let mut b = browser();
+    let first = b.begin(HistoryAction::Latest, 1).unwrap();
+    let mut initial = chunk(&first, "r1", 0, 0, 6, 6);
+    let rows = &mut initial.result.as_mut().unwrap()["page"]["entries"];
+    rows[0]["message"]["timestamp"] = json!(1234);
+    rows[1] = json!({"type":"custom","id":"metadata"});
+    assert!(b.receive(initial));
+    let old = b.index().unwrap().clone();
+    let refresh = b.begin(HistoryAction::Latest, 2).unwrap();
+    assert!(!b.receive(chunk(&refresh, "r2", 4, 4, 5, 7)));
+    assert!(std::sync::Arc::ptr_eq(&b.index().unwrap().landmarks, &old.landmarks));
+    let next = b.load_continuation(3).unwrap();
+    assert_eq!(b.physical_position("entry-6"), None);
+    assert!(b.receive(chunk(&next, "r2", 4, 5, 7, 7)));
+    let index = b.index().unwrap();
+    assert_eq!(index.landmarks.iter().map(|row| (row.entry_index, row.ordinal)).collect::<Vec<_>>(),
+        [(0, 1), (2, 2), (4, 3), (6, 4)]);
+    assert_eq!(index.landmarks[0].message_timestamp, Some(1234.));
+    assert_eq!(b.physical_position("metadata"), Some(1));
+    assert_eq!(b.physical_position("entry-6"), Some(6));
+    assert_eq!(b.index_ticket(), Some(2));
+}
+
+#[test]
+fn failed_atomic_commit_preserves_old_display_but_loses_the_comparison_base() {
+    let mut b = browser();
+    let first = b.begin(HistoryAction::Latest, 1).unwrap();
+    assert!(b.receive(chunk(&first, "r", 0, 0, 2, 2)));
+    let refresh = b.begin(HistoryAction::Latest, 2).unwrap();
+    let mut conflict = chunk(&refresh, "r", 1, 1, 2, 2);
+    // Valid page; ChatState rejects the changed role for an already displayed ID.
+    conflict.result.as_mut().unwrap()["page"]["entries"][0]["message"]["role"] = json!("user");
+    assert!(!b.receive(conflict));
+    assert_eq!(b.error(), Some("invalid complete history"));
+    assert_eq!(b.index_ticket(), Some(1));
+    assert_eq!(b.completed_read_ticket(), Some(1));
+    assert_eq!(b.entries()[1].role, Role::Assistant);
+    let full = b.begin(HistoryAction::Latest, 3).unwrap();
+    assert!(full.params["transfer"]["baseRevision"].is_null());
 }
 #[test]
 fn cached_activation_requires_new_logical_source_receipt_and_clears_prior_error() {
@@ -86,14 +124,138 @@ fn cached_activation_requires_new_logical_source_receipt_and_clears_prior_error(
     assert!(browser.error().is_none());
     assert!(browser.needs_source_refresh());
     let refresh = browser.begin(HistoryAction::Latest, 3).unwrap();
-    assert!(!browser.receive(chunk(&refresh, "r2", 2, 2, 3, 4)));
+    assert!(refresh.params["transfer"]["baseRevision"].is_null());
+    assert!(!browser.receive(chunk(&refresh, "r2", 0, 0, 3, 4)));
     assert_eq!(browser.completed_read_ticket(), None);
     assert_eq!(browser.entries().len(), 2);
     let next = browser.load_continuation(4).unwrap();
-    assert!(browser.receive(chunk(&next, "r2", 2, 3, 4, 4)));
+    assert!(browser.receive(chunk(&next, "r2", 0, 3, 4, 4)));
     assert_eq!(browser.completed_read_ticket(), Some(3));
     assert_eq!(browser.entries().len(), 4);
     assert!(!browser.needs_source_refresh());
+}
+#[test]
+fn certified_whole_branch_retickets_existing_rows_and_landmarks_including_loaded_empty() {
+    for total in [0, 4] {
+        let mut b = browser();
+        let first = b.begin(HistoryAction::Latest, 1).unwrap();
+        assert!(b.receive(chunk(&first, "r1", 0, 0, total, total)));
+        assert!(b.loaded() && !b.last_complete_reused());
+        let rows = b.entries().as_ptr();
+        let previous = b.index().unwrap().clone();
+        let anchor = b.entries().first().map(|row| crate::chat_state::ReadAnchor { entry: row.id.clone(), offset: 7. });
+        b.chat.user_reading(anchor.clone(), false).unwrap();
+        let restore = b.chat.begin_restore().unwrap();
+        b.invalidate_source();
+        assert!(b.needs_source_refresh() && b.index().is_none());
+        assert_eq!(b.index_ticket(), None);
+        for (ticket, revision) in [(2, "r2"), (3, "r2")] {
+            let refresh = b.begin(HistoryAction::Latest, ticket).unwrap();
+            assert!(b.receive(chunk(&refresh, revision, total, total, total, total)));
+            assert!(b.last_complete_reused());
+            assert_eq!(b.chat.pending_history(), 0);
+            assert_eq!(b.chat.history_error(), None);
+            assert_eq!(restore.as_ref().and_then(|ticket| b.chat.restore_target(ticket)), anchor.as_ref());
+            assert!(!b.chat.follows_end() && !b.needs_source_refresh());
+            assert_eq!(b.entries().as_ptr(), rows);
+            let index = b.index().unwrap();
+            assert!(std::sync::Arc::ptr_eq(&index.landmarks, &previous.landmarks));
+            assert_eq!(previous.source_revision, "r1");
+            assert_eq!(b.source_revision(), Some(revision));
+            assert_eq!(index.source_revision, revision);
+            assert_eq!(b.index_ticket(), Some(ticket));
+            assert_eq!(b.image_page_ticket(), Some(ticket));
+            assert_eq!(b.accepted_prefix(), total);
+        }
+    }
+}
+#[test]
+fn zero_suffix_validates_page_and_does_not_hide_physical_truncation_or_dependencies() {
+    let mut b = browser();
+    let first = b.begin(HistoryAction::Latest, 1).unwrap();
+    let mut resp = chunk(&first, "r1", 0, 0, 3, 3);
+    resp.result.as_mut().unwrap()["page"]["entries"][2] = json!({"type":"custom","id":"metadata"});
+    assert!(b.receive(resp));
+    let refresh = b.begin(HistoryAction::Latest, 2).unwrap();
+    let mut deps = chunk(&refresh, "r1", 3, 3, 3, 3);
+    deps.result.as_mut().unwrap()["page"]["toolResults"] = json!([{}]);
+    assert!(b.receive(deps)); // normal page semantics: unsupported sidecar
+    assert!(!b.last_complete_reused());
+    assert_eq!(b.entries().len(), 2);
+    let shorter = b.begin(HistoryAction::Latest, 3).unwrap();
+    assert!(b.receive(chunk(&shorter, "r2", 2, 2, 2, 2)));
+    assert!(!b.last_complete_reused());
+    assert_eq!(b.entries().len(), 2);
+    assert_eq!(b.physical_position("metadata"), None);
+    assert_eq!(b.index().unwrap().total, 2);
+    let refresh = b.begin(HistoryAction::Latest, 4).unwrap();
+    let mut malformed = chunk(&refresh, "r2", 2, 2, 2, 2);
+    malformed.result.as_mut().unwrap()["page"]["entries"] = json!([{"type":"custom"}]);
+    assert!(!b.receive(malformed));
+    assert!(!b.last_complete_reused());
+    assert_eq!(b.completed_read_ticket(), Some(3));
+    let full = b.begin(HistoryAction::Latest, 5).unwrap();
+    assert!(full.params["transfer"]["baseRevision"].is_null());
+}
+#[test]
+fn retired_same_revision_final_requires_full_contents_before_comparing_again() {
+    let mut b = browser();
+    let first = b.begin(HistoryAction::Latest, 1).unwrap();
+    assert!(b.receive(chunk(&first, "r", 0, 0, 2, 2)));
+    let changed = |req: &HistoryRequest| {
+        let mut reply = chunk(req, "r", 0, 0, 2, 2);
+        reply.result.as_mut().unwrap()["page"]["entries"][0]["message"]["content"] = json!("changed");
+        reply
+    };
+    let old = b.begin(HistoryAction::Latest, 2).unwrap();
+    b.invalidate_source(); // Runtime event after dispatch; Node may already have completed.
+    assert!(b.pending());
+    assert!(!b.receive(changed(&old)));
+    assert!(b.needs_source_refresh());
+    assert_eq!(b.entries()[0].text, "row 0");
+    assert_eq!(b.completed_read_ticket(), Some(1));
+    assert_eq!(b.index_ticket(), None);
+    for (ticket, claimed) in [(3, json!("r")), (4, Value::Null)] {
+        let req = b.begin(HistoryAction::Latest, ticket).unwrap();
+        assert!(req.params["transfer"]["baseRevision"].is_null());
+        let mut fake = chunk(&req, "r", 2, 2, 2, 2);
+        fake.result.as_mut().unwrap()["transfer"]["baseRevision"] = claimed;
+        assert!(!b.receive(fake));
+        assert!(!b.pending() && !b.last_complete_reused());
+        assert_eq!(b.completed_read_ticket(), Some(1));
+        assert_eq!(b.entries()[0].text, "row 0");
+    }
+    let full = b.begin(HistoryAction::Latest, 5).unwrap();
+    assert!(full.params["transfer"]["baseRevision"].is_null());
+    assert!(b.receive(changed(&full)));
+    assert_eq!(b.entries()[0].text, "changed");
+    assert_eq!(b.index().unwrap().landmarks[0].snippet, "changed");
+    assert_eq!(b.index_ticket(), Some(5));
+    let comparable = b.begin(HistoryAction::Latest, 6).unwrap();
+    assert_eq!(comparable.params["transfer"]["baseRevision"], "r");
+    assert!(b.receive(chunk(&comparable, "r", 2, 2, 2, 2)) && b.last_complete_reused());
+}
+#[test]
+fn retired_selection_and_inflight_live_edit_cannot_shortcut_on_matching_revision_and_length() {
+    let mut b = browser();
+    let first = b.begin(HistoryAction::Latest, 1).unwrap();
+    assert!(b.receive(chunk(&first, "r", 0, 0, 2, 2)));
+    let old = b.begin(HistoryAction::Latest, 2).unwrap();
+    b.activate(1, 2).unwrap();
+    assert!(!b.receive(chunk(&old, "r", 2, 2, 2, 2)));
+    assert_eq!(b.completed_read_ticket(), None);
+    let fresh = b.begin(HistoryAction::Latest, 3).unwrap();
+    assert!(fresh.params["transfer"]["baseRevision"].is_null());
+    assert!(b.receive(chunk(&fresh, "r", 0, 0, 2, 2)));
+    assert!(!b.last_complete_reused());
+    let refresh = b.begin(HistoryAction::Latest, 4).unwrap();
+    let scope = b.chat.scope().clone();
+    let mut live = b.entries()[1].clone();
+    live.text = "new live final".into();
+    assert!(b.chat.apply_live(&scope, 1, live).unwrap());
+    assert!(b.receive(chunk(&refresh, "r", 2, 2, 2, 2)));
+    assert!(!b.last_complete_reused());
+    assert_eq!(b.entries()[1].text, "new live final");
 }
 #[test]
 fn complete_history_has_no_whole_collection_row_limit() {
@@ -132,7 +294,11 @@ fn cross_chunk_tools_join_exact_call_and_result_ids() {
     let next = browser.load_continuation(2).unwrap();
     let mut response = chunk(&next, "r1", 0, 1, 2, 2);
     response.result.as_mut().unwrap()["page"]["entries"][0] = json!({"type":"message","id":"result-entry",
-        "message":{"role":"toolResult","toolCallId":"call","toolName":"read","isError":false,"content":[]}});
+        "message":{"role":"toolResult","toolCallId":"call","toolName":"read","isError":false,"content":[],
+            "_pionToolSummary":"输出已省略（1 段文本）",
+            "_pionToolOutput":{"version":1,"text":"saved preview","omitted":false}}});
     assert!(browser.receive(response));
-    assert_eq!(browser.history_tool_calls()[0].result_entry_id.as_deref(), Some("result-entry"));
+    let tool = &browser.history_tool_calls()[0];
+    assert_eq!(tool.result_entry_id.as_deref(), Some("result-entry"));
+    assert_eq!(tool.result.as_deref(), Some("saved preview"));
 }

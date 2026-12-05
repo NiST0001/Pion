@@ -6,8 +6,10 @@
 | --- | --- |
 | [`ui/`](ui/README.md) | 纯 Rust 颜色、材质与场景计算；无 IO、定时器或 GPU。 |
 | [`raytrace/`](raytrace/README.md) | Linux Wayland 窗口、GPU 混合渲染及同 surface F12 面板；独立 bin 与统一开发入口共用渲染器。 |
-| [`gpui/`](gpui/README.md) | 统一开发入口、GPUI 本地输入框与共享光追材质宿主，以及保留的业务协议和 owner；业务后端保持休眠。 |
+| [`gpui/`](gpui/README.md) | 唯一桌面前端、共享光追材质宿主和私有业务协议；日常启动需要 Node 业务 sidecar，显式诊断预览不接业务。 |
 | [`gpui-wgpu/`](gpui-wgpu/README.md) | 受维护的 GPUI wgpu 后端补丁，在同一 surface 的 GPUI 绘制前后合成光追材质与 F12。 |
+| [`gpui-linux/`](gpui-linux/README.md) | 随 `gpui` 锁定的 Linux 平台补丁；维护 Wayland 输入适配及原上游许可。 |
+| [`naga/`](naga/PION.md) | GPUI 和独立渲染器共用的锁定着色器编译器；维护 Vulkan 缓冲区与局部值的类型布局。 |
 | [`computer-use/`](computer-use/README.md) | 独立受控的 Linux Wayland 系统 helper，负责获准的捕获与显式输入路径；其权限和生命周期独立于光追窗口。 |
 | [`licenses/`](licenses/README.md) | 原生依赖及素材许可来源、通知和审查账本归档；发行仍须核对实际构件。 |
 
@@ -17,6 +19,8 @@
 
 ## Cargo 边界
 
-各 crate 的 manifest 独立维护，当前并无统一 workspace。`gpui/`、`raytrace/` 和 `computer-use/` 各有 `Cargo.lock`；`gpui/` 与 `raytrace/` 各有 `rust-toolchain.toml`。`ui/` 当前没有独立锁文件或 toolchain 文件，作为路径依赖参与调用方的解析。依赖和工具链按各自边界维护。`gpui-wgpu/` 作为 `gpui` 的固定版本路径补丁沿其锁文件解析，保留上游许可与来源。
+各 crate 的 manifest 独立维护，当前并无统一 workspace。`gpui/`、`raytrace/` 和 `computer-use/` 各有 `Cargo.lock`；`gpui/` 与 `raytrace/` 各有 `rust-toolchain.toml`。`ui/` 当前没有独立锁文件或 toolchain 文件，作为路径依赖参与调用方的解析。依赖和工具链按各自边界维护。`gpui-wgpu/` 和 `gpui-linux/` 作为 `gpui` 的固定版本路径补丁沿其锁文件解析，保留上游许可与来源。
 
-更多原生文档见 [原生文档索引](../docs/native/README.md)；光追背景历史及所属快照见 [背景记录](../docs/gpui-ui-background-reset.md)。
+聊天的实测玻璃、裁剪和预绘制帧发布集中在 [`gpui/src/chat_view/glass_frame.rs`](gpui/src/chat_view/glass_frame.rs)，由 `chat_view` 复用于气泡、历史跳转短条与浮层。
+
+开发、退役与交付边界见 [GPUI 切换台账](../docs/native/gpui-transition-ledger.md)；更多原生文档见 [原生文档索引](../docs/native/README.md)；光追背景历史及所属快照见 [背景记录](../docs/gpui-ui-background-reset.md)。

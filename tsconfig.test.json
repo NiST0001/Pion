@@ -4,9 +4,8 @@
     "target": "ES2023",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "lib": ["ES2023", "DOM", "DOM.Iterable"],
-    "jsx": "react-jsx",
-    "types": ["node", "vitest/globals", "@testing-library/jest-dom"],
+    "lib": ["ES2023"],
+    "types": ["node"],
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
@@ -18,16 +17,13 @@
     "noEmit": true
   },
   "include": [
-    "tests/**/*.ts",
-    "tests/**/*.tsx",
+    "tests/unit/**/*.ts",
+    "tests/fixtures/**/*.ts",
+    "tests/test-files.ts",
     "vitest.config.ts",
     "vitest.coverage.config.ts",
-    "playwright.config.ts",
     "src/shared/**/*.ts",
     "src/host/**/*.ts",
-    "src/main/**/*.ts",
-    "src/preload/**/*.ts",
-    "src/renderer/src/**/*.ts",
-    "src/renderer/src/**/*.tsx"
+    "src/main/**/*.ts"
   ]
 }

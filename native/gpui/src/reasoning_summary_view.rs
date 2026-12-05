@@ -130,9 +130,9 @@ pub(super) fn render(key: u64, summary: &Summary, controls: Controls) -> Div {
     let button = Button::new(SharedString::from(format!("reasoning-summary-{key}")))
         .accessibility_label(format!("{action} {provider} 提供的公开摘要{clipped}"))
         .aria_expanded(open).disabled(!controls.enabled).tab_stop(controls.enabled)
-        .min_w_0().h_auto().min_h(px(28.)).px_2().gap_2().justify_start().border_1().rounded(px(5.))
-        .border_color(ink(forced, 0x8b9eac)).text_color(ink(forced, FOREGROUND))
-        .focus_visible(|style| style.border_color(rgb(0xffffff)).underline())
+        .min_w_0().h_auto().min_h(px(28.)).px_2().gap_2().justify_start().border_0().rounded(px(5.))
+        .when(forced, |button| button.border_1().border_color(rgb(0xffffff)))
+        .text_color(ink(forced, FOREGROUND)).focus_visible(|style| style.underline())
         .when(controls.enabled, |button| button.cursor_pointer().capture_any_mouse_down(move |event, window, cx| {
             // Leave mouse focus with the editor, particularly during IME composition.
             window.prevent_default();

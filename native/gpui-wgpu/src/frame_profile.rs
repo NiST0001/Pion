@@ -301,7 +301,8 @@ impl Drop for Profile {
 }
 
 fn enabled(value: Option<&OsStr>) -> bool {
-    value == Some(OsStr::new("1"))
+    // GPU diagnostics can be compared with this same, separately reported CPU clock.
+    value == Some(OsStr::new("1")) || crate::wgpu_context::is_gpu_frame_profile(value)
 }
 
 fn stats(ns: &mut [u64]) -> (f64, f64, f64) {
@@ -326,10 +327,15 @@ mod tests {
 
     #[test]
     fn exact_opt_in() {
-        for off in [None, Some(OsStr::new("0")), Some(OsStr::new("true")), Some(OsStr::new(""))] {
-            assert!(!enabled(off));
+        assert!(!enabled(None));
+        for off in ["0", "true", "", "startup-once", "GPU", "gpu "] {
+            assert!(!enabled(Some(OsStr::new(off))));
         }
-        assert!(enabled(Some(OsStr::new("1"))));
+        for on in ["1", "gpu"] {
+            let value = Some(OsStr::new(on));
+            assert!(enabled(value));
+            assert_eq!(crate::wgpu_context::is_gpu_frame_profile(value), on == "gpu");
+        }
     }
 
     #[test]

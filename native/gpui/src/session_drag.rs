@@ -129,7 +129,12 @@ pub(super) struct DragPreview(String, NativePalette);
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let c = self.1.colors();
-        div().p_2().rounded(px(CARD_RADIUS)).bg(rgb(c.panel)).text_color(rgb(c.text)).child(self.0.clone())
+        let contrast = self.1 == NativePalette::Contrast;
+        div().relative().p_2().rounded(px(CARD_RADIUS)).text_color(rgb(c.text))
+            .when(contrast, |d| d.bg(rgb(c.panel)))
+            .when(!contrast, |d| d.child(crate::controls::content_glass::surface(
+                crate::controls::content_glass::SurfaceLevel::Raised, CARD_RADIUS)))
+            .child(self.0.clone())
     }
 }
 pub(super) fn preview(label: String, palette: NativePalette, _: &mut Window, cx: &mut App) -> Entity<DragPreview> { cx.new(|_| DragPreview(label, palette)) }

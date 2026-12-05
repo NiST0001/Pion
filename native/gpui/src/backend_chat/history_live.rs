@@ -1,6 +1,7 @@
 //! The physical page and the verified live transcript have independent lifetimes.
 //! HistoryBrowser continues to own requests, navigation and physical SDK anchors.
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     ops::Deref,
     sync::Arc,
@@ -50,6 +51,12 @@ struct HistoryToolImages {
     slots: HistoryUserImages,
 }
 
+#[derive(PartialEq, Eq)]
+struct PublishedKey {
+    key: u64,
+    unique_disk_user: bool,
+}
+
 pub struct HistoryLive {
     disk: HistoryBrowser,
     scope: ChatScope,
@@ -59,21 +66,26 @@ pub struct HistoryLive {
     source_backend: Option<String>,
     published: Vec<Entry>,
     display_revision: u64,
+    /// Content witness only. Settlement and image access use the current disk ticket.
+    last_changed_card_root: Option<u64>,
     /// Exact live render key -> admitted publication slot, rebuilt on structural publication.
     published_live: BTreeMap<u64, usize>,
     thinking_summaries: BTreeMap<EntryId, ThinkingSummary>,
     assistant_errors: BTreeMap<EntryId, &'static str>,
     tool_groups: Vec<ToolActivityGroup>,
+    /// Result SDK ID -> call ID -> unique published group slot (None on conflict).
+    tool_image_anchors: BTreeMap<String, BTreeMap<String, Option<usize>>>,
     times: BTreeMap<EntryId, MessageTime>,
     user_images: BTreeMap<EntryId, HistoryUserImages>,
     tool_images: BTreeMap<String, HistoryToolImages>,
-    keys: BTreeMap<EntryId, u64>,
+    keys: BTreeMap<EntryId, PublishedKey>,
     disk_keys: BTreeMap<String, u64>,
     live_keys: BTreeMap<u64, u64>,
     serial: u64,
     /// Retain proven bindings across pages. Positions belong to one disk revision.
     bindings: BTreeMap<u64, String>,
     positions: BTreeMap<String, Option<u64>>,
+    pending_probes: Option<PageProbes>,
     transfer_evidence: Vec<PageEvidence>,
 }
 
@@ -103,10 +115,12 @@ impl HistoryLive {
             source_backend: None,
             published: Vec::new(),
             display_revision: 0,
+            last_changed_card_root: None,
             published_live: BTreeMap::new(),
             thinking_summaries: BTreeMap::new(),
             assistant_errors: BTreeMap::new(),
             tool_groups: Vec::new(),
+            tool_image_anchors: BTreeMap::new(),
             times: BTreeMap::new(),
             user_images: BTreeMap::new(),
             tool_images: BTreeMap::new(),
@@ -116,6 +130,7 @@ impl HistoryLive {
             serial: 0,
             bindings: BTreeMap::new(),
             positions: BTreeMap::new(),
+            pending_probes: None,
             transfer_evidence: Vec::new(),
         })
     }
@@ -142,12 +157,7 @@ impl HistoryLive {
         self.closed = false;
         self.source_backend = None;
         // Retain page activity while awaiting the new selection's live state.
-        let disk_ids: Vec<_> = self.disk.entries().iter().filter_map(|entry| match &entry.id {
-            EntryId::Sdk(id) => Some(id.clone()),
-            _ => None,
-        }).collect();
-        let disk_rows = disk_ids.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
-        self.publish_tool_groups(&disk_rows, &BTreeMap::new());
+        self.publish_tool_groups(&BTreeMap::new());
         Ok(())
     }
     pub fn set_active(&mut self, active: bool) {
@@ -155,6 +165,7 @@ impl HistoryLive {
         self.active = active;
         if !active {
             self.retire_page_images();
+            self.source_backend = None;
             if let Some((projection, _)) = &mut self.live { projection.retire(); }
         }
     }
@@ -162,6 +173,7 @@ impl HistoryLive {
         self.disk.closed(epoch);
         if self.scope.connection == epoch {
             self.closed = true;
+            self.last_changed_card_root = None;
             self.clear_page_images();
             if let Some((projection, _)) = &mut self.live {
                 projection.retire();
@@ -177,28 +189,9 @@ impl HistoryLive {
         let mut request = self.disk.begin(action, ticket)?;
         if !continuing { self.transfer_evidence.clear(); }
         if request.method == ReadMethod::HistoryPage {
-            let mut probes = Vec::new();
-            let mut bytes = 0;
-            let mut unique = BTreeSet::new();
-            // Prioritize the current turn. Bound the *encoded* request as well as count.
-            for row in self.live_rows().into_iter().rev() {
-                let probe = if let Some(id) = row.sdk {
-                    format!("sdk:{id}")
-                } else if let Some(input) = row.input {
-                    format!("input:{input}")
-                } else {
-                    continue;
-                };
-                let cost = serde_json::to_vec(&probe).map_or(30_001, |value| value.len() + 1);
-                if probes.len() >= 256 || bytes + cost > 30_000 {
-                    break;
-                }
-                if unique.insert(probe.clone()) {
-                    probes.push(probe);
-                    bytes += cost;
-                }
-            }
+            let (probes, scope) = self.probe_keys(ticket);
             request.params["liveProbes"] = json!(probes);
+            self.pending_probes = Some(scope);
         }
         Ok(request)
     }
@@ -209,34 +202,45 @@ impl HistoryLive {
     }
     pub fn invalidate_source(&mut self) {
         self.disk.invalidate_source();
+        if !self.disk.pending() { self.retire_evidence(); }
     }
     pub fn reject(&mut self, ticket: u64) {
         self.disk.reject(ticket);
+        if self.pending_probes.as_ref().is_some_and(|probes| probes.ticket == ticket) { self.retire_evidence(); }
     }
     pub fn admission_failed(&mut self, ticket: u64) {
         self.disk.admission_failed(ticket);
+        if self.pending_probes.as_ref().is_some_and(|probes| probes.ticket == ticket) { self.retire_evidence(); }
+    }
+    fn retire_evidence(&mut self) {
+        self.pending_probes = None;
+        self.transfer_evidence.clear();
     }
     fn retire_page_images(&mut self) {
+        self.last_changed_card_root = None;
         if !self.disk.is_complete_mode() { self.clear_page_images(); return; }
         // Keep derived pixels for a certified shared prefix. The disk retires
         // its page ticket on hide/activate, so accessors expose none until the
         // next logical root commits and retickets the retained prefix.
-        self.transfer_evidence.clear();
+        self.retire_evidence();
         if !self.user_images.is_empty() || !self.tool_images.is_empty() { self.display_revision += 1; }
     }
     fn clear_page_images(&mut self) {
         if !self.user_images.is_empty() || !self.tool_images.is_empty() { self.display_revision += 1; }
-        self.transfer_evidence.clear();
+        self.retire_evidence();
         self.user_images.clear();
         self.tool_images.clear();
     }
     pub fn receive_preserving(&mut self, response: Response, anchor: Option<&str>) -> bool {
         let is_page = response.method == ReadMethod::HistoryPage;
-        let evidence = is_page
-            .then(|| response.result.as_ref().ok().map(PageEvidence::read))
-            .flatten();
-        let previous = self.disk.source_revision().map(str::to_owned);
         let owned = self.disk.owns_response(&response);
+        let evidence = if owned && is_page {
+            let probes = self.pending_probes.take().filter(|probes| probes.ticket == response.ticket);
+            probes.as_ref().zip(response.result.as_ref().ok())
+                .map(|(probes, value)| PageEvidence::read(value, probes, self.disk.is_complete_mode()))
+        } else { None };
+        let previous = self.disk.source_revision().map(str::to_owned);
+        let had_image_ticket = self.disk.image_page_ticket().is_some();
         if !self.disk.receive_preserving(response, anchor) {
             if owned {
                 if self.disk.has_continuation() {
@@ -245,8 +249,8 @@ impl HistoryLive {
             }
             return false;
         }
-        if let Some(evidence) = evidence {
-            self.transfer_evidence.push(evidence);
+        if is_page {
+            if let Some(evidence) = evidence { self.transfer_evidence.push(evidence); }
             let prefix = self.disk.accepted_prefix();
             let previous_image_counts = (self.user_images.len(), self.tool_images.len());
             self.user_images.retain(|id, _| matches!(id, EntryId::Sdk(id) if self.disk.physical_position(id).is_some_and(|p| p < prefix)));
@@ -264,12 +268,19 @@ impl HistoryLive {
                         call_id: receipt.call_id, tool_name: receipt.tool_name,
                         slots: HistoryUserImages::from_page(page_ticket, receipt.images) })));
             }
-            if previous_image_counts != (self.user_images.len(), self.tool_images.len()) { self.display_revision += 1; }
-            if previous.as_deref() != self.disk.source_revision() {
-                self.positions.clear();
+            let image_counts = (self.user_images.len(), self.tool_images.len());
+            // A reselected page can expose latent prefix slots without adding any.
+            if previous_image_counts != image_counts || (!had_image_ticket && image_counts != (0, 0)) {
+                self.display_revision += 1;
             }
-            for evidence in std::mem::take(&mut self.transfer_evidence) { self.admit_evidence(evidence); }
-            self.publish(false);
+            let evidence = std::mem::take(&mut self.transfer_evidence);
+            let new_revision = previous.as_deref() != self.disk.source_revision();
+            let placement_changed = self.admit_evidence(&evidence, new_revision);
+            let reused = self.disk.last_complete_reused();
+            if !reused { self.last_changed_card_root = self.disk.completed_read_ticket(); }
+            // In complete mode every accepted live event/state already published
+            // against the previous disk rows, including updates during this read.
+            if !reused || placement_changed { self.publish(false); }
         }
         true
     }
@@ -286,11 +297,9 @@ impl HistoryLive {
     /// Join only after #101 has resolved disk/live membership and conflicts.
     /// The independently authenticated retained source supplies both SDK IDs.
     pub(super) fn tool_image_anchor(&self, call_id: &str, result_id: &str) -> Option<(u64, EntryId)> {
-        let mut matches = self.tool_activity_groups().iter().filter(|group| group.calls.iter().any(|call|
-            call.call_id == call_id && call.result_entry_id.as_deref() == Some(result_id)
-                && call.status == ToolStatus::Succeeded));
-        let group = matches.next()?;
-        matches.next().is_none().then(|| (group.assistant_key, group.assistant_id.clone()))
+        let slot = self.tool_image_anchors.get(result_id)?.get(call_id).copied().flatten()?;
+        let group = self.tool_activity_groups().get(slot)?;
+        Some((group.assistant_key, group.assistant_id.clone()))
     }
 
     pub(super) fn history_tool_images(&self, group: &ToolActivityGroup, call: &ToolActivityCall) -> Option<&HistoryUserImages> {
@@ -311,23 +320,37 @@ impl HistoryLive {
         if !self.active || self.closed || !matches!(id, EntryId::Sdk(_)) { return None; }
         let images = self.user_images.get(id)?;
         if self.disk.image_page_ticket() != Some(images.page_ticket) { return None; }
-        // A live projection may move/replace a row. Images only follow the
-        // exact, unique SDK user still present in both the page and transcript.
-        let unique_user = |rows: &[Entry]| {
-            let mut matching = rows.iter().filter(|row| &row.id == id);
-            matching.next().is_some_and(|row| row.role == Role::User) && matching.next().is_none()
-        };
-        (unique_user(self.disk.entries()) && unique_user(&self.published)).then_some(images)
+        // Publication records exact, unique SDK users present in both lanes.
+        self.keys.get(id)?.unique_disk_user.then_some(images)
     }
     pub fn render_key(&self, id: &EntryId) -> Option<u64> {
-        self.keys.get(id).copied()
+        self.keys.get(id).map(|row| row.key)
     }
     pub fn message_time(&self, id: &EntryId) -> Option<&MessageTime> {
         self.times.get(id)
     }
+    fn turn_file_receipt_ticket(&self) -> Option<u64> {
+        if !self.active || self.closed || self.disk.history_turn_file_changes().is_empty() { return None; }
+        self.disk.completed_read_ticket()
+    }
+
+    /// A full projection can change just the file receipts. A certified reuse
+    /// keeps their content witness while renewing the ticket used for settlement.
+    pub(crate) fn turn_file_changes_key(&self, runtime_settled: impl FnOnce() -> bool) -> Option<(u64, bool)> {
+        let ticket = self.turn_file_receipt_ticket()?;
+        // Complete history retires its branch index on source invalidation,
+        // but retains the accepted body. Match the committed root so a failed
+        // or retired refresh cannot settle the old snapshot's final turn.
+        let latest_settled = !self.disk.pending() && self.disk.error().is_none() && !self.disk.needs_source_refresh()
+            && (!self.disk.is_complete_mode() || self.disk.index_ticket() == Some(ticket))
+            && runtime_settled();
+        Some((self.last_changed_card_root?, latest_settled))
+    }
+
     /// Resolve accepted SDK anchors through the same identities used to place
     /// live/disk rows. Unassociated live rows never supply file-change evidence.
-    pub fn turn_file_changes(&self, latest_settled: bool) -> Vec<TurnFileChanges> {
+    pub(crate) fn turn_file_changes(&self, latest_settled: bool) -> Vec<TurnFileChanges> {
+        if self.turn_file_receipt_ticket().is_none() { return Vec::new(); }
         let mut turns = BTreeMap::new();
         let mut current = None;
         let mut visible = None;
@@ -354,7 +377,7 @@ impl HistoryLive {
             if !turn.closed_by_user && (self.disk.can_newer() || !(latest_settled || followed_by_sdk_user)) { return None; }
             // Tool-only/empty assistants can delimit the real turn without
             // producing a bubble. Walk back only to a row from the owned page.
-            let visible_tail = visible_tail.filter(|id| self.disk.entries().iter().any(|row| &row.id == *id))?;
+            let visible_tail = visible_tail.filter(|id| self.disk.render_key(id).is_some())?;
             Some(TurnFileChanges { user_key: self.render_key(&turn.user)?, tail_key: self.render_key(visible_tail)?,
                 files: turn.files.clone() })
         }).collect()
@@ -405,6 +428,9 @@ impl HistoryLive {
                 let mut projection = LiveProjection::new(scope.clone(), backend.to_owned())?;
                 let mut chat = ChatState::new(scope.clone()).map_err(LiveError::Display)?;
                 let result = projection.accept_session_state(scope, &mut chat, &bounded)?;
+                // A disk read may still finish after a producer replacement.
+                // Its optional live receipts cannot bind the replacement's rows.
+                if self.live.is_some() { self.retire_evidence(); }
                 self.live = Some((projection, chat));
                 // Both local key counters restart only at actual producer replacement.
                 self.bindings.clear();
@@ -416,7 +442,7 @@ impl HistoryLive {
         // while resuming this exact file. Rebase once, without polling its bytes.
         if self.source_backend.as_deref() != Some(backend) {
             self.source_backend = Some(backend.to_owned());
-            self.disk.invalidate_source();
+            self.invalidate_source();
         }
         self.publish(self.disk.can_newer());
         Ok(outcome)
@@ -435,7 +461,7 @@ impl HistoryLive {
         // Token deltas stay entirely in the live projection. Only accepted
         // append/final receipts can arm a single anchored disk rebase.
         if matches!(event["type"].as_str(), Some("message_end" | "entry_appended")) {
-            self.disk.invalidate_source();
+            self.invalidate_source();
         }
         // Freeze historical bodies and render keys while tokens accumulate
         // offscreen. Timing receipts and explicit retractions still update.
@@ -481,81 +507,141 @@ impl HistoryLive {
         true
     }
 
-    fn live_rows(&self) -> Vec<LiveRow> {
-        let Some((projection, chat)) = &self.live else {
-            return Vec::new();
-        };
-        chat.entries()
-            .iter()
+    fn live_rows<'a>(chat: &'a ChatState, bindings: &'a BTreeMap<u64, String>)
+        -> impl DoubleEndedIterator<Item = LiveRow<'a>> {
+        chat.entries().iter()
             .filter(|entry| matches!(entry.role, Role::User | Role::Assistant))
-            .filter_map(|entry| {
+            .filter_map(move |entry| {
                 let key = chat.render_key(&entry.id)?;
                 let sdk = match &entry.id {
-                    EntryId::Sdk(id) => Some(id.clone()),
-                    _ => self.bindings.get(&key).cloned(),
+                    EntryId::Sdk(id) => Some(id.as_str()),
+                    _ => bindings.get(&key).map(String::as_str),
                 };
-                let input = projection.entry_input_id(&entry.id).map(str::to_owned);
-                Some(LiveRow {
-                    key,
-                    sdk,
-                    input,
-                    entry: entry.clone(),
-                })
+                Some(LiveRow { key, sdk, entry })
             })
-            .collect()
     }
-    fn admit_evidence(&mut self, evidence: PageEvidence) {
-        let Some(cursor) = self.disk.cursor() else {
-            return;
-        };
-        let rows = self.live_rows();
-        let mut inputs: BTreeMap<&str, Option<u64>> = BTreeMap::new();
-        for row in &rows {
-            if let Some(input) = row.input.as_deref() {
-                inputs
-                    .entry(input)
-                    .and_modify(|slot| *slot = None)
-                    .or_insert(Some(row.key));
+    fn probe_keys(&self, ticket: u64) -> (Vec<String>, PageProbes) {
+        let mut scope = PageProbes { ticket, sdk: BTreeSet::new(), inputs: BTreeSet::new() };
+        let mut probes = Vec::new();
+        let mut bytes = 0;
+        let Some((projection, chat)) = self.live.as_ref().filter(|(projection, _)|
+            projection.scope() == &self.scope && self.source_backend.as_deref() == Some(projection.backend_id()))
+        else { return (probes, scope); };
+        // Prioritize the current turn. Bound the encoded request as well as count.
+        for row in Self::live_rows(chat, &self.bindings).rev() {
+            let (prefix, id, seen) = if let Some(id) = row.sdk {
+                ("sdk", id, &mut scope.sdk)
+            } else if let Some(input) = projection.entry_input_id(&row.entry.id) {
+                ("input", input, &mut scope.inputs)
+            } else { continue; };
+            let probe = format!("{prefix}:{id}");
+            let cost = serde_json::to_vec(&probe).map_or(30_001, |value| value.len() + 1);
+            if probes.len() >= 256 || bytes + cost > 30_000 { break; }
+            if !seen.contains(id) {
+                seen.insert(id.to_owned());
+                probes.push(probe);
+                bytes += cost;
             }
         }
-        for (sdk, (position, input)) in evidence.matches {
-            if position.is_some_and(|p| p >= cursor.total) {
-                continue;
+        (probes, scope)
+    }
+    fn admit_evidence(&mut self, pages: &[PageEvidence], new_revision: bool) -> bool {
+        // A stationary zero commonly has only repeat SDK probes (or none).
+        // Input claims still need uniqueness checks against the current producer.
+        if !new_revision && pages.iter().all(|page| !page.has_physical_entries() && page.matches.iter()
+            .all(|(sdk, (pos, input))| input.is_none() && self.positions.get(sdk) == Some(pos))) {
+            return false;
+        }
+        // Borrow this commit's proofs. Expire old coordinates only after we
+        // know which were reconfirmed, without snapshotting the positions map.
+        let mut confirmed = BTreeMap::new();
+        let mut changed = self.admit_claims(pages, &mut confirmed);
+        if new_revision {
+            let old_len = self.positions.len();
+            self.positions.retain(|sdk, _| confirmed.contains_key(sdk.as_str()));
+            changed |= old_len != self.positions.len();
+        }
+        for (sdk, position) in confirmed {
+            if self.positions.get(sdk.as_ref()) != Some(&position) {
+                self.positions.insert(sdk.into_owned(), position);
+                changed = true;
             }
-            if let Some(key) = input
-                .as_deref()
-                .and_then(|input| inputs.get(input))
-                .copied()
-                .flatten()
-            {
-                let row = rows.iter().find(|row| row.key == key).unwrap();
-                if row.sdk.as_deref().is_none_or(|bound| bound == sdk)
-                    && !rows
-                        .iter()
-                        .any(|other| other.key != key && other.sdk.as_deref() == Some(&sdk))
-                {
-                    self.bindings.insert(key, sdk.clone());
+        }
+        changed
+    }
+    fn admit_claims<'a>(&mut self, pages: &'a [PageEvidence], confirmed: &mut BTreeMap<Cow<'a, str>, Option<u64>>) -> bool {
+        if pages.iter().all(|p| !p.has_physical_entries() && p.matches.is_empty()) { return false; }
+        let Some((projection, chat)) = self.live.as_ref().filter(|(projection, _)|
+            projection.scope() == &self.scope && self.source_backend.as_deref() == Some(projection.backend_id()))
+        else { return false; };
+        // Index current IDs once at commit, after any live events between chunks.
+        let need_inputs = pages.iter().any(|page| page.matches.values().any(|(_, input)| input.is_some()));
+        let mut inputs = BTreeMap::<&str, Option<u64>>::new();
+        let mut bound_keys = BTreeSet::new();
+        let mut claimed_sdks = BTreeSet::new();
+        for row in Self::live_rows(chat, &self.bindings) {
+            if need_inputs && let Some(input) = projection.entry_input_id(&row.entry.id) {
+                inputs.entry(input).and_modify(|slot| *slot = None).or_insert(Some(row.key));
+            }
+            if let Some(sdk) = row.sdk {
+                bound_keys.insert(row.key);
+                claimed_sdks.insert(sdk);
+            }
+        }
+        // Keep only mutually unique new claims across all accepted pages.
+        // An actual SDK ID or prior binding on a current row keeps authority.
+        let mut by_key = BTreeMap::new();
+        let mut by_sdk = BTreeMap::new();
+        let complete = self.disk.is_complete_mode();
+        for page in pages {
+            for (sdk, (position, input)) in &page.matches {
+                let sdk = sdk.as_str();
+                let known = claimed_sdks.contains(sdk);
+                let key = input.as_deref().and_then(|input| inputs.get(input)).copied().flatten()
+                    .filter(|key| !known && !bound_keys.contains(key));
+                if !known && key.is_none() { continue; }
+                let physical = self.disk.physical_position(sdk);
+                if (complete || physical.is_some()) && physical != *position { continue; }
+                if known { confirmed.insert(Cow::Borrowed(sdk), *position); }
+                if let (Some(key), Some(position)) = (key, *position) {
+                    let claim = Some((sdk, position));
+                    by_key.entry(key).and_modify(|prior| { if *prior != claim { *prior = None; } }).or_insert(claim);
+                    by_sdk.entry(sdk).and_modify(|prior| { if *prior != Some(key) { *prior = None; } }).or_insert(Some(key));
                 }
             }
-            if rows.iter().any(|row| row.sdk.as_deref() == Some(&sdk))
-                || self.bindings.values().any(|bound| bound == &sdk)
-            {
-                self.positions.insert(sdk, position);
+            for (offset, sdk) in page.legacy_physical.iter().enumerate() {
+                if let Some(sdk) = sdk.as_deref().filter(|sdk| claimed_sdks.contains(*sdk)) {
+                    confirmed.insert(Cow::Borrowed(sdk), Some(page.start + offset as u64));
+                }
             }
         }
-        for (offset, sdk) in evidence.physical.into_iter().enumerate() {
-            if let Some(sdk) = sdk.filter(|sdk| {
-                rows.iter().any(|row| row.sdk.as_ref() == Some(sdk))
-                    || self.bindings.values().any(|bound| bound == sdk)
-            }) {
-                self.positions
-                    .insert(sdk, Some(evidence.start + offset as u64));
+        if complete {
+            // Check only current SDK identities against the accepted position
+            // cache. A carried prefix or retired chunk supplies no fallback.
+            for sdk in claimed_sdks {
+                if confirmed.contains_key(sdk) { continue; }
+                let Some(position) = self.disk.physical_position(sdk) else { continue; };
+                let after = pages.partition_point(|page| page.start <= position);
+                if after != 0 && position < pages[after - 1].end {
+                    confirmed.insert(Cow::Owned(sdk.to_owned()), Some(position));
+                }
             }
         }
+        let mut bound = false;
+        for (key, claim) in by_key {
+            if let Some((sdk, position)) = claim && by_sdk.get(sdk) == Some(&Some(key)) {
+                self.bindings.insert(key, sdk.to_owned());
+                confirmed.insert(Cow::Borrowed(sdk), Some(position));
+                bound = true;
+            }
+        }
+        bound
     }
     fn publish(&mut self, freeze_rows: bool) {
-        let disk = self.disk.entries().to_vec();
-        let live = self.live_rows();
+        // Borrow the accepted branch. `merge` owns the chosen display rows.
+        let disk = self.disk.entries();
+        let live: Vec<_> = self.live.as_ref().into_iter()
+            .flat_map(|(_, chat)| Self::live_rows(chat, &self.bindings)).collect();
         let disk_index: BTreeMap<_, _> = disk
             .iter()
             .enumerate()
@@ -569,7 +655,7 @@ impl HistoryLive {
             .cursor()
             .map_or((0, 0), |cursor| (cursor.start, cursor.end));
         let placed = merge(
-            &disk,
+            disk,
             &disk_index,
             &live,
             &self.positions,
@@ -611,19 +697,19 @@ impl HistoryLive {
         self.published_live.clear();
         let mut published = Vec::with_capacity(placed.len());
         let mut placed_live = BTreeMap::new();
-        let live_ids_by_key: BTreeMap<_, _> = live.iter().map(|row| (row.key, &row.entry.id)).collect();
+        let live_by_key: BTreeMap<_, _> = live.iter().map(|row| (row.key, row)).collect();
         self.keys.clear();
         self.thinking_summaries.clear();
         self.assistant_errors.clear();
         for (entry, live_key) in placed {
+            let live_row = live_key.and_then(|key| live_by_key.get(&key)).copied();
+            let live_id = live_row.map(|row| &row.entry.id);
             if entry.role == Role::Assistant {
                 let disk_final = match &entry.id {
                     EntryId::Sdk(id) => disk_index.get(id.as_str()).is_some_and(|&index| disk[index].final_body),
                     _ => false,
                 };
-                let live_id = live_key.and_then(|key| live_ids_by_key.get(&key)).copied();
-                let live_final = live_id.and_then(|id| live_chat?.entries().iter().find(|row| &row.id == id))
-                    .is_some_and(|row| row.final_body);
+                let live_final = live_chat.is_some() && live_row.is_some_and(|row| row.entry.final_body);
                 let detail = if live_final {
                     live_id.and_then(|id| live_chat?.assistant_error(id))
                 } else if disk_final {
@@ -632,8 +718,7 @@ impl HistoryLive {
                 if let Some(detail) = detail { self.assistant_errors.insert(entry.id.clone(), detail); }
                 // The placement supplies the admitted live row, including when
                 // the verified join renamed its ID or kept the disk reply body.
-                let live_summary = live_key.and_then(|key| live_ids_by_key.get(&key))
-                    .and_then(|id| live_chat?.thinking_summary(id));
+                let live_summary = live_id.and_then(|id| live_chat?.thinking_summary(id));
                 let disk_summary = match &entry.id {
                     EntryId::Sdk(id) if disk_index.contains_key(id.as_str()) => self.disk.thinking_summary(&entry.id),
                     _ => None,
@@ -662,10 +747,16 @@ impl HistoryLive {
             if let Some(live_key) = live_key {
                 self.live_keys.insert(live_key, key);
             }
-            if let Some(id) = live_key.and_then(|key| live_ids_by_key.get(&key)).copied() {
+            if let Some(id) = live_id {
                 placed_live.insert(id.clone(), entry.id.clone());
             }
-            self.keys.insert(entry.id.clone(), key);
+            // The disk state admits exactly one row per ID. Reject any
+            // duplicate in the published transcript for image ownership.
+            let unique_disk_user = entry.role == Role::User && sdk.and_then(|id| disk_index.get(id.as_str()))
+                .is_some_and(|&index| disk[index].role == Role::User);
+            self.keys.entry(entry.id.clone())
+                .and_modify(|row| *row = PublishedKey { key, unique_disk_user: false })
+                .or_insert(PublishedKey { key, unique_disk_user });
             if let Some(live_key) = live_key { self.published_live.insert(live_key, published.len()); }
             published.push(entry);
         }
@@ -676,10 +767,10 @@ impl HistoryLive {
         if self.published != published || self.keys != old_keys || self.thinking_summaries != old_summaries
             || self.assistant_errors != old_errors { self.display_revision += 1; }
         self.published = published;
-        self.publish_tool_groups(&disk_index, &placed_live);
+        self.publish_tool_groups(&placed_live);
     }
 
-    fn publish_tool_groups(&mut self, disk_rows: &BTreeMap<&str, usize>, placed_live: &BTreeMap<EntryId, EntryId>) {
+    fn publish_tool_groups(&mut self, placed_live: &BTreeMap<EntryId, EntryId>) {
         let mut disk = BTreeMap::<&str, Vec<&ToolCallReceipt>>::new();
         let mut owners = BTreeMap::<String, EntryId>::new();
         let mut conflicts = self.disk.ambiguous_tool_calls().clone();
@@ -704,13 +795,14 @@ impl HistoryLive {
         }
         let mut user = None;
         let mut groups = Vec::new();
+        let mut image_anchors = BTreeMap::<String, BTreeMap<String, Option<usize>>>::new();
         for entry in &self.published {
             let Some(key) = self.render_key(&entry.id) else { continue; };
             if entry.role == Role::User { user = Some((key, &entry.id)); continue; }
             if entry.role != Role::Assistant { continue; }
             let stream = live.get(&entry.id).map(Vec::as_slice).unwrap_or_default();
             let persisted = match &entry.id {
-                EntryId::Sdk(id) if disk_rows.contains_key(id.as_str()) => Some(disk.remove(id.as_str()).unwrap_or_default()),
+                EntryId::Sdk(id) if self.disk.render_key(&entry.id).is_some() => Some(disk.remove(id.as_str()).unwrap_or_default()),
                 _ => None,
             };
             let calls: Vec<_> = if let Some(persisted) = persisted {
@@ -727,6 +819,14 @@ impl HistoryLive {
                     .filter_map(|call| projection?.display_tool_call(call)).collect()
             };
             if calls.is_empty() { continue; }
+            let slot = groups.len();
+            for call in &calls {
+                if call.status == ToolStatus::Succeeded && let Some(result) = &call.result_entry_id {
+                    image_anchors.entry(result.clone()).or_default().entry(call.call_id.clone())
+                        .and_modify(|prior| { if *prior != Some(slot) { *prior = None; } })
+                        .or_insert(Some(slot));
+                }
+            }
             groups.push(ToolActivityGroup {
                 assistant_key: key, assistant_id: entry.id.clone(),
                 user_key: user.map(|(key, _)| key), user_id: user.map(|(_, id)| id.clone()),
@@ -735,6 +835,7 @@ impl HistoryLive {
         }
         if self.tool_groups != groups { self.display_revision += 1; }
         self.tool_groups = groups;
+        self.tool_image_anchors = image_anchors;
     }
 }
 
@@ -776,27 +877,35 @@ fn strict_identity(event: &mut Value) {
     }
 }
 
-struct LiveRow {
+struct LiveRow<'a> {
     key: u64,
-    sdk: Option<String>,
-    input: Option<String>,
-    entry: Entry,
+    sdk: Option<&'a str>,
+    entry: &'a Entry,
 }
 
-#[derive(Default)]
+// The browser authenticates epoch, selection and disk snapshot. This slot
+// records the actual probes for that page ticket and retires with its producer.
+struct PageProbes {
+    ticket: u64,
+    sdk: BTreeSet<String>,
+    inputs: BTreeSet<String>,
+}
+
 struct PageEvidence {
     start: u64,
+    end: u64,
     matches: BTreeMap<String, (Option<u64>, Option<String>)>,
-    physical: Vec<Option<String>>,
+    // Legacy latest pages may be shortened and have no full position cache.
+    legacy_physical: Vec<Option<String>>,
 }
 impl PageEvidence {
-    fn read(value: &Value) -> Self {
-        let physical = value["page"]["entries"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|entry| id(&entry["id"]).map(str::to_owned))
-            .collect();
+    fn has_physical_entries(&self) -> bool { self.start < self.end || !self.legacy_physical.is_empty() }
+
+    fn read(value: &Value, probes: &PageProbes, complete: bool) -> Self {
+        let start = value["page"]["start"].as_u64().unwrap_or(0);
+        let end = value["page"]["end"].as_u64().unwrap_or(0);
+        let total = value["page"]["total"].as_u64().unwrap_or(0);
+        let entries = value["page"]["entries"].as_array().filter(|entries| entries.len() <= 200);
         let mut matches = BTreeMap::new();
         let mut dup_entries = BTreeSet::new();
         let mut seen_inputs = BTreeSet::new();
@@ -830,28 +939,30 @@ impl PageEvidence {
         let matches = matches
             .into_iter()
             .filter_map(|(sdk, (pos, input))| {
-                if dup_entries.contains(sdk.as_str()) {
-                    return None;
+                if dup_entries.contains(sdk.as_str()) || pos.is_some_and(|p| p >= total) { return None; }
+                let mut input = input.filter(|input| !dup_inputs.contains(input));
+                if let Some(p) = pos.filter(|p| (start..end).contains(p)) {
+                    let offset = usize::try_from(p - start).ok()?;
+                    if id(&entries?.get(offset)?["id"]) != Some(sdk.as_str()) { return None; }
+                } else {
+                    // Outside this page, only its exact probes authorize evidence.
+                    // Null may locate a known SDK ID off-branch, never bind input.
+                    input = input.filter(|input| probes.inputs.contains(*input));
+                    if input.is_none() && !probes.sdk.contains(sdk.as_str()) { return None; }
                 }
-                Some((
-                    sdk,
-                    (
-                        pos,
-                        input
-                            .filter(|input| !dup_inputs.contains(input))
-                            .map(str::to_owned),
-                    ),
-                ))
-            })
-            .collect();
-        Self { start: value["page"]["start"].as_u64().unwrap_or(0), matches, physical }
+                Some((sdk, (pos, input.map(str::to_owned))))
+            }).collect();
+        let legacy_physical = if complete { Vec::new() } else {
+            entries.into_iter().flatten().map(|entry| id(&entry["id"]).map(str::to_owned)).collect()
+        };
+        Self { start, end: if complete { end } else { start }, matches, legacy_physical }
     }
 }
 
 fn merge(
     disk: &[Entry],
     index: &BTreeMap<&str, usize>,
-    live: &[LiveRow],
+    live: &[LiveRow<'_>],
     positions: &BTreeMap<String, Option<u64>>,
     window: std::ops::Range<u64>,
     older: bool,
@@ -865,7 +976,7 @@ fn merge(
                 .or_insert(Some(offset));
         }
     }
-    let shared = |i: usize, row: &LiveRow| {
+    let shared = |i: usize, row: &LiveRow<'_>| {
         row.sdk.as_deref().and_then(|sdk| {
             let target = *index.get(sdk)?;
             (claims.get(sdk) == Some(&Some(i)) && disk[target].role == row.entry.role)
@@ -878,7 +989,9 @@ fn merge(
         .filter_map(|(i, row)| shared(i, row))
         .collect();
     let ordered = anchors.windows(2).all(|pair| pair[0] < pair[1]);
-    let mut slots = vec![Vec::new(); disk.len() + 1];
+    // Only live rows can create a placement slot. An all-disk branch uses no
+    // per-row staging vectors, including when the entire branch first commits.
+    let mut slots = BTreeMap::<usize, Vec<_>>::new();
     let mut overlays = BTreeMap::new();
     let mut next = disk.len();
     for (i, row) in live.iter().enumerate().rev() {
@@ -903,29 +1016,34 @@ fn merge(
         // No placement guesses from body, clock, or generated ID sequence.
         // Preserve live sequence when anchors conflict, without inserting into disk order.
         let slot = if ordered { next } else { disk.len() };
-        let mut entry = row.entry.clone();
-        if let Some(sdk) = &row.sdk {
-            entry.id = EntryId::Sdk(sdk.clone());
+        let mut entry = Entry::clone(row.entry);
+        if let Some(sdk) = row.sdk {
+            entry.id = EntryId::Sdk(sdk.to_owned());
         }
-        slots[slot].push((entry, Some(row.key)));
+        slots.entry(slot).or_default().push((entry, Some(row.key)));
     }
-    let mut result = Vec::new();
+    let mut slots = slots.into_iter().peekable();
+    let mut result = Vec::with_capacity(disk.len());
     for (i, entry) in disk.iter().enumerate() {
-        result.extend(slots[i].drain(..).rev());
+        if slots.peek().is_some_and(|(slot, _)| *slot == i) {
+            result.extend(slots.next().unwrap().1.into_iter().rev());
+        }
         if let Some(row) = overlays.get(&i) {
-            let mut merged = entry.clone();
-            if (row.entry.final_body || !entry.final_body)
+            let merged = if (row.entry.final_body || !entry.final_body)
                 && (!row.entry.truncated || entry.truncated)
             {
-                merged = row.entry.clone();
-                merged.id = entry.id.clone();
-            }
+                let mut merged = Entry::clone(row.entry);
+                merged.id.clone_from(&entry.id);
+                merged
+            } else {
+                entry.clone()
+            };
             result.push((merged, Some(row.key)));
         } else {
             result.push((entry.clone(), None));
         }
     }
-    result.extend(slots.last_mut().unwrap().drain(..).rev());
+    if let Some((_, tail)) = slots.next() { result.extend(tail.into_iter().rev()); }
     result
 }
 
@@ -995,6 +1113,67 @@ mod complete_image_tests {
     }
 
     #[test]
+    fn turn_file_key_tracks_receipt_and_settlement_independently_of_display_revision() {
+        let mut h = HistoryLive::new(HistoryTarget { cwd: "/w".into(),
+            session_path: "/sdk/a.jsonl".into(), session_id: "a".into() }, 1, 1).unwrap();
+        assert_eq!(h.turn_file_changes_key(|| panic!("no file receipt")), None);
+        h.domain_state(1, 1, &json!({"sessionId":"a","sessionFile":"/sdk/a.jsonl","liveState":{
+            "revision":0,"backendId":"live","cwd":"/w","sessionPath":"/sdk/a.jsonl","events":[]}})).unwrap();
+        let response = |request: &HistoryRequest, diff: &str| chunk(request, "same-source", 0, 0, 4, vec![
+            user("u"),
+            json!({"type":"message","id":"assistant","message":{"role":"assistant","stopReason":"toolUse",
+                "content":[{"type":"toolCall","id":"call","name":"edit"}]}}),
+            json!({"type":"message","id":"result","message":{"role":"toolResult","toolCallId":"call",
+                "isError":false,"content":[],"_pionFileChange":{"version":1,"userEntryId":"u","path":"a.txt",
+                    "kind":"edit","additions":1,"deletions":0,"diff":diff,"omittedLines":0}}}),
+            json!({"type":"message","id":"answer","message":{"role":"assistant","content":"Edited.","stopReason":"stop"}}),
+        ]);
+        let key = |h: &HistoryLive| h.turn_file_changes_key(|| true);
+        let request = h.begin(HistoryAction::Latest, 1).unwrap();
+        assert!(h.receive_preserving(response(&request, "+1 before"), None));
+        assert_eq!(key(&h), Some((1, true)));
+        assert_eq!(h.turn_file_changes_key(|| false), Some((1, false)));
+        let display = h.display_revision();
+        let request = h.begin(HistoryAction::Latest, 2).unwrap();
+        assert!(h.receive_preserving(response(&request, "+1 after"), None));
+        assert_eq!(h.display_revision(), display);
+        assert_eq!(key(&h), Some((2, true)));
+        assert_eq!(h.turn_file_changes(true)[0].files[0].operations[0].preview.as_deref(), Some("+1 after"));
+
+        // An empty live assistant changes the exact turn tail even at the same receipt.
+        h.domain_event(1, 1, &json!({"type":"message_start","_pionLive":{
+            "revision":1,"backendId":"live","cwd":"/w","sessionPath":"/sdk/a.jsonl"},
+            "message":{"role":"assistant","content":[],"_pionLiveMessageId":"late"}})).unwrap();
+        assert_eq!(key(&h), Some((2, true)));
+        assert!(h.display_revision() > display);
+        assert!(h.turn_file_changes(true).is_empty());
+
+        let request = h.begin(HistoryAction::Latest, 3).unwrap();
+        h.admission_failed(request.ticket);
+        assert_eq!(key(&h), Some((2, false)));
+        let request = h.begin(HistoryAction::Latest, 4).unwrap();
+        assert_eq!(key(&h), Some((2, false)));
+        assert!(h.receive_preserving(chunk(&request, "same-source", 4, 4, 4, vec![]), None));
+        assert_eq!(h.completed_read_ticket(), Some(4));
+        assert_eq!(key(&h), Some((2, true)));
+        assert_eq!(h.turn_file_changes_key(|| false), Some((2, false)));
+        let request = h.begin(HistoryAction::Latest, 5).unwrap();
+        h.invalidate_source();
+        assert!(!h.receive_preserving(chunk(&request, "same-source", 4, 4, 4, vec![]), None));
+        assert_eq!(h.index_ticket(), None);
+        assert_eq!(key(&h), Some((2, false)));
+        h.set_active(false);
+        assert_eq!(key(&h), None);
+        h.activate(1, 3).unwrap();
+        let request = h.begin(HistoryAction::Latest, 6).unwrap();
+        assert!(request.params["transfer"]["baseRevision"].is_null());
+        // The retired request might have replaced the producer's comparison base.
+        assert!(h.receive_preserving(response(&request, "+1 after"), None));
+        assert!(!h.last_complete_reused());
+        assert_eq!(key(&h), Some((6, true)));
+    }
+
+    #[test]
     fn transfer_middle_has_no_display_revision() {
         let mut h = HistoryLive::new(HistoryTarget { cwd: "/w".into(),
             session_path: "/sdk/a.jsonl".into(), session_id: "a".into() }, 1, 1).unwrap();
@@ -1012,7 +1191,14 @@ mod complete_image_tests {
         assert!(h.receive_preserving(chunk(&request, "r1", 0, 0, 1, vec![user("u0")]), None));
         let id = EntryId::Sdk("u0".into());
         h.user_images.insert(id.clone(), slots());
-        assert!(h.history_user_images(&id).is_some());
+        let text = h.entries()[0].text.as_ptr();
+        let visible_revision = h.display_revision();
+        let request = h.begin(HistoryAction::Latest, 11).unwrap();
+        assert_eq!(h.history_user_images(&id).unwrap().page_ticket, 10);
+        assert!(h.receive_preserving(chunk(&request, "r1", 1, 1, 1, vec![]), None));
+        assert_eq!(h.history_user_images(&id).unwrap().page_ticket, 11);
+        assert_eq!(h.entries()[0].text.as_ptr(), text);
+        assert_eq!(h.display_revision(), visible_revision);
         h.set_active(false);
         assert!(h.history_user_images(&id).is_none());
         h.set_active(true);
@@ -1021,8 +1207,10 @@ mod complete_image_tests {
         let request = h.begin(HistoryAction::Latest, 20).unwrap();
         assert_eq!(request.params["transfer"]["baseRevision"], "r1");
         assert!(h.history_user_images(&id).is_none());
+        let hidden_revision = h.display_revision();
         assert!(h.receive_preserving(chunk(&request, "r1", 1, 1, 1, vec![]), None));
         assert_eq!(h.history_user_images(&id).unwrap().page_ticket, 20);
+        assert!(h.display_revision() > hidden_revision);
         h.closed(1);
         assert!(h.user_images.is_empty());
     }
@@ -1046,7 +1234,12 @@ mod complete_image_tests {
             call_id: "call".into(), tool_name: Some("read".into()), slots: slots() });
         assert!(h.tool_activity_groups().iter().any(|group| group.calls.iter()
             .any(|call| h.history_tool_images(group, call).is_some())));
+        let assistant = EntryId::Sdk("assistant".into());
+        assert_eq!(h.tool_image_anchor("call", "result"), h.render_key(&assistant).map(|key| (key, assistant)));
+        assert!(h.tool_image_anchor("call", "other").is_none());
+        assert!(h.tool_image_anchor("other", "result").is_none());
         h.set_active(false);
+        assert!(h.tool_image_anchor("call", "result").is_none());
         assert!(h.tool_activity_groups().iter().all(|group| group.calls.iter()
             .all(|call| h.history_tool_images(group, call).is_none())));
         assert!(h.history_user_images(&EntryId::Sdk("u0".into())).is_none());

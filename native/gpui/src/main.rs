@@ -30,6 +30,8 @@ mod backend_drafts;
 #[cfg(target_os = "linux")]
 mod draft_catalog;
 #[cfg(target_os = "linux")]
+mod project_catalog;
+#[cfg(target_os = "linux")]
 mod draft_media;
 #[cfg(target_os = "linux")]
 mod backend_media;
@@ -81,12 +83,12 @@ mod glass_window;
 use pion_native_dev::{agent_client::ReadOnlyPaths, read_only_owner::ReadOnlyOwner};
 use pion_raytrace_lab::preferences::Preferences;
 #[cfg(target_os = "linux")]
-use pion_raytrace_lab::renderer::RenderOptions;
+use pion_raytrace_lab::renderer::{ReflectionQuality, RenderOptions};
 use std::{cell::RefCell, rc::Rc};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BackgroundMode { Dots, Media, Scene }
+enum BackgroundMode { Dots, Media }
 
 struct DevArguments {
     node: PathBuf, entry: PathBuf, probe: bool, background_image: Option<PathBuf>,
@@ -114,8 +116,7 @@ fn parse_arguments(mut args: impl Iterator<Item=String>) -> Result<DevArguments,
             "--background-mode" if background_mode.is_none() => background_mode = Some(match args.next().as_deref() {
                 Some("dots") => BackgroundMode::Dots,
                 Some("media") => BackgroundMode::Media,
-                Some("scene") => BackgroundMode::Scene,
-                _ => return Err("background mode requires dots, media or scene".into()),
+                _ => return Err("background mode requires dots or media".into()),
             }),
             "--background-image" if background_image.is_none() => background_image = Some(PathBuf::from(args.next().ok_or("missing background image path")?)),
             "--background-video" if video.is_none() => video = Some(PathBuf::from(args.next().ok_or("missing background video path")?)),
@@ -157,6 +158,9 @@ fn parse_arguments(mut args: impl Iterator<Item=String>) -> Result<DevArguments,
         (Some(path), Some(ffmpeg_path), Some(ffprobe_path)) => Some(VideoPaths { path, ffmpeg_path, ffprobe_path }),
         _ => return Err("background video requires explicit ffmpeg and ffprobe paths".into()),
     };
+    if !probe && background_mode == BackgroundMode::Media && background_image.is_none() && background_video.is_none() {
+        return Err("media mode requires an explicit background image or video".into());
+    }
     pion_native_dev::agent_client::validate_catalog_paths(catalog_coding_root.as_ref(),catalog_ai_root.as_ref()).map_err(str::to_owned)?;
     if !interactive && (node_pty_root.is_some() || notification_executable.is_some() || external_opener.is_some()) {
         return Err("system helpers require explicit interactive mode".into());
@@ -198,10 +202,32 @@ fn wayland_preflight() -> Result<(), String> {
     Ok(())
 }
 
+const GLASS_REFLECTIONS_ENV: &str = "PION_NATIVE_GLASS_REFLECTIONS";
+
+fn glass_reflections(value: Option<&std::ffi::OsStr>) -> Result<bool, String> {
+    match value {
+        None => Ok(true),
+        Some(value) if value == "0" => Ok(false),
+        Some(value) if value == "1" => Ok(true),
+        Some(_) => Err(format!("{GLASS_REFLECTIONS_ENV} must be 0 or 1")),
+    }
+}
+
+fn launch_render_options(probe: bool, read_reflections: impl FnOnce() -> Option<std::ffi::OsString>) -> Result<RenderOptions, String> {
+    let mut render_options = RenderOptions::default();
+    if !probe {
+        render_options.glass_reflections = glass_reflections(read_reflections().as_deref())?;
+        // Lowest sampling budget that retains both lamp and rear-wall reflections.
+        render_options.reflection_quality = ReflectionQuality::Coarse;
+    }
+    Ok(render_options)
+}
+
 fn run() -> Result<(), String> {
     let DevArguments { node, entry, probe, background_image, background_video, background_mode, ui_preferences, read_only_paths, read_only_cwd, interactive } = arguments()?;
     let preferences = if probe { Preferences::default() } else { Preferences::from_env()? };
     if !cfg!(target_os = "linux") { return Err("This initial development launcher currently supports Linux Wayland only".into()); }
+    let render_options = launch_render_options(probe, || std::env::var_os(GLASS_REFLECTIONS_ENV))?;
     if !probe {
         #[cfg(target_os = "linux")]
         wayland_preflight()?;
@@ -221,13 +247,13 @@ fn run() -> Result<(), String> {
     } else {
         let close_owner = Rc::clone(&business_owner);
         #[cfg(target_os = "linux")]
-        { glass_window::run_with_preferences(RenderOptions::default(), preferences, background, background_video.map(|video| background_video::VideoConfig {
+        { glass_window::run_with_preferences(render_options, preferences, background, background_video.map(|video| background_video::VideoConfig {
             path: video.path, ffmpeg_path: video.ffmpeg_path, ffprobe_path: video.ffprobe_path,
-        }), ui_preferences, backend, background_mode == BackgroundMode::Dots, move || {
+        }), ui_preferences, backend, move || {
             close_owner.borrow_mut().request_shutdown();
         }) }
         #[cfg(not(target_os = "linux"))]
-        { let _ = (close_owner, preferences, background, background_video, background_mode, ui_preferences); Err("Linux Wayland required".into()) }
+        { let _ = (close_owner, render_options, preferences, background, background_video, background_mode, ui_preferences); Err("Linux Wayland required".into()) }
     };
     // Also request shutdown when startup fails before the close callback.
     business_owner.borrow_mut().request_shutdown();
@@ -242,6 +268,32 @@ fn run() -> Result<(), String> {
 #[cfg(test)]
 mod arguments_tests {
     use super::*;
+
+    #[test]
+    fn window_uses_coarse_sampling_and_probe_keeps_full_without_reading_env() {
+        for (value, enabled) in [(None, true), (Some("0"), false), (Some("1"), true)] {
+            let options = launch_render_options(false, || value.map(Into::into)).unwrap();
+            assert_eq!(options.reflection_quality, ReflectionQuality::Coarse);
+            assert_eq!(options.glass_reflections, enabled);
+            assert_eq!(options.render_scale, 1.0);
+        }
+        assert!(launch_render_options(false, || Some("01".into())).is_err());
+        let probe = launch_render_options(true, || panic!("probe read reflection environment")).unwrap();
+        assert_eq!(probe.reflection_quality, ReflectionQuality::Full);
+    }
+
+    #[test]
+    fn glass_reflections_default_on_and_parse_strictly() {
+        use std::ffi::OsStr;
+        assert!(glass_reflections(None).unwrap());
+        assert!(!glass_reflections(Some(OsStr::new("0"))).unwrap());
+        assert!(glass_reflections(Some(OsStr::new("1"))).unwrap());
+        for invalid in ["", "2", "01", " 1", "true"] {
+            assert_eq!(glass_reflections(Some(OsStr::new(invalid))).unwrap_err(),
+                "PION_NATIVE_GLASS_REFLECTIONS must be 0 or 1");
+        }
+    }
+
     fn parse(args: &[&str]) -> Result<DevArguments, String> {
         parse_arguments(args.iter().map(|arg| (*arg).to_owned()))
     }
@@ -288,16 +340,18 @@ mod arguments_tests {
     fn background_modes_default_to_dots_and_explicit_media_selects_media() {
         let base = ["--node", "/private/node", "--sidecar", "/private/diagnostic.mjs"];
         assert_eq!(parse(&base).unwrap().background_mode, BackgroundMode::Dots);
-        for (value, mode) in [("dots", BackgroundMode::Dots), ("media", BackgroundMode::Media), ("scene", BackgroundMode::Scene)] {
-            let mut args = base.to_vec(); args.extend(["--background-mode", value]);
-            assert_eq!(parse(&args).unwrap().background_mode, mode);
-            args.push("--probe-only"); assert!(parse(&args).is_ok()); args.pop();
-            if mode != BackgroundMode::Media {
-                args.extend(["--background-image", "/image.png"]); assert!(parse(&args).is_err());
-            }
-        }
+        let mut dots = base.to_vec(); dots.extend(["--background-mode", "dots"]);
+        assert_eq!(parse(&dots).unwrap().background_mode, BackgroundMode::Dots);
+        dots.push("--probe-only"); assert!(parse(&dots).is_ok()); dots.pop();
+        dots.extend(["--background-image", "/image.png"]); assert!(parse(&dots).is_err());
+        let mut media = base.to_vec(); media.extend(["--background-mode", "media"]);
+        assert!(parse(&media).is_err());
+        media.push("--probe-only"); assert!(parse(&media).is_ok()); media.pop();
+        media.extend(["--background-image", "/image.png"]);
+        assert_eq!(parse(&media).unwrap().background_mode, BackgroundMode::Media);
         for tail in [vec!["--background-mode"], vec!["--background-mode", "unknown"],
-            vec!["--background-mode", "dots", "--background-mode", "scene"]] {
+            vec!["--background-mode", "scene"], vec!["--background-mode", "scene", "--probe-only"],
+            vec!["--background-mode", "dots", "--background-mode", "media"]] {
             let mut args = base.to_vec(); args.extend(tail); assert!(parse(&args).is_err());
         }
     }

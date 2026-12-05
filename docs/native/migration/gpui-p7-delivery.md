@@ -1,6 +1,6 @@
 # P7：当前实现进度与剩余交付门
 
-P6 实现任务 #7 已完成，G6 保留联合验收。P7 迁移、布局与交付工具源码已补齐，任务 #8 按实现范围收敛；G7 统一验证与发行签收另由任务 #20 跟踪，许可任务 #9 保留。以下记录源码范围，实际效果与正式发行继续保门。
+P6 实现任务 #7 已完成，G6 保留联合验收。P7 迁移、布局与交付工具源码已补齐，任务 #8 按实现范围收敛；G7 统一验证与发行签收另由任务 #20 跟踪，许可任务 #9 保留。以下记录 P7 源码范围，实际效果与正式发行继续保门。GPUI 已是唯一源码开发前端；当前入口与旧宿主边界见[切换台账](../gpui-transition-ledger.md)。候选与发行保持阻断。
 
 ## 已实现
 
@@ -8,11 +8,11 @@ P6 实现任务 #7 已完成，G6 保留联合验收。P7 迁移、布局与交�
 | --- | --- |
 | 显式离线导出/导入 | `src/host/native/migration/data-migration.ts`、共享 DTO 与默认 schema adapter；参与式 ProfileWriter、独立目标、原样备份、逐域发布/物理 receipt、只读核对、失败/未知保源。默认轻量配置有 validator，账本须实际 owner durable capture。见[当前离线导入指南](gpui-offline-import.md)。 |
 | 旧显示快照 | Electron 会话设置页的迁移快照面板已移除。CLI 仍支持此前保存的 `rendererSnapshot` 及已有 bundle；原始快照保留，布局继续沿 renderer 与迁移共用的 converter 转换。普通会话 HTML/JSONL 导出保持原样。 |
-| 候选构件 | 独立 schema 2 layout、显式 Node/SDK/原生模块/hash/许可声明、单批 ESM splitting 与六入口（含 data-migration）；无覆盖暂存及 manifest 校验，不改现 Electron 构建/默认客户端。见[候选构件](../history/gpui-p7-packaging.md)。 |
+| 候选构件 | 独立 schema 2 layout、显式 Node/SDK/原生模块/hash/许可声明、单批 ESM splitting 与六入口（含 data-migration）；无覆盖暂存及 manifest 校验，与开发构建及系统默认启动器分开。见[候选构件](../history/gpui-p7-packaging.md)。 |
 | 候选启动/安装维护 | 显式 manifest/字节检查后传确定程序路径；默认只规划。新增 `native-install.mjs/-cli.mjs`：Linux 并列安装/升级、仅移除所选版本程序文件；wx 维护锁、原 inode/hash、真实 sync/close、未知持槽，保旧版/配置/认证及原默认入口。实际执行须独立授权，release blocked。见[启动与维护](../history/gpui-p7-launch-install.md)。 |
 | 四层零 WebView | 活动源码/历史/删除回归/Electron 对照分类，候选依赖/构件/显式运行证据分别调查；unknown/pending 不作通过。 |
 | 性能取证 | 惰性显式实例采样、held stat/祖先/代际、PSS 与 RSS 分开、实际 CPU 时窗、真实 marks/分位值/同条件对照；缺测不补零，无性能验收阈值与全资源释放推断。见[性能工具](../history/gpui-p7-performance.md)。 |
-| CI 源码 | 独立手动 native-candidate workflow，依赖下载须显式输入授权；保持现 quality/release，无安装、推送、标签或发布，所有收据范围独立。 |
+| CI 源码 | P7 独立手动 native-candidate workflow 源码，依赖下载须显式输入授权；旧 Electron quality/release 仅归历史快照。无安装、推送、标签或发布资格，所有收据范围独立。 |
 
 ## 本轮补齐的核心接线
 
@@ -27,7 +27,7 @@ P6 实现任务 #7 已完成，G6 保留联合验收。P7 迁移、布局与交�
 
 ## 剩余验收与授权门
 
-1. 默认客户端切换及 Electron 对照最终退役留在 G7/发行准入；SDK JSONL/auth/包配置留原源。新本地维护入口只实现参与式已绑定 profile 与协作命名空间范围，无跨账户/非协作进程沙箱证明。
+1. 源码开发入口已切至 GPUI；系统默认启动器切换和候选维护实证仍留 G7/发行准入。SDK JSONL/auth/包配置留原源。新本地维护入口只实现参与式已绑定 profile 与协作命名空间范围，无跨账户/非协作进程沙箱证明。
 2. 新源码统一 types/回归/Rust/构建及候选路径/模块 identity/实际 ABI/关闭回归；P4 冻结通过计数未扩签到 P5–P7。
 3. G4–G6 UI 门、真实数据回退演练、同机完整进程树性能、四层零 WebView/平台与最终发行布局实证。
 4. 完整依赖/字体/素材许可、来源与签名；固定上游原文/标准引用、MPL 源码准备、原创诊断图和候选防漏门禁已有新增源码，#9 整体签收仍待真实候选/链接/随包证据，详见[许可处理](../licenses/gpui-license-closure.md)；安装/升级/卸载/默认切换与实际发行分别获准。认证、真实模型/收费、联网、系统调用和 Git 副作用仍独立准入。#86 独立工作流已退役，旧数据保持原地，不加入交付迁移或清理。

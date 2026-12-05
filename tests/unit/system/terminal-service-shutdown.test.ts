@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { BrowserWindow } from 'electron'
 
 const mocks = vi.hoisted(() => ({ spawn: vi.fn(), realpath: vi.fn(), stat: vi.fn() }))
 vi.mock('node-pty', () => ({ spawn: mocks.spawn }))
@@ -39,9 +38,8 @@ function setup() {
   })
   const service = new TerminalService()
   const contents = { id: 1, isDestroyed: vi.fn(() => false), send: vi.fn() }
-  let closed: () => void = () => {}
-  service.bind({ webContents: contents, once: (_event: string, callback: () => void) => { closed = callback } } as unknown as BrowserWindow)
-  return { service, processes, contents, closeWindow: () => closed() }
+  service.bindOwner(contents.id, contents)
+  return { service, processes, contents, closeWindow: () => { void service.disposeOwner(contents.id) } }
 }
 
 beforeEach(() => {

@@ -36,10 +36,19 @@ fn third(a: Point, b: Point) -> Point {
     point((2.0*a.x as f64+b.x as f64)/3.0, (2.0*a.y as f64+b.y as f64)/3.0)
 }
 
+pub(super) fn sample_cubic([start, outgoing, incoming, end]: [Point; 4], t: f32) -> Point {
+    let u = 1.0-t;
+    start.scale(u*u*u).add(outgoing.scale(3.0*u*u*t))
+        .add(incoming.scale(3.0*u*t*t)).add(end.scale(t*t*t))
+}
+
 impl BezierSpline {
     pub fn new(knots: Vec<BezierKnot>) -> Option<Self> {
-        if knots.len() < 2 || knots.iter().any(|k| !finite(k)) { return None; }
-        Some(Self { knots })
+        let spline = Self { knots };
+        spline.is_valid().then_some(spline)
+    }
+    pub(super) fn is_valid(&self) -> bool {
+        self.knots.len() >= 2 && self.knots.iter().all(finite)
     }
     pub fn from_cubics(points: &[Point]) -> Option<Self> {
         if points.len() < 4 || (points.len()-1)%3 != 0 || points.iter().any(|p| !p.is_finite()) { return None; }
@@ -52,17 +61,18 @@ impl BezierSpline {
         }).collect())
     }
     pub fn sample(&self, t: f32) -> Point {
-        if self.knots.len() < 2 || self.knots.iter().any(|k| !finite(k)) { return Point::default(); }
+        if !self.is_valid() { return Point::default(); }
+        self.sample_validated(t)
+    }
+    /// The caller has already validated the knots and held them immutable.
+    pub(super) fn sample_validated(&self, t: f32) -> Point {
         let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
         let segments = self.knots.len()-1;
         let progress = t*segments as f32;
         let index = (progress as usize).min(segments-1);
-        let t = progress-index as f32;
-        let u = 1.0-t;
         let a = self.knots[index];
         let b = self.knots[index+1];
-        a.position.scale(u*u*u).add(a.outgoing.scale(3.0*u*u*t))
-            .add(b.incoming.scale(3.0*u*t*t)).add(b.position.scale(t*t*t))
+        sample_cubic([a.position, a.outgoing, b.incoming, b.position], progress-index as f32)
     }
     fn refresh(&mut self, index: usize) {
         let k = self.knots[index];

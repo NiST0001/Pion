@@ -9,7 +9,7 @@ use super::{ACCENT, FOREGROUND, MUTED, SessionControl, SessionControls, StatusAc
 const CONTROL_MIN_WIDTH: f32 = 24.;
 const VALUE_GAP: f32 = 2.;
 const MODE_WIDTH: f32 = 46.;
-const MODE_GROUP_WIDTH: f32 = 2. * MODE_WIDTH + 8.; // gap, two insets and two borders
+const MODE_GROUP_WIDTH: f32 = 2. * MODE_WIDTH + 8.; // 2px gap and 3px total inset on each side
 pub(super) const MIN_ROW_WIDTH: f32 = MODE_GROUP_WIDTH + 2. * CONTROL_MIN_WIDTH + 3. * VALUE_GAP;
 const CONTROL_COUNT: usize = 4;
 
@@ -81,9 +81,8 @@ pub(super) fn row(
         .gap(px(VALUE_GAP)).overflow_hidden()
         .child(div().w(px(124.)).min_w_0().truncate().text_color(ink(forced, MUTED))
             .child(display(&controls.project).to_owned()))
-        .child(div().flex().flex_none().items_center().rounded_full().border_1()
-            .border_color(ink(forced, FOREGROUND).opacity(if forced { 0.8 } else { 0.24 }))
-            .gap(px(2.)).p(px(2.))
+        .child(div().flex().flex_none().items_center().rounded_full().gap(px(2.)).p(px(3.))
+            .when(forced, |group| group.p(px(2.)).border_1().border_color(ink(forced, FOREGROUND).opacity(0.8)))
             .children(MODES.map(|(control, mode, id, label)| {
                 let enabled = enabled && controls.allows(control);
                 let selected = controls.mode == Some(mode);
@@ -118,7 +117,6 @@ pub(super) fn row(
                 .when(enabled, |b| b.on_hover(move |over, window, cx| hover(action, *over, window, cx)))
                 .accessibility_label(format!("{name}：{value}"))
                 .child(div().min_w_0().truncate().child(value.to_owned()))
-                .when(enabled, |b| b.child(div().flex_none().child("⌄")))
         }))
 }
 

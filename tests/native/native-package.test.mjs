@@ -5,11 +5,10 @@ import { chmod, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } fro
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import Ajv2020 from 'ajv/dist/2020.js'
 import { NATIVE_ENTRIES, RELEASE_BLOCKERS, requiredSdkFiles, buildNativeService, checkNativeCandidate, forbiddenComponent,
   inspectNativePlan, packagePath, prepareNativeCandidate, readCandidateFile, sha256, validateNativeManifest, verifyBinaryTarget, verifyNativeBundle } from '../../scripts/native-package.mjs'
 import { nativePackageCli, parseNativePackageArgs } from '../../scripts/native-package-cli.mjs'
-import { auditNativeWebview, auditRuntime, auditSources } from '../../scripts/native-webview-audit.mjs'
+import { auditDependencies, auditNativeWebview, auditRuntime, auditSources } from '../../scripts/native-webview-audit.mjs'
 
 const identity = { version: 'v24.1.0', modules: '137', platform: 'linux', arch: 'x64', sha256: 'a'.repeat(64) }
 function planFixture(sdkVersion = '1.4.0') {
@@ -40,7 +39,7 @@ test('default modes stay pending, require explicit prepare/build and never assum
 })
 
 test('manifest schema 2 defines exact entry identities and hard release blocker', async () => {
-  const schema = JSON.parse((await readCandidateFile(resolve('native-runtime.manifest.schema.json'))).toString('utf8'))
+  const schema = JSON.parse(await readFile(new URL('../../native-runtime.manifest.schema.json', import.meta.url), 'utf8'))
   assert.equal(schema.properties.schemaVersion.const, 2)
   assert.equal(schema.additionalProperties, false)
   assert.equal(schema.properties.release.const, 'blocked')
@@ -48,23 +47,16 @@ test('manifest schema 2 defines exact entry identities and hard release blocker'
   assert.throws(() => validateNativeManifest({ schemaVersion: 2 }), /Invalid schemaVersion/)
 })
 
-test('manifest schema accepts exact SDK/host patch pairs and rejects mixed SDK packages', async () => {
+test('manifest schema declares exact SDK/host patch pairs for both Pi package identities', async () => {
   const schema = JSON.parse(await readFile(new URL('../../native-runtime.manifest.schema.json', import.meta.url), 'utf8'))
-  const validate = new Ajv2020({ strict: false }).compile(schema)
-  for (const [version, other] of [['1.4.0', '1.5.2'], ['1.5.2', '1.4.0']]) {
-    const { output: _output, files, ...plan } = planFixture(version)
-    const manifest = { ...plan, release: 'blocked', blockers: RELEASE_BLOCKERS,
-      entries: Object.fromEntries(Object.keys(NATIVE_ENTRIES).map(name => [name, `service/${name}.mjs`])),
-      files: files.map(({ source: _source, ...file }) => ({ ...file, version: file.component === 'sdk' ? version : file.version })) }
-    assert.equal(validate(manifest), true, JSON.stringify(validate.errors))
-    for (const name of ['pi-coding-agent', 'pi-ai']) {
-      const identity = manifest.files.find(file => file.path.endsWith(`/${name}/package.json`))
-      identity.version = other
-      assert.equal(validate(manifest), false, `${version} manifest with ${name}@${other}`)
-      identity.version = version
-    }
-    assert.equal(validate({ ...manifest, sdk: { version, hostPatchVersion: 2 } }), false)
-    assert.equal(validate({ ...manifest, sdk: { version: `^${version}`, hostPatchVersion: 1 } }), false)
+  assert.deepEqual(schema.properties.sdk.properties, { version: { enum: ['1.4.0', '1.5.2'] }, hostPatchVersion: { const: 1 } })
+  assert.deepEqual(schema.$defs.piPackageIdentity.properties.path.enum,
+    ['pi-coding-agent', 'pi-ai'].map(name => `service/node_modules/@earendil-works/${name}/package.json`))
+  assert.equal(schema.if.properties.sdk.properties.version.const, '1.4.0')
+  for (const [branch, version] of [['then', '1.4.0'], ['else', '1.5.2']]) {
+    const item = schema[branch].properties.files.items
+    assert.equal(item.if.$ref, '#/$defs/piPackageIdentity')
+    assert.equal(item.then.properties.version.const, version)
   }
 })
 
@@ -79,6 +71,8 @@ test('schema 2 inspect validates explicit supplied target facts without touching
     }
     assert.equal(inspectNativePlan(plan).platform, platform)
   }
+  const oldNode = planFixture(); oldNode.node.version = 'v22.18.0'
+  assert.throws(() => inspectNativePlan(oldNode), /Node >= 22.19/)
   const bad = planFixture(); bad.node.arch = 'arm64'
   assert.throws(() => inspectNativePlan(bad), /target mismatch/)
   const abi = planFixture(); abi.files.push({ ...abi.files[0], path: 'native-modules/test.node', component: 'native-module', node: { ...identity, modules: '999' } })
@@ -87,7 +81,7 @@ test('schema 2 inspect validates explicit supplied target facts without touching
 
 test('single-batch receipt rejects private module duplication and stripped policy exports', () => {
   const snapshots = new Map()
-  const receipt = { schemaVersion: 2, mode: 'single-batch-esm-splitting', outputs: [], metafile: { inputs: {}, outputs: {} } }
+  const receipt = { schemaVersion: 2, mode: 'single-batch-esm-splitting', outputs: [], externalDependencies: [], metafile: { inputs: {}, outputs: {} } }
   for (const [name, source] of Object.entries(NATIVE_ENTRIES)) {
     const path = `${name}.mjs`, bytes = Buffer.from(`// fixture ${name}`)
     snapshots.set(`service/${path}`, bytes)
@@ -97,7 +91,25 @@ test('single-batch receipt rejects private module duplication and stripped polic
   receipt.metafile.outputs['service/data-migration.mjs'].exports = ['createMigrationTool', 'createNativeDataMigration']
   receipt.metafile.outputs['service/policy-client.mjs'].exports = ['recordPermissionIntent', 'takePermissionIntent']
   const setReceipt = () => snapshots.set('metadata/bundle-receipt.json', Buffer.from(JSON.stringify(receipt)))
+  const chunk = 'chunk-FIXTURE.mjs', bytes = Buffer.from('// shared fixture')
+  snapshots.set(`service/${chunk}`, bytes)
+  receipt.outputs.push({ path: chunk, sha256: sha256(bytes) })
+  const imports = [{ path: 'node:sqlite', external: true }]
+  receipt.metafile.outputs[`service/${chunk}`] = { imports }
+  const profile = receipt.metafile.outputs['service/profile-sidecar.mjs']
+  profile.imports.push({ path: `service/${chunk}`, kind: 'dynamic-import' })
   setReceipt(); assert.equal(verifyNativeBundle(snapshots).schemaVersion, 2)
+  const external = '@earendil-works/pi-coding-agent'
+  imports.push({ path: external, external: true, kind: 'dynamic-import' })
+  setReceipt(); assert.throws(() => verifyNativeBundle(snapshots), /dependency inventory mismatch/)
+  receipt.externalDependencies.push(external)
+  setReceipt(); assert.throws(() => verifyNativeBundle(snapshots), /profile-sidecar must remain independent/)
+  profile.imports.length = 0
+  receipt.metafile.outputs['service/agent-runtime.mjs'].imports.push({ path: `service/${chunk}` })
+  setReceipt(); assert.equal(verifyNativeBundle(snapshots).schemaVersion, 2)
+  receipt.outputs.at(-1).path = `chunks/${chunk}`
+  setReceipt(); assert.throws(() => verifyNativeBundle(snapshots), /chunks must be alongside entries/)
+  receipt.outputs.at(-1).path = chunk
   for (const name of ['agent-sidecar', 'agent-runtime']) receipt.metafile.outputs[`service/${name}.mjs`].inputs['private-identity.ts'] = { bytesInOutput: 1 }
   setReceipt(); assert.throws(() => verifyNativeBundle(snapshots), /Duplicated private module/)
   delete receipt.metafile.outputs['service/agent-runtime.mjs'].inputs['private-identity.ts']
@@ -206,13 +218,13 @@ for (const [sdkVersion, sdkModules] of [
     await put('bin/pion-native', elf)
     plan.node.sha256 = (await put('node/bin/node', elf)).sha256
     await put('metadata/node-probe.json', plan.node)
-    const bundle = { schemaVersion: 2, mode: 'single-batch-esm-splitting', outputs: [], metafile: { inputs: {}, outputs: {} } }
+    const bundle = { schemaVersion: 2, mode: 'single-batch-esm-splitting', outputs: [], externalDependencies: [], metafile: { inputs: {}, outputs: {} } }
     for (const [name, entryPoint] of Object.entries(NATIVE_ENTRIES)) {
       const path = `${name}.mjs`
       const exports = name === 'data-migration' ? ['createMigrationTool', 'createNativeDataMigration']
         : name === 'policy-client' ? ['recordPermissionIntent', 'takePermissionIntent'] : []
       const { sha256 } = await put(`service/${path}`, Buffer.from(`// fixture ${name}`))
-      bundle.outputs.push({ path, sha256 }); bundle.metafile.outputs[`service/${path}`] = { entryPoint, exports }
+      bundle.outputs.push({ path, sha256 }); bundle.metafile.outputs[`service/${path}`] = { entryPoint, exports, imports: [] }
     }
     await put('metadata/bundle-receipt.json', bundle)
     const notice = { license: 'MIT', ...await put('licenses/fixture.txt', Buffer.from('Fixture notice only'), { component: 'license' }) }
@@ -278,6 +290,21 @@ test('documentation and deletion regressions are separately classified; comments
     assert.equal(layer.status, 'pending')
     assert.equal(layer.investigated[0].kind, 'documentation-history')
     assert.equal(layer.findings[0].kind, 'text-mention-review')
+    const active = join(root, 'entry.mts')
+    await writeFile(active, `import type { BrowserWindow } from 'electron';
+      const code = 'require("electron")';
+      const normal = () => import('@earendil-works/pi-coding-agent');
+      import.meta.resolve('electron');
+      require.resolve('react-dom/server');
+      import retired = require('./src/preload/index');`)
+    const source = await auditSources([{ path: active, category: 'active-native' }])
+    assert.equal(source.status, 'fail')
+    assert.deepEqual(source.findings.filter(finding => finding.kind === 'active-forbidden-import').map(finding => finding.dependency),
+      ['electron', 'react-dom/server', './src/preload/index'])
+    const manifest = join(root, 'package.json')
+    await writeFile(manifest, JSON.stringify({ name: 'fixture', version: '1.0.0', peerDependencies: { alias: 'npm:electron@1.2.3' } }))
+    assert.equal((await auditDependencies({ productionManifests: [manifest] })).status, 'fail')
+    assert.equal((await auditDependencies({ comparisonManifests: [manifest] })).status, 'pending')
     const snapshot = join(root, 'runtime.json')
     await writeFile(snapshot, JSON.stringify({ pid: 123, capturedAt: 'fixture', executable: '/fixture/Electron', mappings: [] }))
     assert.equal((await auditRuntime({ snapshots: [snapshot] })).status, 'fail')

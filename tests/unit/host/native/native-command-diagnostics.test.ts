@@ -3,9 +3,9 @@ import { AgentBridge } from '../../../../src/main/agent/agent-bridge'
 import { createNativeConversationService } from '../../../../src/host/native/conversation/conversation'
 import { projectRuntimeStderr } from '../../../../src/main/agent/native-diagnostics'
 
-vi.mock('electron', async (original) => ({
-  ...await original<typeof import('electron')>(), app: { getPath: () => '/fixture/profile' }
-}))
+interface RuntimeDiagnosticsBridge {
+  readNativeRuntimeDiagnostics: AgentBridge['readNativeRuntimeDiagnostics']
+}
 
 const target = { cwd: '/fixture/project', sessionPath: '/fixture/session.jsonl', sessionId: 'session', selectionRevision: 1 }
 
@@ -28,10 +28,11 @@ it('reads only the real selected client/process receipt and retires it on backen
   const pool = new Map([[original.key, original], ['another', unrelated]])
   const sources = new WeakMap([original, unrelated].map(b => [b, { client: b.client, process: b.client.process,
     path: b.sessionPath, id: target.sessionId }] as const))
-  const bridge = Object.assign(Object.create(AgentBridge.prototype) as AgentBridge, {
+  const fields = {
     backendPool: pool, host: { nativeScopedEvents: true }, nativeStderrSources: sources,
     activeKey: 'another'
-  })
+  }
+  const bridge = Object.assign(Object.create(AgentBridge.prototype) as RuntimeDiagnosticsBridge, fields)
   expect(bridge.readNativeRuntimeDiagnostics({ ...target, sessionId: 'other' }).stderr.status).toBe('unavailable')
   expect(original.client.getStderr).not.toHaveBeenCalled()
   expect(bridge.readNativeRuntimeDiagnostics(target).stderr.entries).toEqual(['network'])

@@ -3,9 +3,6 @@
 // picking, preferences, or F12 material ID. Guide IDs are frame-local.
 const CHAT_SLOT: u32 = 4u;
 const MOUNTED_SLOT: u32 = 5u; // visibility/receiver identity; not a scene slot
-const CHAT_GUIDE_BASE: u32 = 3100u;
-const CHAT_CAPACITY: u32 = 64u;
-struct ChatPatch { center: vec4f, half: vec4f, clip: vec4f }
 struct ChatHit {
     surface: ChatPatch,
     shape: LensShape,
@@ -13,37 +10,27 @@ struct ChatHit {
     id: u32,
     mask: vec2u,
     partial: vec2u,
+    authored_partial: vec2u,
+    scoped_partial: bool,
 }
 
-fn chat_mounted_tail() -> u32 {
-    let tail = u.reserved1.y;
-    return select(0u, tail, tail == min(u.viewport.z, CHAT_CAPACITY));
-}
-
+// Select the foreground suffix from the tile candidates without loading any
+// patch. WGSL extractBits handles empty and entire words (including 31/63).
 fn chat_mounted_mask(candidates: vec2u) -> vec2u {
-    var mask = vec2u(0u);
-    for (var id = 0u; id < min(u.viewport.z, CHAT_CAPACITY); id++) {
-        if (chat_foreground(u.chat_patches[id])) {
-            mask[id / 32u] |= candidates[id / 32u] & (1u << (id % 32u));
-        }
-    }
-    return mask;
+    let start = chat_foreground_start();
+    let low = min(start, 32u);
+    let high = start - low;
+    return candidates & ~vec2u(extractBits(0xffffffffu, 0u, low), extractBits(0xffffffffu, 0u, high));
 }
 
-// Explicit-depth rectangles retain kind zero. Their center is in front of
-// the structural front (0.295); legacy patches keep their original depth.
 fn chat_foreground(slab: ChatPatch) -> bool {
-    return slab.half.w == 1.0 || slab.center.z > 0.295;
+    return slab.half.w == 1.0 || chat_raised_kind(slab);
 }
 
-fn chat_shape(slab: ChatPatch) -> LensShape {
-    let edge = bitcast<f32>(u.reserved0[1].w);
-    let mounted = slab.half.w == 1.0;
-    // A mounted circle's corner is its XY radius. Its packed profile lane
-    // limits the real roll in receiving, transmission and visibility alike.
-    let cap = select(slab.half.x, slab.center.w, mounted);
-    let roll = min(min(edge, cap), min(slab.half.x, min(slab.half.y, slab.half.z)));
-    return LensShape(slab.half.xyz, vec2f(1.0), select(slab.center.w, slab.half.x, mounted), roll, -slab.half.x);
+fn chat_in_front(hit: ChatHit, z: f32) -> bool {
+    let front = hit.surface.center.z + hit.face.height;
+    // An explicit front slab's depth can round to the structural front.
+    return hit.face.covered && (front > z || (front == z && chat_raised_kind(hit.surface)));
 }
 
 fn chat_primitive(slab: ChatPatch, shape: LensShape, material: u32, id: u32) -> Primitive {
@@ -52,7 +39,7 @@ fn chat_primitive(slab: ChatPatch, shape: LensShape, material: u32, id: u32) -> 
 
 fn chat_face(slab: ChatPatch, shape: LensShape, xy: vec2f) -> LensFace {
     var face = lens_face(xy - slab.center.xy, shape);
-    face.covered = face.covered && all(xy >= slab.clip.xy) && all(xy < slab.clip.zw);
+    face.covered = face.covered && all(xy >= slab.clip.xy) && all(xy < slab.clip.zw) && !chat_in_composer(slab, xy);
     return face;
 }
 
@@ -90,9 +77,17 @@ fn chat_lens_hit(xy: vec2f, half_px: f32, candidates: vec2u) -> ChatHit {
         let shape = chat_shape(slab);
         let kind = lens_coverage_kind(slab.center.xy, shape, lo, hi);
         if (kind == 0u) { continue; }
-        hit.mask[id / 32u] |= 1u << (id % 32u);
-        let full = kind == 2u && all(lo == a) && all(hi == b);
-        if (!full) { hit.partial[id / 32u] |= 1u << (id % 32u); }
+        var cut = 0u;
+        if (slab.half.w == CHAT_TRANSCRIPT_RAISED) {
+            cut = chat_composer_coverage(chat_composer_clip(), lo, hi);
+            if (cut == 2u) { continue; }
+        }
+        let authored_full = kind == 2u && all(lo == a) && all(hi == b);
+        let full = authored_full && cut == 0u;
+        hit.mask[group] |= 1u << bit;
+        if (!authored_full) { hit.authored_partial[group] |= 1u << bit; }
+        if (!full) { hit.partial[group] |= 1u << bit; }
+        hit.scoped_partial = hit.scoped_partial || cut == 1u;
         if (!hit.face.covered) {
             let face = chat_face(slab, shape, xy);
             if (hit.id == 0u || face.covered) {
@@ -118,8 +113,10 @@ fn chat_sample_hit(xy: vec2f, candidates: vec2u) -> ChatHit {
         let slab = u.chat_patches[id];
         if (any(xy < slab.clip.xy) || any(xy >= slab.clip.zw)) { continue; }
         let shape = chat_shape(slab);
-        let face = lens_face(xy - slab.center.xy, shape);
-        if (face.covered) { return ChatHit(slab, shape, face, CHAT_GUIDE_BASE + id, vec2u(0u), vec2u(0u)); }
+        let face = chat_face(slab, shape, xy);
+        if (face.covered) {
+            return ChatHit(slab, shape, face, CHAT_GUIDE_BASE + id, vec2u(0u), vec2u(0u), vec2u(0u), false);
+        }
     }
     var miss: ChatHit;
     return miss;
@@ -128,7 +125,7 @@ fn chat_sample_hit(xy: vec2f, candidates: vec2u) -> ChatHit {
 fn chat_line_span(span: vec2f, point: vec2f, direction: vec2f, low: vec2f, high: vec2f) -> vec2f {
     var clip = span;
     for (var axis = 0u; axis < 2u; axis++) {
-        if (abs(direction[axis]) < 1.0e-7) {
+        if (direction[axis] == 0.0) {
             if (point[axis] < low[axis] || point[axis] > high[axis]) { return vec2f(0.0); }
         } else {
             let a = (low[axis] - point[axis]) / direction[axis];
@@ -137,6 +134,63 @@ fn chat_line_span(span: vec2f, point: vec2f, direction: vec2f, low: vec2f, high:
         }
     }
     return clip;
+}
+
+// Exact projected chord through the active Composer. The convex octagon is
+// the box intersected with its four diagonal half-planes; the rounded profile
+// is the union of the two central strips and four corner discs.
+fn chat_composer_chord(span: vec2f, origin: vec2f, delta: vec2f) -> vec2f {
+    let clip = chat_composer_clip();
+    if (!clip.live) { return vec2f(0.0); }
+    let shape = clip.shape;
+    let p = (origin - clip.center) / shape.scale;
+    let d = delta / shape.scale;
+    let extent = shape.half_size.xy;
+    let bounds = chat_line_span(span, p, d, -extent, extent);
+    if (bounds.x >= bounds.y) { return vec2f(0.0); }
+    if (shape.corner <= 0.0) { return bounds; }
+    if (shape.clipped) {
+        var chord = bounds;
+        let edge = extent.x + extent.y - shape.corner;
+        for (var i = 0u; i < 4u; i++) {
+            let n = select(vec2f(-1.0), vec2f(1.0), vec2u(i & 1u, i & 2u) != vec2u(0u));
+            let speed = dot(n, d);
+            let gap = edge - dot(n, p);
+            if (speed > 0.0) { chord.y = min(chord.y, gap / speed); }
+            else if (speed < 0.0) { chord.x = max(chord.x, gap / speed); }
+            else if (gap < 0.0) { return vec2f(0.0); }
+        }
+        return chord;
+    }
+    let inner = extent - shape.corner;
+    let s0 = chat_line_span(bounds, p, d, -vec2f(inner.x, extent.y), vec2f(inner.x, extent.y));
+    let s1 = chat_line_span(bounds, p, d, -vec2f(extent.x, inner.y), vec2f(extent.x, inner.y));
+    var chord = vec2f(bounds.y, bounds.x);
+    if (s0.x < s0.y) { chord = s0; }
+    if (s1.x < s1.y) { chord = vec2f(min(chord.x, s1.x), max(chord.y, s1.y)); }
+    let speed = length(d);
+    if (speed == 0.0) { return select(vec2f(0.0), bounds, lens_side(abs(p), shape) <= 0.0); }
+    let axis = d / speed;
+    for (var i = 0u; i < 4u; i++) {
+        let sign_xy = select(vec2f(-1.0), vec2f(1.0), vec2u(i & 1u, i & 2u) != vec2u(0u));
+        let r = inner * sign_xy - p;
+        let across = abs(dot(r, vec2f(-axis.y, axis.x)));
+        if (across >= shape.corner) { continue; }
+        let reach = sqrt((shape.corner - across) * (shape.corner + across));
+        let mid = dot(r, axis);
+        let a = max(bounds.x, (mid - reach) / speed);
+        let b = min(bounds.y, (mid + reach) / speed);
+        if (a < b) { chord = vec2f(min(chord.x, a), max(chord.y, b)); }
+    }
+    return chord;
+}
+
+fn chat_visible_spans(slab: ChatPatch, span: vec2f, origin: vec2f, delta: vec2f) -> vec4f {
+    if (slab.half.w == CHAT_TRANSCRIPT_RAISED) {
+        let cut = chat_composer_chord(span, origin, delta);
+        if (cut.x < cut.y) { return vec4f(span.x, cut.x, cut.y, span.y); }
+    }
+    return vec4f(span, vec2f(0.0));
 }
 
 // Same finite swept solid used by transmission. Clip confines visibility
@@ -150,12 +204,20 @@ fn chat_segment_hits(pane: ChatPatch, a: vec3f, b: vec3f, start: f32) -> bool {
     let hi = min(pane.clip.zw, pane.center.xy + pane.half.xy);
     let span = chat_line_span(vec2f(start, 1.0), a.xy, delta.xy, lo, hi);
     if (span.x >= span.y) { return false; }
-    let p = chat_primitive(pane, chat_shape(pane), 0u, 0u);
-    return lens_segment_hits(a + span.x * delta, (span.y - span.x) * delta, p, 0.0);
+    let shape = chat_shape(pane);
+    let p = chat_primitive(pane, shape, 0u, 0u);
+    let visible = chat_visible_spans(pane, span, a.xy, delta.xy);
+    for (var i = 0u; i < 4u; i += 2u) {
+        let lo = visible[i];
+        let hi = visible[i+1u];
+        if (lo < hi && lens_shaped_segment_hits(a + lo * delta, (hi - lo) * delta, p, shape, 0.0)) { return true; }
+    }
+    return false;
 }
 
+// @lens:reflect
 fn chat_rear(hit: ChatHit, xy: vec2f, px: vec2f, size: vec2f, indices: vec4u,
-        overlap: u32, optical: vec2f, lo: vec2f, hi: vec2f) -> vec3f {
+        overlap: u32, optical: vec2f, lo: vec2f, hi: vec2f, candidates: vec2u) -> vec3f {
     if (optical.x <= 0.0 || hit.shape.edge <= 0.0) { return vec3f(0.0); }
     let local = xy - hit.surface.center.xy;
     let side = lens_side(abs(local), hit.shape);
@@ -165,9 +227,10 @@ fn chat_rear(hit: ChatHit, xy: vec2f, px: vec2f, size: vec2f, indices: vec4u,
     var radial = axis;
     if (q.x > 0.0 && q.y > 0.0) { radial = normalize(q); }
     radial *= select(vec2f(-1.0),vec2f(1.0),local >= vec2f(0.0));
+    if (hit.shape.clipped) { radial = lens_signed_gradient(local, hit.shape); }
     // Integrate a local cross-section of the authored roll. The clip only
-    // constrains each receiving interval; the outward normal and origin
-    // come from the rounded slab. Two positive nodes bound chat's rear cost.
+    // constrains each receiving interval; the normal and origin come from
+    // the authored footprint. Use two positive nodes per surviving interval.
     let extent = hit.shape.edge * size.y;
     let slot = select(CHAT_SLOT, MOUNTED_SLOT, hit.surface.half.w == 1.0);
     let ctx = LensRearPixel(xy, px, size, local * size.y, vec2f(1.0), extent,
@@ -180,33 +243,89 @@ fn chat_rear(hit: ChatHit, xy: vec2f, px: vec2f, size: vec2f, indices: vec4u,
     // Narrow the signed finite receiving interval before sampling. A
     // viewport exit loses weight; the surviving samples are never boosted.
     var end = span.y;
-    if (!lens_rear_in_view(ctx, section, lens_rear_point(ctx, section, span.x))) { return vec3f(0.0); }
+    let first = lens_rear_point(ctx, section, span.x);
+    if (!lens_rear_in_view(ctx, section, first)) { return vec3f(0.0); }
     if (!lens_rear_in_view(ctx, section, lens_rear_point(ctx, section, end))) {
         var a = span.x;
         var b = end;
         for (var i = 0u; i < 7u; i++) {
             let m = 0.5 * (a + b);
-            if (lens_rear_in_view(ctx, section, lens_rear_point(ctx, section, m))) { a = m; }
+            let p = lens_rear_point(ctx, section, m);
+            if (lens_rear_in_view(ctx, section, p)) { a = m; }
             else { b = m; }
         }
         end = a;
     }
-    let width = end - span.x;
+    let visible = chat_visible_spans(hit.surface, vec2f(span.x, end), outer, -radial / size.y);
+    let width = max(0.0, visible.y - visible.x) + max(0.0, visible.w - visible.z);
     if (width <= 0.0) { return vec3f(0.0); }
+    let behind_composer = !chat_foreground(hit.surface) && (overlap & 1u) != 0u &&
+        ui_style.appearances[0].extra.z == 1.0;
+    // Both receiving intervals share this conservative blocker proof. The
+    // remaining nodes retain their own wall coordinates and Fresnel masses.
+    let clear_bundle = LENS_REFLECTION_QUALITY == LENS_QUALITY_COARSE && lens_rear_bundle_clearance(ctx, section) > 0.0;
+    let coverage = 0.5 * min(width / max(abs(radial.x), abs(radial.y)), 1.0) * optical.x;
+    var result = vec3f(0.0);
+    for (var i = 0u; i < 4u; i += 2u) {
+        let part = vec2f(visible[i], visible[i+1u]);
+        if (part.x >= part.y) { continue; }
+        result += chat_rear_interval(hit, ctx, section, part, radial, candidates, behind_composer, clear_bundle) *
+            (coverage * ((part.y - part.x) / width));
+    }
+    return result;
+}
+
+fn chat_rear_interval(hit: ChatHit, ctx: LensRearPixel, section: LensRearSlice, span: vec2f,
+        radial: vec2f, candidates: vec2u, behind_composer: bool, clear_bundle: bool) -> vec3f {
+    let width = span.y - span.x;
     let a = lens_rear_hit(ctx, section, lens_rear_point(ctx, section, span.x));
-    let b = lens_rear_hit(ctx, section, lens_rear_point(ctx, section, end));
+    let b = lens_rear_hit(ctx, section, lens_rear_point(ctx, section, span.y));
     let footprint = length(b - a) * 0.5;
+    // A long finite wall chord can already exhaust the shared W pyramid
+    // before adding either receiver's roughness. Keep both visible rays;
+    // only skip their level walks when the same terminal mip is certain.
+    let residual = footprint * footprint / 12.0;
+    let size = ctx.size;
+    let terminal = LENS_REFLECTION_QUALITY >= LENS_QUALITY_BALANCED && residual >= lens_rear_terminal_bound(size);
     var sum = vec3f(0.0);
+    var bracket: LensRearBracket;
     for (var i = 0u; i < 2u; i++) {
         let depth = span.x + width * select(0.211324865, 0.788675135, i == 1u);
         let node = lens_rear_point(ctx, section, depth);
+        let at = ctx.xy + (node.receiver - ctx.pixel) * LENS_RASTER_Y / size.y;
+        if (chat_in_composer(hit.surface, at)) { continue; }
+        if (behind_composer) {
+            let pane = lens_panel(ctx.indices.x, 0u);
+            if (lens_face(at - pane.a.xy, lens_shape(pane)).covered) { continue; }
+        }
+        if (hit.shape.clipped) {
+            // At a chamfer endpoint the adjoining facet can take over the
+            // cross-section. Require the authored facet and paint owner.
+            let visible = chat_sample_hit(at, candidates);
+            if (visible.id != hit.id || abs(hit.surface.center.z + visible.face.height - node.z) > LENS_Z_EPS ||
+                dot(lens_signed_gradient(at - hit.surface.center.xy, hit.shape), radial) < 0.99) { continue; }
+        }
         let sample = lens_rear_hit(ctx, section, node);
-        if (!lens_rear_donor(ctx, node.receiver, sample, node.z)) { continue; }
-        let rough = optical.y * optical.y * node.z * size.y / max(node.down, 1.0e-5);
-        let variance = rough * rough + footprint * footprint / 12.0;
-        sum += lens_fresnel(node.nz) * lens_rear_prefilter(sample, size, lens_rear_lod(size, variance));
+        if (clear_bundle) {
+            if (!lens_rear_in_domain(node.receiver, size) || !lens_rear_in_domain(sample, size)) { continue; }
+        } else if (!lens_rear_donor(ctx, node.receiver, sample, node.z)) { continue; }
+        let rough = ctx.rough * ctx.rough * node.z * size.y / max(node.down, 1.0e-5);
+        var lod: vec2f;
+        if (terminal) { lod = vec2f(f32(textureNumLevels(frost_scene) - 1u), 1.0); }
+        else if (LENS_REFLECTION_QUALITY >= LENS_QUALITY_PERFORMANCE) {
+            // Reuse only the mip interval from the previous *visible* ray.
+            // Each node still uses its own variance, wall hit and Fresnel mass.
+            let v = rough * rough + residual;
+            if (v > 0.0 && v >= bracket.span.x && v < bracket.span.y) {
+                lod = vec2f(bracket.lod.x, (v - bracket.span.x) / (bracket.span.y - bracket.span.x));
+            } else {
+                bracket = lens_rear_bracket(size, v);
+                lod = bracket.lod;
+            }
+        } else { lod = lens_rear_lod(size, rough * rough + residual); }
+        sum += lens_fresnel(node.nz) * lens_rear_prefilter(sample, size, lod);
     }
-    let coverage = width / max(abs(radial.x), abs(radial.y));
-    return sum * (0.5 * min(coverage, 1.0) * optical.x);
+    return sum;
 }
+// @lens:end
 

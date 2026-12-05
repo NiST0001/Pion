@@ -31,14 +31,12 @@ pub enum CommandSubmission {
     Blocked(&'static str),
 }
 
-/// Picker metadata only. The argument is an exact preselection/filter hint;
-/// navigation must never auto-apply a setting, authenticate, or invoke a model.
+/// Session picker metadata. Workspace applies exact parameters only through
+/// the picker and its captured runtime; navigation itself dispatches no write.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CommandNavigation {
     Model { provider_id: Option<String> },
     Thinking { level: Option<String> },
-    /// Workspace navigation only; there is no corresponding slash wire command.
-    Providers,
 }
 
 /// UI destinations only; these deliberately bypass the model picker's actions.

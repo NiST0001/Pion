@@ -54,14 +54,13 @@ function fixture() {
 describe('AgentBridge actual SDK start wiring (synthetic processes only)', () => {
   beforeAll(async () => {
     vi.resetModules()
-    vi.doMock('electron', () => ({ app: { getPath: () => resolve('mock-user-data') }, BrowserWindow: {} }))
     ;({ AgentBridge } = await import('../../../src/main/agent/agent-bridge'))
     ;({ RpcClient } = await import('@earendil-works/pi-coding-agent'))
     ;({ BackendPool } = await import('../../../src/main/agent/backend-pool'))
     processExit = await import('../../../src/main/process-exit')
   })
   afterEach(() => { children.splice(0).forEach(child => child.finish()); vi.restoreAllMocks() })
-  afterAll(() => { vi.doUnmock('electron'); vi.resetModules() })
+  afterAll(() => { vi.resetModules() })
 
   it('prepares the same stable captured-child adapter immediately before the real SDK start call', async () => {
     const h = fixture()

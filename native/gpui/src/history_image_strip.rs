@@ -4,6 +4,10 @@ use std::sync::Arc;
 use gpui::{AnyElement, Div, InteractiveElement, IntoElement, ObjectFit, ParentElement, RenderImage, Rgba, Role,
     SharedString, StatefulInteractiveElement, Styled, StyledImage, div, img, prelude::FluentBuilder, px, relative, rgb};
 
+use crate::controls::content_glass::{SurfaceLevel, surface};
+
+const PREVIEW_RADIUS: f32 = 9.;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Strip {
     slots: Arc<[(u64, Option<Arc<RenderImage>>)]>,
@@ -20,19 +24,20 @@ impl Strip {
     }
 }
 
-pub(super) fn render(key: u64, strip: &Strip, foreground: Rgba, border: Rgba) -> impl gpui::IntoElement {
+pub(super) fn render(key: u64, strip: &Strip, foreground: Rgba, forced: bool) -> impl gpui::IntoElement {
+    let outline = forced.then(|| rgb(0xffffff));
     div().id(("history-image-strip", key)).role(Role::Group).aria_label("消息中的图像")
         .flex().flex_wrap().items_start().min_w(px(0.)).gap(px(7.))
         .children(strip.slots.iter().enumerate().map(|(index, (part, image))| {
-            tile(*part, index + 1, image.as_ref(), foreground, border)
+            tile(*part, index + 1, image.as_ref(), foreground, outline)
         }))
         .when(strip.omitted > 0, |d| d.child(div().w_full().text_size(px(12.)).line_height(px(16.))
             .text_color(foreground).child(format!("另有 {} 张图像未显示", strip.omitted))))
 }
 
-fn tile(part: u64, number: usize, image: Option<&Arc<RenderImage>>, foreground: Rgba, border: Rgba) -> impl gpui::IntoElement {
+fn tile(part: u64, number: usize, image: Option<&Arc<RenderImage>>, foreground: Rgba, outline: Option<Rgba>) -> impl gpui::IntoElement {
     let alt = format!("消息图像 {number}");
-    let tile = preview_frame(border).id(("history-image", part)).role(Role::Image).flex_none();
+    let tile = preview_frame(outline).id(("history-image", part)).role(Role::Image).flex_none();
     if let Some(image) = image {
         // Size from the accepted preview before prepaint. The GPUI image
         // paints inside that box and never contributes intrinsic layout later.
@@ -49,9 +54,10 @@ fn tile(part: u64, number: usize, image: Option<&Arc<RenderImage>>, foreground: 
     }
 }
 
-fn preview_frame(border: Rgba) -> Div {
+fn preview_frame(outline: Option<Rgba>) -> Div {
     div().relative().min_w(px(0.)).max_w(relative(1.))
-        .rounded(px(9.)).overflow_hidden().border_1().border_color(border)
+        .rounded(px(PREVIEW_RADIUS)).overflow_hidden()
+        .when_some(outline, |d, ink| d.border_1().border_color(ink))
 }
 
 fn preview_image(image: &Arc<RenderImage>) -> impl IntoElement + use<> {
@@ -102,14 +108,16 @@ impl ToolStrip {
 
     pub(super) fn inline_result(&self) -> Option<&(String, String)> { self.inline_result.as_ref() }
 
-    pub(super) fn render(&self, id: SharedString, foreground: Rgba, border: Rgba, forced: bool,
+    pub(super) fn render(&self, id: SharedString, foreground: Rgba, forced: bool,
         mut track: impl FnMut(&Arc<RenderImage>),
     ) -> AnyElement {
-        let background = if forced { rgb(0x000000) } else { rgb(0x182028) };
+        let outline = forced.then(|| rgb(0xffffff));
         let mut grid = div().w_full().min_w_0().flex().flex_wrap().items_start().gap(px(10.));
         for (index, slot) in self.slots.iter().enumerate() {
             let alt = format!("工具结果预览 {}", index + 1);
-            let frame = preview_frame(border).w_full().h(px(200.)).bg(background).id("frame");
+            let frame = preview_frame(outline).w_full().h(px(200.)).id("frame")
+                .when(forced, |frame| frame.bg(rgb(0x000000)))
+                .when(!forced, |frame| frame.child(surface(SurfaceLevel::Raised, PREVIEW_RADIUS)));
             let frame = if let Some(image) = &slot.thumbnail {
                 track(image);
                 frame.role(Role::Image).aria_label(alt).child(preview_image(image))
@@ -134,5 +142,58 @@ impl ToolStrip {
             .when_some(self.notice.clone(), |d, notice| d.child(div().mt(px(6.))
                 .text_size(px(12.)).line_height(px(18.)).child(notice)))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controls::content_glass::{Frame, collect};
+    use gpui::{AnyWindowHandle, AppContext, Context, Render, Window, WindowOptions};
+
+    struct Preview { frame: Frame, forced: bool, tracked: bool, strip: ToolStrip }
+
+    impl Render for Preview {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut tracked = false;
+            let tile = self.strip.render("tool-images".into(), rgb(0xffffff), self.forced, |_| tracked = true);
+            self.tracked = tracked;
+            collect(div().size_full().child(tile), self.frame.clone(), true)
+        }
+    }
+
+    #[test]
+    fn tool_frame_glass_keeps_geometry_and_tracks_only_ready_previews() {
+        gpui_platform::headless().run(|cx| {
+            let frame = Frame::default();
+            let slot = ToolSlot { part_index: 1, dimensions: Some((2, 3)), thumbnail: None, pending: true };
+            let strip = |slot| ToolStrip::new(std::iter::once(slot), None).unwrap();
+            let window = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Preview {
+                frame: frame.clone(), forced: false, tracked: false, strip: strip(slot.clone()),
+            })).unwrap();
+            AnyWindowHandle::from(window).update(cx, |view, window, cx| {
+                let view = view.downcast::<Preview>().ok().unwrap();
+                window.draw(cx).clear(cx);
+                let faces = frame.borrow().surfaces.clone();
+                assert_eq!(faces.len(), 1);
+                assert_eq!(faces[0].1, SurfaceLevel::Raised);
+                assert_eq!(faces[0].0.surface.corner_radius, PREVIEW_RADIUS);
+                assert!(!view.read(cx).tracked);
+
+                let ready = Arc::new(RenderImage::new([image::Frame::new(image::RgbaImage::new(2, 3))]));
+                for (forced, thumbnail) in [(false, None), (false, Some(ready.clone())), (true, Some(ready))] {
+                    let has_thumbnail = thumbnail.is_some();
+                    view.update(cx, |preview, cx| {
+                        preview.strip = strip(ToolSlot { thumbnail, pending: false, ..slot.clone() });
+                        preview.forced = forced;
+                        cx.notify();
+                    });
+                    window.draw(cx).clear(cx);
+                    assert_eq!(view.read(cx).tracked, has_thumbnail);
+                    assert_eq!(frame.borrow().surfaces.as_slice(), if forced { &[] } else { &faces[..] });
+                }
+            }).unwrap();
+            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+        });
     }
 }

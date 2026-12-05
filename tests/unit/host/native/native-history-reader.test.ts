@@ -7,6 +7,9 @@ import { sessionDiscoveryDirectory } from '../../../../src/main/agent/session-di
 import { NativeHistoryReader, NATIVE_HISTORY_RESPONSE_BYTES, type NativeHistorySourceSnapshot } from '../../../../src/host/native/conversation/history-reader'
 import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
 import { NATIVE_FILE_CHANGE } from '../../../../src/shared/desktop-protocol/native-file-change'
+import type {
+  NativeHistoryIndexResponse, NativeHistoryPageResponse, NativeHistoryResponses
+} from '../../../../src/shared/desktop-protocol/native-history'
 import { encodeNativePreviewPng } from '../../../../src/host/native/media/attachment-preview-codec'
 import * as turnProjection from '../../../../src/main/agent/wire'
 import * as toolProjection from '../../../../src/host/native/conversation/history-file-changes'
@@ -53,6 +56,17 @@ async function fixture(lines: unknown[] = [header, entry('u1', null)]) {
   const params = { target, before: null, limit: 200, sourceRevision: null }
   return { root, bucket, path, reader, target, params }
 }
+
+function requireHistoryPage(response: NativeHistoryResponses['session.history.page']): NativeHistoryPageResponse {
+  if ('sourceInvalidated' in response) throw new Error('Expected a native history page, got sourceInvalidated')
+  return response
+}
+
+function requireHistoryIndex(response: NativeHistoryResponses['session.history.index']): NativeHistoryIndexResponse {
+  if ('sourceInvalidated' in response) throw new Error('Expected a native history index, got sourceInvalidated')
+  return response
+}
+
 const deferred = () => {
   let resolve!: () => void
   const promise = new Promise<void>(done => { resolve = done })
@@ -82,8 +96,7 @@ describe('NativeHistoryReader ordinary Node source', () => {
     readers.push(reader)
     const opens = vi.mocked(fs.open).mock.calls.length
     const stats = vi.mocked(fs.lstat).mock.calls.length
-    const response = await reader.page({ target, before: null, limit: 20, sourceRevision: null }, () => {})
-    if ('sourceInvalidated' in response) throw new Error('Unexpected invalidation')
+    const response = requireHistoryPage(await reader.page({ target, before: null, limit: 20, sourceRevision: null }, () => {}))
     expect(source).toHaveBeenCalledWith(target.sessionPath)
     expect(response.page.entries.map(row => row.id)).toEqual(['sdk-assigned-v1-user'])
     expect(response.sourceRevision).toBe('cached-manager-signature')
@@ -103,8 +116,8 @@ describe('NativeHistoryReader ordinary Node source', () => {
     const page = reader.page({ target, before: null, limit: 80, sourceRevision: null }, () => {})
     const tasks = reader.taskDisplay(target, () => {})
     release()
-    const [history, display] = await Promise.all([page, tasks])
-    if (!('page' in history)) throw new Error('Expected history page')
+    const [result, display] = await Promise.all([page, tasks])
+    const history = requireHistoryPage(result)
     expect(history.page.entries.map(item => item.id)).toEqual(['sdk-assigned-v1-user'])
     expect(display.sourceRevision).toBe(history.sourceRevision)
     expect(source).toHaveBeenCalledTimes(2)
@@ -128,8 +141,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     let revision: string | null = null
     const ids: string[] = []
     do {
-      const response = await f.reader.index({ target: f.target, sourceRevision: revision, cursor, limit: 4096 }, () => {})
-      if ('sourceInvalidated' in response) throw new Error('unchanged source invalidated')
+      const response = requireHistoryIndex(await f.reader.index({ target: f.target, sourceRevision: revision, cursor, limit: 4096 }, () => {}))
       expect(response.indexPage.start).toBe(cursor)
       expect(response.indexPage.total).toBe(count)
       expect(response.indexPage.end).toBeGreaterThan(cursor)
@@ -158,7 +170,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     const f = await fixture([{ ...header, version: 2 }, entry('u1', null), entry('abandoned', 'u1'),
       entry('legacy-hook', 'u1', 'hookMessage', 'private hook'), entry('a1', 'legacy-hook', 'assistant', 'answer')])
     const before = await fs.readFile(f.path)
-    const response = await f.reader.page(f.params, () => {})
+    const response = requireHistoryPage(await f.reader.page(f.params, () => {}))
     expect(response.page.leafId).toBe('a1')
     expect(response.page.entries.map(row => [row.id, row.parentId])).toEqual([
       ['u1', null], ['legacy-hook', 'u1'], ['a1', 'legacy-hook']
@@ -167,7 +179,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     expect(memory.mock.calls[0]![2][0].version).toBe(3)
     expect(memory.mock.calls[0]![2][3].message.role).toBe('custom')
     expect(await fs.readFile(f.path)).toEqual(before)
-    const index = await f.reader.index({ target: f.target, sourceRevision: response.sourceRevision }, () => {})
+    const index = requireHistoryIndex(await f.reader.index({ target: f.target, sourceRevision: response.sourceRevision }, () => {}))
     expect(index.index.leafId).toBe('a1')
     expect(index.index.landmarks.map(mark => mark.entryId)).toEqual(['u1'])
     expect(memory).toHaveBeenCalledTimes(1)
@@ -184,7 +196,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     expect(persisted.slice(1).map(row => (row as { id: string }).id)).toEqual(['u1', 'abandoned', 'legacy-hook', 'a1'])
     expect(await f.reader.page({ ...f.params, sourceRevision: response.sourceRevision }, () => {}))
       .toEqual({ target: f.target, sourceInvalidated: true })
-    const refreshed = await f.reader.page({ ...f.params, anchorEntryId: 'u1' }, () => {})
+    const refreshed = requireHistoryPage(await f.reader.page({ ...f.params, anchorEntryId: 'u1' }, () => {}))
     expect(refreshed.page.leafId).toBe('a1')
     expect(refreshed.page.entries[0]!.id).toBe('u1')
   })
@@ -194,13 +206,13 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     const tools = vi.spyOn(toolProjection, 'resolveHistoryTools')
     try {
       const f = await fixture([header, entry('u1', null), entry('u2', 'u1')])
-      const latest = await f.reader.page({ ...f.params, limit: 1 }, () => {})
-      const older = await f.reader.page({ ...f.params, before: 1, limit: 1, sourceRevision: latest.sourceRevision }, () => {})
+      const latest = requireHistoryPage(await f.reader.page({ ...f.params, limit: 1 }, () => {}))
+      const older = requireHistoryPage(await f.reader.page({ ...f.params, before: 1, limit: 1, sourceRevision: latest.sourceRevision }, () => {}))
       expect(older.page.entries.map(value => value.id)).toEqual(['u1'])
       expect(timings).toHaveBeenCalledTimes(1)
       expect(tools).toHaveBeenCalledTimes(1)
       await fs.appendFile(f.path, `\n${JSON.stringify(entry('u3', 'u2'))}`)
-      const updated = await f.reader.page({ ...f.params, limit: 1 }, () => {})
+      const updated = requireHistoryPage(await f.reader.page({ ...f.params, limit: 1 }, () => {}))
       expect(updated.page.entries.map(value => value.id)).toEqual(['u3'])
       expect(timings).toHaveBeenCalledTimes(2)
       expect(tools).toHaveBeenCalledTimes(2)
@@ -217,7 +229,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     expect(fs.open).not.toHaveBeenCalled()
     expect(memory).not.toHaveBeenCalled()
     const before = await fs.readFile(f.path)
-    const response = await f.reader.page({ ...f.params, limit: 2 }, () => {})
+    const response = requireHistoryPage(await f.reader.page({ ...f.params, limit: 2 }, () => {}))
     expect(response.page).toMatchObject({ start: 1, end: 3, total: 3, leafId: 'a1', toolResults: [] })
     expect(response.page.entries.map(value => value.id)).toEqual(['hidden', 'a1'])
     expect(response.page.entries[0]).toEqual({ type: 'custom', id: 'hidden', parentId: 'u1', timestamp: header.timestamp })
@@ -227,9 +239,9 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     expect(await fs.readFile(f.path)).toEqual(before)
     expect(before.at(-1)).not.toBe(10)
     expect(memory.mock.calls[0]![2][1].message.usage.cost.total).toBe(0.0123)
-    const older = await f.reader.page({ ...f.params, before: 1, limit: 1, sourceRevision: response.sourceRevision }, () => {})
+    const older = requireHistoryPage(await f.reader.page({ ...f.params, before: 1, limit: 1, sourceRevision: response.sourceRevision }, () => {}))
     expect(older.page.entries[0]!.id).toBe('u1')
-    const indexed = await f.reader.index({ target: f.target, sourceRevision: response.sourceRevision }, () => {})
+    const indexed = requireHistoryIndex(await f.reader.index({ target: f.target, sourceRevision: response.sourceRevision }, () => {}))
     expect(indexed.index.landmarks).toEqual([{ entryId: 'u1', entryIndex: 0, ordinal: 1, snippet: 'u1', timestamp: header.timestamp.replace('00.000', '01.000'), messageTimestamp: 1767225601000.5 }])
     await fs.appendFile(f.path, '\n')
     await expect(f.reader.index({ target: f.target, sourceRevision: response.sourceRevision }, () => {}))
@@ -255,14 +267,14 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
         }
       } })
     })
-    const first = await f.reader.page({ ...f.params, limit: 1 }, () => {})
+    const first = requireHistoryPage(await f.reader.page({ ...f.params, limit: 1 }, () => {}))
     const readCount = reads.mock.calls.length
     const openCount = vi.mocked(fs.open).mock.calls.length
     const statCount = stats.mock.calls.length
     expect(readCount).toBeGreaterThan(0)
     first.page.entries[0]!.message!.content = 'mutated response'
-    const index = await f.reader.index({ target: { ...f.target, selectionRevision: 2 }, sourceRevision: first.sourceRevision }, () => {})
-    const page = await f.reader.page({ ...f.params, before: 1, limit: 1, sourceRevision: first.sourceRevision }, () => {})
+    const index = requireHistoryIndex(await f.reader.index({ target: { ...f.target, selectionRevision: 2 }, sourceRevision: first.sourceRevision }, () => {}))
+    const page = requireHistoryPage(await f.reader.page({ ...f.params, before: 1, limit: 1, sourceRevision: first.sourceRevision }, () => {}))
     expect(index.index.landmarks.map(value => value.snippet)).toEqual(['u1', 'u2'])
     expect(page.page.entries[0]!.id).toBe('u1')
     expect(page.sourceRevision).toBe(first.sourceRevision)
@@ -278,11 +290,11 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
 
   it('returns typed invalidation for verified appends and branch replacements while retaining the new cache', async () => {
     const f = await fixture([header, entry('u1', null), entry('old', 'u1')])
-    const first = await f.reader.page(f.params, () => {})
+    const first = requireHistoryPage(await f.reader.page(f.params, () => {}))
     await fs.appendFile(f.path, `\n${JSON.stringify(entry('new', 'u1'))}`)
     await expect(f.reader.index({ target: f.target, sourceRevision: first.sourceRevision }, () => {}))
       .resolves.toEqual({ target: f.target, sourceInvalidated: true })
-    const appended = await f.reader.page(f.params, () => {})
+    const appended = requireHistoryPage(await f.reader.page(f.params, () => {}))
     expect(appended.page.entries.map(value => value.id)).toEqual(['u1', 'new'])
     expect(memory).toHaveBeenCalledTimes(2)
     const replacement = join(f.bucket, 'replacement.jsonl')
@@ -290,7 +302,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     await fs.rename(replacement, f.path)
     await expect(f.reader.page({ ...f.params, sourceRevision: appended.sourceRevision }, () => {}))
       .resolves.toEqual({ target: f.target, sourceInvalidated: true })
-    const replaced = await f.reader.index({ target: f.target, sourceRevision: null }, () => {})
+    const replaced = requireHistoryIndex(await f.reader.index({ target: f.target, sourceRevision: null }, () => {}))
     expect(replaced.index.landmarks.map(value => value.entryId)).toEqual(['other'])
     expect(memory).toHaveBeenCalledTimes(3)
   })
@@ -298,12 +310,12 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
   it('locates exact fresh-branch anchors with live probes and preserves missing-anchor displays through typed invalidation', async () => {
     const f = await fixture([header, entry('u1', null), entry('abandoned', 'u1'),
       entry('u2', 'u1'), entry('u3', 'u2'), entry('u4', 'u3')])
-    const anchored = await f.reader.page({ ...f.params, anchorEntryId: 'u2', limit: 2,
-      liveProbes: ['sdk:u2'] }, () => {})
+    const anchored = requireHistoryPage(await f.reader.page({ ...f.params, anchorEntryId: 'u2', limit: 2,
+      liveProbes: ['sdk:u2'] }, () => {}))
     expect(anchored.page).toMatchObject({ start: 1, end: 3, total: 4, leafId: 'u4' })
     expect(anchored.page.entries.map(row => row.id)).toEqual(['u2', 'u3'])
     expect(anchored.liveMatches).toEqual([{ entryId: 'u2', position: 1 }])
-    const tail = await f.reader.page({ ...f.params, anchorEntryId: 'u4', limit: 2 }, () => {})
+    const tail = requireHistoryPage(await f.reader.page({ ...f.params, anchorEntryId: 'u4', limit: 2 }, () => {}))
     expect(tail.page.entries.map(row => row.id)).toEqual(['u3', 'u4'])
     for (const anchorEntryId of ['missing', 'abandoned']) {
       await expect(f.reader.page({ ...f.params, anchorEntryId, limit: 2 }, () => {}))
@@ -314,7 +326,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
 
   it('returns real malformed and I/O failures rather than stale receipts even with an outdated revision', async () => {
     const f = await fixture()
-    const first = await f.reader.page(f.params, () => {})
+    const first = requireHistoryPage(await f.reader.page(f.params, () => {}))
     const params = { ...f.params, sourceRevision: first.sourceRevision }
     await fs.writeFile(f.path, '{broken')
     await expect(f.reader.page(params, () => {})).rejects.toThrow('Native history unavailable')
@@ -328,47 +340,47 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
 
   it('invalidates metadata-only changes, same-size writes, malformed files and mismatched target identities', async () => {
     const f = await fixture()
-    const first = await f.reader.page(f.params, () => {})
+    const first = requireHistoryPage(await f.reader.page(f.params, () => {}))
     const source = await fs.stat(f.path)
     await fs.utimes(f.path, source.atime, new Date(source.mtimeMs + 2000))
-    const touched = await f.reader.page(f.params, () => {})
+    const touched = requireHistoryPage(await f.reader.page(f.params, () => {}))
     expect(touched.sourceRevision).toBe(first.sourceRevision)
     expect(memory).toHaveBeenCalledTimes(2)
     await expect(f.reader.index({ target: { ...f.target, sessionId: 'wrong-session' }, sourceRevision: null }, () => {})).rejects.toThrow()
-    await f.reader.page(f.params, () => {})
+    requireHistoryPage(await f.reader.page(f.params, () => {}))
     expect(memory).toHaveBeenCalledTimes(3)
     await fs.writeFile(f.path, [header, entry('u2', null)].map(value => JSON.stringify(value)).join('\n'))
     await expect(f.reader.page({ ...f.params, sourceRevision: first.sourceRevision }, () => {}))
       .resolves.toEqual({ target: f.target, sourceInvalidated: true })
-    const changed = await f.reader.page(f.params, () => {})
+    const changed = requireHistoryPage(await f.reader.page(f.params, () => {}))
     expect(changed.page.entries[0]!.id).toBe('u2')
     await fs.writeFile(f.path, '{broken')
     await expect(f.reader.page(f.params, () => {})).rejects.toThrow()
     await fs.writeFile(f.path, [header, entry('u1', null)].map(value => JSON.stringify(value)).join('\n'))
-    expect((await f.reader.page(f.params, () => {})).page.entries[0]!.id).toBe('u1')
+    expect(requireHistoryPage(await f.reader.page(f.params, () => {})).page.entries[0]!.id).toBe('u1')
     expect(memory).toHaveBeenCalledTimes(5)
   })
 
   it('keeps exact session paths separate even when they name the same source inode', async () => {
     const f = await fixture()
-    const first = await f.reader.page(f.params, () => {})
+    const first = requireHistoryPage(await f.reader.page(f.params, () => {}))
     const alias = join(f.bucket, 'alias.jsonl')
     await fs.link(f.path, alias)
     // Establish the original snapshot after the link's source ctime change.
-    await f.reader.page(f.params, () => {})
+    requireHistoryPage(await f.reader.page(f.params, () => {}))
     const calls = memory.mock.calls.length
     const target = { ...f.target, sessionPath: alias }
-    const indexed = await f.reader.index({ target, sourceRevision: first.sourceRevision }, () => {})
+    const indexed = requireHistoryIndex(await f.reader.index({ target, sourceRevision: first.sourceRevision }, () => {}))
     expect(indexed.target.sessionPath).toBe(alias)
     expect(memory).toHaveBeenCalledTimes(calls + 1)
-    await f.reader.page(f.params, () => {})
+    requireHistoryPage(await f.reader.page(f.params, () => {}))
     expect(memory).toHaveBeenCalledTimes(calls + 2)
     await expect(f.reader.index({ target: { ...f.target, cwd: '/other-workspace' }, sourceRevision: null }, () => {})).rejects.toThrow()
   })
 
   it('retains a failed actual close on a cache hit and blocks subsequent cached publications', async () => {
     const f = await fixture()
-    await f.reader.page(f.params, () => {})
+    requireHistoryPage(await f.reader.page(f.params, () => {}))
     vi.mocked(fs.open).mockImplementation(async (...args) => {
       const handle = await actualFs.open(...args)
       if (!String(args[0]).endsWith('/history.jsonl')) return handle
@@ -390,7 +402,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
 
   it('keeps cached reads pending through actual close and scopes selection cancellation to that caller', async () => {
     const f = await fixture()
-    await f.reader.page(f.params, () => {})
+    requireHistoryPage(await f.reader.page(f.params, () => {}))
     const entered = deferred()
     const release = deferred()
     vi.mocked(fs.open).mockImplementation(async (...args) => {
@@ -412,7 +424,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     release.resolve()
     await rejected
     vi.mocked(fs.open).mockImplementation(actualFs.open)
-    expect((await f.reader.page(f.params, () => {})).page.entries[0]!.id).toBe('u1')
+    expect(requireHistoryPage(await f.reader.page(f.params, () => {})).page.entries[0]!.id).toBe('u1')
     expect(memory).toHaveBeenCalledTimes(1)
   })
 
@@ -422,7 +434,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
         encrypted_content: 'private ciphertext' }) }])
     const f = await fixture([header, entry('u1', null), { ...row,
       message: { ...row.message, provider: 'openai-codex', api: 'openai-codex-responses' } }])
-    const page = await f.reader.page(f.params, () => {})
+    const page = requireHistoryPage(await f.reader.page(f.params, () => {}))
     const frame = { kind: 'response', id: 1, ok: true, value: page }
     const wire = nativeDisplayPayload(frame, 'session.history.page', false)
     expect(wire).toMatchObject({ value: { page: { entries: [expect.anything(), { id: 'a1', message: {
@@ -445,7 +457,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
       clean(entry('a1', 'u1', 'assistant', [image])),
       clean(entry('u2', 'a1', 'user', [{ ...image, mimeType: 'image/webp' }]))])
     let selected = true
-    const page = await f.reader.page(f.params, () => {}, { assertSelected: () => { if (!selected) throw Error('retired') } })
+    const page = requireHistoryPage(await f.reader.page(f.params, () => {}, { assertSelected: () => { if (!selected) throw Error('retired') } }))
     const envelope = { kind: 'response', ok: true, id: 1, value: page }
     const projected = () => JSON.parse(JSON.stringify(nativeDisplayPayload(envelope, 'session.history.page'))).value.page
     const wire = projected()
@@ -470,7 +482,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     const user = { ...entry('user', null), message: { role: 'user', content: inputs } }
     const f = await fixture([header, user])
     const request = async () => {
-      const value = await f.reader.page(f.params, () => {}, { assertSelected: () => {} })
+      const value = requireHistoryPage(await f.reader.page(f.params, () => {}, { assertSelected: () => {} }))
       return JSON.parse(JSON.stringify(nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value }, 'session.history.page'))).value.page
     }
     expect(await request()).toMatchObject({ end: 1, entries: [{ message: { _pionUserImages: {
@@ -494,15 +506,15 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
       receipt('r1', 'u2', 'u1', 'runtime:message:1'), receipt('wrong', 'r1', 'u1', 'runtime:message:9', '/other'),
       receipt('r2', 'wrong', 'u2', 'runtime:message:2'), receipt('r3', 'r2', 'u2', 'runtime:message:3')]
     await fs.writeFile(f.path, lines.map(line => JSON.stringify(line)).join('\n'))
-    const latest = await f.reader.page({ ...f.params, limit: 1, liveProbes: [
+    const latest = requireHistoryPage(await f.reader.page({ ...f.params, limit: 1, liveProbes: [
       'input:runtime:message:1', 'input:runtime:message:2', 'sdk:discarded', 'sdk:unknown'
-    ] }, () => {})
+    ] }, () => {}))
     expect(latest.page.entries.map(slot => slot.id)).toEqual(['r3'])
     expect(latest.liveMatches).toEqual(expect.arrayContaining([
       { entryId: 'discarded', position: null }, { entryId: 'u1', position: 0, inputId: 'runtime:message:1' }
     ]))
     expect(latest.liveMatches).toHaveLength(2)
-    const older = await f.reader.page({ ...f.params, before: 2, liveProbes: [], sourceRevision: latest.sourceRevision }, () => {})
+    const older = requireHistoryPage(await f.reader.page({ ...f.params, before: 2, liveProbes: [], sourceRevision: latest.sourceRevision }, () => {}))
     expect(older.liveMatches).toEqual([{ entryId: 'u1', position: 0, inputId: 'runtime:message:1' }])
   })
 
@@ -512,7 +524,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     Object.assign(result.message, { toolCallId: 'call-sdk', toolName: 'read', isError: true })
     const f = await fixture([header, entry('assistant-sdk', null, 'assistant', [
       { type: 'toolCall', id: 'call-sdk', name: 'read', arguments: { path: 'raw-param' } }]), result])
-    const page = await f.reader.page(f.params, () => {})
+    const page = requireHistoryPage(await f.reader.page(f.params, () => {}))
     expect(page.page.entries[0]).toMatchObject({ id: 'assistant-sdk', message: { role: 'assistant',
       content: [{ type: 'toolCall', id: 'call-sdk', name: 'read' }] } })
     expect(page.page.entries[1]).toMatchObject({ id: 'result-sdk', message: { role: 'toolResult',
@@ -539,7 +551,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
       result('safe', 'orphan', 'read', 'retained read output'),
       result('repeat-outside', 'safe', 'read', 'raw-result', 'repeated'),
       entry('late-call', 'repeat-outside', 'assistant', [call('duplicate', 'write')])])
-    const value = await f.reader.page({ ...f.params, before: 9, limit: 7 }, () => {})
+    const value = requireHistoryPage(await f.reader.page({ ...f.params, before: 9, limit: 7 }, () => {}))
     const ids = ['missing', 'conflict', 'invalid', 'duplicate', 'repeated', 'orphan', 'safe']
     const wire = nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value }, 'session.history.page') as { value: typeof value }
     for (const page of [value.page, wire.value.page]) {
@@ -563,7 +575,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     const write = entry('write-result', 'edit-result', 'toolResult', [{ type: 'text', text: 'private write summary' }])
     Object.assign(write.message, { toolCallId: 'write-call', toolName: 'write', isError: false, [NATIVE_FILE_CHANGE]: { fake: true } })
     const f = await fixture([header, entry('u1', null), assistant, edit, write])
-    const value = await f.reader.page({ ...f.params, limit: 2 }, () => {})
+    const value = requireHistoryPage(await f.reader.page({ ...f.params, limit: 2 }, () => {}))
     const wire = nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value }, 'session.history.page') as { value: typeof value }
     expect(wire.value.page.entries.map(row => row.message?.[NATIVE_FILE_CHANGE])).toEqual([
       { version: 1, userEntryId: 'u1', path: 'src/example.ts', kind: 'edit', additions: 3, deletions: 1, diff: '-1 old\n+1 new', omittedLines: 2 },
@@ -601,7 +613,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
       entry('discarded', 'u1', 'assistant', [call({ id: 'off-branch' })]),
       entry('a1', 'u1', 'assistant', [...cases.map(call), call({ id: 'duplicate' }), call({ id: 'another-turn' })]),
       ...rows, result('orphan', rows.at(-1)!.id, 'off-branch'), entry('u2', 'orphan'), result('late', 'u2', 'another-turn')])
-    const value = await f.reader.page(f.params, () => {})
+    const value = requireHistoryPage(await f.reader.page(f.params, () => {}))
     const wire = JSON.stringify(nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value }))
     expect(wire).not.toMatch(/_pionFileChange|private-value|arguments|details|discarded/)
   })
@@ -620,7 +632,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     expect(display).toMatchObject({ status: 'persisted-display', target: f.target, leafId: 'leaf',
       tasks: [{ id: 1, title: 'selected', status: 'pending' }] })
     expect(display.sourceRevision).toMatch(/^nh1:[a-f0-9]{64}$/)
-    const page = await f.reader.page({ ...f.params, limit: 1 }, () => {})
+    const page = requireHistoryPage(await f.reader.page({ ...f.params, limit: 1 }, () => {}))
     expect(page.sourceRevision).toBe(display.sourceRevision)
     expect(page.page.entries.map(e => e.id)).toEqual(['leaf'])
     expect(await fs.readFile(f.path)).toEqual(before)
@@ -672,7 +684,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
       receipt('abandoned', 'u1', { ...record, durationMs: -1 }),
       entry('a1', 'u1', 'assistant'), receipt('receipt', 'a1', record)])
     const bytes = await fs.readFile(f.path)
-    const response = await f.reader.page({ ...f.params, before: 1, limit: 1 }, () => {})
+    const response = requireHistoryPage(await f.reader.page({ ...f.params, before: 1, limit: 1 }, () => {}))
     expect(response.page.entries[0]!.message).toMatchObject({ timestamp: startedAt, _pionTurnTiming: timing })
     expect(JSON.stringify(response)).not.toMatch(/runtime:1|pion-turn-timing|abandoned/)
     expect(await fs.readFile(f.path)).toEqual(bytes)
@@ -680,24 +692,24 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
       // Unknown claims neither add a timing nor invalidate a real one by reusing its input ID.
       const unknown = await fixture([header, entry('u1', null), entry('u2', 'u1'),
         receipt('r1', 'u2', record), receipt('r2', 'r1', data)])
-      const page = await unknown.reader.page({ ...unknown.params, before: 2 }, () => {})
+      const page = requireHistoryPage(await unknown.reader.page({ ...unknown.params, before: 2 }, () => {}))
       expect(page.page.entries[0]!.message?._pionTurnTiming).toEqual(timing)
       expect(page.page.entries[1]!.message).not.toHaveProperty('_pionTurnTiming')
     }
     for (const data of [{ ...record, startedAt: startedAt + 1, durationMs: 1199 }, { ...record, durationMs: -1 }]) {
       const invalid = await fixture([header, entry('u1', null), receipt('receipt', 'u1', data)])
-      const page = await invalid.reader.page({ ...invalid.params, before: 1 }, () => {})
+      const page = requireHistoryPage(await invalid.reader.page({ ...invalid.params, before: 1 }, () => {}))
       expect(page.page.entries[0]!.message).toMatchObject({ timestamp: startedAt, _pionTurnTiming: null })
     }
     const conflict = await fixture([header, entry('u1', null), receipt('r1', 'u1', record),
       receipt('r2', 'r1', { ...record, outcome: 'failed' })])
-    const page = await conflict.reader.page({ ...conflict.params, before: 1 }, () => {})
+    const page = requireHistoryPage(await conflict.reader.page({ ...conflict.params, before: 1 }, () => {}))
     expect(page.page.entries[0]!.message).toMatchObject({ timestamp: startedAt, _pionTurnTiming: null })
     expect(JSON.stringify(page)).toContain('"_pionTurnTiming":null')
 
     const reused = await fixture([header, entry('u1', null), receipt('r1', 'u1', record),
       entry('u2', 'r1'), entry('u3', 'u2'), receipt('r2', 'u3', { ...record, userEntryId: 'u2' })])
-    const reusedPage = await reused.reader.page({ ...reused.params, before: 4 }, () => {})
+    const reusedPage = requireHistoryPage(await reused.reader.page({ ...reused.params, before: 4 }, () => {}))
     expect(reusedPage.page.entries[0]!.message?._pionTurnTiming).toBeNull()
     expect(reusedPage.page.entries[2]!.message?._pionTurnTiming).toBeNull()
     expect(reusedPage.page.entries[3]!.message).not.toHaveProperty('_pionTurnTiming')
@@ -709,13 +721,13 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
   ])('generates a wire-safe index snippet for %s while preserving source text', async (_name, body, snippet) => {
     const f = await fixture([header, entry('u1', null, 'user', body)])
     const before = await fs.readFile(f.path)
-    const indexed = await f.reader.index({ target: f.target, sourceRevision: null }, () => {})
+    const indexed = requireHistoryIndex(await f.reader.index({ target: f.target, sourceRevision: null }, () => {}))
     expect(indexed.index.landmarks).toEqual([{
       entryId: 'u1', entryIndex: 0, ordinal: 1, snippet,
       timestamp: '2026-01-01T00:00:01.000Z', messageTimestamp: 1767225601000.5
     }])
     expect(indexed.index.landmarks[0]!.snippet.length).toBeLessThanOrEqual(160)
-    const response = await f.reader.page({ ...f.params, sourceRevision: indexed.sourceRevision }, () => {})
+    const response = requireHistoryPage(await f.reader.page({ ...f.params, sourceRevision: indexed.sourceRevision }, () => {}))
     expect(response.target).toEqual(f.target)
     expect(response.sourceRevision).toBe(indexed.sourceRevision)
     expect(response.page.entries[0]).toMatchObject({
@@ -758,7 +770,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
       message: { role: 'assistant', content: [{ type: 'text', text: '' }], stopReason: 'aborted', timestamp: 0 } }
     const unknown = { ...entry('unknown', 'text', 'assistant', 'unfinished'), message: { role: 'assistant', content: 'unfinished' } }
     const f = await fixture([header, empty, tool, image, text, unknown])
-    const response = await f.reader.page({ ...f.params, before: 5 }, () => {})
+    const response = requireHistoryPage(await f.reader.page({ ...f.params, before: 5 }, () => {}))
     expect(response.page.entries).toHaveLength(5)
     expect(response.page.entries.map(value => value.id)).toEqual(['empty', 'tool', 'image', 'text', 'unknown'])
     expect(response.page.entries[0]!.message).toEqual({ role: 'assistant', content: [], stopReason: 'stop' })
@@ -768,14 +780,14 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     expect(response.page.entries[3]!.message).toEqual({ role: 'assistant', content: [{ type: 'text', text: '' }], stopReason: 'aborted', timestamp: 0 })
     expect(response.page.entries[4]!.message).toEqual({ role: 'assistant', content: [{ type: 'text', text: 'unfinished' }] })
     expect(JSON.stringify(response)).not.toMatch(/private|source"|usage/)
-    const indexed = await f.reader.index({ target: f.target, sourceRevision: response.sourceRevision }, () => {})
+    const indexed = requireHistoryIndex(await f.reader.index({ target: f.target, sourceRevision: response.sourceRevision }, () => {}))
     expect(indexed.index.landmarks[0]).toMatchObject({ entryId: 'image', entryIndex: 2, snippet: '' })
   })
 
   it.each(['stop', 'length', 'toolUse', 'error', 'aborted', 'pending', 'deferred'])('retains actual assistant stopReason %s', async stopReason => {
     const assistant = entry('a', null, 'assistant', 'answer')
     const f = await fixture([header, { ...assistant, message: { ...assistant.message, stopReason } }])
-    const response = await f.reader.page(f.params, () => {})
+    const response = requireHistoryPage(await f.reader.page(f.params, () => {}))
     expect(response.page.entries[0]!.message?.stopReason).toBe(stopReason)
   })
 
@@ -788,7 +800,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
   it('accepts a 512-character real entry identity and strict parent chain', async () => {
     const id = 'u'.repeat(512)
     const f = await fixture([header, entry(id, null), entry('child', id)])
-    const response = await f.reader.page(f.params, () => {})
+    const response = requireHistoryPage(await f.reader.page(f.params, () => {}))
     expect(response.page.entries.map(value => [value.id, value.parentId])).toEqual([[id, null], ['child', id]])
     expect(response.page.leafId).toBe('child')
   })
@@ -814,7 +826,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
 
   it('pins the first opened root across requests and permanently retires on replacement', async () => {
     const f = await fixture()
-    await f.reader.page(f.params, () => {})
+    requireHistoryPage(await f.reader.page(f.params, () => {}))
     memory.mockClear()
     const moved = `${f.root}-original`
     roots.push(moved)
@@ -841,7 +853,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     const reader = new NativeHistoryReader(root)
     readers.push(reader)
     const params = { ...f.params, target: { ...f.target, sessionPath: path } }
-    await reader.page(params, () => {})
+    requireHistoryPage(await reader.page(params, () => {}))
     memory.mockClear()
     await fs.appendFile(path, '\n') // Invalidate the byte cache to enter the read hook below.
     const moved = `${ancestor}-held`
@@ -881,9 +893,9 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
       await fs.rename(moved, ancestor)
     }
     vi.mocked(fs.lstat).mockImplementation(actualFs.lstat)
-    const restored = await reader.page(params, () => {})
+    const restored = requireHistoryPage(await reader.page(params, () => {}))
     expect(restored.page.entries.map(row => row.id)).toEqual(['u1'])
-    await reader.index({ target: params.target, sourceRevision: restored.sourceRevision }, () => {})
+    requireHistoryIndex(await reader.index({ target: params.target, sourceRevision: restored.sourceRevision }, () => {}))
     expect(memory).toHaveBeenCalledTimes(1)
     await reader.shutdown()
   })
@@ -901,7 +913,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     const reader = new NativeHistoryReader(root)
     readers.push(reader)
     const before = await fs.readFile(path)
-    const result = await reader.page({ ...f.params, target: { ...f.target, sessionPath: path } }, () => {})
+    const result = requireHistoryPage(await reader.page({ ...f.params, target: { ...f.target, sessionPath: path } }, () => {}))
     expect(result.target.sessionPath).toBe(path)
     expect(result.page.total).toBe(0)
     expect(memory).toHaveBeenCalledTimes(1)
@@ -930,26 +942,27 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
         return typeof value === 'function' ? value.bind(target) : value
       } })
     })
-    const result = await f.reader.page(f.params, () => {})
+    const result = requireHistoryPage(await f.reader.page(f.params, () => {}))
     expect(appended).toBe(true)
     expect(result.page.entries.map(row => row.id)).toEqual(['u1', 'info1'])
     const before = await fs.readFile(f.path)
-    expect((await f.reader.index({ target: f.target, sourceRevision: result.sourceRevision }, () => {})).sourceRevision)
-      .toBe(result.sourceRevision)
+    const indexed = requireHistoryIndex(await f.reader.index({ target: f.target, sourceRevision: result.sourceRevision }, () => {}))
+    expect(indexed.sourceRevision).toBe(result.sourceRevision)
     expect(await fs.readFile(f.path)).toEqual(before)
   })
 
   it('invalidates a stale revision after metadata append while allowing a fresh read on the same owner', async () => {
     const f = await fixture()
-    const first = await f.reader.page(f.params, () => {})
+    const first = requireHistoryPage(await f.reader.page(f.params, () => {}))
     await fs.appendFile(f.path, `\n${JSON.stringify({ type: 'custom', customType: 'pion:runtime',
       id: 'metadata', parentId: 'u1', timestamp: header.timestamp, data: {} })}`)
     await expect(f.reader.index({ target: f.target, sourceRevision: first.sourceRevision }, () => {}))
       .resolves.toEqual({ target: f.target, sourceInvalidated: true })
-    const refreshed = await f.reader.page(f.params, () => {})
+    const refreshed = requireHistoryPage(await f.reader.page(f.params, () => {}))
     expect(refreshed.sourceRevision).not.toBe(first.sourceRevision)
     expect(refreshed.page.entries.map(row => row.id)).toEqual(['u1', 'metadata'])
-    expect((await f.reader.index({ target: f.target, sourceRevision: refreshed.sourceRevision }, () => {})).index.totalEntries).toBe(2)
+    const indexed = requireHistoryIndex(await f.reader.index({ target: f.target, sourceRevision: refreshed.sourceRevision }, () => {}))
+    expect(indexed.index.totalEntries).toBe(2)
   })
 
   it.each(['source bytes', 'line bytes', 'line nodes', 'total nodes', 'depth', 'entries'] as const)(
@@ -966,7 +979,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
       else raw = Array.from({ length: 20 }, (_, i) => JSON.stringify(custom(`c${i}`, Array(60_000).fill(null)))).join('\n')
       await fs.writeFile(f.path, `${JSON.stringify(header)}\n${raw}`)
       const before = await fs.stat(f.path, { bigint: true })
-      const result = await f.reader.page(f.params, () => {})
+      const result = requireHistoryPage(await f.reader.page(f.params, () => {}))
       expect(result.page.entries.at(-1)?.type).toBe('custom')
       expect(memory).toHaveBeenCalledTimes(1)
       const after = await fs.stat(f.path, { bigint: true })
@@ -977,7 +990,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
   it('uses SDK JSON key semantics for opaque metadata', async () => {
     const f = await fixture()
     await fs.writeFile(f.path, `${JSON.stringify(header)}\n${JSON.stringify(entry('u1', null)).slice(0, -1)},"opaque":{"a":1,"\\u0061":2}}`)
-    const result = await f.reader.page(f.params, () => {})
+    const result = requireHistoryPage(await f.reader.page(f.params, () => {}))
     expect(result.page.entries.map(row => row.id)).toEqual(['u1'])
     expect(memory.mock.calls[0]![2][1].opaque).toEqual({ a: 2 })
   })
@@ -1076,7 +1089,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     const body = 'x'.repeat(8 * 1024 * 1024 + 1)
     const f = await fixture([header, entry('u1', null, 'user', body)])
     const before = await fs.readFile(f.path)
-    const value = await f.reader.page(f.params, () => {})
+    const value = requireHistoryPage(await f.reader.page(f.params, () => {}))
     const wire = nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value }, 'session.history.page') as { value: typeof value }
     expect(Buffer.byteLength(JSON.stringify(wire))).toBeLessThan(NATIVE_HISTORY_RESPONSE_BYTES)
     expect(wire.value.page.entries[0]!.message!.content).toMatchObject([{
@@ -1084,31 +1097,31 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     }])
     expect(await fs.readFile(f.path)).toEqual(before)
     expect(memory.mock.calls[0]![2][1].message.content).toBe(body)
-    const index = await f.reader.index({ target: f.target, sourceRevision: value.sourceRevision }, () => {})
+    const index = requireHistoryIndex(await f.reader.index({ target: f.target, sourceRevision: value.sourceRevision }, () => {}))
     expect(index.index.landmarks[0]!.snippet).toBe('x'.repeat(160))
   })
 
   it('keeps an oversized message metadata slot readable and bounds dense pages around their real cursor', async () => {
     const calls = Array.from({ length: 20_000 }, (_, i) => ({ type: 'toolCall', id: `call-${i}`, name: 'read' }))
     const f = await fixture([header, entry('a1', null, 'assistant', calls), entry('u1', 'a1')])
-    const oversized = await f.reader.page({ ...f.params, before: 1, limit: 1 }, () => {})
+    const oversized = requireHistoryPage(await f.reader.page({ ...f.params, before: 1, limit: 1 }, () => {}))
     expect(oversized.page).toMatchObject({ start: 0, end: 1, total: 2, entries: [{ id: 'a1', type: '_pion_omitted' }] })
-    const next = await f.reader.page({ ...f.params, limit: 1, sourceRevision: oversized.sourceRevision }, () => {})
+    const next = requireHistoryPage(await f.reader.page({ ...f.params, limit: 1, sourceRevision: oversized.sourceRevision }, () => {}))
     expect(next.page.entries.map(row => row.id)).toEqual(['u1'])
     const dense = await fixture([header, ...Array.from({ length: 4 }, (_, i) => entry(`a${i}`, i ? `a${i - 1}` : null,
       'assistant', calls.slice(0, 1800)))])
-    const tail = await dense.reader.page(dense.params, () => {})
+    const tail = requireHistoryPage(await dense.reader.page(dense.params, () => {}))
     expect(tail.page.end).toBe(4)
     expect(tail.page.start).toBeGreaterThan(0)
     expect(tail.page.entries.map(row => row.id)).toEqual(Array.from({ length: 4 - tail.page.start }, (_, i) => `a${tail.page.start + i}`))
-    const anchored = await dense.reader.page({ ...dense.params, anchorEntryId: 'a0' }, () => {})
+    const anchored = requireHistoryPage(await dense.reader.page({ ...dense.params, anchorEntryId: 'a0' }, () => {}))
     expect(anchored.page.start).toBe(0)
     expect(anchored.page.entries[0]!.id).toBe('a0')
   })
 
   it('fences stale selections before I/O and keeps the connection reader available for a current caller', async () => {
     const f = await fixture()
-    await f.reader.page(f.params, () => {})
+    requireHistoryPage(await f.reader.page(f.params, () => {}))
     const openCalls = vi.mocked(fs.open).mock.calls.length
     const statCalls = vi.mocked(fs.lstat).mock.calls.length
     memory.mockClear()
@@ -1122,7 +1135,7 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     expect(vi.mocked(fs.lstat).mock.calls.length).toBe(statCalls)
     expect(memory).not.toHaveBeenCalled()
     current = true
-    const response = await f.reader.page(f.params, assertCurrent)
+    const response = requireHistoryPage(await f.reader.page(f.params, assertCurrent))
     expect(response.page.entries.map(value => value.id)).toEqual(['u1'])
   })
 })

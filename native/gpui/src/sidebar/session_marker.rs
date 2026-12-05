@@ -1,22 +1,20 @@
-//! Measured session-row rings shared by hover and selection.
+//! Measured session feedback and shared bounded hover/selection ownership.
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    App, BorderStyle, Bounds, Context, Hitbox, HitboxBehavior, Pixels, Point, Rgba,
-    SharedString, Window, bounds, canvas, point, prelude::*, px, quad, rgb, rgba, size,
+    App, Bounds, Hitbox, HitboxBehavior, Pixels, Point,
+    SharedString, Window, bounds, canvas, fill, linear_color_stop, linear_gradient,
+    point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_base::Button;
 use pion_ui::sidebar::SidebarMode;
 
 use crate::controls::{ControlIcon, paint_icon};
 
-use super::{
-    SidebarView,
-    session_orbit::{
-        HOVER_RING_IDS, HOVER_RING_RADIUS, HOVER_RING_STROKE, MARK_BOX,
-        session_ring_light, radial_support_visible,
-    },
-};
+use super::{SidebarView, session_list::card::CardFace};
+
+pub(super) const MARK_BOX: f32 = 20.;
+pub(super) const ROW_INSET: f32 = 3.;
 
 const FADE_IN: f64 = 0.16;
 const FADE_OUT: f64 = 0.22;
@@ -153,7 +151,7 @@ impl HoverFades {
         window: &Window,
         admitted: bool,
         immediate: bool,
-    ) -> (u64, f32, f32, bool) {
+    ) -> (usize, f32, f32, bool) {
         let mut fades = self.0.borrow_mut();
         if !fades.frame.ready {
             fades.frame.ready = true;
@@ -191,17 +189,17 @@ impl HoverFades {
                 fades.retarget(selected, target.map(|(id, geometry, _)| (id, geometry)));
             }
         }
-        for (i, fade) in fades.slots.iter().enumerate() {
+        for (slot, fade) in fades.slots.iter().enumerate() {
             if let Some(fade) = fade.as_ref().filter(|fade| &fade.id == id) {
-                return (HOVER_RING_IDS[i], fade.gain(), fade.shown_gold, false);
+                return (slot, fade.gain(), fade.shown_gold, false);
             }
         }
+        let selected = fades.frame.immediate_selected.as_ref() == Some(id);
         (
-            HOVER_RING_IDS[if fades.frame.immediate_selected.as_ref() == Some(id) { 0 } else { 1 }],
+            if selected { 0 } else { 1 }, // Separate immediate selection and hover IDs.
             0.,
-            if fades.frame.immediate_selected.as_ref() == Some(id) { 1. } else { 0. },
-            fades.frame.immediate_hover.as_ref() == Some(id)
-                || fades.frame.immediate_selected.as_ref() == Some(id),
+            if selected { 1. } else { 0. },
+            selected || fades.frame.immediate_hover.as_ref() == Some(id),
         )
     }
 }
@@ -246,14 +244,14 @@ impl Fades {
             if self.slots.iter().flatten().any(|fade| fade.id == id && fade.geometry == geometry) {
                 continue;
             }
-            // Four unique source slots cover old/new selection and hover. Under
-            // rapid changes, retire the dimmest outgoing row before reusing its ID.
+            // Four slots cover old/new selection and hover. Rapid changes
+            // reuse the dimmest outgoing slot.
             let i = self.slots.iter().position(Option::is_none).unwrap_or_else(|| {
                 self.slots.iter().enumerate()
                     .filter(|(_, slot)| !slot.as_ref().unwrap().entering)
                     .min_by(|(_, a), (_, b)| a.as_ref().unwrap().shown.total_cmp(&b.as_ref().unwrap().shown))
                     .map(|(i, _)| i)
-                    .expect("at most two active ring targets")
+                    .expect("at most two active marker targets")
             });
             self.slots[i] = Some(Fade {
                 id,
@@ -276,23 +274,27 @@ impl SidebarView {
         button: Button,
         id: SharedString,
         disclosure: Option<f32>,
+        session: bool,
         selected: bool,
         enabled: bool,
-        cx: &Context<Self>,
+        group_inset: Option<f32>,
+        sidebar: gpui::WeakEntity<Self>,
     ) -> Button {
-        let sidebar = cx.weak_entity();
+        let hover_owner = sidebar.clone();
         let mark_id = id.clone();
         let fades = self.session_fades.clone();
-        let selected = selected && disclosure.is_none();
+        let selected = selected && session && disclosure.is_none();
+        let oneiron_card = self.oneiron && session;
         let marker = canvas(
             move |slot, window, cx| {
                 let viewport = window.viewport_size();
-                // The button's overflow mask measures the shared marker/title
-                // action span. The marker slot keeps its original center.
+                // The absolute canvas measures the full button. Scrolling and
+                // disclosure crop its visible support without moving the cuts.
                 let row = window
                     .content_mask()
                     .bounds
                     .intersect(&bounds(point(px(0.), px(0.)), viewport));
+                let row = row.intersect(&slot);
                 if row.size.width <= px(0.) || row.size.height <= px(0.) {
                     return None;
                 }
@@ -305,7 +307,7 @@ impl SidebarView {
                 let allowed = ordinary
                     && !view.panel_open
                     && !view.session_marks_blocked
-                    && !view.width.clone().active(view.now)
+                    && view.mounted
                     && view.shared.borrow().settings_request != Some(true);
                 let animate = window.is_window_active() && view.running;
                 let forced = view.forced_colors;
@@ -313,9 +315,15 @@ impl SidebarView {
                 let geometry = Geometry { mask: row, center: slot.center() };
                 // Selection remains a static state cue while inactive; pointer
                 // feedback keeps the original input admission.
-                let ring_enabled = allowed && (selected || (enabled && animate)) && hover_ring_visible(geometry);
-                let selection_visible = selected && ring_enabled;
-                if ring_enabled {
+                let card = oneiron_card.then(|| CardFace::new(slot))
+                    .and_then(|face| face.visible_clip(row).map(|clip| (face, clip)));
+                let group_wash = group_inset.map(|inset| group_hover_wash(slot, inset));
+                let mark_visible = if oneiron_card { card.is_some() }
+                    else if let Some(wash) = group_wash { !wash.intersect(&row).is_empty() }
+                    else { session_wash_visible(slot, row) };
+                let mark_enabled = allowed && (selected || (enabled && animate)) && mark_visible;
+                let selection_visible = selected && mark_enabled;
+                if mark_enabled {
                     let hit = (enabled && animate && mouse_hover_allowed(window, cx)
                         && window.is_window_hovered()
                         && row.contains(&window.mouse_position()))
@@ -323,11 +331,12 @@ impl SidebarView {
                     fades.measure(&mark_id, geometry, hit, selection_visible);
                 }
                 Some(MarkFrame {
-                    ring_enabled,
+                    mark_enabled,
                     selection_visible,
+                    card,
+                    group_wash,
                     forced,
                     immediate,
-                    geometry,
                     fades: fades.clone(),
                     shared: view.shared.clone(),
                 })
@@ -336,93 +345,137 @@ impl SidebarView {
                 let Some(frame) = frame else {
                     return;
                 };
-                let (ring_id, gain, gold_mix, static_ring) = frame.fades.sample(
+                let (fade_slot, gain, selected_mix, static_mark) = frame.fades.sample(
                     &id, window, mouse_hover_allowed(window, cx), frame.immediate,
                 );
-                let static_ring = frame.ring_enabled && static_ring;
-                if !frame.forced {
-                    let center = xy(frame.geometry.center);
-                    let viewport = window.viewport_size();
-                    let viewport = [viewport.width.into(), viewport.height.into()];
-                    let mut shared = frame.shared.borrow_mut();
-                    if frame.ring_enabled {
-                        let gain = if static_ring { 1. } else { gain };
-                        shared.lights.extend(session_ring_light(
-                            ring_id, center, viewport, edges(frame.geometry.mask), gain, gold_mix,
-                        ));
-                        if !frame.immediate {
-                            shared.session_hover_tick |= frame.fades.moving();
+                if !frame.mark_enabled { return; }
+                let gain = if static_mark { 1. } else { gain };
+                if let Some((card, clip)) = frame.card {
+                    if frame.forced {
+                        if static_mark || frame.selection_visible {
+                            card.paint_forced(clip, frame.selection_visible, window);
                         }
+                    } else if gain > 0. {
+                        // Publish only after GPUI resolves the measured hover hitbox.
+                        frame.shared.borrow_mut().lights.extend(card.corner_lights(
+                            fade_slot, clip, window.viewport_size(), gain, selected_mix,
+                        ));
                     }
-                }
-
-                if let Some(open) = disclosure {
-                    let rotation = (open.clamp(0., 1.) - 1.) * std::f32::consts::FRAC_PI_2;
-                    paint_icon(ControlIcon::ChevronDown, slot, rotation, [1., 1.], window);
-                } else if frame.forced && !frame.selection_visible && !static_ring {
-                    paint_mark_outline(window, slot, HOVER_RING_RADIUS, 1., rgb(0xbbbbbb));
-                }
-                if frame.forced {
-                    if static_ring || frame.selection_visible {
-                        paint_mark_outline(window, slot, HOVER_RING_RADIUS, HOVER_RING_STROKE + 1., rgb(0xffffff));
+                } else if frame.forced {
+                    if static_mark || frame.selection_visible {
+                        window.paint_quad(fill(session_strip(slot), rgb(0xffffff)));
                     }
+                } else if let Some(wash) = frame.group_wash {
+                    if gain > 0. {
+                        let ink = rgb(0xd4c9bb);
+                        window.paint_quad(fill(wash, linear_gradient(90.,
+                            linear_color_stop(ink.opacity(0.16 * gain), 0.),
+                            linear_color_stop(ink.opacity(0.), 1.))));
+                    }
+                } else {
+                    paint_session_wash(window, slot, gain, selected_mix);
+                }
+                if !frame.immediate {
+                    frame.shared.borrow_mut().session_hover_tick |= frame.fades.moving();
                 }
             },
-        )
-        .size(px(MARK_BOX))
-        .flex_none();
+        );
+        let ink = rgb(if self.forced_colors { 0xffffff } else { 0xd3c7be });
+        let label_mark = canvas(|_, _, _| (), move |slot, _, window, _| {
+            if let Some(open) = disclosure {
+                let rotation = (open.clamp(0., 1.) - 1.) * std::f32::consts::FRAC_PI_2;
+                let scale = if group_inset.is_some() { 0.85 } else { 1. };
+                paint_icon(ControlIcon::ChevronDown, slot, rotation, [scale; 2], window);
+            } else if session {
+                let center = slot.center() + point(px(2.), px(0.));
+                let rect = |x, y, w, h| bounds(center + point(px(x), px(y)), size(px(w), px(h)));
+                // A small document glyph, separate from the selection cue.
+                for (x, y, w, h) in [(-5., -6., 10., 1.), (-5., -5., 1., 10.), (4., -5., 1., 10.),
+                    (-5., 5., 10., 1.), (-2., -2., 4., 1.), (-2., 1., 4., 1.)] {
+                    window.paint_quad(fill(rect(x, y, w, h), ink));
+                }
+            }
+        }).size(px(MARK_BOX)).flex_none();
+        let button = button.relative().child(marker.absolute().inset_0().size_full()).child(label_mark);
 
         // Repaint on native entry/exit, even when this was the only idle row.
         // The callback carries no authority to admit a stale or blocked row.
         button
-            .child(marker)
-            .on_hover(cx.listener(|_, _, _, cx| cx.notify()))
+            .on_hover(move |_, _, cx| { let _ = hover_owner.update(cx, |_, cx| cx.notify()); })
     }
+}
+
+pub(super) fn session_card_arrow(forced: bool) -> impl IntoElement {
+    canvas(|_, _, _| (), |slot, _, window, _| {
+        paint_icon(ControlIcon::ChevronDown, slot, -std::f32::consts::FRAC_PI_2, [1., 1.], window);
+    }).size(px(14.)).flex_none().opacity(if forced { 1. } else { 0.52 })
 }
 
 fn mouse_hover_allowed(window: &Window, cx: &App) -> bool {
     !window.last_input_was_keyboard() && !window.last_input_was_touch() && !cx.has_active_drag()
 }
 
-fn hover_ring_visible(Geometry { mask, center }: Geometry) -> bool {
-    let half_stroke = HOVER_RING_STROKE * 0.5;
-    radial_support_visible(
-        xy(center), edges(mask), HOVER_RING_RADIUS - half_stroke, HOVER_RING_RADIUS + half_stroke,
+// Only the leading label area catches a neutral hover tint. Measure it in the
+// fixed row bounds so an entering scroll clip never moves the gradient.
+fn group_hover_wash(slot: Bounds<Pixels>, inset: f32) -> Bounds<Pixels> {
+    let left = px((inset - 4.).max(0.)).min(slot.size.width);
+    let height = slot.size.height.min(px(28.));
+    bounds(
+        point(slot.left() + left, slot.center().y - height / 2.),
+        size((slot.size.width - left).min(px(120.)), height),
     )
 }
 
+const SESSION_WASH_WIDTH: f32 = 144.;
+const SESSION_STRIP_WIDTH: f32 = 3.;
+
+fn session_wash(slot: Bounds<Pixels>) -> Bounds<Pixels> {
+    bounds(
+        point(slot.left(), slot.top() + px(ROW_INSET)),
+        size(slot.size.width.min(px(SESSION_WASH_WIDTH)),
+            (slot.size.height - px(ROW_INSET * 2.)).max(px(0.))),
+    )
+}
+
+fn session_strip(slot: Bounds<Pixels>) -> Bounds<Pixels> {
+    let wash = session_wash(slot);
+    Bounds { size: size(wash.size.width.min(px(SESSION_STRIP_WIDTH)), wash.size.height), ..wash }
+}
+
+fn session_wash_visible(slot: Bounds<Pixels>, mask: Bounds<Pixels>) -> bool {
+    let visible = session_wash(slot).intersect(&mask);
+    visible.size.width > px(0.) && visible.size.height > px(0.)
+}
+
+fn paint_session_wash(window: &mut Window, slot: Bounds<Pixels>, gain: f32, selected_mix: f32) {
+    let gain = gain.clamp(0., 1.) * (0.38 + 0.62 * selected_mix.clamp(0., 1.));
+    if gain <= 0. { return; }
+    let color = |rgb: u32, alpha: f32| rgba((rgb << 8) | (alpha * gain * 255.).round() as u32);
+    let wash = session_wash(slot);
+    // Concentrate the bright orange shoulder beside the core; the longer,
+    // dark saturated wash leaves the label readable. Both retain the row's
+    // content mask and full canvas geometry, including at clip edges.
+    window.paint_quad(fill(wash, linear_gradient(90.,
+        linear_color_stop(color(0xc94b00, 0.48), 0.),
+        linear_color_stop(color(0xc94b00, 0.), 1.))));
+    let shoulder = Bounds {
+        size: size(wash.size.width.min(px(32.)), wash.size.height), ..wash
+    };
+    window.paint_quad(fill(shoulder, linear_gradient(90.,
+        linear_color_stop(color(0xff7908, 0.50), 0.),
+        linear_color_stop(color(0xff7908, 0.), 1.))));
+    window.paint_quad(fill(session_strip(slot), color(0xff8a16, 1.)));
+}
+
 struct MarkFrame {
-    ring_enabled: bool,
+    mark_enabled: bool,
     selection_visible: bool,
+    card: Option<(CardFace, Bounds<Pixels>)>,
+    group_wash: Option<Bounds<Pixels>>,
     forced: bool,
     immediate: bool,
-    geometry: Geometry,
     fades: HoverFades,
     shared: super::SidebarState,
-}
-
-fn xy(center: Point<Pixels>) -> [f32; 2] {
-    [center.x.into(), center.y.into()]
-}
-
-fn edges(mask: Bounds<Pixels>) -> [f32; 4] {
-    [mask.left(), mask.top(), mask.right(), mask.bottom()].map(f32::from)
-}
-
-fn paint_mark_outline(window: &mut Window, slot: Bounds<Pixels>, radius: f32, stroke: f32, color: Rgba) {
-    let center = slot.center();
-    let outer = px(radius + stroke * 0.5);
-    window.paint_quad(quad(
-        bounds(
-            point(center.x - outer, center.y - outer),
-            size(outer * 2., outer * 2.),
-        ),
-        outer,
-        rgba(0),
-        px(stroke),
-        color,
-        BorderStyle::Solid,
-    ));
 }
 
 #[cfg(test)]
@@ -441,14 +494,27 @@ mod tests {
     }
 
     #[test]
-    fn ring_visibility_uses_its_annulus_instead_of_a_filled_circle() {
-        let center = point(px(20.), px(20.));
-        let geometry = |x, y, w, h| Geometry {
-            mask: bounds(point(px(x), px(y)), size(px(w), px(h))), center,
-        };
-        assert!(!hover_ring_visible(geometry(19., 19., 2., 2.)));
-        assert!(!hover_ring_visible(geometry(11.5, 11.5, 1., 1.)));
-        assert!(hover_ring_visible(geometry(12., 19., 1., 2.)));
+    fn group_hover_is_inset_centered_and_bounded_at_rail_width() {
+        let slot = bounds(point(px(10.), px(20.)), size(px(117.), px(52.)));
+        assert_eq!(group_hover_wash(slot, 16.),
+            bounds(point(px(22.), px(32.)), size(px(105.), px(28.))));
+        let wide = Bounds { size: size(px(416.), px(52.)), ..slot };
+        assert_eq!(group_hover_wash(wide, 16.).size.width, px(120.));
+    }
+
+    #[test]
+    fn session_wash_keeps_full_row_geometry_under_partial_clipping() {
+        let slot = bounds(point(px(12.), px(20.)), size(px(300.), px(64.)));
+        let wash = session_wash(slot);
+        assert_eq!(wash, bounds(point(px(12.), px(23.)), size(px(144.), px(58.))));
+        assert_eq!(session_strip(slot).size.width, px(3.));
+        assert!(session_wash_visible(slot,
+            bounds(point(px(30.), px(40.)), size(px(30.), px(10.)))));
+        assert!(!session_wash_visible(slot,
+            bounds(point(px(160.), px(40.)), size(px(30.), px(10.)))));
+        assert!(!session_wash_visible(slot,
+            bounds(point(px(12.), px(20.)), size(px(300.), px(3.)))));
+        assert_eq!(session_wash(slot), wash);
     }
 
     #[test]
@@ -488,7 +554,7 @@ mod tests {
     }
 
     #[test]
-    fn selected_ring_follows_geometry_without_restarting_its_fade() {
+    fn selected_feedback_follows_geometry_without_restarting_its_fade() {
         let mut fades = HoverFades::default();
         set(&fades, Some("a"), None);
         fades.advance(FADE_IN, false);
@@ -504,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn selected_hover_is_one_steady_gold_ring_without_continuous_ticks() {
+    fn selected_hover_shares_one_fade_slot_without_continuous_ticks() {
         let mut fades = HoverFades::default();
         set(&fades, Some("a"), Some("a"));
         assert_eq!(sample(&fades, "a"), (0., 1.));
@@ -520,7 +586,7 @@ mod tests {
     }
 
     #[test]
-    fn blue_gold_reversals_discard_unpainted_steps_and_freeze_outgoing_color() {
+    fn selection_reversals_discard_unpainted_steps_and_freeze_outgoing_strength() {
         let mut fades = HoverFades::default();
         set(&fades, None, Some("a"));
         fades.advance(FADE_IN, false);
@@ -546,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    fn crossing_selection_and_hover_preserves_four_unique_source_slots() {
+    fn crossing_selection_and_hover_preserves_four_distinct_row_slots() {
         let mut fades = HoverFades::default();
         set(&fades, Some("a"), Some("b"));
         fades.advance(FADE_IN, false);

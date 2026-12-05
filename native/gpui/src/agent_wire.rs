@@ -104,11 +104,11 @@ impl FrameDecoder {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentMethod {
     Status, Sessions, State, Entries, Permissions, Questions, HistoryPage, HistoryIndex, DisplayRead, DisplayCollections, DisplayFavoriteSet, DisplayLayoutSet,
-    PendingTarget, ClipboardAck, BusinessRequest, DraftsLoad, DraftsBind, DraftsSave, DraftsClear, DraftsList,
+    PendingTarget, ClipboardAck, BusinessRequest, DraftsLoad, DraftsBind, DraftsSave, DraftsClear, DraftsDiscardLocal, DraftsList,
     TextBegin, TextAppend, TextFinish, TextRead, TextRelease,
     Start, Stop, Send, Abort, SwitchSession, NewSession, TrustGet, TrustSet, PolicyGet, PolicySet,
     PermissionResolve, QuestionResolve, CapabilityGet, CapabilityUpdate,
-    ProjectList, ProjectWorktrees, ProjectAdd, ProjectRemove, ProjectSelect, ConversationSelect, ConversationStart, ConversationResume, ConversationSend, ConversationAbort, ReadingGet, ReadingSet,
+    ProjectList, ProjectWorktrees, ProjectCatalog, ProjectAdd, ProjectRemove, ProjectSelect, ConversationSelect, ConversationStart, ConversationResume, ConversationSend, ConversationAbort, ReadingGet, ReadingSet,
     GeneratedList, GeneratedPreview, GeneratedReference, RemotePreview, RemoteOpen,
     AttachmentsPrepare, AttachmentsImportClipboard, AttachmentsRelease, AttachmentsPreview, QueueRemove, QueueEdit, QueueSend, ReferencesList, ReferencesPrepare, ReferencesRelease, ReferencesPreview,
 }
@@ -123,7 +123,7 @@ impl AgentMethod {
     pub fn name(self) -> &'static str {
         match self {
             Self::TextBegin=>"session.text.begin", Self::TextAppend=>"session.text.append", Self::TextFinish=>"session.text.finish", Self::TextRead=>"session.text.read", Self::TextRelease=>"session.text.release",
-            Self::DraftsBind => "drafts.bind", Self::DraftsLoad => "drafts.load", Self::DraftsSave => "drafts.save", Self::DraftsClear => "drafts.clear", Self::DraftsList => "drafts.list",
+            Self::DraftsBind => "drafts.bind", Self::DraftsLoad => "drafts.load", Self::DraftsSave => "drafts.save", Self::DraftsClear => "drafts.clear", Self::DraftsDiscardLocal => "drafts.discardLocal", Self::DraftsList => "drafts.list",
             Self::PendingTarget => "pending.target",
             Self::BusinessRequest => "business.request", Self::ClipboardAck => "clipboard.ack",
             Self::Status => "control.status", Self::Sessions => "session.list", Self::State => "session.state",
@@ -138,6 +138,7 @@ impl AgentMethod {
             Self::PermissionResolve => "permission.resolve", Self::QuestionResolve => "question.resolve",
             Self::CapabilityGet => "capability.get", Self::CapabilityUpdate => "capability.update",
             Self::ProjectList => "project.list", Self::ProjectWorktrees => "project.worktrees",
+            Self::ProjectCatalog => "project.catalog",
             Self::ProjectAdd => "project.add", Self::ProjectRemove => "project.remove", Self::ProjectSelect => "project.select",
             Self::ConversationSelect => "conversation.select", Self::ConversationStart => "conversation.start",
             Self::ConversationResume => "conversation.resume",
@@ -243,7 +244,7 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
         AgentMethod::Status => p.is_null() || (exact(p, &["startupProject"]) && p["startupProject"] == true),
         AgentMethod::State | AgentMethod::Entries | AgentMethod::Permissions
         | AgentMethod::Questions | AgentMethod::Stop | AgentMethod::Abort | AgentMethod::NewSession => p.is_null(),
-        AgentMethod::DraftsLoad | AgentMethod::DraftsBind | AgentMethod::DraftsSave | AgentMethod::DraftsClear | AgentMethod::DraftsList => crate::draft_persistence::valid_params(method, p),
+        AgentMethod::DraftsLoad | AgentMethod::DraftsBind | AgentMethod::DraftsSave | AgentMethod::DraftsClear | AgentMethod::DraftsDiscardLocal | AgentMethod::DraftsList => crate::draft_persistence::valid_params(method, p),
         AgentMethod::BusinessRequest => business_params(p),
         AgentMethod::DisplayRead => exact(p, &[]),
         AgentMethod::DisplayLayoutSet => exact(p, &["expected", "next"]) && p["expected"].is_object() && p["next"].is_object()
@@ -291,6 +292,8 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
         AgentMethod::ProjectList => exact(p, &["selectionRevision"]) && id(&p["selectionRevision"]).is_ok(),
         AgentMethod::ProjectWorktrees => exact(p, &["cwd", "selectionRevision"]) && text(&p["cwd"], 4096)
             && id(&p["selectionRevision"]).is_ok(),
+        AgentMethod::ProjectCatalog => exact(p, &["generation", "offset"]) && id(&p["generation"]).is_ok()
+            && p["offset"].as_u64().is_some_and(|n| n <= SAFE_INTEGER),
         AgentMethod::ProjectAdd | AgentMethod::ProjectRemove => exact(p, &["cwd"]) && project_path(&p["cwd"]),
         AgentMethod::ProjectSelect => exact(p, &["target", "viewEpoch"]) && id(&p["viewEpoch"]).is_ok()
             && conversation_target(&p["target"], true) && p["target"]["sessionPath"].is_null()
@@ -300,8 +303,8 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
             && matches!(p["mode"].as_str(), Some("build" | "plan")),
         AgentMethod::ConversationResume => (exact(p, &["target"]) || (exact(p, &["target", "expectedLeafId"])
             && (p["expectedLeafId"].is_null() || text(&p["expectedLeafId"], 512)))) && conversation_target(&p["target"], false),
-        AgentMethod::ConversationSelect | AgentMethod::ConversationAbort | AgentMethod::ConversationSend => {
-            let target = &p["target"];
+        AgentMethod::ConversationSelect => conversation_select_params(p),
+        AgentMethod::ConversationAbort | AgentMethod::ConversationSend => {
             let send = method == AgentMethod::ConversationSend;
             (if send {
                 let mut keys = vec!["target", "message", "kind", "mode"];
@@ -314,13 +317,8 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
                         && p["kind"] == "send" && p["message"].as_str().is_some_and(|s| s.trim() == "/copy")
                 }) && p.get("attachmentIds").is_none_or(attachment_ids)
                     && p.get("referenceIds").is_none_or(reference_ids)
-            } else if method == AgentMethod::ConversationSelect && p.get("viewEpoch").is_some() {
-                exact(p, &["target", "viewEpoch"]) && id(&p["viewEpoch"]).is_ok()
             } else { exact(p, &["target"]) })
-                && exact(target, &["cwd", "sessionPath", "sessionId", "selectionRevision"])
-                && text(&target["cwd"], 4096) && id(&target["selectionRevision"]).is_ok()
-                && ((target["sessionPath"].is_null() && target["sessionId"].is_null())
-                    || (text(&target["sessionPath"], 4096) && text(&target["sessionId"], 512)))
+                && conversation_target(&p["target"], true)
                 && (!send || (p["message"].as_str().is_some_and(|s| !s.contains('\0')
                     && !crate::conversation_state::retired_slash_command(s))
                     && matches!(p["kind"].as_str(), Some("send" | "queue")) && matches!(p["mode"].as_str(), Some("build" | "plan"))))
@@ -525,6 +523,23 @@ pub(crate) fn conversation_target(t: &Value, new_allowed: bool) -> bool {
     exact(t, &["cwd", "sessionPath", "sessionId", "selectionRevision"]) && text(&t["cwd"], 4096) && id(&t["selectionRevision"]).is_ok()
         && ((new_allowed && t["sessionPath"].is_null() && t["sessionId"].is_null()) || (text(&t["sessionPath"], 4096) && text(&t["sessionId"], 512)))
 }
+fn conversation_select_params(p: &Value) -> bool {
+    let target = &p["target"];
+    if let Some(source) = p.get("catalogSource") {
+        return exact(p, &["target", "viewEpoch", "catalogSource"]) && id(&p["viewEpoch"]).is_ok()
+            && conversation_target(target, false)
+            && exact(source, &["cwd", "selectionRevision", "target", "generation"])
+            && text(&source["cwd"], 4096) && id(&source["generation"]).is_ok()
+            // A source without any local selection may still be at revision zero.
+            && source["selectionRevision"].as_u64().zip(target["selectionRevision"].as_u64())
+                .is_some_and(|(old, next)| next > old)
+            && (source["target"].is_null() || (conversation_target(&source["target"], true)
+                && source["target"]["cwd"] == source["cwd"]
+                && source["target"]["selectionRevision"] == source["selectionRevision"]));
+    }
+    (exact(p, &["target"]) || (exact(p, &["target", "viewEpoch"]) && id(&p["viewEpoch"]).is_ok()))
+        && conversation_target(target, true)
+}
 fn project_path(value: &Value) -> bool {
     text(value, 4096) && value.as_str().is_some_and(|cwd| std::path::Path::new(cwd).is_absolute())
 }
@@ -644,7 +659,7 @@ impl Session {
         if result.is_err() { self.retire(); }
         result
     }
-    fn receive_value(&mut self, value: Value) -> WireResult<Incoming> {
+    fn receive_value(&mut self, mut value: Value) -> WireResult<Incoming> {
         match self.phase {
             Phase::Hello if value == parse_json(HELLO.as_bytes())? => { self.phase = Phase::Selected; return Ok(Incoming::Hello); }
             Phase::Selected if value == json!({"kind":"desktop-selected","major":1,"minor":0,"families":["agent","control"]}) => {
@@ -665,11 +680,11 @@ impl Session {
             Some("response") => {
                 let request_id = id(&value["id"])?;
                 let result = match value["ok"].as_bool() {
-                    Some(true) if exact(&value, &["kind","id","ok","value"]) => Ok(value["value"].clone()),
-                    Some(false) if exact(&value, &["kind","id","ok","error"]) => {
-                        let error = value["error"].as_str().filter(|s| !s.is_empty() && s.len() <= 512).ok_or("response error")?;
-                        Err(error.to_owned())
-                    }
+                    Some(true) if exact(&value, &["kind","id","ok","value"]) => Ok(value["value"].take()),
+                    Some(false) if exact(&value, &["kind","id","ok","error"]) => match value["error"].take() {
+                        Value::String(error) if !error.is_empty() && error.len() <= 512 => Err(error),
+                        _ => return Err("response error"),
+                    },
                     _ => return Err("response schema"),
                 };
                 let (method, ticket) = self.pending.remove(&request_id).ok_or("unknown response")?;
@@ -682,13 +697,16 @@ impl Session {
             Some("event") if exact(&value, &["kind","sequence","channel","value"]) => {
                 let sequence = id(&value["sequence"])?;
                 if Some(sequence) != self.sequence.checked_add(1) { return Err("event sequence gap"); }
-                let channel = value["channel"].as_str().filter(|s| channel_allowed(s)).ok_or("unknown channel")?.to_owned();
+                let channel = match value["channel"].take() {
+                    Value::String(channel) if channel_allowed(&channel) => channel,
+                    _ => return Err("unknown channel"),
+                };
                 if channel == "pion:native-clipboard" {
                     if self.mode != AgentMode::Interactive { return Err("read-only clipboard event"); }
                     crate::native_clipboard::validate(&value["value"])?;
                 }
                 self.sequence = sequence;
-                Ok(Incoming::Event { connection_epoch: self.connection_epoch, sequence, channel, value: value["value"].clone() })
+                Ok(Incoming::Event { connection_epoch: self.connection_epoch, sequence, channel, value: value["value"].take() })
             }
             _ => Err("unknown message"),
         }
@@ -776,6 +794,62 @@ mod tests {
             (AgentMethod::QuestionResolve,json!({"requestId":"actual-id","response":{"value":""}})),
             (AgentMethod::CapabilityGet,Value::Null),(AgentMethod::CapabilityUpdate,json!({"expectedRevision":0,
                 "catalogueRevision":"actual-revision","change":{"type":"toggle","id":"tool:read","enabled":false}}))]
+    }
+    #[test]
+    fn project_catalog_has_an_interactive_only_selection_free_cursor() {
+        let method = AgentMethod::ProjectCatalog;
+        assert_eq!(method.name(), "project.catalog");
+        for p in [json!({"generation":19,"offset":0}), json!({"generation":SAFE_INTEGER,"offset":9000})] {
+            assert!(validate_request(AgentMode::Interactive, method, &p).is_ok());
+            assert!(validate_request(AgentMode::ReadOnly, method, &p).is_err());
+        }
+        for p in [Value::Null, json!({"generation":null,"offset":0}), json!({"generation":0,"offset":0}),
+            json!({"generation":"19","offset":0}), json!({"generation":19,"offset":-1}),
+            json!({"generation":19,"offset":1.5}), json!({"generation":19,"offset":SAFE_INTEGER + 1}),
+            json!({"generation":SAFE_INTEGER + 1,"offset":0}), json!({"generation":19}),
+            json!({"generation":19,"offset":0,"selectionRevision":1})] {
+            assert!(validate_request(AgentMode::Interactive, method, &p).is_err());
+        }
+    }
+    #[test]
+    fn catalog_select_requires_exact_persisted_target_and_newer_revision() {
+        let method = AgentMethod::ConversationSelect;
+        let valid = |p: &Value| validate_request(AgentMode::Interactive, method, p).is_ok();
+        let blank = json!({"target":{"cwd":"/b","sessionPath":"/sdk/b.jsonl","sessionId":"b","selectionRevision":2},
+            "viewEpoch":7,"catalogSource":{"cwd":"/a","selectionRevision":0,"target":null,"generation":19}});
+        let mut saved = blank.clone();
+        saved["catalogSource"]["selectionRevision"] = json!(1);
+        saved["catalogSource"]["target"] = json!({"cwd":"/a","sessionPath":"/sdk/a.jsonl","sessionId":"a","selectionRevision":1});
+        assert!(valid(&blank) && valid(&saved));
+        assert!(validate_request(AgentMode::ReadOnly, method, &blank).is_err());
+
+        for (pointer, value) in [
+            ("/viewEpoch", json!(0)), ("/catalogSource", Value::Null),
+            ("/catalogSource/generation", json!(0)), ("/catalogSource/generation", json!(SAFE_INTEGER + 1)),
+            ("/catalogSource/generation", json!("19")), ("/catalogSource/selectionRevision", json!(3)),
+            ("/target/selectionRevision", json!(1)), ("/target/sessionId", json!("🙂".repeat(257))),
+            ("/target/sessionPath", Value::Null), ("/catalogSource/target/cwd", json!("/elsewhere")),
+            ("/catalogSource/target/selectionRevision", json!(2)), ("/catalogSource/target/sessionId", json!("a\0b")),
+        ] {
+            let mut bad = saved.clone();
+            *bad.pointer_mut(pointer).unwrap() = value;
+            assert!(!valid(&bad), "{pointer}");
+        }
+        let mut bad = blank.clone();
+        bad["catalogSource"]["extra"] = json!(true);
+        assert!(!valid(&bad));
+        bad = blank.clone();
+        bad["catalogSource"].as_object_mut().unwrap().remove("generation");
+        assert!(!valid(&bad));
+        bad = blank.clone();
+        bad.as_object_mut().unwrap().remove("viewEpoch");
+        assert!(!valid(&bad));
+
+        let local = json!({"cwd":"/a","sessionPath":null,"sessionId":null,"selectionRevision":2});
+        assert!(valid(&json!({"target":local})) && valid(&json!({"target":local,"viewEpoch":7})));
+        bad = blank;
+        bad["target"] = local;
+        assert!(!valid(&bad));
     }
     #[test]
     fn paged_draft_catalog_keeps_the_readonly_gate() {
@@ -1079,18 +1153,48 @@ for (;;) {
     #[test]
     fn interactive_parameter_limits_follow_utf16_and_closed_nested_schemas() {
         let validate=|method,p|validate_request(AgentMode::Interactive,method,&p);
-        assert!(validate(AgentMethod::Send,json!({"message":"🙂".repeat(6000)})).is_ok());
-        assert!(validate(AgentMethod::Send,json!({"message":"🙂".repeat(6001)})).is_err());
+        assert!(validate(AgentMethod::Send,json!({"message":"🙂".repeat(6001)})).is_ok());
         assert!(validate(AgentMethod::Send,json!({"message":"bad\u{0000}text"})).is_err());
         assert!(validate(AgentMethod::PolicySet,json!({"cwd":"/p","updates":{"unknown":"allow"}})).is_err());
         assert!(validate(AgentMethod::PermissionResolve,json!({"requestId":"r","resolution":"always"})).is_err());
         assert!(validate(AgentMethod::QuestionResolve,json!({"requestId":"r","response":{"confirmed":true,"cancelled":true}})).is_err());
         assert!(validate(AgentMethod::QuestionResolve,json!({"requestId":"r","response":{"customAnswer":"  "}})).is_err());
+        let answer = "🙂".repeat(6000);
+        for field in ["value", "customAnswer"] {
+            let question = |text: &str| json!({"requestId":"r","response":{(field):text}});
+            assert_eq!(validate(AgentMethod::QuestionResolve, question(&answer)), Ok(()), "{field}: 12000 UTF-16 units");
+            assert_eq!(validate(AgentMethod::QuestionResolve, question(&format!("{answer}x"))),
+                Err("agent parameters"), "{field}: 12001 UTF-16 units");
+        }
         assert!(validate(AgentMethod::CapabilityUpdate,json!({"expectedRevision":9007199254740992u64,
             "catalogueRevision":"r","change":{"type":"preset","preset":"standard"}})).is_err());
         let mut s=Session::new_interactive(3).unwrap();s.hello().unwrap();s.receive(HELLO.as_bytes()).unwrap();
         s.receive(br#"{"kind":"desktop-selected","major":1,"minor":0,"families":["agent","control"]}"#).unwrap();s.accept().unwrap();
         assert!(s.receive(br#"{"kind":"ready","agentEnabled":false,"readOnly":true}"#).is_err());
+    }
+    #[test]
+    fn long_interactive_text_respects_chunk_and_frame_byte_budgets() {
+        let mut s = ready();
+        let method = AgentMethod::Send;
+        let send = |message: &str| json!({"message":message});
+        let overhead = serde_json::to_vec(&json!({"kind":"request","id":1,"method":method.name(),"params":send("")})).unwrap().len();
+        let message = format!("{}🙂", "x".repeat(FRAME_BYTES - overhead - '🙂'.len_utf8()));
+        let over_frame = send(&format!("{message}x"));
+        assert_eq!(validate_request(AgentMode::Interactive, method, &over_frame), Ok(()));
+        assert_eq!(s.request(method, over_frame, 1), Err("frame budget"));
+        let (id, frame) = s.request(method, send(&message), 1).unwrap();
+        assert_eq!(id, 1);
+        assert_eq!(frame.len(), FRAME_BYTES + 4);
+        assert!(parse_json(&frame[4..]).unwrap()["params"]["message"].as_str() == Some(message.as_str()),
+            "the frame must preserve the whole message");
+
+        let method = AgentMethod::TextAppend;
+        let append = |text: &str| json!({"target":{"cwd":"/p","sessionPath":null,"sessionId":null,"selectionRevision":1},
+            "id":"text-11111111-1111-4111-8111-111111111111","sequence":0,"text":text});
+        let chunk = "🙂".repeat(8192); // Exactly 32 KiB of UTF-8, before the envelope.
+        assert_eq!(s.request(method, append(&format!("{chunk}x")), 2), Err("agent parameters"));
+        let (_, frame) = s.request(method, append(&chunk), 2).unwrap();
+        assert_eq!(parse_json(&frame[4..]).unwrap()["params"], append(&chunk));
     }
     #[test]
     fn conversation_start_admits_only_explicit_draft_mode_and_preserves_the_reply() {
@@ -1269,14 +1373,26 @@ for (;;) {
         let p = json!({"target":{"cwd":"/fixture","sessionPath":"/private/session.jsonl","sessionId":"actual-id",
             "selectionRevision":2},"before":null,"limit":40,"sourceRevision":null});
         let (id, _) = s.read(ReadMethod::HistoryPage, p.clone(), 91).unwrap();
+        let payload = json!({"sourceRevision":"actual-byte-snapshot","page":{"entries":[{"content":"中文🙂"}]}});
         let Incoming::Response(response) = s.receive(&serde_json::to_vec(&json!({"kind":"response","id":id,
-            "ok":true,"value":{"sourceRevision":"actual-byte-snapshot"}})).unwrap()).unwrap() else { panic!() };
-        assert_eq!((response.ticket, response.method), (91, ReadMethod::HistoryPage));
+            "ok":true,"value":payload})).unwrap()).unwrap() else { panic!() };
+        assert_eq!((response.ticket, response.method, response.result), (91, ReadMethod::HistoryPage, Ok(payload)));
         let mut bad = p.clone(); bad["limit"] = json!(201);
         assert!(s.read(ReadMethod::HistoryPage, bad, 92).is_err());
         let mut bad = p; bad["target"]["selectionRevision"] = json!(0);
         assert!(s.read(ReadMethod::HistoryPage, bad, 92).is_err());
         assert!(s.read(ReadMethod::HistoryIndex, Value::Null, 92).is_err());
+    }
+    #[test]
+    fn success_requires_an_explicit_value_even_when_null_is_valid() {
+        let mut s = ready();
+        let (id, _) = s.read(ReadMethod::State, Value::Null, 1).unwrap();
+        let reply = |value: Value| serde_json::to_vec(&value).unwrap();
+        assert!(matches!(s.receive(&reply(json!({"kind":"response","id":id,"ok":true,"value":null}))),
+            Ok(Incoming::Response(Response { result: Ok(Value::Null), .. }))));
+        let (id, _) = s.read(ReadMethod::State, Value::Null, 2).unwrap();
+        assert_eq!(s.receive(&reply(json!({"kind":"response","id":id,"ok":true}))), Err("response schema"));
+        assert_eq!(s.receive(&reply(json!({"kind":"response","id":id,"ok":true,"value":null}))), Err("connection retired"));
     }
     #[test]
     fn browser_history_index_and_anchor_refresh_fixtures_reach_wire_encoding() {

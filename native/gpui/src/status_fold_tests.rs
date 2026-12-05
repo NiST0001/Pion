@@ -51,8 +51,8 @@ fn cold_status_fold_keeps_the_measured_footer_and_detail_insets_stable() {
         gpui_base::init(cx);
         assert_eq!([HEADER_HEIGHT, COMPACT_HEADER_HEIGHT, CAP_CLEARANCE], [52., 38., 6.]);
         for (width, height, header, editor, bottom, detail) in [
-            (768., 600., HEADER_HEIGHT, 102., 24., 84.), // Complete single-line shell
-            (768., 600., HEADER_HEIGHT, 174., 24., 84.), // Bot, three editor rows
+            (768., 600., HEADER_HEIGHT, 102., 24., 126.), // Complete single-line shell
+            (768., 600., HEADER_HEIGHT, 174., 24., 126.), // Bot, three editor rows
             (96., 313., HEADER_HEIGHT, 138., 24., 8.),   // short, two editor rows; percentage cap
             (768., 232., COMPACT_HEADER_HEIGHT, 102., 1., 0.), // compact, header only
         ] {
@@ -253,8 +253,8 @@ fn empty_backend_drawer_has_a_focus_target_and_body_when_height_allows() {
     gpui_platform::headless().run(|cx| {
         gpui_base::init(cx);
         for (width, height, header, detail) in [
-            (768., 600., HEADER_HEIGHT, 192.),
-            (96., 600., HEADER_HEIGHT, 192.),
+            (768., 600., HEADER_HEIGHT, 288.),
+            (96., 600., HEADER_HEIGHT, 288.),
             (768., 245., COMPACT_HEADER_HEIGHT, 0.),
         ] {
             let mut chat = ChatView::default();
@@ -305,7 +305,7 @@ fn ordinary_activity_drawer_keeps_the_editor_and_list_position() {
     gpui_platform::headless().run(|cx| {
         gpui_base::init(cx);
         assert_eq!(StatusSpace::session(COMPACT_HEADER_HEIGHT, 4.).detail, 0.);
-        for (height, detail) in [(600., 192.), (385., 44.)] {
+        for (height, detail) in [(600., 259.), (385., 44.)] {
             let mut chat = ChatView::default();
             chat.set_route(false, "empty-session");
             assert_eq!(chat.advance_status(0., true, false, None), (false, false));

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Finite light geometry used by the deterministic lens.
 struct UiMaterial { position: vec4f, shape: vec4f, indices: vec4u }
-// shape.y is radius for discs/rings. For capsules: 0 uniform, 1 legacy
-// fade, (0,1) graded end/peak power ratio, 2 graded to zero.
+// shape.y is radius for discs/rings. Capsules: 0 uniform; negative = uniform
+// 3000 bracket with a maximum Z rise; 1 legacy fade, (0,1) graded ratio, 2 graded to zero.
 // Kinds 3 and 4 (sharp/rounded trapezoid): position.z is the bottom
 // half-width, shape.y the top half-width, shape.z the half-height. +Y is top.
 // position.w is the sharp lamp's stand-off or the rounded lamp's signed

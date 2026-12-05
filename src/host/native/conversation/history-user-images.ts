@@ -10,9 +10,25 @@ import { deriveNativeAttachmentThumbnail } from '../media/attachment-preview'
 import { encodeNativePreviewPng } from '../media/attachment-preview-codec'
 import { NATIVE_TOOL_IMAGES, type NativeToolImages } from '../../../shared/desktop-protocol/native-tool-images'
 import type { HistoryToolLink } from './history-file-changes'
-import { historyToolImageCandidates } from './history-tool-images'
+import { historyToolImageCandidates, type HistoryAssistantImagePrivacy } from './history-tool-images'
 
 export type HistoryJpegEncoder = Parameters<typeof deriveNativeAttachmentThumbnail>[3]
+type Thumbnail = Awaited<ReturnType<typeof deriveNativeAttachmentThumbnail>>
+interface FrozenPreview { thumbnail: Thumbnail; viaHelper: boolean; check: () => void }
+// The reader owns one working map per forward request. The frozen SDK entry
+// fixes the role and original content array; shared bytes/part objects are not keys.
+export type FrozenHistoryPreviews = Map<SessionEntry, ReadonlyMap<number, FrozenPreview>>
+
+function usablePreview(preview: FrozenPreview | undefined, viaHelper: boolean): FrozenPreview | undefined {
+  if (!preview || preview.viaHelper !== viaHelper) return
+  try { preview.check(); return preview } catch { return undefined }
+}
+
+// Retain just the guards through serialization/queued write, not the SDK graph.
+function imageGuard(checks: Set<() => void>): () => void {
+  return () => { for (const check of checks) check() }
+}
+
 type ImageCapture = ReadonlyMap<object, { receipt: NativeUserImages; shell?: WireMessage }>
 type ToolImageCapture = ReadonlyMap<object, NativeToolImages>
 const captures = new WeakMap<object, { rows: ImageCapture; tools: ToolImageCapture; check: () => void }>()
@@ -34,16 +50,17 @@ const sameBytesPng = (image: ImageContent, thumbnail: NonNullable<NativeUserImag
 const encoded = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 'utf8')
 const memberCost = (key: string, value: unknown) => key.length + 4 + encoded(value)
 
-/** The verified reader supplies the physical window and full tree. Only exact
- * image scalars from a real SDK user content array ever reach the codec. */
-export async function attachHistoryUserImages(response: NativeHistoryPageResponse, source: readonly FileEntry[],
-  branch: readonly SessionEntry[], window: readonly SessionEntry[], timings: ReadonlyMap<string, TurnTiming | null>,
-  check: () => void, jpeg?: HistoryJpegEncoder, links?: ReadonlyMap<string, HistoryToolLink>): Promise<void> {
+export interface HistoryImageSource {
+  readonly blocked: boolean
+  readonly edited: ReadonlySet<string>
+}
+
+/** Source facts only; they do not grant permission to display pixels. */
+export function historyImageSource(source: readonly FileEntry[], branch: readonly SessionEntry[]): HistoryImageSource {
   // Known ComputerUse provenance is sticky across the full tree. A fork can
   // omit the marker; do not follow its parent path or assume media is public.
-  check()
   const header: unknown = source[0]
-  if (!record(header) || header.parentSession != null || source.some(entry => {
+  const blocked = !record(header) || header.parentSession != null || source.some(entry => {
     if (Object.hasOwn(entry, COMPUTER_USE_AGENT_SOURCE_FIELD)) return true
     switch (entry.type) {
       case 'custom': return entry.customType === 'pion.computer-use.retained.v1'
@@ -57,11 +74,24 @@ export async function attachHistoryUserImages(response: NativeHistoryPageRespons
       }
       default: return false
     }
-  })) return
-  const edited = new Set(branch.flatMap(entry => entry.type === 'context_edit' ? [entry.targetId] : []))
+  })
+  const edited = new Set<string>()
+  for (const entry of branch) if (entry.type === 'context_edit') edited.add(entry.targetId)
+  return { blocked, edited }
+}
+
+/** Only exact image scalars from a real SDK window ever reach the codec. The
+ * reader can supply precomputed source facts from the same pinned snapshot. */
+export async function attachHistoryUserImages(response: NativeHistoryPageResponse, source: readonly FileEntry[],
+  branch: readonly SessionEntry[], window: readonly SessionEntry[], timings: ReadonlyMap<string, TurnTiming | null>,
+  check: () => void, jpeg?: HistoryJpegEncoder, links?: ReadonlyMap<string, HistoryToolLink>,
+  imageSource?: HistoryImageSource, assistantImagePrivacy?: HistoryAssistantImagePrivacy, previews?: FrozenHistoryPreviews): Promise<void> {
+  check()
+  const { blocked, edited } = imageSource ?? historyImageSource(source, branch)
+  if (blocked) return
   const page = new Map<object, { receipt: NativeUserImages; shell?: WireMessage }>()
   const tools = new Map<object, NativeToolImages>()
-  const candidates: Array<{ item: NativeUserImages['items'][number]; image: ImageContent }> = []
+  const candidates: Array<{ entry: SessionEntry; item: NativeUserImages['items'][number]; image: ImageContent }> = []
   let remaining = L.wireBytes
   for (const [position, entry] of window.entries()) {
     if (entry.type !== 'message' || entry.message.role !== 'user' || edited.has(entry.id)) continue
@@ -78,7 +108,7 @@ export async function attachHistoryUserImages(response: NativeHistoryPageRespons
       if (receipt.items.length >= L.perMessage) { receipt.omitted++; continue }
       const item = { partIndex, thumbnail: null }
       receipt.items.push(item)
-      images.push({ item, image: { type: 'image', data: part.data, mimeType: part.mimeType } })
+      images.push({ entry, item, image: { type: 'image', data: part.data, mimeType: part.mimeType } })
     }
     if (!receipt.items.length) continue
     // Expand a previously opaque image-only user's display shell. Keep the
@@ -97,19 +127,21 @@ export async function attachHistoryUserImages(response: NativeHistoryPageRespons
   for (const [position, entry] of window.entries()) {
     const row = response.page.entries[position]?.message
     const link = links?.get(entry.id)
-    if (row?.role !== 'toolResult' || !link || edited.has(entry.id) || edited.has(link.assistantEntryId)) continue
-    const tool = historyToolImageCandidates(link)
+    if (row?.role !== 'toolResult' || !link || entry.type !== 'message' || !Object.is(entry.message, link.result)
+      || edited.has(entry.id) || edited.has(link.assistantEntryId)) continue
+    const tool = historyToolImageCandidates(link, assistantImagePrivacy)
     if (!tool) continue
     const cost = memberCost(NATIVE_TOOL_IMAGES, tool.receipt)
     if (cost > remaining) continue
     remaining -= cost
     tools.set(row, tool.receipt)
-    candidates.push(...tool.candidates)
+    for (const candidate of tool.candidates) candidates.push({ entry, ...candidate })
   }
   // Reserve every admitted placeholder before pixel work. Both source work and
   // output are bounded even when every item is invalid or compresses very well.
   let attempts = 4, helperAttempts = 1, inputCharacters = 4 * Math.ceil(PREVIEW.sourceBytes / 3)
-  for (const { item, image } of candidates) {
+  const checks = new Set([check])
+  for (const { entry, item, image } of candidates) {
     if (!attempts || remaining < 128 || !inputCharacters) break
     if (!(NATIVE_ATTACHMENT_PREVIEW_MIME_TYPES as readonly string[]).includes(image.mimeType)
       || (image.mimeType !== 'image/png' && !(jpeg && helperAttempts))) continue
@@ -118,21 +150,31 @@ export async function attachHistoryUserImages(response: NativeHistoryPageRespons
     attempts--
     if (image.mimeType !== 'image/png') helperAttempts--
     check()
-    let thumbnail: NativeUserImages['items'][number]['thumbnail']
-    try {
-      // User and ordinary tool snapshots share the bytes-only preview helper.
-      // Original metadata stays private; derived PNGs keep the same page budget.
-      thumbnail = await deriveNativeAttachmentThumbnail(image, check, async raster => {
-        const ordinary = await encodeNativePreviewPng(raster)
-        // An already canonical input can happen to byte-match the derived PNG.
-        // In this case encode the same bounded raster with a distinct zlib level.
-        return Buffer.from(ordinary).toString('base64') === image.data ? encodeNativePreviewPng(raster, 1) : ordinary
-      }, jpeg)
-    } catch { check(); continue }
-    check()
+    const parts = previews?.get(entry)
+    const cached = usablePreview(parts?.get(item.partIndex), !!jpeg)
+    let thumbnail = cached?.thumbnail
+    if (!thumbnail) {
+      try {
+        thumbnail = await deriveNativeAttachmentThumbnail(image, check, async raster => {
+          const ordinary = await encodeNativePreviewPng(raster)
+          // Re-encode an already canonical source with a distinct zlib level.
+          return Buffer.from(ordinary).toString('base64') === image.data ? encodeNativePreviewPng(raster, 1) : ordinary
+        }, jpeg)
+      } catch { check(); continue }
+      check()
+      if (sameBytesPng(image, thumbnail)) continue
+      // Save the validated derivative even if this trial has too little wire
+      // space. A later range must reserve its own slots and charge the pixels.
+      previews?.set(entry, new Map(parts).set(item.partIndex, { thumbnail: Object.freeze(thumbnail), viaHelper: !!jpeg, check }))
+    }
     const cost = encoded(thumbnail) - 4 // replaces `null`
-    if (cost <= remaining && !sameBytesPng(image, thumbnail)) { remaining -= cost; item.thumbnail = thumbnail }
+    if (cost <= remaining) {
+      remaining -= cost
+      item.thumbnail = thumbnail
+      if (cached) checks.add(cached.check)
+    }
   }
-  check()
-  if (page.size || tools.size) captures.set(response, { rows: page, tools, check })
+  const checkCapture = imageGuard(checks)
+  checkCapture()
+  if (page.size || tools.size) captures.set(response, { rows: page, tools, check: checkCapture })
 }

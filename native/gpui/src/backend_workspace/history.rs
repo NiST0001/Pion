@@ -9,7 +9,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 pub(super) struct HistoryNavigation {
     selection: Option<u64>,
     index_attempt: Option<String>,
-    active: Option<String>,
+    active: history_rail::ActiveEntry,
     cache: RefCell<Option<(u64, Arc<HistoryIndex>)>>,
     jump: Rc<RefCell<Option<history_rail::Jump>>>,
     index_read: Option<(u64, u64, HistoryReadingGesture)>,
@@ -42,7 +42,7 @@ impl HistoryNavigation {
         if self.selection == next { return false; }
         self.selection = next;
         self.index_attempt = None;
-        self.active = None;
+        self.active = history_rail::ActiveEntry::Retired;
         self.cache.get_mut().take();
         self.jump.borrow_mut().take();
         // Keep the in-flight ticket until its real completion; no late adoption.
@@ -160,8 +160,8 @@ impl Workspace {
         let browser = self.chat.history();
         let active = if allowed {
             route.zip(browser).filter(|(_, browser)| browser.index().is_some())
-                .and_then(|(route, browser)| view.history_active_entry(route, !browser.can_newer()))
-        } else { None };
+                .map(|(route, browser)| view.history_active_entry(route, !browser.can_newer())).unwrap_or_default()
+        } else { history_rail::ActiveEntry::Retired };
         changed |= self.history_navigation.active != active;
         self.history_navigation.active = active;
         let (Some(input), Some(route), Some(browser)) = (edge, route, browser) else { return changed; };

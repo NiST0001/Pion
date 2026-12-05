@@ -1,15 +1,8 @@
-import { readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { runInNewContext } from 'node:vm'
-import { ScriptTarget, transpileModule } from 'typescript'
-import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppSettings as HostIndependentAppSettings } from '../../../src/main/app-settings'
-import { captureIpcOwner } from '../../../src/main/ipc/owner'
-import { ConnectionOwner } from '../../../src/host/connection-owner'
-import { IPC } from '../../../src/shared/ipc'
 
 const mocks = vi.hoisted(() => ({
   userData: '',
@@ -35,7 +28,7 @@ beforeEach(async () => {
 })
 afterEach(async () => { await rm(mocks.userData, { recursive: true, force: true }) })
 
-describe('shell settings persistence', () => {
+describe('application settings persistence', () => {
   it('uses the full path fixed at construction for later reads and writes', async () => {
     let selectedPath = join(mocks.userData, 'custom-settings.json')
     const originalPath = selectedPath
@@ -168,144 +161,5 @@ describe('shell settings persistence', () => {
     await expect(publishJson(path(), { windowEffectsEnabled: true })).rejects.toThrow()
     expect(await readFile(join(path(), 'preserved'), 'utf8')).toBe('original')
     expect(await readdir(mocks.userData)).toEqual(['pion-settings.json'])
-  })
-})
-
-// Execute only the actual shell callbacks; never import the Electron bootstrap.
-const shellSource = readFileSync(new URL('../../../src/main/index.ts', import.meta.url), 'utf8')
-function deferred() {
-  let resolve!: () => void
-  const promise = new Promise<void>((done) => { resolve = done })
-  return { promise, resolve }
-}
-function shellIpc(store: AppSettings) {
-  const handlers = new Map<string, Parameters<IpcMain['handle']>[1]>()
-  const context = {
-    mainWindowId: 41 as number | undefined, completionNotificationsEnabled: true,
-    appSettings: store, captureIpcOwner, ConnectionOwner, IPC,
-    console: { error: vi.fn() },
-    themeSettings: { get: vi.fn(), set: vi.fn(async (value: unknown, assertCurrent?: () => void) => { assertCurrent?.(); return value }) },
-    subagentSettings: { get: vi.fn(), set: vi.fn(async (value: unknown, assertCurrent?: () => void) => { assertCurrent?.(); return value }) },
-    ipcMain: { handle: (channel: string, listener: Parameters<IpcMain['handle']>[1]) => handlers.set(channel, listener) }
-  }
-  const start = shellSource.indexOf('  const getMainWindowId = ')
-  const end = shellSource.indexOf('  registerComputerUseIpc(', start)
-  const notification = shellSource.slice(shellSource.indexOf('  handle(IPC.GetCompletionNotifications,'), shellSource.indexOf('  // projects ----'))
-  const settings = shellSource.slice(shellSource.indexOf('  handle(IPC.GetTheme,'), shellSource.indexOf('  registerWindowIpc('))
-  // Include the real connection owner and domain admission wrapper used by the shell.
-  const domain = shellSource.slice(shellSource.indexOf('const domainIpcMain:'), shellSource.indexOf('const sdkAgentDir ='))
-  const callbacks = transpileModule(`const hostOwner = new ConnectionOwner();\n${domain}\n${shellSource.slice(start, end)}${settings}${notification}\n;({ handle, hostOwner })`, {
-    compilerOptions: { target: ScriptTarget.ES2022 }
-  }).outputText
-  const { handle, hostOwner } = runInNewContext(callbacks, context) as { handle: IpcMain['handle']; hostOwner: ConnectionOwner }
-  const frame = { detached: false }
-  const sender = { id: 41, mainFrame: frame, isDestroyed: () => false }
-  const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent
-  return { context, handle, hostOwner, sender, event, invoke: (channel: string, ...args: unknown[]) => handlers.get(channel)!(event, ...args) }
-}
-
-describe('shell settings IPC wiring', () => {
-  it('keeps notification runtime state committed and propagates persistence errors', async () => {
-    const store = new AppSettings()
-    await store.load()
-    const h = shellIpc(store)
-    const blocked = deferred()
-    const started = deferred()
-    mocks.publish.mockImplementationOnce(async (file, value, beforePublish) => {
-      started.resolve()
-      await blocked.promise
-      await publishJson(file, value, beforePublish)
-    })
-    const pending = h.invoke(IPC.SetCompletionNotifications, false)
-    await started.promise
-    expect(h.context.completionNotificationsEnabled).toBe(true)
-    blocked.resolve()
-    await pending
-    expect(h.context.completionNotificationsEnabled).toBe(false)
-    const failure = new Error('publication failed')
-    mocks.publish.mockRejectedValueOnce(failure)
-    await expect(h.invoke(IPC.SetCompletionNotifications, true)).rejects.toBe(failure)
-    expect(h.context.completionNotificationsEnabled).toBe(false)
-    await expect(h.invoke(IPC.GetCompletionNotifications)).resolves.toBe(false)
-  })
-
-  it('retires a notification save before atomic publication when its frame changes', async () => {
-    const source = JSON.stringify({ completionNotificationsEnabled: true })
-    await writeFile(path(), source)
-    const store = new AppSettings()
-    await store.load()
-    const h = shellIpc(store)
-    const blocked = deferred(), staged = deferred()
-    mocks.publish.mockImplementationOnce(async (file, value, beforePublish) => {
-      staged.resolve()
-      await blocked.promise
-      await publishJson(file, value, beforePublish)
-    })
-    const pending = h.invoke(IPC.SetCompletionNotifications, false)
-    await staged.promise
-    h.sender.mainFrame = { detached: false }
-    blocked.resolve()
-    await expect(pending).rejects.toMatchObject({
-      message: 'JSON publication retired before commit', cause: expect.objectContaining({ message: expect.stringContaining('活主帧') })
-    })
-    expect(h.context.completionNotificationsEnabled).toBe(true)
-    expect(store.completionNotificationsEnabled).toBe(true)
-    expect(await readFile(path(), 'utf8')).toBe(source)
-  })
-
-  it.each([
-    [IPC.SetTheme, 'themeSettings', 'division-dark'],
-    [IPC.SetSubagentSettings, 'subagentSettings', { maxTasks: 3 }]
-  ] as const)('passes the captured owner to %s publication', async (channel, storeName, value) => {
-    const h = shellIpc(new AppSettings())
-    const store = h.context[storeName]
-    await expect(h.invoke(channel, value)).resolves.toBe(value)
-    expect(store.set).toHaveBeenCalledExactlyOnceWith(value, expect.any(Function))
-    const assertCurrent = store.set.mock.calls[0][1]!
-    h.sender.mainFrame = { detached: false }
-    expect(assertCurrent).toThrow('活主帧')
-  })
-
-  it.each(['foreign', 'iframe', 'detached', 'destroyed', 'closed'] as const)('rejects %s IPC owners before privileged work', async (invalid) => {
-    const h = shellIpc(new AppSettings())
-    const effect = vi.fn()
-    h.handle('controlled', effect)
-    if (invalid === 'foreign') h.sender.id = 99
-    if (invalid === 'iframe') Object.assign(h.event, { senderFrame: { detached: false } })
-    if (invalid === 'detached') h.sender.mainFrame.detached = true
-    if (invalid === 'destroyed') h.sender.isDestroyed = () => true
-    if (invalid === 'closed') h.context.mainWindowId = undefined
-    await expect(h.invoke('controlled')).rejects.toThrow('活主帧')
-    expect(effect).not.toHaveBeenCalled()
-  })
-
-  it('retires domain admission while retaining actual pending work until it settles', async () => {
-    const h = shellIpc(new AppSettings())
-    const blocked = deferred(), effect = vi.fn(() => blocked.promise)
-    h.handle('controlled', effect)
-    const pending = h.invoke('controlled')
-    h.hostOwner.retire()
-    let drained = false
-    const drain = h.hostOwner.drain().then(() => { drained = true })
-    await expect(h.invoke('controlled')).rejects.toThrow('Desktop connection retired')
-    expect(effect).toHaveBeenCalledOnce()
-    expect(h.hostOwner.pendingCount).toBe(1)
-    expect(drained).toBe(false)
-    blocked.resolve()
-    await expect(pending).rejects.toThrow('Desktop connection retired')
-    await drain
-    expect(drained).toBe(true)
-    expect(h.hostOwner.pendingCount).toBe(0)
-  })
-
-  it.each(['window', 'frame'] as const)('rejects late IPC publication after %s replacement', async (replacement) => {
-    const h = shellIpc(new AppSettings())
-    const blocked = deferred()
-    h.handle('controlled', () => blocked.promise)
-    const pending = h.invoke('controlled')
-    if (replacement === 'window') h.context.mainWindowId = 42
-    else h.sender.mainFrame = { detached: false }
-    blocked.resolve()
-    await expect(pending).rejects.toThrow('活主帧')
   })
 })

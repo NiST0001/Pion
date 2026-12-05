@@ -1,5 +1,5 @@
 //! Bounded descriptor suffix of the existing frame uniform; see chat_glass.wgsl.
-use crate::{glass_surface::ChatGlassSurface, gpu_types::GpuUniforms, scene};
+use crate::{glass_surface::{ChatGlassSurface, session_card_cut}, gpu_types::GpuUniforms, scene};
 use bytemuck::{Pod, Zeroable};
 
 pub(super) const MAX_SURFACES: usize = 64;
@@ -8,12 +8,17 @@ const MOUNTED_MAX_HALF_Z: f32 = 0.020;
 const MOUNTED_HALF_Z_PER_RADIUS: f32 = 0.25;
 const MOUNTED_ROLL_PER_RADIUS: f32 = 1.0 / 24.0;
 const MOUNTED_REAR_Z: f32 = scene::GLASS_FRONT_Z + 0.005;
+const ROUNDED: f32 = 0.0;
+const MOUNTED: f32 = 1.0;
+const SESSION_CARD: f32 = 2.0;
+const FOREGROUND: f32 = 3.0;
+const TRANSCRIPT_RAISED: f32 = 4.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
 struct Patch {
-    center: [f32; 4], // world x/y/z; shape parameter: corner radius, or roll cap for a mounted circle
-    half: [f32; 4],   // world XYZ half extents, mounted kind (0 or 1)
+    center: [f32; 4], // world x/y/z; corner radius, circle roll cap, or card chamfer
+    half: [f32; 4],   // world XYZ half extents and kind
     clip: [f32; 4],   // world low x/y, high x/y; independent of the authored shape
 }
 
@@ -32,14 +37,29 @@ impl ChatGlass {
 
     pub(super) fn with_depth(surfaces: &[ChatGlassSurface], foreground: &[(ChatGlassSurface, f32)],
         sidebar_lens: Option<ChatGlassSurface>) -> Result<Self, String> {
-        if foreground.len() > MAX_SURFACES - sidebar_lens.is_some() as usize ||
-            surfaces.len() > MAX_SURFACES - sidebar_lens.is_some() as usize - foreground.len() {
+        Self::with_cards(surfaces, foreground, &[], sidebar_lens)
+    }
+
+    pub(super) fn with_cards(surfaces: &[ChatGlassSurface], foreground: &[(ChatGlassSurface, f32)],
+        session_cards: &[ChatGlassSurface], sidebar_lens: Option<ChatGlassSurface>) -> Result<Self, String> {
+        Self::with_scopes(surfaces, foreground, session_cards, &[], sidebar_lens)
+    }
+
+    pub(super) fn with_scopes(surfaces: &[ChatGlassSurface], foreground: &[(ChatGlassSurface, f32)],
+        session_cards: &[ChatGlassSurface], transcript: &[(ChatGlassSurface, f32)],
+        sidebar_lens: Option<ChatGlassSurface>) -> Result<Self, String> {
+        let count = [surfaces.len(), foreground.len(), session_cards.len(), transcript.len(), sidebar_lens.is_some() as usize]
+            .into_iter().fold(0usize, usize::saturating_add);
+        if count > MAX_SURFACES {
             return Err(format!("chat glass accepts at most {MAX_SURFACES} measured surfaces"));
         }
         let mut patches = Vec::new();
-        for (input, mounted, front_z) in surfaces.iter().copied().map(|s| (s, false, None))
-            .chain(foreground.iter().copied().map(|(s, z)| (s, false, Some(z))))
-            .chain(sidebar_lens.map(|s| (s, true, None))) {
+        // Cards sit behind ordinary surfaces (including bubbles) and menus.
+        for (input, kind, front_z) in session_cards.iter().copied().map(|s| (s, SESSION_CARD, None))
+            .chain(surfaces.iter().copied().map(|s| (s, ROUNDED, None)))
+            .chain(transcript.iter().copied().map(|(s, z)| (s, TRANSCRIPT_RAISED, Some(z))))
+            .chain(foreground.iter().copied().map(|(s, z)| (s, FOREGROUND, Some(z))))
+            .chain(sidebar_lens.map(|s| (s, MOUNTED, None))) {
             if let Some(z) = front_z {
                 if !z.is_finite() || z <= scene::GLASS_FRONT_Z || z >= 2.5 {
                     return Err("foreground glass depth must lie between structural glass and camera".into());
@@ -47,7 +67,7 @@ impl ChatGlass {
             }
             let ChatGlassSurface { surface: s, clip: [l, t, r, b] } = input;
             let (center, mut half, corner) = s.world_geometry()?;
-            if mounted {
+            if kind == MOUNTED {
                 // Allow layout roundoff, then canonicalize to an exact circle.
                 let radius = half[0].min(half[1]);
                 let tolerance = radius * 1.0e-4;
@@ -70,6 +90,19 @@ impl ChatGlass {
                 f64::from(s.x) + f64::from(s.width) <= f64::from(l) ||
                 f64::from(s.y) + f64::from(s.height) <= f64::from(t) { continue; }
             let h = f64::from(s.viewport_height);
+            let card_cut = if kind == SESSION_CARD {
+                let cut = f64::from(session_card_cut(s.width, s.height));
+                // Each corner triangle is outside when even the farthest
+                // clip point from that corner has inward x + y <= cut.
+                let left = f64::from(s.x);
+                let top = f64::from(s.y);
+                let right = left + f64::from(s.width);
+                let bottom = top + f64::from(s.height);
+                let x = (f64::from(r) - left).min(right - f64::from(l));
+                let y = (f64::from(b) - top).min(bottom - f64::from(t));
+                if x + y <= cut { continue; }
+                (cut / h) as f32
+            } else { 0.0 };
             let w = f64::from(s.viewport_width);
             let x = |x| ((f64::from(x) - w) / h + f64::from(0.8_f32)) as f32;
             let y = |y| (0.5 - f64::from(y) / h) as f32;
@@ -79,19 +112,20 @@ impl ChatGlass {
             if !clip.iter().all(|v| v.is_finite()) { return Err("chat clip exceeds world geometry limits".into()); }
             if clip[0].max(center[0] - half[0]) >= clip[2].min(center[0] + half[0]) ||
                 clip[1].max(center[1] - half[1]) >= clip[3].min(center[1] + half[1]) { continue; }
-            let (z, half_z, kind, profile) = if mounted {
+            let (z, half_z, profile) = if kind == MOUNTED {
                 // A compact mounted lens has a small physical shoulder. Using
                 // the parent panel's wide roll tilts several pixels away from
                 // the lamp and shadows its return on the surrounding rail.
                 let half_z = (half[0] * MOUNTED_HALF_Z_PER_RADIUS).min(MOUNTED_MAX_HALF_Z);
-                (MOUNTED_REAR_Z + half_z, half_z, 1.0, half[0] * MOUNTED_ROLL_PER_RADIUS)
+                (MOUNTED_REAR_Z + half_z, half_z, half[0] * MOUNTED_ROLL_PER_RADIUS)
             } else if let Some(front) = front_z {
                 let half_z = MOUNTED_MAX_HALF_Z.min(half[0]).min(half[1])
                     .min((front - scene::GLASS_FRONT_Z) * 0.5);
-                (front - half_z, half_z, 0.0, corner)
+                (front - half_z, half_z, corner)
             } else {
                 let half_z = scene::GLASS_FULL_THICKNESS * 0.5;
-                (scene::GLASS_FRONT_Z - half_z, half_z, 0.0, corner)
+                let profile = if kind == SESSION_CARD { card_cut } else { corner };
+                (scene::GLASS_FRONT_Z - half_z, half_z, profile)
             };
             patches.push(Patch {
                 center: [center[0], center[1], z, profile],
@@ -104,14 +138,34 @@ impl ChatGlass {
 
     pub(super) fn count(&self) -> u32 { self.patches.len() as u32 }
 
+    /// Clipped world XY bounds in shader order. `None` is the per-descriptor
+    /// unconditional tile hit in lens_damage_needs_chat, even for an offscreen patch.
+    pub(super) fn patch_rects(&self) -> impl Iterator<Item = Option<[f32; 4]>> + '_ {
+        self.patches.iter().map(|p| {
+            if !p.center.iter().chain(&p.half).chain(&p.clip).all(|v| v.abs() <= 8.0) { return None; }
+            Some([(p.center[0] - p.half[0]).max(p.clip[0]), (p.center[1] - p.half[1]).max(p.clip[1]),
+                (p.center[0] + p.half[0]).min(p.clip[2]), (p.center[1] + p.half[1]).min(p.clip[3])])
+        })
+    }
+
+    // The surviving raised slabs and mounted lens form a paint-ordered suffix.
+    pub(super) fn foreground_start(&self) -> u32 {
+        self.patches.partition_point(|p| p.half[3] == ROUNDED || p.half[3] == SESSION_CARD) as u32
+    }
+
+    pub(super) fn has_popup_replay_tail(&self) -> bool {
+        self.patches.last().is_some_and(|p| p.half[3] == FOREGROUND)
+    }
+
     // One-based location of the mounted tail; zero when absent or culled.
-    pub(super) fn mounted_tail(&self) -> u32 {
-        self.patches.last().filter(|p| p.half[3] == 1.0).map_or(0, |_| self.count())
+    #[cfg(test)]
+    fn mounted_tail(&self) -> u32 {
+        self.patches.last().filter(|p| p.half[3] == MOUNTED).map_or(0, |_| self.count())
     }
 
     #[cfg(test)]
     pub(super) fn use_legacy_mounted_profile(&mut self) {
-        let p = self.patches.last_mut().filter(|p| p.half[3] == 1.0).expect("mounted test disc");
+        let p = self.patches.last_mut().filter(|p| p.half[3] == MOUNTED).expect("mounted test disc");
         p.center[2] = MOUNTED_REAR_Z + MOUNTED_MAX_HALF_Z;
         p.half[2] = MOUNTED_MAX_HALF_Z;
         p.center[3] = p.half[0];
@@ -148,7 +202,64 @@ mod tests {
     }
 
     #[test]
-    fn foreground_rectangles_keep_kind_zero_finite_depth_and_original_clip() {
+    fn session_card_patch_is_capped_clipped_and_sorted_in_the_shared_budget() {
+        let surface = GlassSurface { x: 12.0, y: 8.0, width: 80.0, height: 32.0,
+            viewport_width: 128.0, viewport_height: 64.0, corner_radius: 8.0 };
+        let wide = ChatGlassSurface { surface, clip: [0.0, 0.0, 128.0, 64.0] };
+        let narrow = ChatGlassSurface { surface: GlassSurface { width: 16.0, ..surface },
+            clip: [0.0, 13.5, 128.0, 64.0] };
+        let foreground = [(wide, 0.62)];
+        let layout = ChatGlass::with_cards(&[wide], &foreground, &[wide, narrow], None).unwrap();
+        assert_eq!(std::mem::size_of::<Patch>(), 48);
+        assert_eq!(layout.count(), 4);
+        assert_eq!(layout.foreground_start(), 3);
+        assert_eq!(layout.mounted_tail(), 0);
+        let [card, capped, bubble, menu] = layout.patches.as_slice() else { unreachable!() };
+        assert_eq!([card.half[3], capped.half[3], bubble.half[3], menu.half[3]],
+            [SESSION_CARD, SESSION_CARD, ROUNDED, FOREGROUND]);
+        assert!((card.center[3] * surface.viewport_height - 6.4).abs() < 1e-5);
+        assert!((capped.center[3] * surface.viewport_height - 3.2).abs() < 1e-5);
+        assert_eq!(bubble.center[3], surface.corner_radius / surface.viewport_height);
+        assert_eq!(card.center[..3], bubble.center[..3]);
+        assert_eq!(card.half[..3], bubble.half[..3]);
+        assert_eq!(card.clip, bubble.clip);
+        assert_eq!(capped.clip[3], 0.5 - 13.5 / 64.0);
+        assert!(menu.center[2] - menu.half[2] > scene::GLASS_FRONT_Z);
+        let hidden = ChatGlassSurface { clip: [0.0, 40.0, 128.0, 64.0], ..wide };
+        assert_eq!(ChatGlass::with_cards(&[], &[], &[hidden], None).unwrap().count(), 0);
+        let clipped = ChatGlassSurface { clip: [16.0, 18.25, 88.0, 29.0], ..wide };
+        let layout = ChatGlass::with_cards(&[], &[], &[wide, clipped], None).unwrap();
+        assert_eq!(layout.count(), 2);
+        assert_eq!(layout.patches[0].center, layout.patches[1].center);
+        assert_eq!(layout.patches[0].half, layout.patches[1].half);
+        assert_ne!(layout.patches[0].clip, layout.patches[1].clip);
+        assert_eq!(ChatGlass::with_cards(&[wide], &foreground, &[wide; 62], None).unwrap().count(), 64);
+        assert!(ChatGlass::with_cards(&[wide], &foreground, &[wide; 63], None).is_err());
+    }
+
+    #[test]
+    fn session_card_culls_all_four_corner_only_clips_but_keeps_slivers() {
+        let surface = GlassSurface { x: 12.0, y: 8.0, width: 80.0, height: 40.0,
+            viewport_width: 128.0, viewport_height: 64.0, corner_radius: 0.0 };
+        // The cut is 8 logical pixels. A clip that touches its diagonal at
+        // exactly one point has zero area; slightly more must still upload.
+        for (left, right) in [(12.0, 16.0), (88.0, 92.0)] {
+            for (top, bottom, direction) in [(8.0, 12.0, 1.0), (44.0, 48.0, -1.0)] {
+                for (inset, count) in [(-0.25, 0), (0.0, 0), (0.25, 1)] {
+                    let clip = if direction > 0.0 {
+                        [left, top, right, bottom + inset]
+                    } else {
+                        [left, top - inset, right, bottom]
+                    };
+                    let card = ChatGlassSurface { surface, clip };
+                    assert_eq!(ChatGlass::with_cards(&[], &[], &[card], None).unwrap().count(), count, "{clip:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn foreground_rectangles_keep_explicit_kind_finite_depth_and_original_clip() {
         let surface = ChatGlassSurface {
             surface: GlassSurface { x: 12.0, y: 8.0, width: 80.0, height: 32.0,
                 viewport_width: 128.0, viewport_height: 64.0, corner_radius: 8.0 },
@@ -159,7 +270,7 @@ mod tests {
         assert_eq!(list.count(), 3);
         assert_eq!(list.mounted_tail(), 0);
         for (patch, front) in list.patches[1..].iter().zip([0.36, 0.62]) {
-            assert_eq!(patch.half[3], 0.0);
+            assert_eq!(patch.half[3], FOREGROUND);
             assert!(patch.half[2] > 0.0 && patch.half[2] <= 0.020);
             assert!((patch.center[2] + patch.half[2] - front).abs() < 1.0e-6);
             assert!(patch.center[2] - patch.half[2] > scene::GLASS_FRONT_Z);
@@ -172,15 +283,45 @@ mod tests {
         for depth in [f32::NAN, f32::INFINITY, scene::GLASS_FRONT_Z, 2.5] {
             assert!(ChatGlass::with_depth(&[], &[(surface, depth)], None).is_err());
         }
+        // At one ULP above the panel the packed center may round back to
+        // the structural front. The descriptor still has explicit priority.
+        let near = f32::from_bits(scene::GLASS_FRONT_Z.to_bits() + 1);
+        let close = ChatGlass::with_depth(&[], &[(surface, near)], None).unwrap();
+        assert_eq!(close.patches[0].half[3], FOREGROUND);
         let hidden = ChatGlassSurface { clip: [0.0, 0.0, 12.0, 64.0], ..surface };
         assert_eq!(ChatGlass::with_depth(&[], &[(hidden, 0.62)], None).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn transcript_kind_keeps_finite_glass_and_live_popup_tail() {
+        let slab = ChatGlassSurface {
+            surface: GlassSurface { x: 20.0, y: 12.0, width: 60.0, height: 28.0,
+                viewport_width: 96.0, viewport_height: 68.0, corner_radius: 5.0 },
+            clip: [0.0, 14.125, 96.0, 68.0],
+        };
+        let hidden = ChatGlassSurface { clip: [0.0, 0.0, 19.0, 68.0], ..slab };
+        let raised = (slab, 0.36);
+        let popup = (slab, 0.62);
+        let scoped = ChatGlass::with_scopes(&[slab], &[raised, popup], &[slab], &[(hidden, 0.36), raised], None).unwrap();
+        assert_eq!(scoped.foreground_start(), 2);
+        assert_eq!(scoped.count() - scoped.foreground_start(), 3);
+        assert_eq!(scoped.patches.iter().map(|p| p.half[3]).collect::<Vec<_>>(),
+            [SESSION_CARD, ROUNDED, TRANSCRIPT_RAISED, FOREGROUND, FOREGROUND]);
+        assert_eq!(scoped.patches[2].center, scoped.patches[3].center);
+        assert_eq!(scoped.patches[2].half[..3], scoped.patches[3].half[..3]);
+        assert_eq!(scoped.patches[2].clip, scoped.patches[3].clip);
+        assert!(scoped.has_popup_replay_tail());
+        assert!(!ChatGlass::with_scopes(&[], &[(hidden, 0.62)], &[], &[raised], None).unwrap().has_popup_replay_tail());
+        assert!(ChatGlass::with_scopes(&[slab], &[popup], &[slab; 61], &[raised], None).is_ok());
+        assert!(ChatGlass::with_scopes(&[slab], &[popup], &[slab; 62], &[raised], None).is_err());
+        assert!(ChatGlass::with_scopes(&[], &[], &[], &[(slab, f32::NAN)], None).is_err());
     }
 
     #[test]
     fn foreground_shader_uses_finite_geometry_and_retained_transmission() {
         let chat = include_str!("shaders/chat_glass.wgsl");
         let optics = include_str!("shaders/lens_optics.wgsl");
-        assert!(chat.contains("if (chat_foreground(u.chat_patches[id]))"));
+        assert!(chat.contains("let start = chat_foreground_start();"));
         assert!(optics.contains("keep == 0u || chat_foreground(chat.surface)"));
         assert!(optics.contains("chat_segment_hits(pane, origin, end, start)"));
         assert!(optics.contains("disc = chat_sample_hit(point, mounted.mask)"));
@@ -195,6 +336,7 @@ mod tests {
         };
         let list = ChatGlass::new(&[disc; MAX_SURFACES - 1], Some(disc)).unwrap();
         assert_eq!(list.mounted_tail(), MAX_SURFACES as u32);
+        assert_eq!(list.foreground_start(), 63);
         assert!(list.patches[..MAX_SURFACES - 1].iter().all(|p| p.half[3] == 0.0));
         let mount = list.patches.last().unwrap();
         assert_eq!(mount.half[3], 1.0);

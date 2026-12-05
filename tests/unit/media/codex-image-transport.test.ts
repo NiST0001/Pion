@@ -1,3 +1,4 @@
+import type { ReadableStreamReadResult } from 'node:stream/web'
 import { inflateSync } from 'node:zlib'
 import { afterEach, expect, it, vi } from 'vitest'
 import {

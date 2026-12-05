@@ -1,6 +1,6 @@
 //! Explicit project verification. Opening the pane and changing scope are inert.
 use std::{cell::Cell, rc::Rc};
-use gpui::{div, prelude::*, px, rgb, rgba, Context, ElementId, EventEmitter, SharedString, Window};
+use gpui::{div, prelude::*, px, rgb, Context, ElementId, EventEmitter, SharedString, Window};
 use gpui_base::Button;
 use serde_json::{json, Value};
 use crate::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRequest, BusinessScope}, theme::NativePalette, conversation_state::ConversationTarget};
@@ -231,8 +231,8 @@ fn adopt_rows(dest: &mut Vec<Row>, entries: &[Value], target: &ConversationTarge
 fn glass_button(id: impl Into<ElementId>, label: impl Into<SharedString>, palette: NativePalette) -> Button {
     let c = palette.colors();
     let label = label.into();
-    Button::new(id).h_auto().px_2().py_1().rounded(px(5.))
-        .border_1().border_color(rgba((c.border << 8) | 0xff))
+    Button::new(id).h_auto().px_2().py_1().rounded(px(5.)).border_0()
+        .when(palette == NativePalette::Contrast, |b| b.border_1().border_color(rgb(c.border)))
         .text_color(rgb(c.text))
         .hover(|style| style.underline()).focus_visible(|style| style.underline())
         .styles(|styles| styles.disabled(|style| style.text_color(rgb(c.muted))))
@@ -241,6 +241,7 @@ fn glass_button(id: impl Into<ElementId>, label: impl Into<SharedString>, palett
 impl Render for VerificationPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.palette.colors();
+        let high_contrast = self.palette == NativePalette::Contrast;
         let ready = self.ready();
         let busy = !ready || self.state.busy();
         let mut panel = div().id(if self.confirmation.is_some() { "p4-verification-confirmation" }
@@ -255,8 +256,9 @@ impl Render for VerificationPanel {
             let shown = intent.clone();
             let dismiss = intent.clone();
             let stale = !self.source_matches(intent.operation, &intent.args);
-            return panel.child(div().p_3().border_1().border_color(rgb(c.warm)).flex().flex_col().gap_2()
-                .child(format!("确认：{}", intent.label))
+            return panel.child(div().p_3().flex().flex_col().gap_2()
+                .when(high_contrast, |d| d.border_1().border_color(rgb(c.warm)))
+                .child(div().text_color(rgb(c.warm)).child(format!("确认：{}", intent.label)))
                 .when(stale, |v| v.child("原记录已更新，请返回后重新选择"))
                 .child(format!("项目：{}", intent.args["confirmedCwd"].as_str().unwrap_or("")))
                 .when_some(intent.scope.target.as_ref().and_then(|t| t.session_path.clone()), |v, path| v.child(format!("会话：{path}")))
@@ -318,7 +320,8 @@ impl Render for VerificationPanel {
             let detail_args = args.clone();
             let repair_args = args.clone();
             let showing = self.output_run.as_deref() == Some(r.id.as_str());
-            let mut card = div().id(SharedString::from(format!("verification:{}", r.id))).p_2().border_1().border_color(rgb(c.border)).flex().flex_col().gap_1()
+            let mut card = div().id(SharedString::from(format!("verification:{}", r.id))).p_2().flex().flex_col().gap_1()
+                .when(high_contrast, |d| d.border_1().border_color(rgb(c.border)))
                 .child(format!("{} · {} · r{}", r.id, r.state, r.revision))
                 .child(glass_button("detail", if showing { "刷新此运行的输出" } else { "查看此运行的输出" }, self.palette).disabled(busy)
                     .on_click(cx.listener(move |this, _, _, cx| this.request("verification.detail", detail_args.clone(), cx))));
@@ -336,7 +339,8 @@ impl Render for VerificationPanel {
                     this.output_run = None; cx.notify();
                 })));
                 for output in &r.output {
-                    card = card.child(div().flex().flex_col().gap_1().p_1().border_1().border_color(rgb(c.border))
+                    card = card.child(div().flex().flex_col().gap_1().p_1()
+                        .when(high_contrast, |d| d.border_1().border_color(rgb(c.border)))
                         .child(format!("{} · {}", output.label, if output.truncated { "输出末尾（已截断）" } else { "命令输出" }))
                         .child(if output.tail.is_empty() { "暂无捕获输出".into() } else { output.tail.clone() }));
                 }

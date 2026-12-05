@@ -4,7 +4,6 @@ import { BackendPool } from '../../../../src/main/agent/backend-pool'
 import { newBackendCapabilityState } from '../../../../src/main/agent/capability-state'
 import type { BackendRecord } from '../../../../src/main/agent/types'
 
-vi.mock('electron', async original => ({ ...await original<typeof import('electron')>(), app: { getPath: () => '/fixture/profile' } }))
 function deferred<T>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>(done => { resolve = done })
