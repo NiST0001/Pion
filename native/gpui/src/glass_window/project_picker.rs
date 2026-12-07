@@ -164,8 +164,7 @@ impl RootView {
                     if let Some(b) = &mut this.backend { b.project_reload(); } cx.notify();
                 })))
             .child(body)
-            .when_some(picker.notice.or_else(|| if modal.chooser.is_some() { Some("正在选择目录…") }
-                else if picker.pending() { Some("处理中…") } else { None }), |body, notice| body.child(notice)));
+            .when_some(picker.notice, |body, notice| body.child(notice)));
         let scrim = div().id("project-picker-scrim").size_full().occlude().bg(rgba(0x0000000e))
             .on_scroll(|_, window, cx| { window.prevent_default(); cx.stop_propagation(); });
         Some(Dialog::new(cx).focus_handle(trap).layer(1, true).close_on_escape(false).close_on_backdrop_press(false)

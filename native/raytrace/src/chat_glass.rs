@@ -13,6 +13,8 @@ const MOUNTED: f32 = 1.0;
 const SESSION_CARD: f32 = 2.0;
 const FOREGROUND: f32 = 3.0;
 const TRANSCRIPT_RAISED: f32 = 4.0;
+const BODY_RAISED: f32 = 5.0;
+const BODY_TRANSCRIPT_RAISED: f32 = 6.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
@@ -48,7 +50,24 @@ impl ChatGlass {
     pub(super) fn with_scopes(surfaces: &[ChatGlassSurface], foreground: &[(ChatGlassSurface, f32)],
         session_cards: &[ChatGlassSurface], transcript: &[(ChatGlassSurface, f32)],
         sidebar_lens: Option<ChatGlassSurface>) -> Result<Self, String> {
-        let count = [surfaces.len(), foreground.len(), session_cards.len(), transcript.len(), sidebar_lens.is_some() as usize]
+        let raised = transcript.iter().map(|&(s, z)| (s, TRANSCRIPT_RAISED, Some(z)))
+            .chain(foreground.iter().map(|&(s, z)| (s, FOREGROUND, Some(z))));
+        Self::pack(surfaces, session_cards, transcript.len().saturating_add(foreground.len()), raised, sidebar_lens)
+    }
+
+    pub(super) fn with_body_scopes(surfaces: &[ChatGlassSurface], foreground: &[(ChatGlassSurface, f32, bool)],
+        session_cards: &[ChatGlassSurface], transcript: &[(ChatGlassSurface, f32, bool)],
+    ) -> Result<Self, String> {
+        let raised = transcript.iter().map(|&(s, z, body)|
+            (s, if body { BODY_TRANSCRIPT_RAISED } else { TRANSCRIPT_RAISED }, Some(z)))
+            .chain(foreground.iter().map(|&(s, z, body)| (s, if body { BODY_RAISED } else { FOREGROUND }, Some(z))));
+        Self::pack(surfaces, session_cards, transcript.len().saturating_add(foreground.len()), raised, None)
+    }
+
+    fn pack(surfaces: &[ChatGlassSurface], session_cards: &[ChatGlassSurface], raised_len: usize,
+        raised: impl Iterator<Item = (ChatGlassSurface, f32, Option<f32>)>, sidebar_lens: Option<ChatGlassSurface>,
+    ) -> Result<Self, String> {
+        let count = [surfaces.len(), session_cards.len(), raised_len, sidebar_lens.is_some() as usize]
             .into_iter().fold(0usize, usize::saturating_add);
         if count > MAX_SURFACES {
             return Err(format!("chat glass accepts at most {MAX_SURFACES} measured surfaces"));
@@ -57,8 +76,7 @@ impl ChatGlass {
         // Cards sit behind ordinary surfaces (including bubbles) and menus.
         for (input, kind, front_z) in session_cards.iter().copied().map(|s| (s, SESSION_CARD, None))
             .chain(surfaces.iter().copied().map(|s| (s, ROUNDED, None)))
-            .chain(transcript.iter().copied().map(|(s, z)| (s, TRANSCRIPT_RAISED, Some(z))))
-            .chain(foreground.iter().copied().map(|(s, z)| (s, FOREGROUND, Some(z))))
+            .chain(raised)
             .chain(sidebar_lens.map(|s| (s, MOUNTED, None))) {
             if let Some(z) = front_z {
                 if !z.is_finite() || z <= scene::GLASS_FRONT_Z || z >= 2.5 {

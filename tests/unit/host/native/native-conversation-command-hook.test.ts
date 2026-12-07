@@ -7,7 +7,7 @@ const target: NativeConversationTarget = { cwd: '/project', sessionPath: '/proje
 function harness(executeCommand: NonNullable<NativeConversationDependencies['executeCommand']>, trusted = false) {
   const invoke = vi.fn(async () => ({ decision: trusted ? 'trusted' : 'ask' }))
   const prepare = vi.fn<NativeConversationDependencies['prepare']>()
-  const validateTarget = vi.fn<NativeConversationDependencies['validateTarget']>()
+  const validateTarget = vi.fn<NonNullable<NativeConversationDependencies['validateTarget']>>()
   const resolveAttachments = vi.fn<NonNullable<NativeConversationDependencies['resolveAttachments']>>()
   const resolveReferences = vi.fn<NonNullable<NativeConversationDependencies['resolveReferences']>>()
   const service = createNativeConversationService({ assertCurrent() {}, invoke, prepare, validateTarget,

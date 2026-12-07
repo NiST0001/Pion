@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 
 const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const PAGE_ITEMS: usize = 512;
-const LOADING: &str = "正在读取项目与会话目录…";
 const FAILED: &str = "项目与会话目录读取失败 · 可重新加载";
 const STALE: &str = "项目与会话目录读取失败 · 已保留上次结果，可重新加载";
 const PARTIAL: &str = "部分目录暂不可用 · 可重新加载";
@@ -59,14 +58,14 @@ struct Published {
 }
 
 impl Published {
-    fn contains(&self, target: &ConversationTarget) -> bool {
-        let Some((BranchIndex(p, b), r)) = target.session_path.as_deref()
-            .and_then(|path| self.sessions.get(path)).copied() else { return false; };
+    fn exact_branch(&self, target: &ConversationTarget) -> Option<(&CatalogProject, &CatalogBranch)> {
+        let (BranchIndex(p, b), r) = *self.sessions.get(target.session_path.as_deref()?)?;
         let project = &self.catalog.projects[p];
         let branch = &project.branches[b];
-        !branch.unavailable && (!project.topology_unavailable || project.cwd == branch.cwd)
-            && branch.sessions[r].target == *target
+        (branch.sessions[r].target == *target).then_some((project, branch))
     }
+
+    fn contains(&self, target: &ConversationTarget) -> bool { self.exact_branch(target).is_some() }
 }
 
 struct Scan {
@@ -305,16 +304,35 @@ impl CatalogReader {
         self.published.as_ref().map(|published| &published.catalog)
     }
 
-    /// A retained last-good snapshot is display-only after invalidation.
+    /// The displayed exact rows remain usable while a refresh is queued,
+    /// loading, or has failed. Only owner retirement revokes the snapshot.
     pub fn contains(&self, target: &ConversationTarget) -> bool {
-        self.enabled && matches!(self.state, State::Current)
-            && self.published.as_ref().is_some_and(|published| published.contains(target))
+        self.current_publication().is_some_and(|published| published.contains(target))
+    }
+
+    // Positive exact rows can open even without topology. Keep the organizer's
+    // existing source checks separate, including its registered-row authority.
+    pub(crate) fn organizer_generation(&self, target: &ConversationTarget) -> Option<u64> {
+        let published = self.current_publication()?;
+        let (project, branch) = published.exact_branch(target)?;
+        (!branch.unavailable && (!project.topology_unavailable || project.cwd == branch.cwd)).then_some(published.generation)
+    }
+
+    fn current_publication(&self) -> Option<&Published> {
+        self.published.as_ref().filter(|_| self.enabled && !matches!(self.state, State::Retired))
+    }
+
+    /// Only a complete publication superseding the captured one can prove
+    /// absence or replacement. An unreadable directory is not an empty one.
+    pub fn disproves(&self, target: &ConversationTarget, generation: u64) -> bool {
+        self.published.as_ref().is_some_and(|published| published.generation > generation
+            && !published.partial && !published.contains(target))
     }
 
     pub fn revision(&self) -> u64 { self.revision }
 
-    /// Published wire generation for navigation receipts. `contains` gates
-    /// admission separately; refresh alone does not certify a missing row.
+    /// Published wire generation for comparing later negative evidence.
+    /// A queued or failed refresh alone never disproves a clicked row.
     pub fn generation(&self) -> u64 {
         self.published.as_ref().map_or(0, |published| published.generation)
     }
@@ -327,7 +345,6 @@ impl CatalogReader {
 
     pub fn notice(&self) -> Option<&'static str> {
         match &self.state {
-            State::Queued | State::Loading(_) if self.enabled => Some(LOADING),
             State::Failed if self.published.is_some() => Some(STALE),
             State::Failed => Some(FAILED),
             State::Retired if self.epoch.is_some() => Some(RETIRED),
@@ -380,13 +397,16 @@ mod tests {
     #[test]
     fn startup_catalog_keeps_order_empty_directories_and_foreign_sessions_across_many_pages() {
         let (mut reader, tickets) = start();
+        assert_eq!(reader.notice(), None);
         send(&mut reader, &tickets, 19, 0);
+        assert_eq!(reader.notice(), None);
         let mut first = vec![project("/startup"), tree("/startup", "/startup")];
         first.extend((0..19).map(|n| row("/startup", n)));
         first.extend([project("/other"), tree("/other", "/other"),
             tree("/other", "/external-tree"), project("/empty"), tree("/empty", "/empty")]);
         let start = first.len() as u64;
         assert!(!reader.observe(&reply(7, 19, 19, 0, Some(start), first)));
+        assert_eq!(reader.notice(), None);
         assert!(reader.snapshot().is_none());
         for i in 0..140 {
             let offset = start + i;
@@ -422,17 +442,38 @@ mod tests {
         assert!(!reader.observe(&page(7, 19)));
         send(&mut reader, &tickets, 20, 0);
         assert!(reader.observe(&reply(7, 20, 20, 0, None, vec![project("/p"), tree("/p", "/p"), row("/p", 4)])));
-        let target = reader.snapshot().unwrap().projects[0].branches[0].sessions[0].target.clone();
-        assert!(reader.contains(&target));
+        let good = reader.snapshot().unwrap().clone();
+        let target = &good.projects[0].branches[0].sessions[0].target;
+        assert!(reader.contains(target));
         reader.refresh();
+        assert_eq!(reader.notice(), None);
+        assert_eq!(reader.snapshot(), Some(&good));
+        assert!(reader.contains(target) && !reader.disproves(target, 20));
         send(&mut reader, &tickets, 21, 0);
+        assert_eq!(reader.notice(), None);
+        assert_eq!(reader.snapshot(), Some(&good));
+        assert!(reader.contains(target) && !reader.disproves(target, 20));
         reader.retire();
-        assert!(!reader.contains(&target));
+        assert!(!reader.contains(target));
+        assert_eq!(reader.notice(), Some(RETIRED));
         assert!(!reader.observe(&OwnerEvent::Closed { epoch: 6 }));
         assert!(reader.pending.is_some());
         assert!(!reader.observe(&reply(7, 21, 21, 0, None, vec![])));
         assert!(reader.pending.is_none());
         assert_eq!(reader.revision(), 1);
+    }
+
+    #[test]
+    fn first_read_failure_keeps_its_notice_until_explicit_refresh() {
+        let (mut reader, tickets) = start();
+        send(&mut reader, &tickets, 19, 0);
+        assert!(reader.observe(&OwnerEvent::Rejected { ticket: 19 }));
+        assert!(reader.snapshot().is_none());
+        assert_eq!(reader.notice(), Some(FAILED));
+        assert!(!reader.submit(&tickets, |_, _| panic!("failed read must await refresh")));
+        reader.refresh();
+        assert_eq!(reader.notice(), None);
+        send(&mut reader, &tickets, 20, 0);
     }
 
     #[test]
@@ -460,21 +501,49 @@ mod tests {
             assert!(reader.observe(&reply(7, generation, generation + generation_delta, offset, next, bad)));
             assert_eq!(reader.snapshot(), Some(&good));
             assert_eq!(reader.notice(), Some(STALE));
-            assert!(!reader.contains(target));
+            assert!(reader.contains(target) && !reader.disproves(target, 19));
             assert_eq!(reader.revision(), 1);
         }
         reader.refresh();
         let generation = tickets.get() + 1;
         send(&mut reader, &tickets, generation, 0);
         let partial = [items(), vec![json!({"kind":"unavailable","cwd":"/p"}),
-            json!({"kind":"topologyUnavailable","cwd":"/q"}), row("/q", 9)]].concat();
+            json!({"kind":"topologyUnavailable","cwd":"/q"}), row("/q", 9), tree("/q", "/foreign"), row("/foreign", 10)]].concat();
         assert!(reader.observe(&reply(7, generation, generation, 0, None, partial)));
         assert_eq!(reader.revision(), 2);
         assert_eq!(reader.notice(), Some(PARTIAL));
-        assert!(!reader.contains(target));
+        assert!(reader.contains(target) && !reader.disproves(target, 19));
+        assert_eq!(reader.organizer_generation(target), None);
         let snapshot = reader.snapshot().unwrap();
         assert!(snapshot.projects[0].branches[0].unavailable);
         assert!(snapshot.projects[1].topology_unavailable);
         assert!(reader.contains(&snapshot.projects[1].branches[0].sessions[0].target));
+        let foreign = &snapshot.projects[1].branches[1].sessions[0].target;
+        assert!(reader.contains(foreign));
+        assert_eq!(reader.organizer_generation(foreign), None);
+    }
+
+    #[test]
+    fn only_a_complete_changed_identity_disproves_the_admitted_row() {
+        let (mut reader, tickets) = start();
+        let original = || vec![project("/p"), tree("/p", "/p"), row("/p", 4)];
+        let publish = |reader: &mut CatalogReader, items| {
+            reader.refresh();
+            let generation = tickets.get() + 1;
+            send(reader, &tickets, generation, 0);
+            assert!(reader.observe(&reply(7, generation, generation, 0, None, items)));
+        };
+        publish(&mut reader, original());
+        let target = reader.snapshot().unwrap().projects[0].branches[0].sessions[0].target.clone();
+        let mut renamed = original();
+        renamed[2]["label"] = json!("new label");
+        publish(&mut reader, renamed);
+        assert!(reader.contains(&target) && !reader.disproves(&target, 19));
+        publish(&mut reader, vec![project("/p"), tree("/p", "/p"), json!({"kind":"unavailable","cwd":"/p"})]);
+        assert!(!reader.disproves(&target, 19));
+        let mut replacement = original();
+        replacement[2]["id"] = json!("replacement");
+        publish(&mut reader, replacement);
+        assert!(reader.disproves(&target, 19));
     }
 }

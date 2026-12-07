@@ -39,7 +39,8 @@ pub(super) struct ProjectNavigation {
     warm_search: bool,
     saw_preedit: bool,
     armed: Option<gpui::Point<gpui::Pixels>>,
-    armed_row: Option<Row>,
+    #[cfg(test)]
+    pub(super) headless_row_actions: bool,
     pub(super) query: String,
     quick_open: bool,
     manage: bool,
@@ -90,7 +91,8 @@ impl ProjectNavigation {
 
     pub(super) fn retire_feedback(&self) { self.tool_feedback.borrow_mut().clear(); }
 
-    pub(super) fn retire_press(&mut self) { self.armed = None; self.armed_row = None; self.picker_press = None; }
+    // Directory/tool ownership changes do not retire a press on a surviving tree row.
+    pub(super) fn retire_press(&mut self) { self.armed = None; self.picker_press = None; }
 
     pub(super) fn new(window: &mut Window, cx: &mut Context<SidebarView>, forced: bool) -> Self {
         let input = cx.new(|cx| {
@@ -113,7 +115,8 @@ impl ProjectNavigation {
                 window.refresh();
             }
         });
-        Self { input, warm_search: false, saw_preedit: false, armed: None, armed_row: None, query: String::new(), quick_open: true, manage: false,
+        Self { input, warm_search: false, saw_preedit: false, armed: None, query: String::new(), quick_open: true, manage: false,
+            #[cfg(test)] headless_row_actions: false,
             list_controls_open: false, catalog_notice: None, catalog_refresh_enabled: false, catalog_refresh_requested: false,
             task_history: None, task_history_available: false, row_targets: Default::default(),
             row_owner: None, row_selected_owner: None,
@@ -156,22 +159,45 @@ impl SidebarView {
             && !crate::glass_window::RootView::project_action_blocked(&cx.entity(),window,cx,true)
             && !self.project_composing(window,cx,true);
         self.project.armed = allowed.then_some(event.position);
-        self.project.armed_row = None;
+        self.row_press = None;
         if !allowed { window.prevent_default(); cx.stop_propagation(); }
     }
 
-    pub(super) fn guard_row_press(&mut self, row: &Row, event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.guard_project_press(event, window, cx);
-        if self.project.armed.is_some() { self.project.armed_row = Some(row.clone()); }
+    pub(super) fn row_window_presented(&self, window: &Window) -> bool {
+        #[cfg(test)]
+        if self.project.headless_row_actions { return true; }
+        window.is_visible() && window.is_window_active()
     }
 
-    pub(super) fn project_activate_row(&mut self, row: &Row, event: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let pressed = self.project.armed_row.take();
-        if matches!(event, gpui::ClickEvent::Mouse(_)) && pressed.is_none_or(|pressed| !pressed.same_target(row)) {
-            self.project.retire_press();
-            return false;
-        }
-        self.project_activate(event, window, cx)
+    fn row_activation_allowed(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.session_rows_enabled() || !self.row_window_presented(window)
+            || self.project_dialog_open() { return false; }
+        // The headless sidebar fixture has no workspace Root or Composer.
+        #[cfg(test)]
+        let has_workspace = !self.project.headless_row_actions;
+        #[cfg(not(test))]
+        let has_workspace = true;
+        !(has_workspace && crate::glass_window::RootView::project_action_blocked(&cx.entity(), window, cx, true))
+            && !self.project_composing(window, cx, true)
+    }
+
+    pub(super) fn guard_row_press(&mut self, row: &Row, event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.project.retire_press();
+        let allowed = event.button == gpui::MouseButton::Left
+            && self.row_activation_allowed(window, cx) && self.row_is_action_target(row);
+        self.row_press = allowed.then(|| (row.clone(), event.position));
+        if !allowed { window.prevent_default(); cx.stop_propagation(); }
+    }
+
+    pub(super) fn project_activate_row(&mut self, row: &Row, visible: gpui::Bounds<gpui::Pixels>, event: &gpui::ClickEvent,
+        window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let pressed = self.row_press.take();
+        let matches_press = match event {
+            gpui::ClickEvent::Mouse(e) => pressed.is_some_and(|(key, position)| key.same_target(row)
+                && position == e.down.position && visible.contains(&position) && visible.contains(&e.up.position)),
+            _ => true,
+        };
+        primary_activation(event) && matches_press && self.row_activation_allowed(window, cx) && self.row_is_action_target(row)
     }
 
     pub(super) fn project_activate(&mut self, event:&gpui::ClickEvent,window:&mut Window,cx:&mut Context<Self>)->bool {
@@ -275,6 +301,7 @@ impl SidebarView {
     ) -> bool {
         let changed = self.tree.set_session_facts(cwd, facts);
         if changed && (self.tree.status_filter_active() || !self.session_order_manual()) {
+            self.retire_invalid_row_press();
             self.session_scroll.cancel();
         }
         changed
@@ -370,12 +397,12 @@ impl SidebarView {
             input.update(cx, |editor, cx| editor.set_value("", window, cx));
             self.project.query.clear();
         }
-        self.select_session_row(&key);
-        if let Some(cwd) = self.tree.backend_project() {
-            self.shared.borrow_mut().request_chat = false;
-            cx.emit(NewDraftIntent { cwd: cwd.to_owned(), route: session_route(&key) });
+        if let Some(cwd) = self.tree.backend_project().map(str::to_owned) {
+            self.select_session_row(&key);
+            self.shared.borrow_mut().request_chat = None;
+            cx.emit(NewDraftIntent { cwd, route: session_route(&key) });
         } else {
-            self.shared.borrow_mut().request_chat = true;
+            self.request_session_chat(&key);
         }
         cx.notify();
         true
@@ -453,7 +480,7 @@ impl SidebarView {
             let intent = self.organizer_intent(OrganizerPage::Archive);
             let count = self.tree.archive_count();
             let pending = self.archived_pending_count();
-            let description = count.map_or_else(|| "归档，数量待读取".to_string(), |n| format!("归档，{n} 个会话"));
+            let description = count.map_or_else(|| "归档".to_string(), |n| format!("归档，{n} 个会话"));
             let archived = self.project_button("project-archive", if pending == 0 { description } else { format!("{description}，{pending} 个会话有待处理请求") },
                 enabled && intent.is_some(), cx, move |this, _, cx| { if let Some(intent) = &intent { this.emit_organizer(intent, cx); } });
             let archived = archived.w_full().gap(px(if warm { 5. } else { 8. }));
@@ -478,12 +505,10 @@ impl SidebarView {
         if backend {
             use super::favorites::FavoriteStatus::*;
             body = match self.favorite_status() {
-                Loading => body.child(note("正在读取收藏…")),
-                Saving => body.child(note("正在保存收藏…")),
                 Failed => body.child(self.project_button("project-reload-favorites", "收藏未更新，重新读取", enabled, cx,
                     |this, _, _| this.reload_favorites()).w_full().child(label("收藏未更新 · 重新读取".into())).in_scroll_clip()),
                 Unavailable => body.child(note("收藏连接不可用")),
-                Ready => body,
+                Loading | Saving | Ready => body,
             };
         }
         let open = self.project.favorites_open;
@@ -491,7 +516,7 @@ impl SidebarView {
             this.project.favorites_open = !this.project.favorites_open;
         });
         body.child(disclosure(favorite, "收藏".into(), open).in_scroll_clip())
-            .when(open, |body| body.child(self.render_favorites(enabled, cx)))
+            .when(open, |body| body.children(self.render_favorites(enabled, cx)))
     }
 
     fn render_project_search(&self, enabled: bool, cx: &App) -> gpui::Stateful<Div> {
@@ -602,13 +627,12 @@ impl SidebarView {
         }).child(text).in_scroll_clip())
     }
 
-    fn render_favorites(&self, enabled: bool, cx: &mut Context<Self>) -> Div {
-        let mut list = div().w_full().flex().flex_col();
-        let mut any = false;
+    fn render_favorites(&self, enabled: bool, cx: &mut Context<Self>) -> Option<Div> {
+        let section = || div().w_full().flex().flex_col();
+        let mut list = None;
         for session in self.tree.sessions() {
             let key = &session.key;
             if self.tree.is_archived(key) || !self.is_project_favorite(key) || !session.matches(&self.project.query) { continue; }
-            any = true;
             let route = session_route(key);
             let selected = self.tree.selected() == Some(key);
             let title = session_label(session);
@@ -617,15 +641,14 @@ impl SidebarView {
                 format!("打开 {title}"), enabled, cx, move |this, _, _| {
                     if !this.tree.is_archived(&key) && this.is_project_favorite(&key)
                         && this.tree.session(&key).is_some_and(|s| s.matches(&this.project.query)) {
-                        this.select_session_row(&key);
-                        this.shared.borrow_mut().request_chat = true;
+                        this.request_session_chat(&key);
                     }
                 }).w_full().aria_selected(selected).when(selected, |b| b.underline()).child(label(title.into()));
-            list = list.child(open.in_scroll_clip());
+            list = Some(list.unwrap_or_else(section).child(open.in_scroll_clip()));
         }
-        list.when(!any, |list| list.child(note(if self.project.query.is_empty() {
+        list.or_else(|| (!self.tree.is_backend()).then(|| section().child(note(if self.project.query.is_empty() {
             "暂无收藏的会话"
-        } else { "没有匹配的收藏" })))
+        } else { "没有匹配的收藏" }))))
     }
 }
 

@@ -1,7 +1,7 @@
 //! Retained P5 plugin store. The sidecar owns every effect and the actual drain.
 use std::{cell::Cell, rc::Rc};
 
-use gpui::{ClickEvent, Context, ElementId, Entity, EventEmitter, ScrollHandle, Window, div, prelude::*, rgb};
+use gpui::{ClickEvent, Context, ElementId, Entity, EntityInputHandler, EventEmitter, Focusable, Pixels, ScrollHandle, Window, div, prelude::*, px, rgb};
 use gpui_base::{Button, input::InputState};
 use pion_native_dev::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRequest, BusinessScope}, p4_models::panel_style, theme::NativePalette};
 use serde::Deserialize;
@@ -359,6 +359,7 @@ impl PluginState {
 pub struct PluginsPanel {
     state: PluginState,
     query: Entity<InputState>, manual: Entity<InputState>, palette: NativePalette, scroll: [ScrollHandle; 4],
+    topbar_inset: Pixels,
 }
 impl EventEmitter<BusinessRequest> for PluginsPanel {}
 impl PluginsPanel {
@@ -368,10 +369,15 @@ impl PluginsPanel {
             query: cx.new(|cx| InputState::new(window, cx).placeholder("搜索插件目录")),
             manual: cx.new(|cx| InputState::new(window, cx).placeholder("精确 npm / Git / 本地包来源")),
             palette: NativePalette::default(),
-            scroll: std::array::from_fn(|_| ScrollHandle::default()),
+            scroll: std::array::from_fn(|_| ScrollHandle::default()), topbar_inset: px(0.),
         }
     }
     pub fn set_palette(&mut self, palette: NativePalette, cx: &mut Context<Self>) { self.palette = palette; cx.notify(); }
+    pub(crate) fn set_topbar_inset(&mut self, inset: Pixels, cx: &mut Context<Self>) {
+        if self.topbar_inset == inset { return; }
+        self.topbar_inset = inset;
+        cx.notify();
+    }
     fn apply_state(&mut self, cx: &mut Context<Self>, action: impl FnOnce(&mut PluginState)) {
         let revision = self.state.revision;
         let had_confirmation = self.state.confirmation.is_some();
@@ -382,6 +388,16 @@ impl PluginsPanel {
     }
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
         self.apply_state(cx, |state| state.set_scope(scope));
+    }
+    pub(crate) fn settings_composing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.state.scope.active || self.state.confirmation.is_some() { return false; }
+        let input = match self.state.view {
+            View::Catalog => &self.query,
+            View::Manual => &self.manual,
+            View::Installed => return false,
+        };
+        input.focus_handle(cx).is_focused(window)
+            && input.update(cx, |input, cx| input.marked_text_range(window, cx).is_some())
     }
     pub fn can_dispatch(&self, request: &BusinessRequest) -> bool { self.state.can_dispatch(request) }
     pub fn rejected(&mut self, ticket: u64, cx: &mut Context<Self>) { self.apply_state(cx, |state| state.rejected(ticket)); }
@@ -406,13 +422,14 @@ impl Render for PluginsPanel {
         let mut body = div().flex().flex_col().gap_2().p_3();
         let state = &self.state;
         let scroll = if state.confirmation.is_some() { 3 } else { state.view as usize };
-        let mut root = div().id(("plugins-scroll", scroll)).size_full().overflow_y_scroll()
+        let scroller = div().id(("plugins-scroll", scroll)).size_full().flex().flex_col().overflow_y_scroll()
             .track_scroll(&self.scroll[scroll]);
-        if !state.scope.active { return root; }
+        if !state.scope.active { return scroller; }
+        let finish = |body| scroller.child(panel_style::scroll_body(self.topbar_inset, body));
         let controls = || div().flex().flex_wrap().gap_2().items_center();
         if let Some(error) = state.status_error { body = body.child(error); }
         if let Some(confirm) = &state.confirmation {
-            return root.child(body.child(format!("确认{}插件", confirm.action.label()))
+            return finish(body.child(format!("确认{}插件", confirm.action.label()))
                 .child(format!("精确来源：{}", confirm.source)).child(format!("作用域：当前 Agent 用户级 · {}", confirm.scope.label))
                 .child(confirm.risk.clone()).child("安装可能执行第三方代码；变更会修改用户级包配置。")
                 .child(controls()
@@ -440,11 +457,6 @@ impl Render for PluginsPanel {
         } else if state.snapshot.as_ref().is_some_and(|s| s.mutation_state == MutationState::Unknown) {
             body = body.child("变更结果未知；保留原操作记录，暂停新变更。");
         }
-        if let Some(original) = state.port(Lane::Mutation).flight.as_ref().and_then(|f| f.applying.as_ref()) {
-            body = body.child(format!("正在等待{}回执：{}", original.action.label(), original.source));
-        } else if state.busy(Lane::Mutation) {
-            body = body.child("正在准备插件变更…");
-        }
         if let Some(id) = state.operation_id().map(str::to_owned) {
             body = body.child(self.button("plugins-operation", "查询原操作", status_busy, cx, move |p, cx| {
                 p.apply_state(cx, |s| s.query_operation(&id));
@@ -453,7 +465,7 @@ impl Render for PluginsPanel {
         let catalog = state.view == View::Catalog;
         let available = state.snapshot.as_ref().map(|s| &s.available);
         match state.view {
-            View::Manual => return root.child(body.child("仅修改当前 Agent 用户级包配置。")
+            View::Manual => return finish(body.child("仅修改当前 Agent 用户级包配置。")
                 .when(available.is_some_and(|a| !a.mutation), |e| e.child("包变更当前不可用。"))
                 .child(panel_style::input(&self.manual, self.palette, cx)).child(controls().children([Action::Install, Action::Uninstall].map(|action| {
                     self.button(("plugins-manual", action as usize), action.label(), !state.mutation_allowed(), cx, move |p, cx| {
@@ -465,13 +477,11 @@ impl Render for PluginsPanel {
                 let busy = state.busy(Lane::Catalog);
                 let can_cache = !busy && state.catalog_id().is_some();
                 let catalog_state = state.snapshot.as_ref().map(|s| &s.catalog_state);
-                if busy { body = body.child("正在读取目录…"); }
                 if let Some(message) = state.catalog_status { body = body.child(message); }
                 if catalog_state.is_some_and(|s| s.state == ReadState::Error) {
                     body = body.child("官方目录读取失败；若有缓存则继续显示。");
                 }
                 if catalog_state.is_some_and(|s| s.stale) { body = body.child("目录缓存已过期。"); }
-                if state.catalog.is_none() { body = body.child("尚未显示目录。可读取已有缓存，或显式刷新官方目录。"); }
                 body = body.child(panel_style::input(&self.query, self.palette, cx)).child(controls()
                     .child(self.button("plugins-search", "读取 / 搜索缓存", !can_cache, cx, |p, cx| {
                         let query = p.query.read(cx).value().to_string();
@@ -491,8 +501,10 @@ impl Render for PluginsPanel {
             View::Installed => {
                 body = body.child(self.button("plugins-installed", "读取已安装", state.busy(Lane::Installed) || state.busy(Lane::Mutation)
                     || !available.is_some_and(|a| a.installed), cx, |p, cx| p.apply_state(cx, |s| s.installed_request(0))));
-                if !state.installed_verified || state.busy(Lane::Mutation) {
-                    body = body.child(if state.installed_error { "读取失败；安装状态未知，保留上次记录。" } else { "当前安装状态未知。" });
+                if state.installed_error {
+                    body = body.child("读取失败；安装状态未知，保留上次记录。");
+                } else if !state.installed_verified && state.installed.is_some() {
+                    body = body.child("上次读取");
                 }
             }
         }
@@ -510,7 +522,7 @@ impl Render for PluginsPanel {
                 let mut row = div().flex().flex_col().gap_2().p_2()
                     .when(self.palette == NativePalette::Contrast, |d| d.border_1().border_color(rgb(self.palette.colors().border)))
                     .child(item.name.clone()).child(item.description.clone()).child(format!("{} · {}", item.r#type, item.source))
-                    .child(match installed { Some(true) => "已安装", Some(false) => "未安装", None => "安装状态未知" });
+                    .when_some(installed, |row, installed| row.child(if installed { "已安装" } else { "未安装" }));
                 if let Some(downloads) = item.downloads { row = row.child(format!("下载量：{downloads}")); }
                 let mut actions = controls();
                 if let Some(installed) = installed {
@@ -550,7 +562,6 @@ impl Render for PluginsPanel {
                 .child(self.button("plugins-next", "下一页", busy || end >= page.total, cx, move |p, cx| paging(p, end, cx)))
                 .child(format!("当前页 {} 项 · 总计 {} 项", page.items.len(), page.total)));
         }
-        root = root.child(body);
-        root
+        finish(body)
     }
 }

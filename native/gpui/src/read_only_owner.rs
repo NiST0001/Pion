@@ -1,7 +1,8 @@
 //! UI-independent connection owner. Default constructors remain strictly read-only.
-use std::{collections::BTreeMap,thread,time::Duration};
+use std::{collections::BTreeMap,sync::Arc,thread,time::Duration};
 use serde_json::Value;
-use crate::{agent_client::{ClientEvent,HistoryWakeReceiver,HistoryWakeSender,ReadOnlyClient,ReadOnlyPaths},agent_wire::{AgentMethod,AgentMode,Incoming,ReadMethod,Response,validate_request}};
+use crate::{agent_client::{ClientEvent,HistoryWakeNotifier,HistoryWakeReceiver,HistoryWakeSender,ReadOnlyClient,ReadOnlyPaths},agent_wire::{AgentMethod,AgentMode,Incoming,ReadMethod,Response,validate_request}};
+pub use crate::agent_client::HistoryReadPort;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum OwnerState {Dormant,Connecting,Ready,Closing,Closed,Failed}
@@ -11,10 +12,15 @@ pub enum OwnerEvent {
     Rejected {ticket:u64},Fault {epoch:u64,code:&'static str},Closed {epoch:u64},
 }
 
+enum HistoryWake {
+    Prepared(Arc<HistoryWakeSender>),
+    Guardian(HistoryWakeNotifier),
+}
+
 pub struct ReadOnlyOwner {
     epoch:u64,state:OwnerState,client:Option<ReadOnlyClient>,retired:bool,mode:AgentMode,
     pending:BTreeMap<u64,ReadMethod>,queued:Vec<OwnerEvent>,failure:Option<&'static str>,
-    history_wake:Option<HistoryWakeSender>,
+    history_wake:Option<HistoryWake>,
     // A failed close keeps the conservative pending indication, even after its thread ended.
     close_observed:bool,clean_close:bool,
 }
@@ -31,8 +37,21 @@ impl ReadOnlyOwner {
         if self.mode!=AgentMode::Interactive || self.retired || self.state!=OwnerState::Dormant
             || self.history_wake.is_some() {return None;}
         let (tx,rx)=HistoryWakeSender::channel();
-        self.history_wake=Some(tx);
+        self.history_wake=Some(HistoryWake::Prepared(tx));
         Some(rx)
+    }
+    /// Capture on the UI thread at dispatch; notify after the worker publishes its result.
+    pub fn history_wake_notifier(&self)->Option<HistoryWakeNotifier> {
+        match self.history_wake.as_ref()? {
+            HistoryWake::Prepared(tx)=>Some(tx.notifier()),
+            HistoryWake::Guardian(notifier)=>Some(notifier.clone()),
+        }
+    }
+    /// The ordinary root page still uses `request`. Capture this capability
+    /// on the owner thread for sequential continuation reads on the executor.
+    pub fn history_read_port(&self)->Option<HistoryReadPort> {
+        if self.retired || self.state!=OwnerState::Ready {return None;}
+        self.client.as_ref()?.history_read_port()
     }
     pub fn state(&self)->OwnerState {self.state}
     pub fn connection_epoch(&self)->u64 {self.epoch}
@@ -45,7 +64,13 @@ impl ReadOnlyOwner {
     pub fn is_pending(&self)->bool {self.client.is_some() && !self.clean_close}
     pub fn connect(&mut self,paths:ReadOnlyPaths)->Result<(),&'static str> {
         if self.retired || self.state!=OwnerState::Dormant {return Err("owner already used or retired");}
-        let history_wake=self.history_wake.take();
+        let history_wake=match self.history_wake.take() {
+            Some(HistoryWake::Prepared(tx))=>{
+                self.history_wake=Some(HistoryWake::Guardian(tx.notifier()));
+                Some(tx)
+            },
+            _=>None,
+        };
         let result=if self.epoch==0 {Err("missing connection epoch")} else {match self.mode {
             AgentMode::ReadOnly=>ReadOnlyClient::spawn(paths,self.epoch),
             AgentMode::Interactive=>ReadOnlyClient::spawn_interactive_with_history_wake(paths,self.epoch,history_wake),
@@ -63,11 +88,11 @@ impl ReadOnlyOwner {
         let ack = method==AgentMethod::ClipboardAck && self.mode==AgentMode::Interactive
             && !self.close_observed && matches!(self.state,OwnerState::Ready|OwnerState::Closing);
         if !ack && (self.retired || self.state!=OwnerState::Ready) {return Err("owner not ready");}
-        let limit=if method==AgentMethod::ClipboardAck {32} else {28};
-        if ticket==0 || self.pending.contains_key(&ticket) || self.pending.len()>=limit {return Err("owner request admission");}
+        if ticket==0 || self.pending.contains_key(&ticket) {return Err("owner request admission");}
         validate_request(self.mode,method,&params)?;
         crate::agent_client::text_transport::original_admission(method,&params)?;
-        self.client.as_ref().ok_or("owner client unavailable")?.request(method,params,ticket)?;
+        let client=self.client.as_ref().ok_or("owner client unavailable")?;
+        client.admit_owner_request(method,||client.request(method,params,ticket))?;
         self.pending.insert(ticket,method);
         Ok(())
     }
@@ -77,10 +102,11 @@ impl ReadOnlyOwner {
     pub fn import_clipboard_image(&mut self,target:Value,mime_type:&str,bytes:Vec<u8>,ticket:u64)->Result<(),&'static str> {
         let method=AgentMethod::AttachmentsImportClipboard;
         if self.retired || self.state!=OwnerState::Ready || self.mode!=AgentMode::Interactive || ticket==0
-            || self.pending.contains_key(&ticket) || self.pending.len()>=28 || self.pending.values().any(|m| *m==method) {
+            || self.pending.contains_key(&ticket) || self.pending.values().any(|m| *m==method) {
             return Err("owner clipboard admission rejected");
         }
-        self.client.as_ref().ok_or("owner client unavailable")?.import_clipboard_image(target,mime_type,bytes,ticket)?;
+        let client=self.client.as_ref().ok_or("owner client unavailable")?;
+        client.admit_owner_request(method,||client.import_clipboard_image(target,mime_type,bytes,ticket))?;
         self.pending.insert(ticket,method);
         Ok(())
     }
@@ -120,10 +146,12 @@ impl ReadOnlyOwner {
                     self.fault("owner response identity mismatch");return;
                 }
                 self.pending.remove(&response.ticket);
+                if let Some(client)=&self.client {client.settle_owner_requests(1);}
                 if !self.retired || response.method==AgentMethod::ClipboardAck {self.queued.push(OwnerEvent::Response(response));}
             },
             ClientEvent::Rejected {ticket}=>{
                 if self.pending.remove(&ticket).is_none() {self.fault("owner rejection identity mismatch");return;}
+                if let Some(client)=&self.client {client.settle_owner_requests(1);}
                 if !self.retired {self.queued.push(OwnerEvent::Rejected {ticket});}
             },
             ClientEvent::Domain(event@Incoming::Event {connection_epoch,..}) if connection_epoch==self.epoch=>{
@@ -160,7 +188,9 @@ impl ReadOnlyOwner {
                 self.close_observed=true;self.retired=true;
                 match result {
                     Ok(receipt) if receipt.epoch()==self.epoch=>{
-                        self.clean_close=true;self.pending.clear();
+                        self.clean_close=true;
+                        if let Some(client)=&self.client {client.settle_owner_requests(self.pending.len());}
+                        self.pending.clear();
                         if self.failure.is_none() {self.state=OwnerState::Closed;}
                         self.queued.push(OwnerEvent::Closed {epoch:self.epoch});
                     },

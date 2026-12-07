@@ -104,6 +104,20 @@ fn bright(p: vec2f) -> vec4f {
 }
 @fragment fn fill_shadow(@builtin(position) p: vec4f) -> @location(0) vec4f { return dark(p.xy); }
 @fragment fn fill_ink(@builtin(position) p: vec4f) -> @location(0) vec4f { return bright(p.xy); }
+@fragment fn fill_atlas_ink(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    if (p.y < 24.0) { return vec4f(0.04, 0.92, 0.76, 0.83); }
+    return bright(p.xy);
+}
+@fragment fn fill_frost_atlas_ink(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    if (p.y < 24.0) {
+        // Leave a clear gap at row 12. The second stripe extends into the
+        // donor rows and would reach Lower through a combined Frost pyramid.
+        let lines = max(box(p.xy, vec2f(8., 3.), vec2f(78., 8.)),
+            box(p.xy, vec2f(8., 17.), vec2f(78., 24.)));
+        return vec4f(0.04, 0.92, 0.76, 0.83 * lines);
+    }
+    return bright(p.xy);
+}
 "#;
 
 fn pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, entry: &str, format: Format,
@@ -123,6 +137,12 @@ fn pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule, entry: &str, for
 fn paint(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView,
     load: wgpu::LoadOp<wgpu::Color>, scissor: Option<[u32; 4]>,
     draws: &[(&wgpu::RenderPipeline, Option<&wgpu::BindGroup>)]) {
+    paint_scissors(encoder, view, load, [scissor], draws);
+}
+
+fn paint_scissors(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>, scissors: impl IntoIterator<Item = Option<[u32; 4]>>,
+    draws: &[(&wgpu::RenderPipeline, Option<&wgpu::BindGroup>)]) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("bounded transcript strokes"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -130,11 +150,13 @@ fn paint(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView,
             ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
         })], ..Default::default()
     });
-    if let Some([x, y, w, h]) = scissor { pass.set_scissor_rect(x, y, w, h); }
-    for &(pipeline, group) in draws {
-        pass.set_pipeline(pipeline);
-        if let Some(group) = group { pass.set_bind_group(0, group, &[]); }
-        pass.draw(0..3, 0..1);
+    for scissor in scissors {
+        if let Some([x, y, w, h]) = scissor { pass.set_scissor_rect(x, y, w, h); }
+        for &(pipeline, group) in draws {
+            pass.set_pipeline(pipeline);
+            if let Some(group) = group { pass.set_bind_group(0, group, &[]); }
+            pass.draw(0..3, 0..1);
+        }
     }
 }
 
@@ -426,6 +448,199 @@ fn composer_callback_matches_pristine_wallpaper_through_path() {
         compare_sources(if blurred { "preset blur" } else { "zero blur" }, &clear, &a, &painted, blurred);
     }
     if let Some(error) = pollster::block_on(scope.pop()) { panic!("fixture GPU validation: {error}"); }
+}
+
+#[test]
+#[ignore = "explicit headless readback on a hardware Vulkan GPU"]
+fn topbar_local_crop_full_height_preserves_the_composer_and_popup_slots() {
+    let (_, mut r, _) = tests::lens_hardware_fixture_with_options(DISPLAY,
+        RenderOptions { glass_reflections: false, ..Default::default() });
+    r.resize(SIZE.0, SIZE.1).unwrap();
+    r.set_svg_dot_background(1, 1, &[41, 63, 87, 255], DotAnimation::Dawn).unwrap();
+    r.set_oneiron_ui(true).unwrap();
+    r.set_glass_panels(None, Some(surface(8., 0., VIEWPORT[0] - 8., 20., 0.))).unwrap();
+    r.set_glass_surface(surface(22.25, 29.25, 54.5, 34.25, 8.)).unwrap();
+    r.set_composer_visible(true);
+    for control in [Control::BackgroundBlur, Control::AntiAlias, Control::Sharpen] {
+        r.apply_panel_edit(PanelEdit::scalar(control, 0.)).unwrap();
+    }
+    let bar = [8, 0, 13, 24]; // All 20 rows of glass plus four donor rows.
+    let lower = [5, 29, 87, 35];
+    let target = frame_texture(&r.device, "shared replay test", SIZE, DISPLAY, Usage::RENDER_ATTACHMENT | Usage::COPY_SRC);
+    let view = target.create_view(&Default::default());
+    let shader = r.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None, source: wgpu::ShaderSource::Wgsl(PAINT.into()),
+    });
+    let ink = pipeline(&r.device, &shader, "fill_atlas_ink", BACKGROUND_FORMAT, Some(wgpu::BlendState::ALPHA_BLENDING));
+    let panel = PanelDraw::default();
+    let at = |x, y| x + y * SIZE.0 as usize;
+    let under_bar = [at(14, 3), at(14, 10), at(14, 16)];
+    let donor = at(14, 22);
+    let bottom = at(54, 37);
+    let patch = |s| ChatGlassSurface { surface: s, clip: [0., 0., VIEWPORT[0], VIEWPORT[1]] };
+    let body = patch(surface(4., 1., 24., 26., 0.));
+    let popup_pane = patch(surface(30., 30., 42., 24., 0.));
+    let over_bar = patch(surface(10., 6., 9., 7., 0.));
+    for (transcript, popup) in [(true, false), (false, false), (false, true)] {
+        let (mut front, history) = if transcript { (vec![], vec![(body, 0.36, true)]) }
+            else { (vec![(body, 0.36, true)], vec![]) };
+        if popup {
+            front.push((over_bar, 0.62, false));
+            front.push((popup_pane, 0.62, false));
+        }
+        r.set_oneiron_layout_glass_body_scoped(&[], &front, &[], &history).unwrap();
+        let owner = if popup { r.foreground_transcript_owner(3).unwrap() } else { 0 };
+        assert!(r.admits_topbar_transcript_source(bar, Some((lower, owner))));
+        assert!(!r.admits_topbar_transcript_source(bar, Some(([5, 23, 87, 35], owner))));
+        assert!(r.admits_topbar_transcript_source(bar, None));
+        let draw = |r: &mut Renderer, upper| {
+            let mut calls = 0;
+            r.render_into_with_local_replays(false, &panel, 1., false, &target, &view, Some((lower, owner)), upper,
+                |encoder, source| {
+                    calls += 1;
+                    paint_scissors(encoder, source, wgpu::LoadOp::Load,
+                        std::iter::once(Some(lower)).chain(upper.map(Some)), &[(&ink, None)]);
+                    Ok(())
+                }).unwrap();
+            assert_eq!(calls, 1);
+            read_frame(r, &target)
+        };
+        let lower_only = draw(&mut r, None);
+        let both = draw(&mut r, Some(bar));
+        for sample in under_bar {
+            if popup && sample == at(14, 10) {
+                assert_eq!(both[sample].owner(), 3101., "true popup stays above 3003");
+                assert_eq!(both[sample], lower_only[sample]);
+            } else {
+                assert_eq!(lower_only[sample].owner(), 3003.);
+                assert_eq!(both[sample].owner(), 3003.5);
+                assert_ne!(both[sample].key(), lower_only[sample].key(), "AA distinguishes replay from wall");
+                assert!(both[sample].rgb()[1] > lower_only[sample].rgb()[1] + 0.10);
+            }
+        }
+        for sample in [at(6, 10), donor] {
+            assert_eq!(both[sample].owner(), 3100., "both sides outside the finite mask keep Raised");
+            assert!((f32::from_bits(both[sample].guide[2]) - (2.5 - 0.36)).abs() < 1e-5);
+            assert_eq!(both[sample], lower_only[sample]);
+        }
+        assert_eq!(both[bottom], lower_only[bottom]);
+        same_frame("retire just 3003", &lower_only, &draw(&mut r, None));
+        // Neighboring flat 3003 samples straddle the crop, with the same
+        // integer guide ID. AA/sharpen must reject the replay donor.
+        for (control, value) in [(Control::AntiAlias, 1.), (Control::Sharpen, 2.)] {
+            r.apply_panel_edit(PanelEdit::scalar(control, value)).unwrap();
+        }
+        let aa_wall = draw(&mut r, None);
+        let aa_replay = draw(&mut r, Some(bar));
+        let first_wall = at(21, 15);
+        assert_eq!(aa_wall[first_wall], aa_replay[first_wall]);
+        assert_ne!(aa_replay[first_wall - 1].key(), aa_replay[first_wall].key());
+        for control in [Control::AntiAlias, Control::Sharpen] {
+            r.apply_panel_edit(PanelEdit::scalar(control, 0.)).unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "explicit headless readback on a hardware Vulkan GPU"]
+fn topbar_ink_never_changes_lower_frost_pixels() {
+    topbar_frost_pixels(RenderOptions { reflection_quality: ReflectionQuality::Coarse, ..Default::default() });
+}
+
+#[test]
+#[ignore = "explicit transmission-only headless readback on a hardware Vulkan GPU"]
+fn topbar_ink_never_changes_lower_frost_pixels_transmission_only() {
+    topbar_frost_pixels(RenderOptions { glass_reflections: false, ..Default::default() });
+}
+
+fn topbar_frost_pixels(options: RenderOptions) {
+    let (_, mut r, errors) = tests::lens_hardware_fixture_with_options(DISPLAY, options);
+    r.resize(SIZE.0, SIZE.1).unwrap();
+    r.set_svg_dot_background(1, 1, &[41, 63, 87, 255], DotAnimation::Dawn).unwrap();
+    r.set_oneiron_ui(true).unwrap();
+    r.set_glass_panels(None, Some(surface(0., 0., VIEWPORT[0], 22.5, 0.))).unwrap();
+    r.set_glass_surface(surface(22.25, 27.25, 54.5, 35.25, 8.)).unwrap();
+    r.set_composer_visible(true);
+    for id in [3000, 3003] {
+        assert_eq!(r.element_values(id).background_blur, 0.40, "Oneiron defaults for {id}");
+    }
+    assert!(r.foreground_transcript_sigma() > 0.0);
+    let lower = [22, 27, 55, 36];
+    let bar = [8, 0, 70, 24];
+    let target = frame_texture(&r.device, "separate Frost bands", SIZE, DISPLAY, Usage::RENDER_ATTACHMENT | Usage::COPY_SRC);
+    let view = target.create_view(&Default::default());
+    let shader = r.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None, source: wgpu::ShaderSource::Wgsl(PAINT.into()),
+    });
+    let ink = pipeline(&r.device, &shader, "fill_frost_atlas_ink", BACKGROUND_FORMAT, Some(wgpu::BlendState::ALPHA_BLENDING));
+    let panel = PanelDraw::default();
+    let ordinary = |r: &mut Renderer| {
+        r.render_into(false, &panel, 1., false, &target, &view).unwrap();
+        assert!(!r.had_transcript_source() && r.transcript_planes().is_none());
+        read_frame(r, &target)
+    };
+    let draw = |r: &mut Renderer, lower_source: Option<([u32; 4], u32)>, upper_source: Option<[u32; 4]>| {
+        let mut calls = 0;
+        r.render_into_with_local_replays(false, &panel, 1., false, &target, &view, lower_source, upper_source,
+            |encoder, source| {
+                calls += 1;
+                paint_scissors(encoder, source, wgpu::LoadOp::Load,
+                    lower_source.map(|(rect, _)| Some(rect)).into_iter().chain(upper_source.map(Some)), &[(&ink, None)]);
+                Ok(())
+            }).unwrap();
+        assert_eq!(calls, 1);
+        let expected = u32::from(lower_source.is_some()) + u32::from(upper_source.is_some());
+        assert_eq!(r.optics.as_ref().unwrap().frame.transcript.as_ref().unwrap().frost_layers(), expected);
+        read_frame(r, &target)
+    };
+    let patch = |s| ChatGlassSurface { surface: s, clip: [0., 0., VIEWPORT[0], VIEWPORT[1]] };
+    let at = |x, y| x + y * SIZE.0 as usize;
+    // Compare every Lower pixel, including its beveled edges and the AA guard
+    // row. The three-row crop gap is within the default Frost kernel's support.
+    let lower_rows = at(0, 26)..;
+    let upper_rows = ..at(0, 24);
+    for popup in [false, true] {
+        let owner = if popup {
+            let over_bar = patch(surface(10., 5., 10., 10., 0.));
+            let selected = patch(surface(30., 28.25, 42., 27., 0.));
+            r.set_oneiron_layout_glass_body_scoped(&[], &[(over_bar, 0.62, false), (selected, 0.62, false)], &[], &[]).unwrap();
+            r.foreground_transcript_owner(2).unwrap()
+        } else { 0 };
+        let source = Some((lower, owner));
+        assert!(r.admits_topbar_transcript_source(bar, source));
+        assert!(r.admits_topbar_transcript_source(bar, None));
+        let wall = ordinary(&mut r);
+        let lone_lower = draw(&mut r, source, None);
+        let both = draw(&mut r, source, Some(bar));
+        let lone_bar = draw(&mut r, None, Some(bar));
+        assert_eq!(&both[lower_rows.clone()], &lone_lower[lower_rows.clone()], "all Lower HDR/R/guide/display pixels; popup={popup}");
+        assert_eq!(&both[upper_rows], &lone_bar[upper_rows], "Topbar layer 1 matches Topbar alone in layer 0");
+        assert_eq!(&lone_bar[lower_rows.clone()], &wall[lower_rows.clone()], "Topbar alone leaves Lower on wallpaper");
+        let upper = at(41, 12);
+        assert_eq!(both[upper].owner(), 3003.5);
+        assert!(both[upper].rgb()[1] > wall[upper].rgb()[1] + 0.05, "Topbar Frost fills the clear gap between its ink stripes");
+        assert_ne!(both[upper].display, wall[upper].display, "resolved Topbar ink");
+        let bottom = at(43, 38);
+        assert!(both[bottom].rgb()[1] > wall[bottom].rgb()[1] + 0.01, "live Lower ink");
+        assert_eq!(both[bottom].owner(), if popup { owner as f32 + 0.5 } else { 3000. });
+        if popup {
+            let overlap = at(14, 10);
+            assert_eq!(both[overlap].owner(), 3100., "unselected popup stays above Topbar");
+            assert_eq!(both[overlap], wall[overlap], "that popup consumes neither replay band");
+        }
+        same_frame("retire Topbar", &lone_lower, &draw(&mut r, source, None));
+        same_frame("retire both replay bands", &wall, &ordinary(&mut r));
+    }
+    let bar_target = crate::appearance::UI_TARGETS.iter().position(|&(id, _)| id == 3003).unwrap();
+    r.apply_panel_edit(PanelEdit::scalar(Control::Target, bar_target as f32)).unwrap();
+    r.apply_panel_edit(PanelEdit::scalar(Control::BackgroundBlur, 0.)).unwrap();
+    let body = patch(surface(10., 5., 10., 10., 0.));
+    r.set_oneiron_layout_glass_body_scoped(&[], &[(body, 0.36, true)], &[], &[]).unwrap();
+    assert_eq!(r.element_values(3003).background_blur, 0.);
+    assert_eq!(r.element_values(3000).background_blur, 0.40);
+    assert_eq!(r.replay_frost(ReplayCrops { lower, topbar: bar }, 0) as u32, ReplayFrost::Lower as u32,
+        "Raised behind clear Topbar contributes no extra Frost layer");
+    tests::finish_hardware_fixture(&r, &errors);
 }
 
 #[test]
@@ -725,7 +940,7 @@ fn check_replay_mask(r: &Renderer, target: &wgpu::Texture, view: &wgpu::TextureV
     let (before_view, after_view) = (before.create_view(&Default::default()), after.create_view(&Default::default()));
     let (hdr, guide, reflected) = r.transcript_planes().unwrap();
     let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: None, contents: bytemuck::cast_slice(&[x, y, 0, id]), usage: wgpu::BufferUsages::UNIFORM,
+        label: None, contents: bytemuck::cast_slice(&[x, y, 0, id, 0, 0, 0, 0]), usage: wgpu::BufferUsages::UNIFORM,
     });
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None, entries: &(0..6).map(|binding| wgpu::BindGroupLayoutEntry {

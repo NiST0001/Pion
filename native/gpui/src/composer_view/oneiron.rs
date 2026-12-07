@@ -139,13 +139,29 @@ pub(super) fn shell(bounds: ComposerBounds, forced: bool, floating: bool, focus:
         .child(editor)
 }
 
+fn history_floats(uncovered: Pixels, topbar_inset: Pixels) -> bool {
+    (uncovered - topbar_inset).max(px(0.)) >= px(56.)
+}
+
+#[cfg(test)]
+#[test]
+fn scrollable_topbar_inset_preserves_the_short_pane_float_threshold() {
+    for inset in [px(0.), px(91.)] {
+        for room in [52., 55., 56., 100.] {
+            assert_eq!(history_floats(px(room) + inset, inset), room >= 56.);
+        }
+    }
+}
+
 /// Measure the editor (including its drawer) before laying out the scroller.
 /// Prepaint/hit testing and paint still run back to front, once per child.
 pub(super) struct FloatingConversation {
     pub transcript: AnyElement,
+    pub navigation: Option<AnyElement>,
     pub composer: AnyElement,
     pub clearance: Rc<Cell<Pixels>>,
     pub bounds: ComposerBounds,
+    pub topbar_inset: Pixels,
 }
 
 impl IntoElement for FloatingConversation {
@@ -175,10 +191,15 @@ impl Element for FloatingConversation {
         let width = AvailableSpace::Definite(bounds.size.width);
         let composer = self.composer.layout_as_root(size(width, AvailableSpace::Definite(bounds.size.height)), window, cx);
         let uncovered = (bounds.size.height - composer.height).max(px(0.));
-        let floats = uncovered >= px(56.);
+        let floats = history_floats(uncovered, self.topbar_inset);
         self.clearance.set(if floats { composer.height + px(8.) } else { px(0.) });
         let history_height = if floats { bounds.size.height } else { uncovered };
         self.transcript.prepaint_as_root(bounds.origin, size(width, AvailableSpace::Definite(history_height)), window, cx);
+        // The navigation lane measures the whole pane, including when the
+        // body falls back to non-overlapping layout in a short pane.
+        if let Some(navigation) = &mut self.navigation {
+            navigation.prepaint_as_root(bounds.origin, size(width, AvailableSpace::Definite(bounds.size.height)), window, cx);
+        }
         self.composer.prepaint_at(point(bounds.left(), bounds.top() + uncovered), window, cx);
         if let Some(face) = self.bounds.borrow_mut().as_mut() { face.over_transcript = floats; }
     }
@@ -186,10 +207,16 @@ impl Element for FloatingConversation {
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (),
         _: &mut (), window: &mut Window, cx: &mut App) {
         let measured = *self.bounds.borrow();
-        if let Some(face) = measured.filter(|m| m.over_transcript) {
-            gpui_wgpu::paint_transcript_glass(window, face.bounds, |window| self.transcript.paint(window, cx));
-        } else {
+        let mut underlay = |window: &mut Window| {
             self.transcript.paint(window, cx);
+            // Marks are outside the shell; only the hover preview can extend
+            // into the body, where it shares the same backdrop replay.
+            if let Some(navigation) = &mut self.navigation { navigation.paint(window, cx); }
+        };
+        if let Some(face) = measured.filter(|m| m.over_transcript) {
+            gpui_wgpu::paint_transcript_glass(window, face.bounds, underlay);
+        } else {
+            underlay(window);
         }
         self.composer.paint(window, cx);
     }

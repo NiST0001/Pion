@@ -9,9 +9,9 @@ use crate::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRe
 struct Snapshot {
     enabled: bool,
     configured: bool,
-    pending: u64,
+    _pending: u64,
     close_unknown: bool,
-    delivery: &'static str,
+    delivery: Option<&'static str>,
 }
 impl Snapshot {
     fn parse(value: &Value) -> Option<Self> {
@@ -20,11 +20,11 @@ impl Snapshot {
         let close_unknown = value["closeUnknown"].as_bool()?;
         if value["activation"] != "unavailable" || (close_unknown && (!configured || pending == 0)) { return None; }
         Some(Self {
-            enabled: value["completionEnabled"].as_bool()?, configured, pending, close_unknown,
+            enabled: value["completionEnabled"].as_bool()?, configured, _pending: pending, close_unknown,
             delivery: match value["lastDelivery"].as_str()? {
-                "none" => "本次启动尚无已收口投递",
-                "submitted" => "最近已提交给 helper · 系统展示未确认",
-                "failed" => "最近一次投递失败",
+                "none" => None,
+                "submitted" => Some("最近已提交给 helper · 系统展示未确认"),
+                "failed" => Some("最近一次投递失败"),
                 _ => return None,
             },
         })
@@ -105,16 +105,14 @@ impl NotificationSettings {
             .child("权限提醒由启动时显式配置的 Linux 通知 helper 启用，需回 Pion 手动确认。通知和回复摘要可能在锁屏或系统通知中心显示敏感信息。")
             .child(action("notifications-refresh", "读取通知设置与状态", None, cx));
         if let Some(error) = self.error { section = section.child(div().text_color(rgb(colors.warm)).child(error)); }
-        if self.wire.busy() { section = section.child("等待通知设置请求收口…"); }
         if let Some(data) = &self.data {
             section = section
                 .child(if data.configured { "已显式配置 helper · 权限提醒启用 · 点击唤回不可用" } else { "通知投递不可用 · 未配置 helper 或平台不受支持" })
                 .child(if data.enabled { "会话完成通知偏好：开启" } else { "会话完成通知偏好：关闭" })
-                .child(action("notifications-completion", if data.enabled { "关闭会话完成通知" } else { "开启会话完成通知" }, Some(!data.enabled), cx))
-                .child(format!("上次读取的投递状态：{}", data.delivery));
-            if data.pending > 0 { section = section.child(format!("等待 helper 收口：{}", data.pending)); }
+                .child(action("notifications-completion", if data.enabled { "关闭会话完成通知" } else { "开启会话完成通知" }, Some(!data.enabled), cx));
+            if let Some(delivery) = data.delivery { section = section.child(format!("上次读取的投递状态：{delivery}")); }
             if data.close_unknown { section = section.child("helper 收口未知 · 新投递暂停，退出仍等待原请求"); }
-        } else { section = section.child("会话完成通知偏好：待读取"); }
+        }
         section
     }
 }
@@ -149,7 +147,9 @@ mod tests {
         response.ticket = request.ticket;
         response.result = Ok(value);
         assert!(pane.receive(&response));
-        assert!(pane.data.as_ref().unwrap().close_unknown);
+        let data = pane.data.as_ref().unwrap();
+        assert!(data.close_unknown);
+        assert_eq!(data.delivery, None);
         assert_eq!(pane.submit(Some(true)).unwrap().params["args"], json!({"enabled":true}));
     }
 }

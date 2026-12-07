@@ -76,7 +76,7 @@ impl VerificationPanel {
     pub fn new(tickets: Rc<Cell<u64>>, _window: &mut Window, _cx: &mut Context<Self>) -> Self {
         Self { state: BusinessPanelState::new(DOMAIN, tickets.clone()), control: BusinessPanelState::new(DOMAIN, tickets),
             palette: NativePalette::default(), runs: Vec::new(), plan: Vec::new(),
-            notice: "仅显式读取；执行、取消及设置变更须单独确认".into(), confirmation: None,
+            notice: String::new(), confirmation: None,
             output_run: None, policy: None }
     }
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
@@ -85,7 +85,7 @@ impl VerificationPanel {
         self.confirmation = None;
         if prior.epoch != scope.epoch || prior.selection != scope.selection || prior.target != scope.target {
             self.runs.clear(); self.plan.clear(); self.output_run = None; self.policy = None;
-            self.notice = "目标已变化；请显式读取记录".into();
+            self.notice.clear();
         }
         self.control.set_scope(scope.clone()); self.state.set_scope(scope); cx.notify();
     }
@@ -97,8 +97,8 @@ impl VerificationPanel {
         if !self.ready() { return; }
         let lane = if operation == "verification.cancel" { &mut self.control } else { &mut self.state };
         if let Some(request) = lane.request(operation, args) {
-            self.notice = "请求处理中；实际收口前保持占用".into(); cx.emit(request);
-        } else { self.notice = "请求尚未准入；请核对目标与实际在途状态".into(); }
+            self.notice.clear(); cx.emit(request);
+        }
         cx.notify();
     }
     fn stage(&mut self, operation: &'static str, mut args: Value, label: &'static str, cx: &mut Context<Self>) {
@@ -166,7 +166,8 @@ impl VerificationPanel {
             },
             _ => false,
         };
-        self.notice = if valid { "已接纳原服务记录；取消状态仅作显示，实际资源由原服务持有" } else { "记录校验失败；保留原显示" }.into();
+        if valid { self.notice.clear(); }
+        else { self.notice = "记录校验失败；保留原显示".into(); }
         cx.notify();
     }
     pub fn rejected(&mut self, ticket: u64, cx: &mut Context<Self>) { self.state.rejected(ticket); self.control.rejected(ticket); self.notice = "传输未准入；原记录保留".into(); cx.notify(); }
@@ -248,10 +249,8 @@ impl Render for VerificationPanel {
             else { "p4-verification-section" }).flex().flex_col().gap_2().p_3().size_full().min_h_0().overflow_y_scroll()
             .text_color(rgb(c.text)).text_size(px(13.))
             .child("项目验证")
-            .child(self.state.scope().target.as_ref().map(|t| t.cwd.clone()).unwrap_or_else(|| "尚未选择项目".into()))
-            .child(div().text_color(rgb(c.muted)).child(self.notice.clone()))
-            .when(self.state.busy(), |p| p.child("验证请求仍在处理"))
-            .when(self.control.busy(), |p| p.child("取消请求仍在处理"));
+            .when_some(self.state.scope().target.as_ref(), |p, t| p.child(t.cwd.clone()))
+            .when(!self.notice.is_empty(), |p| p.child(div().text_color(rgb(c.muted)).child(self.notice.clone())));
         if let Some(intent) = self.confirmation.clone() {
             let shown = intent.clone();
             let dismiss = intent.clone();

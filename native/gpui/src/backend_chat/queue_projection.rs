@@ -125,7 +125,7 @@ impl QueueProjection {
     }
 }
 
-fn summaries(queue: &Value) -> Option<Vec<String>> {
+pub(super) fn summaries(queue: &Value) -> Option<Vec<String>> {
     let steering = queue["steering"].as_array()?;
     let follow_up = queue["followUp"].as_array()?;
     if queue["nativeFollowUpCount"].as_u64()? > follow_up.len() as u64 { return None; }

@@ -10,7 +10,7 @@ use crate::{antialias::AntiAliasing, dot_matrix::{DotAnimation, DotMatrix}, gpu_
 mod settings;
 #[path = "renderer_transcript.rs"]
 mod transcript;
-use transcript::{TranscriptFrame, TranscriptPaint};
+use transcript::{ReplayCrops, ReplayFrost, TranscriptFrame, TranscriptPaint};
 #[cfg(test)]
 #[path = "composer_source_tests.rs"]
 mod composer_source_tests;
@@ -837,6 +837,15 @@ impl Renderer {
             surfaces, foreground, session_cards, transcript, None)?))
     }
 
+    /// Root's in-flow Raised entries carry `true`; deferred/overlay entries
+    /// carry `false`. The transcript list also retains its original Composer cut.
+    pub fn set_oneiron_layout_glass_body_scoped(&mut self, surfaces: &[crate::glass_surface::ChatGlassSurface],
+        foreground: &[(crate::glass_surface::ChatGlassSurface, f32, bool)],
+        session_cards: &[crate::glass_surface::ChatGlassSurface],
+        transcript: &[(crate::glass_surface::ChatGlassSurface, f32, bool)]) -> Result<bool, String> {
+        Ok(self.replace_chat_glass(chat_glass::ChatGlass::with_body_scopes(surfaces, foreground, session_cards, transcript)?))
+    }
+
     fn replace_chat_glass(&mut self, chat: chat_glass::ChatGlass) -> bool {
         if self.chat_glass == chat { return false; }
         self.chat_glass = chat;
@@ -1043,10 +1052,10 @@ impl Renderer {
         }
         let image_background = self.image_background.is_some();
         let dots_active = self.dot_matrix.is_some();
-        // Only a replay admitted by render_into_with_glass_replay reaches here.
-        // It binds the native raster and an exact-size crop before lens dispatch.
-        let (crop, foreground_id) = transcript.as_ref().map_or(([0; 4], 0), |(rect, paint)| (*rect, paint.foreground_id));
-        let transcript_frost = transcript.is_some() && self.transcript_needs_owner_frost(foreground_id);
+        // Only admitted local replay reaches here. Bind the native raster and
+        // exact crop atlas before the single lens dispatch.
+        let (crops, foreground_id) = transcript.as_ref().map_or((ReplayCrops::default(), 0), |(crops, paint)| (*crops, paint.foreground_id));
+        let transcript_frost = self.replay_frost(crops, foreground_id);
         if self.scene_dirty || self.geometry_dirty {
             self.geometry_dirty |= self.scene.set_pose(self.scene_seconds, self.interaction.offsets());
         }
@@ -1089,10 +1098,10 @@ impl Renderer {
         // Like media, wallpapers use SDR resolve and the finite rear wall.
         // Dawn and contained SVG canvases already match the viewport here;
         // direct sight, Frost and reflection share that raster.
-        let (contact_opacity, _damage) = self.write_uniforms(optics, image_background || dots_active, &lens_slots, damage, crop, foreground_id);
+        let (contact_opacity, _damage) = self.write_uniforms(optics, image_background || dots_active, &lens_slots, damage, crops, foreground_id, transcript_frost);
         let lens_dirty = optical_invalid || self.ui_lights_upload.is_some() || optics.frame.lens_contact_opacity != contact_opacity;
         if lens_dirty {
-            let replay = renderer_lamp::ForegroundReplay::from_admitted(foreground_id, crop);
+            let replay = renderer_lamp::ForegroundReplay::from_admitted(foreground_id, crops.lower);
             self.prepare_frame_lamps(&lens_slots, _damage.is_some(), replay);
         }
         let optics = self.optics.as_mut().expect("optical target");
@@ -1125,9 +1134,9 @@ impl Renderer {
                 gpu_frame.as_mut().map(|frame| frame.compute_writes(Stage::FrostPyramid)));
         }
         // The HDR output doubles as the native-coordinate GPUI paint attachment
-        // *before* the single optical dispatch. Only the admitted rectangle is copied.
-        if let Some((rect, paint)) = transcript {
-            if let Err(error) = optics.encode_transcript(&self.device, &mut encoder, rect, transcript_frost, paint, gpu_frame.as_mut()) {
+        // *before* the single optical dispatch. Only admitted rectangles are copied.
+        if let Some((crops, paint)) = transcript {
+            if let Err(error) = optics.encode_transcript(&self.device, &mut encoder, crops, transcript_frost, paint, gpu_frame.as_mut()) {
                 optics.frame.lens_valid = false;
                 let validation = pollster::block_on(scope.pop());
                 return Err(validation.map_or(error.clone(), |gpu| format!("{error}; GPU validation: {gpu}")));
@@ -1305,7 +1314,7 @@ impl Renderer {
     }
 
     fn write_uniforms(&self, optics: &Optics, image_background: bool, slots: &LensPrimitiveSlots, damage: Option<LampDamage>,
-        crop: [u32; 4], foreground_id: u32)
+        crops: ReplayCrops, foreground_id: u32, transcript_frost: ReplayFrost)
         -> ([Option<f32>; 2], Option<LampDamage>) {
 
         let image_mode = u32::from(image_background);
@@ -1360,7 +1369,7 @@ impl Renderer {
             reserved1: chat_extra,
             post: [0.0, aa[1], aa[2], aa[3]],
             glass_optics: [crate::ui_style::dispersion_ior_delta(self.glass_dispersion), foreground_id as f32,
-                if foreground_id != 0 { self.foreground_transcript_sigma() } else { 0.0 }, 0.0],
+                if foreground_id != 0 { self.foreground_transcript_sigma() } else { 0.0 }, transcript_frost as u32 as f32],
             ..GpuUniforms::zeroed()
         };
         let registered = |index: u32, slot: usize| {
@@ -1383,7 +1392,7 @@ impl Renderer {
             uniforms.counts[1..3].copy_from_slice(&upper);
             uniforms.reserved1[2..4].copy_from_slice(&lower);
         }
-        let source = [lens_input, crop];
+        let source = [lens_input, crops.lower, crops.topbar];
         self.queue.write_buffer(&optics.lens_input_uniform, 0, bytemuck::bytes_of(&source));
         self.queue.write_buffer(&optics.uniform, 0, bytemuck::bytes_of(&uniforms));
         (contact, damage)

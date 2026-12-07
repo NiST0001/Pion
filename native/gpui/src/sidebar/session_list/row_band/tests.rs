@@ -62,7 +62,7 @@ impl Render for ClipFixture {
                                     button_x: 0.,
                                     button_width: None,
                                     glass: None,
-                                    menu: None,
+                                    action: None,
                                     height,
                                     offset: [0., 0.],
                                     enabled: true,

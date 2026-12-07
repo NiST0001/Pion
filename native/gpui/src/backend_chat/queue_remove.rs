@@ -123,7 +123,7 @@ impl BackendChat {
     fn queue_send_gates_ready(&self) -> bool {
         self.admission.ready() && self.session_path().is_some()
             && self.queue_backend().is_some_and(|id| !id.trim().is_empty())
-            && !self.mutation_pending() && !self.stop_unknown() && !self.resume_unknown()
+            && !self.mutation_pending()
     }
 
     pub fn send_queued(&mut self, target: &QueueRemoveTarget) -> Result<u64, &'static str> {
@@ -282,15 +282,6 @@ mod tests {
         assert!(!chat.queue_send_gates_ready());
         chat.admission.policy_ready = true;
         assert!(chat.queue_send_gates_ready());
-        chat.admission.unknown = true;
-        assert!(!chat.queue_send_gates_ready());
-        chat.admission.unknown = false;
-        chat.stop_unknown_paths.insert("/sdk/a.jsonl".into());
-        assert!(!chat.queue_send_gates_ready());
-        chat.stop_unknown_paths.clear();
-        chat.resume_unknown_paths.insert("/sdk/a.jsonl".into());
-        assert!(!chat.queue_send_gates_ready());
-        chat.resume_unknown_paths.clear();
         for method in [Method::TrustSet, Method::ConversationSend, Method::ConversationResume, Method::ConversationAbort] {
             chat.pending.insert(1, Pending { method, scope: Some(target.scope.clone()), visibility: 0,
                 anchor: None, explicit_history: false, history_retired: false, runtime_changed: false });

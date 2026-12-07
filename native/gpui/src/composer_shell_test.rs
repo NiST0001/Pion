@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{AnyWindowHandle, WindowBounds, WindowOptions, bounds, size};
+use gpui::{AnyWindowHandle, FocusHandle, WindowBounds, WindowOptions, bounds, size};
 
 struct Page(Entity<MainView>);
 impl Render for Page {
@@ -13,7 +13,236 @@ impl Render for Page {
             .when_some(pane, |d, height| {
                 d.child(div().h(px(window.viewport_size().height.as_f32() - top - height)).flex_none())
             })
+            .when(self.0.read(cx).headless_picker_input.is_some(), |page| page.capture_key_down(cx.listener(
+                |this, event: &gpui::KeyDownEvent, window, cx| {
+                    this.0.update(cx, |main, cx| main.model_search_key(event, window, cx));
+                }
+            )))
     }
+}
+
+fn with_backend_composer(test: impl FnOnce(&Entity<MainView>, &mut Window, &mut App) + 'static) {
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        let mut main = None;
+        let win = cx.open_window(WindowOptions::default(), |window, cx| {
+            let view = cx.new(|cx| MainView::new(window, cx, Default::default(), Default::default(), Picker::default(), false, Default::default()));
+            view.update(cx, |view, cx| {
+                view.headless_picker_input = Some(true);
+                view.enable_backend_composer(window, cx);
+            });
+            main = Some(view.clone());
+            let root = cx.new(|_| Page(view));
+            cx.new(|cx| gpui_base::Root::new(root, window, cx))
+        }).unwrap();
+        AnyWindowHandle::from(win).update(cx, |_, window, cx| test(&main.unwrap(), window, cx)).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
+fn composer_freeze_follows_its_editor_and_late_release_leaves_the_current_editor_alone() {
+    with_backend_composer(|main, window, cx| {
+        const A: &str = "session:a";
+        const B: &str = "session:b";
+        let composer = main.read(cx).composer.clone();
+        let select = |route, window: &mut Window, cx: &mut App| {
+            main.update(cx, |view, cx| view.set_chat_context(false, route, CHAT_TAB, window, cx));
+            composer.read(cx).editor.input.clone()
+        };
+        let a = select(A, window, cx);
+        let empty_a = main.read(cx).backend_draft_receipt(A, cx).unwrap();
+        main.update(cx, |view, cx| view.set_backend_draft_frozen(true, cx));
+        assert!(!a.read(cx).is_editable());
+
+        let b = select(B, window, cx);
+        assert_ne!(a, b);
+        assert!(b.read(cx).is_editable());
+        b.update(cx, |input, cx| {
+            input.replace_text_in_range(None, "draft B", window, cx);
+            input.set_selected_range(0..5, cx);
+        });
+        let draft_b = main.read(cx).backend_draft_receipt(B, cx).unwrap();
+        // Even an independently frozen destination must survive A's release.
+        main.update(cx, |view, cx| {
+            view.set_backend_draft_frozen_for(B, b.entity_id(), true, cx);
+            view.set_backend_draft_frozen_for(A, a.entity_id(), false, cx);
+        });
+        assert!(!b.read(cx).is_editable());
+        assert!(!a.read(cx).is_editable(), "released A is still parked");
+        assert_eq!(main.read(cx).backend_draft_receipt(B, cx), Some(draft_b));
+        assert_eq!(b.read(cx).selected_range(), 0..5);
+
+        assert_eq!(select(A, window, cx), a);
+        assert!(a.read(cx).is_editable());
+        main.update(cx, |view, cx| view.discard_backend_draft_editor(A, window, cx));
+        assert_eq!(select(B, window, cx), b);
+        assert!(!b.read(cx).is_editable(), "B kept its transaction while parked");
+        let new_a = select(A, window, cx);
+        assert_ne!(new_a, a);
+        main.update(cx, |view, cx| {
+            view.set_backend_draft_frozen(true, cx);
+            view.set_backend_draft_frozen_for(A, a.entity_id(), false, cx);
+            assert!(view.restore_backend_draft(A, &empty_a, "retired restore", &DraftMedia::default(), window, cx).is_none());
+        });
+        assert!(!new_a.read(cx).is_editable(), "old A cannot release a replacement at the same route");
+        assert!(new_a.read(cx).value().is_empty());
+    });
+}
+
+#[test]
+fn composer_parked_ime_only_guards_its_own_draft() {
+    with_backend_composer(|main, window, cx| {
+        const A: &str = "session:marked";
+        const B: &str = "session:other";
+        let composer = main.read(cx).composer.clone();
+        let select = |route, window: &mut Window, cx: &mut App| {
+            main.update(cx, |view, cx| view.set_chat_context(false, route, CHAT_TAB, window, cx));
+            composer.read(cx).editor.input.clone()
+        };
+        let a = select(A, window, cx);
+        a.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.replace_and_mark_text_in_range(None, "海", None, window, cx);
+        });
+        main.update(cx, |view, cx| {
+            assert!(view.backend_draft_has_preedit(window, cx));
+            assert!(view.navigation_blocked(window, cx, true));
+        });
+
+        // A host selection can arrive without a UI navigation press.
+        let b = select(B, window, cx);
+        let empty_b = main.read(cx).backend_draft_receipt(B, cx).unwrap();
+        main.update(cx, |view, cx| {
+            assert!(view.completed_backend_draft_receipt(A, window, cx).is_none());
+            assert!(!view.backend_draft_has_preedit(window, cx));
+            assert!(!view.navigation_blocked(window, cx, true));
+            assert!(view.restore_backend_draft(B, &empty_b, "restored B", &DraftMedia::default(), window, cx).is_some());
+        });
+        assert_eq!(b.read(cx).value().as_ref(), "restored B");
+
+        assert_eq!(select(A, window, cx), a);
+        assert!(main.update(cx, |view, cx| view.backend_draft_has_preedit(window, cx)));
+        a.update(cx, |input, cx| input.replace_text_in_range(None, "海风", window, cx));
+        let completed = main.update(cx, |view, cx| view.completed_backend_draft_receipt(A, window, cx)).unwrap();
+        assert_eq!(completed.text, "海风");
+    });
+}
+
+#[test]
+fn composer_keeps_edits_made_while_draft_restore_and_history_are_pending() {
+    with_backend_composer(|main, window, cx| {
+        const ROUTE: &str = "session:loading";
+        let composer = main.read(cx).composer.clone();
+        let empty = main.update(cx, |view, cx| {
+            view.set_chat_context(false, "session:previous", CHAT_TAB, window, cx);
+            let previous = composer.read(cx).editor.input.clone();
+            previous.update(cx, |input, cx| input.focus(window, cx));
+            view.set_chat_context(false, ROUTE, CHAT_TAB, window, cx);
+            view.set_history_input(Some(1), true, cx);
+            view.set_backend_composer_admission(ROUTE, BackendComposerAdmission::Waiting, cx);
+            view.completed_backend_draft_receipt(ROUTE, window, cx).unwrap()
+        });
+        let editor = composer.read(cx).editor.input.clone();
+        assert!(editor.read(cx).is_editable());
+        assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+        editor.update(cx, |input, cx| {
+            input.replace_text_in_range(None, "input during read", window, cx);
+            input.set_selected_range(0..5, cx);
+        });
+        main.update(cx, |view, cx| {
+            assert!(view.restore_backend_draft(ROUTE, &empty, "late disk draft", &DraftMedia::default(), window, cx).is_none());
+        });
+        assert_eq!(editor.read(cx).value().as_ref(), "input during read");
+        assert_eq!(editor.read(cx).selected_range(), 0..5);
+        assert!(composer.read(cx).sender_action(cx).is_none());
+    });
+}
+
+#[test]
+fn settings_preedit_blocks_navigation_only_while_its_field_is_visible() {
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        let mut main = None;
+        let win = cx.open_window(WindowOptions::default(), |window, cx| {
+            let view = cx.new(|cx| MainView::new(window, cx, Default::default(), Default::default(), Picker::default(), false, Default::default()));
+            view.update(cx, |view, cx| { view.advance_page(true, "外观", None, window, true, false, cx); });
+            main = Some(view.clone());
+            let root = cx.new(|_| Page(view));
+            cx.new(|cx| gpui_base::Root::new(root, window, cx))
+        }).unwrap();
+        let main = main.unwrap();
+        AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+            let field = main.read(cx).wallpaper_editor.read(cx).test_visible_input();
+            field.focus_handle(cx).focus(window, cx);
+            field.update(cx, |input, cx| input.replace_and_mark_text_in_range(None, "海", None, window, cx));
+            let blocked = |window: &mut Window, cx: &mut App| main.update(cx, |view, cx| view.navigation_blocked(window, cx, true));
+            assert!(blocked(window, cx));
+            field.update(cx, |input, cx| {
+                assert!(input.marked_text_range(window, cx).is_some());
+                input.unmark_text(window, cx);
+            });
+            assert!(!blocked(window, cx));
+
+            field.update(cx, |input, cx| input.replace_and_mark_text_in_range(None, "晨", None, window, cx));
+            assert!(blocked(window, cx));
+            // Simulate an external section change before dispatch/presentation catches up.
+            main.update(cx, |view, cx| { view.advance_page(true, "通用", None, window, true, false, cx); });
+            assert!(!blocked(window, cx));
+            assert!(field.update(cx, |input, cx| input.marked_text_range(window, cx).is_some()));
+        }).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
+fn settings_exit_and_tab_switch_keep_focus_already_moved_to_topbar() {
+    struct Workspace {
+        topbar: FocusHandle,
+        page: Entity<Page>,
+    }
+    impl Render for Workspace {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(Button::new("topbar-tab").track_focus(&self.topbar).child("Chat")).child(self.page.clone())
+        }
+    }
+
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        let mut workspace = None;
+        let win = cx.open_window(WindowOptions::default(), |window, cx| {
+            let main = cx.new(|cx| MainView::new(window, cx, Default::default(), Default::default(), Picker::default(), false, Default::default()));
+            let page = cx.new(|_| Page(main.clone()));
+            let topbar = cx.focus_handle();
+            workspace = Some((main, topbar.clone()));
+            let root = cx.new(|_| Workspace { topbar, page });
+            cx.new(|cx| gpui_base::Root::new(root, window, cx))
+        }).unwrap();
+        let (main, topbar) = workspace.unwrap();
+        AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+            let input = main.read(cx).composer.read(cx).editor.input.clone();
+            input.update(cx, |editor, cx| {
+                editor.set_value("原稿", window, cx);
+                editor.focus(window, cx);
+            });
+            main.update(cx, |view, cx| {
+                view.advance_page(true, "通用", None, window, true, false, cx);
+                assert!(view.restore_focus);
+            });
+            topbar.focus(window, cx);
+            main.update(cx, |view, cx| {
+                view.advance_page(false, "通用", None, window, true, false, cx);
+                assert!(topbar.is_focused(window));
+                view.set_chat_context(false, "", "记忆", window, cx);
+                view.set_chat_context(false, "", CHAT_TAB, window, cx);
+                assert!(!view.restore_focus);
+            });
+            assert!(topbar.is_focused(window));
+            assert_eq!(main.read(cx).composer.read(cx).editor.input, input);
+            assert_eq!(input.read(cx).value().as_ref(), "原稿");
+        }).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
 }
 
 #[test]
@@ -94,7 +323,7 @@ fn model_search_edits_never_change_the_original_composer_receipt_or_selection() 
                 let caret = draft.read(cx).cursor();
                 let opening = ModelSearch { opening: 1, kind: ModelSearchKind::Model };
                 panel.update(cx, |panel, cx| panel.set_model_search("mock-route", Some(opening), cx));
-                editor.start_model_search(opening, &panel, gpui::ScrollHandle::new(), window, cx);
+                editor.start_model_search(opening, &panel, gpui::ScrollHandle::new(), true, window, cx);
                 let search = editor.visible_input().clone();
                 assert_ne!(search, draft);
                 search.update(cx, |input, cx| input.replace_text_in_range(None, "/model demo/high", window, cx));
@@ -105,6 +334,328 @@ fn model_search_edits_never_change_the_original_composer_receipt_or_selection() 
                 assert_eq!(editor.editor.receipt(cx), receipt);
                 assert_eq!((draft.read(cx).selected_range(), draft.read(cx).cursor()), (selection, caret));
             });
+        }).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
+fn measured_multiline_draft_allows_immediate_picker_escape_and_drains_ime_on_resize() {
+    use crate::{backend_interactions::{InteractionPanel, WorkspaceAction, WorkspaceControls, WorkspaceRequest},
+        backend_models::{ModelAction, ModelSearch, ModelSearchKind}, chat_view::SessionControl};
+    use gpui::{KeyDownEvent, Keystroke, PlatformInput};
+
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        const ROUTE: &str = "session:picker-room";
+        const PANE: f32 = 222.; // Exactly one detail row fits with the 102 px search reserve.
+        let requests = Rc::new(Cell::new(0));
+        let mut main = None;
+        let win = cx.open_window(WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds(point(px(0.), px(0.)), size(px(1000.), px(680.))))),
+            ..Default::default()
+        }, |window, cx| {
+            let view = cx.new(|cx| MainView::new(window, cx, Default::default(), Default::default(), Picker::default(), false, Default::default()));
+            let panel = cx.new(|cx| InteractionPanel::new(window, cx));
+            let tally = requests.clone();
+            cx.subscribe(&panel, move |_, _: &WorkspaceRequest, _| tally.set(tally.get() + 1)).detach();
+            view.update(cx, |view, cx| {
+                view.headless_picker_input = Some(true);
+                view.enable_backend_composer(window, cx);
+                view.set_chat_context(false, ROUTE, CHAT_TAB, window, cx);
+                view.set_backend_panel(panel, cx);
+            });
+            main = Some(view.clone());
+            let root = cx.new(|_| Page(view));
+            cx.new(|cx| gpui_base::Root::new(root, window, cx))
+        }).unwrap();
+        let main = main.unwrap();
+        AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+            let composer = main.read(cx).composer.clone();
+            let panel = main.read(cx).backend_panel.clone().unwrap();
+            let draft = composer.read(cx).editor.input.clone();
+            let opening = ModelSearch { opening: 1, kind: ModelSearchKind::Model };
+            draft.update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.replace_text_in_range(None, "第一行\n第二行\n第三行", window, cx);
+                input.set_selected_range(0..3, cx);
+            });
+            let draw = |window: &mut Window, cx: &mut App| { window.refresh(); window.draw(cx).clear(cx); };
+            draw(window, cx);
+            let receipt = composer.read(cx).editor.receipt(cx);
+            let range = draft.read(cx).selected_range();
+            panel.update(cx, |panel, cx| {
+                panel.set_model_search(ROUTE, Some(opening), cx);
+                panel.set_controls(Some(WorkspaceControls { revision: 1, auth_revision: 0, history_pending: false,
+                    model_label: Some("选择会话模型".into()), model_actions_enabled: true, model_choices_enabled: false,
+                    resume_label: None, auth_label: None, auth_text: None, queue_detail: None,
+                    actions: vec![(WorkspaceAction::Model(1, ModelAction::Close), "".into())],
+                }), cx);
+            });
+            let escape = |window: &mut Window, cx: &mut App| window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke::parse_with_os("escape", cx.platform_info().os).unwrap(),
+                is_held: false, prefer_character_input: false,
+            }), cx);
+            let scope = main.update(cx, |view, cx| {
+                assert!(view.had_drawer_room);
+                view.chat.advance_status(0., true, false, None);
+                assert!(view.show_model_picker_page(ROUTE, cx));
+                view.set_pane_height(Some(PANE), cx);
+                view.chat_scope
+            });
+            draw(window, cx);
+            main.update(cx, |view, cx| {
+                assert!(view.editor_height.get() > px(COMPOSER_MIN_HEIGHT));
+                let space = view.status_space(PANE, HEADER_HEIGHT);
+                assert_eq!(space.detail, 0.);
+                assert_eq!(space.picker_detail, 44.);
+                for control in [SessionControl::Model, SessionControl::Thinking] {
+                    assert!(ChatView::status_action_fits(space, StatusAction::Session(control, 0)));
+                }
+                assert!(!ChatView::status_action_fits(space, StatusAction::Detail));
+                assert!(!ChatView::status_action_fits(space, StatusAction::Records));
+                assert!(!ChatView::picker_has_room(view.status_space(PANE - 1., HEADER_HEIGHT)));
+                assert!(view.had_drawer_room);
+                assert_eq!(view.chat_scope, scope, "the old measured row must not retire the opening");
+
+                assert_ne!(composer.read(cx).visible_input(), &draft);
+                assert!(view.model_drawer_can_close(window, cx));
+                assert!(!view.command_drawer_current(window, cx), "Escape may close before mutations are admitted");
+            });
+            let search = composer.read(cx).visible_input().clone();
+            assert!(search.read(cx).focus_handle(cx).is_focused(window));
+            search.update(cx, |input, cx| input.replace_text_in_range(None, "Sea Wind", window, cx));
+            // Resume from deactivation before checking the separate temporary overlay gate.
+            for (active, overlay) in [(false, false), (true, false), (true, true), (true, false)] {
+                main.update(cx, |view, cx| {
+                    view.headless_picker_input = Some(active);
+                    view.set_panel_open(overlay, window, cx);
+                    cx.notify();
+                });
+                draw(window, cx);
+                let view = main.read(cx);
+                assert!(view.model_search_current(cx));
+                assert!(view.chat.backend_drawer_requested(false));
+                assert_eq!(panel.read(cx).model_search(ROUTE), Some(opening));
+                assert_eq!(view.model_drawer_can_close(window, cx), active && !overlay);
+                assert_eq!(composer.read(cx).visible_input(), &search);
+                assert_eq!(search.read(cx).value().as_ref(), "Sea Wind");
+                assert_eq!(composer.read(cx).editor.receipt(cx), receipt);
+                if !active {
+                    assert!(!escape(window, cx).default_prevented);
+                    window.blur(cx);
+                } else {
+                    assert!(window.focused(cx).is_none(), "the picker never requests focus on resume");
+                }
+            }
+            search.update(cx, |input, cx| input.focus(window, cx));
+            draw(window, cx);
+            assert!(escape(window, cx).default_prevented);
+            let assert_draft = |window: &Window, cx: &App| {
+                assert!(!main.read(cx).chat.backend_drawer_requested(false));
+                assert_eq!(panel.read(cx).model_search(ROUTE), Some(opening));
+                assert_eq!(composer.read(cx).visible_input(), &draft);
+                assert!(draft.read(cx).focus_handle(cx).is_focused(window));
+                assert_eq!(composer.read(cx).editor.receipt(cx), receipt);
+                assert_eq!(draft.read(cx).selected_range(), range);
+            };
+            assert_draft(window, cx);
+
+            for short in [PANE - 1., 90.] {
+                main.update(cx, |view, cx| {
+                    assert!(view.show_model_picker_page(ROUTE, cx));
+                });
+                draw(window, cx);
+                let search = composer.read(cx).visible_input().clone();
+                assert_ne!(search, draft);
+                search.update(cx, |input, cx| input.replace_and_mark_text_in_range(None, "海", None, window, cx));
+                main.update(cx, |view, cx| view.set_pane_height(Some(short), cx));
+                draw(window, cx);
+                assert_eq!(composer.read(cx).visible_input(), &search);
+                assert!(composer.read(cx).search_draining());
+                assert!(!main.read(cx).model_drawer_can_close(window, cx));
+                assert!(!main.read(cx).command_drawer_current(window, cx));
+                assert!(search.read(cx).focus_handle(cx).is_focused(window));
+                assert!(main.update(cx, |view, cx| view.backend_draft_has_preedit(window, cx)));
+                if short > 90. {
+                    search.update(cx, |input, cx| input.replace_text_in_range(None, "海风", window, cx));
+                    assert_eq!(search.read(cx).value().as_ref(), "海风");
+                } else {
+                    let result = escape(window, cx);
+                    assert!(!result.propagate && !result.default_prevented, "live mark owns Escape");
+                    // The original Textarea consumes Escape as IME cancellation.
+                    search.update(cx, |input, cx| assert!(input.marked_text_range(window, cx).is_none()));
+                    assert_eq!(composer.read(cx).editor.receipt(cx), receipt);
+                }
+                draw(window, cx);
+                assert_eq!(composer.read(cx).visible_input(), &draft);
+                main.update(cx, |view, cx| view.set_pane_height(Some(PANE), cx));
+                draw(window, cx);
+                assert_draft(window, cx);
+            }
+            let focus = draft.read(cx).focus_handle(cx);
+            let undo = cx.build_action("input::Undo", None).unwrap();
+            focus.dispatch_action(undo.as_ref(), window, cx);
+            assert!(draft.read(cx).value().is_empty());
+            assert_eq!(requests.get(), 0);
+        }).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
+fn temporary_panel_close_preserves_focus_still_owned_by_the_workspace() {
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        cx.open_window(WindowOptions::default(), |window, cx| {
+            let main = cx.new(|cx| MainView::new(window, cx, Default::default(), Default::default(), Picker::default(), false, Default::default()));
+            let navigation = cx.focus_handle();
+            navigation.focus(window, cx);
+            for panel_open in [true, false] {
+                main.update(cx, |view, cx| { view.advance_page(false, "", None, window, true, panel_open, cx); });
+                assert!(navigation.is_focused(window), "only the real panel owner retires panel focus");
+            }
+            let root = cx.new(|_| Page(main));
+            cx.new(|cx| gpui_base::Root::new(root, window, cx))
+        }).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
+fn pending_thinking_projection_keeps_the_drawer_and_parked_draft_through_blur_and_modal() {
+    use crate::{backend_interactions::{InteractionPanel, WorkspaceAction, WorkspaceControls},
+        backend_models::{ModelAction, ModelSearch, ModelSearchKind, ThinkingScale}};
+
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        const ROUTE: &str = "session:pending-thinking";
+        const OPENING: ModelSearch = ModelSearch { opening: 7, kind: ModelSearchKind::Thinking };
+        let mut main = None;
+        let slab = ComposerBounds::default();
+        let win = cx.open_window(WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds(point(px(0.), px(0.)), size(px(1000.), px(680.))))),
+            ..Default::default()
+        }, |window, cx| {
+            let view = cx.new(|cx| MainView::new(window, cx, slab.clone(), Default::default(), Picker::default(), false, Default::default()));
+            let panel = cx.new(|cx| InteractionPanel::new(window, cx));
+            view.update(cx, |view, cx| {
+                view.headless_picker_input = Some(true);
+                view.enable_backend_composer(window, cx);
+                view.set_chat_context(false, ROUTE, CHAT_TAB, window, cx);
+                view.set_backend_panel(panel, cx);
+            });
+            main = Some(view.clone());
+            let root = cx.new(|_| Page(view));
+            cx.new(|cx| gpui_base::Root::new(root, window, cx))
+        }).unwrap();
+        let main = main.unwrap();
+        AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+            let composer = main.read(cx).composer.clone();
+            let panel = main.read(cx).backend_panel.clone().unwrap();
+            let draft = composer.read(cx).editor.input.clone();
+            draft.update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.replace_text_in_range(None, "停驻原稿\n第二行\n第三行", window, cx);
+                input.set_selected_range(0..3, cx);
+            });
+            let draw = |window: &mut Window, cx: &mut App| { window.refresh(); window.draw(cx).clear(cx); };
+            draw(window, cx);
+            let receipt = composer.read(cx).editor.receipt(cx);
+            let range = draft.read(cx).selected_range();
+            let publish = |current, desired, cx: &mut App| panel.update(cx, |panel, cx| {
+                panel.set_model_search(ROUTE, Some(OPENING), cx);
+                panel.set_controls(Some(WorkspaceControls { revision: 3, auth_revision: 0, history_pending: false,
+                    model_label: Some("选择思考等级".into()), model_actions_enabled: true, model_choices_enabled: true,
+                    resume_label: None, auth_label: None, auth_text: None, queue_detail: None,
+                    actions: vec![(WorkspaceAction::Model(7, ModelAction::Close), "".into()),
+                        (WorkspaceAction::Model(7, ModelAction::Choose(1)), "high".into())],
+                }), cx);
+                panel.set_thinking_scale(Some(ThinkingScale { token: 7, snapshot: "runtime".into(),
+                    levels: vec![(0, "off".into()), (1, "high".into())], current, desired }), cx);
+            });
+            publish(Some(0), None, cx);
+            main.update(cx, |view, cx| {
+                view.chat.advance_status(0., false, true, None);
+                assert!(view.show_model_picker_page(ROUTE, cx));
+            });
+            draw(window, cx);
+            let search = composer.read(cx).visible_input().clone();
+            assert_ne!(search, draft);
+            assert!(search.read(cx).focus_handle(cx).is_focused(window));
+            let expanded = slab.borrow().expect("expanded shell").bounds;
+            let assert_parked = |cx: &App| {
+                let view = main.read(cx);
+                assert!(view.chat.backend_drawer_open() && view.chat.command_drawer_present(cx));
+                assert_eq!(panel.read(cx).model_search(ROUTE), Some(OPENING));
+                assert!(view.model_search_current(cx));
+                assert_eq!(composer.read(cx).visible_input(), &search);
+                assert_eq!(composer.read(cx).editor.receipt(cx), receipt);
+                assert_eq!(draft.read(cx).selected_range(), range);
+                assert_eq!(slab.borrow().expect("same expanded shell").bounds, expanded);
+            };
+
+            // The in-flight projection stays open and interactive until deactivation.
+            publish(Some(0), Some(1), cx);
+            draw(window, cx);
+            assert_parked(cx);
+            assert!(main.read(cx).command_drawer_current(window, cx));
+            main.update(cx, |view, cx| { view.headless_picker_input = Some(false); cx.notify(); });
+            window.blur(cx);
+            draw(window, cx);
+            assert_parked(cx);
+            assert!(!main.read(cx).command_drawer_current(window, cx));
+            publish(Some(1), None, cx);
+            draw(window, cx);
+            assert_parked(cx);
+
+            main.update(cx, |view, cx| { view.headless_picker_input = Some(true); cx.notify(); });
+            draw(window, cx);
+            assert_parked(cx);
+            assert!(main.read(cx).command_drawer_current(window, cx));
+            assert!(window.focused(cx).is_none(), "reactivating the window never requests focus");
+
+            search.update(cx, |input, cx| input.focus(window, cx));
+            main.update(cx, |view, cx| view.set_panel_open(true, window, cx));
+            window.blur(cx); // Focus leaves the search while the overlay owns input.
+            draw(window, cx);
+            assert_parked(cx);
+            assert!(!main.read(cx).command_drawer_current(window, cx));
+            main.update(cx, |view, cx| view.set_panel_open(false, window, cx));
+            draw(window, cx);
+            assert_parked(cx);
+            assert!(main.read(cx).command_drawer_current(window, cx));
+            assert!(window.focused(cx).is_none(), "resuming input never requests focus");
+
+            panel.update(cx, |panel, cx| panel.set_model_search(ROUTE,
+                Some(ModelSearch { kind: ModelSearchKind::Model, ..OPENING }), cx));
+            draw(window, cx);
+            let search = composer.read(cx).visible_input().clone();
+            search.update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.replace_and_mark_text_in_range(None, "海", None, window, cx);
+                assert!(input.marked_text_range(window, cx).is_some());
+            });
+            // An exact command may withdraw the editable model search before its IME ends.
+            panel.update(cx, |panel, cx| {
+                panel.set_model_search(ROUTE, None, cx);
+                panel.set_controls(None, cx);
+            });
+            draw(window, cx);
+            assert!(composer.read(cx).search_draining());
+            assert_eq!(composer.read(cx).visible_input(), &search);
+            assert!(slab.borrow().expect("header and search remain").bounds.size.height < expanded.size.height,
+                "the tool page stays hidden while the original search mark drains");
+            assert_eq!(composer.read(cx).editor.receipt(cx), receipt);
+            search.update(cx, |input, cx| input.unmark_text(window, cx));
+            draw(window, cx);
+
+            main.update(cx, |view, cx| view.set_chat_context(false, "session:other", CHAT_TAB, window, cx));
+            draw(window, cx);
+            assert!(!main.read(cx).model_search_current(cx));
+            let view = composer.read(cx);
+            assert_eq!(view.visible_input(), &view.editor.input);
+            assert_ne!(view.visible_input(), &search);
         }).unwrap();
         cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
     });
@@ -149,7 +700,7 @@ fn model_search_owns_the_first_escape_or_tab_after_ime_ends() {
             let panel = cx.new(|cx| InteractionPanel::new(window, cx));
             main.update(cx, |main, cx| main.set_backend_panel(panel.clone(), cx));
             composer.update(cx, |composer, cx| composer.start_model_search(
-                ModelSearch { opening: 1, kind: ModelSearchKind::Model }, &panel, gpui::ScrollHandle::new(), window, cx,
+                ModelSearch { opening: 1, kind: ModelSearchKind::Model }, &panel, gpui::ScrollHandle::new(), true, window, cx,
             ));
             editor = Some(composer.clone());
             let root = cx.new(|cx| SearchKeys { main, editor: composer, next: cx.focus_handle(), fallback: fallback.clone() });

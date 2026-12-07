@@ -10,7 +10,6 @@ use pion_native_dev::p4_models::panel_style::hover_tint;
 
 pub(super) struct PendingView {
     rows: Vec<PendingRow>,
-    verified: bool,
     open: bool,
     trigger: FocusHandle,
     list: FocusHandle,
@@ -21,14 +20,14 @@ pub(super) struct PendingView {
 
 impl PendingView {
     pub(super) fn new(cx: &mut Context<SidebarView>) -> Self {
-        Self { rows: Vec::new(), verified: false, open: false, trigger: cx.focus_handle(), list: cx.focus_handle(),
+        Self { rows: Vec::new(), open: false, trigger: cx.focus_handle(), list: cx.focus_handle(),
             scroll: SmoothScrollHandle::new(ScrollHandle::new()), fades: BTreeMap::new(), focus: BTreeMap::new() }
     }
 }
 
 impl SidebarView {
-    pub(crate) fn set_pending_rows(&mut self, rows: Vec<PendingRow>, verified: bool, cx: &mut Context<Self>) {
-        if self.pending.rows == rows && self.pending.verified == verified { return; }
+    pub(crate) fn set_pending_rows(&mut self, rows: Vec<PendingRow>, _verified: bool, cx: &mut Context<Self>) {
+        if self.pending.rows == rows { return; }
         self.pending.fades.retain(|token, _| *token == 0
             || rows.iter().any(|row| row.group.token == *token && row.jump.is_some() && row.unavailable.is_empty()));
         self.pending.focus.retain(|token, _| rows.iter().any(|row| row.group.token == *token));
@@ -36,7 +35,10 @@ impl SidebarView {
             self.pending.focus.entry(row.group.token).or_insert_with(|| cx.focus_handle());
         }
         self.pending.rows = rows;
-        self.pending.verified = verified;
+        if self.pending.rows.is_empty() {
+            self.dismiss_pending();
+            self.pending.fades.clear();
+        }
         cx.notify();
     }
 
@@ -97,9 +99,9 @@ impl SidebarView {
 
     pub(super) fn render_pending(&mut self, layout: FooterLayout, height: f32, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if !self.tree.is_backend() || self.motion.mode() != SidebarMode::Sessions || layout.footer_height < 22. { return None; }
-        let disabled = self.panel_open || self.session_marks_blocked || self.motion.is_animating();
-        let open = self.pending.open && !disabled;
         let count = self.pending.rows.len();
+        let disabled = count == 0 || self.panel_open || self.session_marks_blocked || self.motion.is_animating();
+        let open = self.pending.open && !disabled;
         let now = self.now;
         let forced = self.forced_colors;
         let mut visual = |key| {
@@ -114,7 +116,7 @@ impl SidebarView {
                     || event.keystroke.modifiers.modified() { return; }
                 match event.keystroke.key.as_str() {
                     "escape" if this.pending.open => this.close_pending(window, cx),
-                    "down" if this.pending.trigger.is_focused(window) && !this.pending.open => {
+                    "down" if this.pending.trigger.is_focused(window) && !this.pending.open && !this.pending.rows.is_empty() => {
                         this.pending.open = true;
                         cx.notify();
                     }
@@ -142,29 +144,29 @@ impl SidebarView {
             }))
             .child(div().id("pending-trigger-hit").absolute().right(px(5.)).top(px(top))
                 .w(px(36.)).h(px(layout.footer_height))
-                .on_hover(cx.listener(|this, over, window, cx| this.pending_hover(0, *over, window, cx)))
+                .when(count > 0, |d| d.on_hover(cx.listener(|this, over, window, cx| this.pending_hover(0, *over, window, cx))))
                 .child(Button::new("pending-trigger").size_full().rounded_full().bg(visual(0)).disabled(disabled)
                     .track_focus(&self.pending.trigger).aria_expanded(open)
-                    .accessibility_label(format!("待处理请求：{count} 个会话{}", if self.pending.verified { "" } else { "，快照未确认" }))
+                    .accessibility_label(if count == 0 { "待处理请求".into() } else { format!("待处理请求：{count} 个会话") })
                     .text_size(px(12.)).text_color(ink).focus_visible(|s| s.border_2().border_color(rgb(0xffffff)))
                     .child(div().size(px(6.)).rounded_full()
                         .bg(rgb(if self.forced_colors { 0xffffff } else if count == 0 { 0xa1a7aa } else { 0x7acfff })))
                     .on_click(cx.listener(|this, event, window, cx| {
-                        if !primary_activation(event) || !this.pending_enabled(window, cx) { return; }
+                        if !primary_activation(event) || !this.pending_enabled(window, cx) || this.pending.rows.is_empty() { return; }
                         if this.pending.open { this.close_pending(window, cx); }
                         else { this.pending.open = true; cx.notify(); }
                     }))));
         if open && top > 48. {
             let enabled = self.pending.scroll.clone();
-            let status = if !self.pending.verified { Some("待处理快照尚未确认") }
-                else if count == 0 { Some("暂无待处理请求") } else { None };
             let mut items = footer_scroll("pending-scroll", top, &enabled);
             for row in &self.pending.rows {
                 let token = row.group.token;
                 let jump = row.jump.clone();
                 let available = jump.is_some() && row.unavailable.is_empty();
                 let counts = format!("权限 {} · 提问 {}", row.group.counts.permissions, row.group.counts.questions);
-                let meta = format!("{counts}{}", row.unavailable);
+                // The original unavailable fact still gates the row; routine
+                // connection/verification captions do not occupy its metadata.
+                let meta = counts;
                 let label = format!("{}，{}，{meta}", row.title, row.group.scope.cwd);
                 let body = footer_row(&row.title, &row.group.scope.cwd)
                     .child(div().text_size(px(11.)).child(meta));
@@ -182,7 +184,7 @@ impl SidebarView {
                             }
                         }))));
             }
-            region = region.child(footer_popover("pending-list", height - top + 4., self.forced_colors, status, items)
+            region = region.child(footer_popover("pending-list", height - top + 4., self.forced_colors, items)
                 .track_focus(&self.pending.list).tab_stop(false));
         }
         Some(region)
@@ -201,11 +203,10 @@ fn footer_row(title: &str, meta: &str) -> Div {
         .child(div().truncate().text_size(px(11.)).child(meta.to_owned()))
 }
 
-fn footer_popover(id: &'static str, bottom: f32, forced: bool, status: Option<&str>, items: Stateful<Div>) -> Stateful<Div> {
+fn footer_popover(id: &'static str, bottom: f32, forced: bool, items: Stateful<Div>) -> Stateful<Div> {
     div().id(id).absolute().bottom(px(bottom)).left(px(4.)).right(px(4.)).block_mouse_except_scroll()
         .rounded(px(7.)).when(forced, |d| d.bg(rgb(0x000000)))
         .when(!forced, |d| d.child(surface(SurfaceLevel::Raised, 7.)))
         .text_color(rgb(if forced { 0xffffff } else { 0xe8f4f5 }))
-        .children(status.map(|text| div().p(px(5.)).text_size(px(11.)).child(text.to_owned())))
         .child(items)
 }

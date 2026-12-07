@@ -10,3 +10,4 @@ pub(crate) use corner_lights::{chamfered_rect_points, orange_corner_lights, oran
 pub use glass_button::{ButtonGeometry, GlassButtonState};
 pub use icons::{ControlIcon, control_icon, paint_icon};
 pub use scroll::{SmoothScrollHandle, precise_scroll};
+pub(crate) use scroll::wheel_boundary;

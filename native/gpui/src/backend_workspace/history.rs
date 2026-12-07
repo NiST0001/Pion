@@ -9,10 +9,16 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 pub(super) struct HistoryNavigation {
     selection: Option<u64>,
     index_attempt: Option<String>,
-    active: history_rail::ActiveEntry,
-    cache: RefCell<Option<(u64, Arc<HistoryIndex>)>>,
+    active: Option<(u64, history_rail::ActiveEntry)>,
+    cache: RefCell<Option<RailIndex>>,
     jump: Rc<RefCell<Option<history_rail::Jump>>>,
     index_read: Option<(u64, u64, HistoryReadingGesture)>,
+}
+
+struct RailIndex {
+    ticket: u64,
+    display_ticket: u64,
+    index: Arc<HistoryIndex>,
 }
 
 #[derive(Default)]
@@ -42,7 +48,7 @@ impl HistoryNavigation {
         if self.selection == next { return false; }
         self.selection = next;
         self.index_attempt = None;
-        self.active = history_rail::ActiveEntry::Retired;
+        self.active = None;
         self.cache.get_mut().take();
         self.jump.borrow_mut().take();
         // Keep the in-flight ticket until its real completion; no late adoption.
@@ -51,18 +57,74 @@ impl HistoryNavigation {
 
     pub(super) fn rail(&self, browser: &HistoryBrowser, selection: u64) -> Option<history_rail::Projection> {
         if self.selection != Some(selection) || !browser.loaded() { return None; }
-        let (index, ticket) = (browser.index()?, browser.index_ticket()?);
-        if index.landmarks.len() < 2 { return None; }
         let mut cache = self.cache.borrow_mut();
-        if cache.as_ref().is_none_or(|(current, _)| *current != ticket) {
-            *cache = Some((ticket, Arc::new(index.clone())));
-        }
-        Some(history_rail::Projection { selection, ticket, index: cache.as_ref()?.1.clone(),
-            active: self.active.clone(), busy: browser.pending() && !browser.is_complete_mode(), jump: self.jump.clone() })
+        let (active, busy) = if let Some((ticket, index)) = browser.index_ticket().zip(browser.index()) {
+            if index.landmarks.len() < 2 { cache.take(); return None; }
+            if cache.as_ref().is_none_or(|old| old.ticket != ticket) {
+                let display_ticket = cache.as_ref().filter(|old| browser.last_complete_reused()
+                    && Arc::ptr_eq(&old.index.landmarks, &index.landmarks)).map_or(ticket, |old| old.display_ticket);
+                // Even verified display reuse receives a fresh activation ticket.
+                *cache = Some(RailIndex { ticket, display_ticket, index: Arc::new(index.clone()) });
+            }
+            let active = self.active.as_ref().filter(|(t, _)| *t == ticket)
+                .map_or(history_rail::ActiveEntry::Pending, |(_, active)| active.clone());
+            (active, browser.pending() && !browser.is_complete_mode())
+        } else if browser.is_complete_mode() && browser.completed_read_ticket() == Some(cache.as_ref()?.ticket) {
+            // The same selected document remains displayed while its complete
+            // source is re-certified. The cached index serves the rail alone.
+            (history_rail::ActiveEntry::SourcePending, true)
+        } else { return None; };
+        let RailIndex { ticket, display_ticket, index } = cache.as_ref()?;
+        Some(history_rail::Projection { selection, ticket: *ticket, display_ticket: *display_ticket,
+            index: index.clone(), active, busy, jump: self.jump.clone() })
     }
 }
 
 impl Workspace {
+    pub(super) fn guard_history_completion(&mut self, ticket: u64, index: bool, visible: bool, allowed: bool,
+        content: &Entity<MainView>, cx: &App) {
+        self.reading.guard_history_reply(&mut self.chat, ticket, content, visible, cx);
+        if index {
+            self.guard_history_index(ticket, allowed, content, cx);
+            return;
+        }
+        let Some(flight) = self.page.get_mut(&ticket) else { return; };
+        let view = content.read(cx);
+        let viewport = view.history_viewport(&flight.route);
+        if matches!(&flight.guard, PageGuard::Edge(_))
+            && let (Some((before, offset)), Some((bounds, now))) = (flight.viewport, viewport)
+            && before == bounds
+            && let HistoryPlacement::Preserve { relative_y, .. } = &mut flight.placement {
+            *relative_y += now.y - offset.y;
+            flight.viewport = viewport;
+        }
+        let scope_current = self.chat.selection_revision() == flight.selection
+            && self.chat.route() == Some(flight.route.as_str());
+        let complete = self.chat.history().is_some_and(|browser| browser.is_complete_mode());
+        let placement_current = allowed && flight.guard.current(view, &flight.route)
+            && (complete || viewport == flight.viewport);
+        if !scope_current || (!complete && !placement_current) {
+            self.chat.retire_history_page(ticket);
+        }
+        if !scope_current || !placement_current {
+            // Retire the old movement, not a still-current complete branch.
+            self.page.remove(&ticket);
+        }
+    }
+
+    pub(super) fn finish_history_completion(&mut self, ticket: u64, index: bool, accepted: bool, current: bool,
+        visible: bool, content: &Entity<MainView>, cx: &App) {
+        self.reading.history_event(&self.chat, ticket, index, accepted, current);
+        if index {
+            self.finish_history_index(ticket, accepted && current, content, cx);
+        } else if let Some(flight) = self.page.remove(&ticket)
+            && accepted && current && visible && self.chat.selection_revision() == flight.selection
+            && self.chat.route() == Some(flight.route.as_str()) && flight.guard.current(content.read(cx), &flight.route)
+            && (!flight.guard.is_bottom() || self.chat.history().is_some_and(|browser| browser.loaded() && !browser.can_newer())) {
+            self.placement = Some(flight);
+        }
+    }
+
     /// Load the side rail after an optional one-shot source rebase and reading
     /// restoration. Actual read failures remain latched; no polling retry.
     pub(super) fn prefetch_history_index(&mut self, allowed: bool, content: &Entity<MainView>, cx: &App) -> bool {
@@ -159,9 +221,12 @@ impl Workspace {
         let route = self.chat.route();
         let browser = self.chat.history();
         let active = if allowed {
-            route.zip(browser).filter(|(_, browser)| browser.index().is_some())
-                .map(|(route, browser)| view.history_active_entry(route, !browser.can_newer())).unwrap_or_default()
-        } else { history_rail::ActiveEntry::Retired };
+            route.zip(browser).and_then(|(route, browser)| {
+                let ticket = browser.index_ticket()?;
+                (self.history_navigation.cache.borrow().as_ref()?.ticket == ticket)
+                    .then(|| (ticket, view.history_active_entry(route, !browser.can_newer())))
+            })
+        } else { None };
         changed |= self.history_navigation.active != active;
         self.history_navigation.active = active;
         let (Some(input), Some(route), Some(browser)) = (edge, route, browser) else { return changed; };
@@ -211,12 +276,11 @@ impl Workspace {
         }
     }
 
-    pub(super) fn finish_history_index(&mut self, ticket: u64, accepted: bool, content: &Entity<MainView>, cx: &App) {
-        if self.history_navigation.index_read.is_none_or(|(t, _, _)| t != ticket) { return; }
-        self.history_navigation.index_read = None;
-        if !accepted { return; }
-        let (Some(route), Some(browser)) = (self.chat.route(), self.chat.history()) else { return; };
-        self.history_navigation.active = content.read(cx).history_active_entry(route, !browser.can_newer());
+    pub(super) fn finish_history_index(&mut self, ticket: u64, _accepted: bool, _content: &Entity<MainView>, _cx: &App) {
+        if self.history_navigation.index_read.is_some_and(|(t, _, _)| t == ticket) {
+            self.history_navigation.index_read = None;
+        }
+        // The next measured frame under the published index supplies its lamp.
     }
 
     pub(super) fn reset_history_navigation(&mut self) { self.history_navigation = HistoryNavigation::default(); }

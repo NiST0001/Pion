@@ -57,7 +57,7 @@ impl Workspace {
 
     fn clone_source_busy(&self, cx: &App) -> bool {
         self.slash_modes.busy() || self.commands.pending() || self.models.pending() || self.chat.mutation_pending()
-            || self.chat.busy() || self.chat.send_unknown() || self.chat.stop_unknown() || self.chat.resume_unknown()
+            || self.chat.busy()
             || self.chat.queue_lines().is_some_and(|queue| !queue.is_empty()) || self.panel.read(cx).resolution_pending()
             || self.media.is_busy() || self.reference_preparing() || self.removed.is_some()
             || self.rewind_pending() || self.workbench_destination_pending()

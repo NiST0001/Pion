@@ -7,6 +7,10 @@ fn mode_change(shown: Option<ConversationMode>, current: Option<ConversationMode
     shown == current && current != Some(target)
 }
 
+fn yolo_target(shown: Option<bool>, current: Option<bool>) -> Option<bool> {
+    shown.filter(|value| Some(*value) == current).map(|enabled| !enabled)
+}
+
 enum PickerAdmission { Reuse, Open }
 
 fn picker_navigation(control: SessionControl) -> CommandNavigation {
@@ -29,8 +33,7 @@ impl Workspace {
 
     fn status_picker_admission(&self, selection: &Selection, navigation: &CommandNavigation) -> Option<PickerAdmission> {
         if self.model_scope.as_ref() == Some(selection) && self.models.can_reuse_picker(selection, navigation) {
-            // Local presentation may follow an existing flight. Only an idle
-            // lane may fall through to runtime preparation or a new snapshot.
+            // Reopen the same page without reading or interrupting its flight.
             Some(PickerAdmission::Reuse)
         } else if !self.models.pending() && (matches!(navigation, CommandNavigation::Model { .. })
             || self.can_choose_thinking(selection)) {
@@ -38,15 +41,16 @@ impl Workspace {
         } else { None }
     }
 
-    pub(super) fn status_control_admission(&self, route: &str, freeze_draft: bool, cx: &App) -> (bool, bool, bool) {
+    pub(super) fn status_control_admission(&self, route: &str, freeze_draft: bool, cx: &App) -> (bool, bool, bool, bool) {
         let Some(selection) = self.status_selection(route, cx).filter(|_| !freeze_draft) else {
-            return (false, false, false);
+            return (false, false, false, false);
         };
         let can_mode = !self.models.pending() && self.chat.status_can_mode()
             && (selection.target.session_path.is_none() || self.slash_idle_saved_session(selection, cx));
         let can_model = self.status_picker_admission(selection, &picker_navigation(SessionControl::Model)).is_some();
         let can_think = self.status_picker_admission(selection, &picker_navigation(SessionControl::Thinking)).is_some();
-        (can_mode, can_model, can_think)
+        let can_yolo = can_mode && self.chat.current_yolo().is_some();
+        (can_mode, can_model, can_think, can_yolo)
     }
 
     pub(crate) fn session_control(&mut self, request: &SessionControlRequest, content: &Entity<MainView>,
@@ -65,6 +69,16 @@ impl Workspace {
         }).cloned() else { return; };
         let navigation = match request.control {
             SessionControl::Model | SessionControl::Thinking => picker_navigation(request.control),
+            SessionControl::Yolo => {
+                let Some(mode) = request.mode.filter(|mode| self.chat.current_mode() == Some(*mode)) else { return; };
+                let Some(enabled) = yolo_target(request.yolo, self.chat.current_yolo()) else { return; };
+                if self.models.pending() || !self.chat.status_can_mode() || !self.slash_idle_saved_session(&selection, cx)
+                    || content.update(cx, |view, cx| view.navigation_blocked(window, cx, true)) { return; }
+                self.retire_command_display();
+                self.retire_inline_references(cx);
+                self.status_yolo_target(selection, mode, enabled, content, window, cx);
+                return;
+            }
             SessionControl::Build | SessionControl::Plan => {
                 let target = if request.control == SessionControl::Plan { ConversationMode::Plan } else { ConversationMode::Build };
                 let current = self.chat.current_mode();
@@ -81,7 +95,7 @@ impl Workspace {
                     self.status_mode_target(selection, current, target, content, window, cx);
                 } else {
                     self.command_notice = self.chat.choose_draft_mode(&selection, target).err()
-                        .map(|_| "新会话模式暂不可选择，草稿已保留。".into());
+                        .map(|_| "新会话模式暂不可选择。".into());
                     self.dirty = true;
                 }
                 return;

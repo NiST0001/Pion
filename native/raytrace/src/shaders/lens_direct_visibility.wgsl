@@ -270,6 +270,13 @@ fn direct_next_wall(y0: f32, y1: f32, rows: vec4f) -> f32 {
     return next;
 }
 
+fn direct_clear_scopes(lamp: vec4f, gap: vec2f, spill: array<vec2f, CHAT_SCOPE_COUNT>) -> f32 {
+    if (spill[1].x >= spill[1].y) { return direct_clear_width(lamp,gap,spill[0]); }
+    let left = vec2f(gap.x,min(gap.y,spill[1].x));
+    let right = vec2f(max(gap.x,spill[1].y),gap.y);
+    return direct_clear_width(lamp,left,spill[0]) + direct_clear_width(lamp,right,spill[0]);
+}
+
 // Conservative candidates at final target resolution. This is independent
 // of the replay admission, render scale, strength of R, and material opacity.
 // Only pixels reached by a live source enter the suffix search.
@@ -298,8 +305,8 @@ fn direct_visible_coverage(source: DirectSource, spot: vec2f, extent: f32, squar
     let aperture_lo = max(vec2f(-extent),source.lo-spot);
     let aperture_hi = min(vec2f(extent),source.hi-spot);
     var live = vec2u(0u);
-    var scoped = vec2u(0u);
-    var composer: ChatComposerClip;
+    var scoped: array<vec2u, CHAT_SCOPE_COUNT>;
+    var clips: array<ChatComposerClip, CHAT_SCOPE_COUNT>;
     var pending = candidates;
     while (any(pending != vec2u(0u))) {
         let i = direct_pop(&pending);
@@ -308,15 +315,22 @@ fn direct_visible_coverage(source: DirectSource, spot: vec2f, extent: f32, squar
         if (any(pane.lo >= pane.hi)) { continue; }
         let kind = lens_coverage_kind(pane.center,pane.shape,pane.lo,pane.hi);
         if (kind == 0u) { continue; }
-        var cut = 0u;
-        if (slab.half.w == CHAT_TRANSCRIPT_RAISED) {
-            composer = chat_composer_clip();
-            composer.center -= spot;
-            if (composer.live) { cut = lens_coverage_kind(composer.center,composer.shape,pane.lo,pane.hi); }
-            if (cut == 2u) { continue; }
-            if (cut == 1u) { scoped[i/32u] |= 1u << (i%32u); }
+        var partial = false;
+        var hidden = false;
+        for (var scope = 0u; scope < CHAT_SCOPE_COUNT; scope++) {
+            if (!chat_scope_applies(slab, scope)) { continue; }
+            var clip = chat_scope(scope);
+            clip.center -= spot;
+            let cut = chat_composer_coverage(clip,pane.lo,pane.hi);
+            if (cut == 2u) { hidden = true; break; }
+            if (cut == 1u) {
+                partial = true;
+                clips[scope] = clip;
+                scoped[scope][i/32u] |= 1u << (i%32u);
+            }
         }
-        if (cut == 0u && kind == 2u && all(pane.lo == aperture_lo) && all(pane.hi == aperture_hi)) { return 0.0; }
+        if (hidden) { continue; }
+        if (!partial && kind == 2u && all(pane.lo == aperture_lo) && all(pane.hi == aperture_hi)) { return 0.0; }
         live[i/32u] |= 1u << (i%32u);
     }
     if (all(live == vec2u(0u))) { return coverage; }
@@ -335,10 +349,10 @@ fn direct_visible_coverage(source: DirectSource, spot: vec2f, extent: f32, squar
     let yrange = vec2f(aperture_lo.y,aperture_hi.y);
     let left_rows = direct_wall_rows(s,f,aperture_lo.x,yrange);
     let right_rows = direct_wall_rows(s,f,aperture_hi.x,yrange);
-    let has_scope = any(scoped != vec2u(0u));
-    var composer_y = vec2f(0.0);
-    if (has_scope) {
-        composer_y = lens_coverage_span(composer.center,composer.shape,aperture_lo,aperture_hi,1u);
+    var scope_y: array<vec2f, CHAT_SCOPE_COUNT>;
+    for (var scope = 0u; scope < CHAT_SCOPE_COUNT; scope++) {
+        let clip = clips[scope];
+        if (clip.live) { scope_y[scope] = lens_coverage_span(clip.center,clip.shape,aperture_lo,aperture_hi,1u); }
     }
     var y0 = aperture_lo.y;
     var total = 0.0;
@@ -352,14 +366,16 @@ fn direct_visible_coverage(source: DirectSource, spot: vec2f, extent: f32, squar
         for (var k = 1u; k < 8u; k++) {
             y1 = direct_next(y0,y1,mix(aperture_lo.y,aperture_hi.y,f32(k)*0.125));
         }
-        if (has_scope) {
-            y1 = direct_next(y0,y1,composer_y.x);
-            y1 = direct_next(y0,y1,composer_y.y);
-            y1 = lens_silhouette_next_cut(composer.center,composer.shape,aperture_lo,aperture_hi,y0,y1);
+        for (var scope = 0u; scope < CHAT_SCOPE_COUNT; scope++) {
+            let clip = clips[scope];
+            if (!clip.live) { continue; }
+            y1 = direct_next(y0,y1,scope_y[scope].x);
+            y1 = direct_next(y0,y1,scope_y[scope].y);
+            y1 = lens_silhouette_next_cut(clip.center,clip.shape,aperture_lo,aperture_hi,y0,y1);
             for (var i = 0u; i < 2u; i++) {
-                let x = composer.center.x + select(-1.0,1.0,i == 1u)*composer.shape.half_size.x;
+                let x = clip.center.x + select(-1.0,1.0,i == 1u)*clip.shape.half_size.x;
                 if (x > aperture_lo.x && x < aperture_hi.x) {
-                    let ys = lens_coverage_span(composer.center,composer.shape,vec2f(x,aperture_lo.y),vec2f(x,aperture_hi.y),1u);
+                    let ys = lens_coverage_span(clip.center,clip.shape,vec2f(x,aperture_lo.y),vec2f(x,aperture_hi.y),1u);
                     y1 = direct_next_wall(y0,y1,direct_wall_rows(s,f,x,ys));
                 }
             }
@@ -368,8 +384,10 @@ fn direct_visible_coverage(source: DirectSource, spot: vec2f, extent: f32, squar
         while (any(pending != vec2u(0u))) {
             let i = direct_pop(&pending);
             let pane = direct_pane(u.chat_patches[i],spot,aperture_lo,aperture_hi,plane);
-            if ((scoped[i/32u] & (1u << (i%32u))) != 0u) {
-                y1 = lens_silhouette_next_cut(composer.center,composer.shape,pane.lo,pane.hi,y0,y1);
+            for (var scope = 0u; scope < CHAT_SCOPE_COUNT; scope++) {
+                if ((scoped[scope][i/32u] & (1u << (i%32u))) == 0u) { continue; }
+                let clip = clips[scope];
+                y1 = lens_silhouette_next_cut(clip.center,clip.shape,pane.lo,pane.hi,y0,y1);
             }
             // Restrict the endpoints to this footprint's horizontal span.
             let span = lens_coverage_span(pane.center,pane.shape,pane.lo,pane.hi,1u);
@@ -398,51 +416,63 @@ fn direct_visible_coverage(source: DirectSource, spot: vec2f, extent: f32, squar
             // Sort the covered chords, then consume their union just once.
             // At a given XY any nearer popup section suffices, even if a
             // second popup overlaps it or the center belongs to another face.
-            var composer_chord = vec2f(0.0);
-            if (has_scope && y >= composer_y.x && y <= composer_y.y) {
-                composer_chord = lens_coverage_span(composer.center,composer.shape,
-                    vec2f(aperture_lo.x,y),vec2f(aperture_hi.x,y),0u);
+            var scope_chords: array<vec2f, CHAT_SCOPE_COUNT>;
+            for (var scope = 0u; scope < CHAT_SCOPE_COUNT; scope++) {
+                let clip = clips[scope];
+                if (clip.live && y >= scope_y[scope].x && y <= scope_y[scope].y) {
+                    scope_chords[scope] = lens_coverage_span(clip.center,clip.shape,
+                        vec2f(aperture_lo.x,y),vec2f(aperture_hi.x,y),0u);
+                }
             }
-            var cuts: array<vec2f,CHAT_CAPACITY>;
+            // Each slab contributes its original start plus, at most, a
+            // tail per shared scope endpoint. Merge tails with equal starts.
+            var cuts: array<vec2f, CHAT_CAPACITY>;
+            var spill: array<vec2f, CHAT_SCOPE_COUNT>;
             var count = 0u;
-            // Every split across the Composer produces the same right-hand
-            // start. Merge those tails so each slab still needs one slot.
-            var spill = vec2f(composer_chord.y);
             pending = live;
             while (any(pending != vec2u(0u))) {
                 let index = direct_pop(&pending);
                 let pane = direct_pane(u.chat_patches[index],spot,aperture_lo,aperture_hi,plane);
                 if (y < pane.lo.y || y >= pane.hi.y) { continue; }
-                var chord = lens_coverage_span(pane.center,pane.shape,
+                let chord = lens_coverage_span(pane.center,pane.shape,
                     vec2f(pane.lo.x,y),vec2f(pane.hi.x,y),0u);
                 if (chord.y <= chord.x) { continue; }
-                if (composer_chord.x < composer_chord.y && (scoped[index/32u] & (1u << (index%32u))) != 0u) {
-                    if (chord.x < composer_chord.x) {
-                        spill.y = max(spill.y,chord.y);
-                        chord.y = min(chord.y,composer_chord.x);
-                    } else {
-                        chord.x = max(chord.x,composer_chord.y);
+                var parts = array<vec2f, 3>(chord, vec2f(0.0), vec2f(0.0));
+                for (var scope = 0u; scope < CHAT_SCOPE_COUNT; scope++) {
+                    let cut = scope_chords[scope];
+                    if (cut.x >= cut.y || (scoped[scope][index/32u] & (1u << (index%32u))) == 0u) { continue; }
+                    for (var j = 0u; j <= scope; j++) {
+                        let part = parts[j];
+                        if (part.x >= part.y || cut.x >= part.y || cut.y <= part.x) { continue; }
+                        parts[j].y = min(part.y, cut.x);
+                        if (cut.y < part.y) { parts[scope + 1u] = vec2f(cut.y, part.y); }
                     }
                 }
-                if (chord.y <= chord.x) { continue; }
+                for (var scope = 0u; scope < CHAT_SCOPE_COUNT; scope++) {
+                    let tail = parts[scope + 1u];
+                    let old = spill[scope];
+                    if (tail.x < tail.y && (old.x >= old.y || tail.y > old.y)) { spill[scope] = tail; }
+                }
+                let head = parts[0];
+                if (head.y <= head.x) { continue; }
                 var i = count;
                 while (i > 0u) {
-                    if (cuts[i-1u].x <= chord.x) { break; }
+                    if (cuts[i-1u].x <= head.x) { break; }
                     cuts[i] = cuts[i-1u];
                     i--;
                 }
-                cuts[i] = chord;
+                cuts[i] = head;
                 count++;
             }
             var end = aperture_lo.x;
             var clear = 0.0;
             for (var i = 0u; i < count; i++) {
                 let gap = vec2f(end,cuts[i].x);
-                clear += direct_clear_width(lamp,gap,spill);
+                clear += direct_clear_scopes(lamp,gap,spill);
                 end = max(end,cuts[i].y);
             }
             let tail = vec2f(end,aperture_hi.x);
-            clear += direct_clear_width(lamp,tail,spill);
+            clear += direct_clear_scopes(lamp,tail,spill);
             visible += min(width,clear)*weight;
         }
         y0 = y1;

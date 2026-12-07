@@ -875,13 +875,13 @@ describe('AgentBridge latest history window', () => {
     const leafId = entries.at(-1)?.id ?? null
     const path = join(h.backend.cwd, 'history.jsonl')
     const open = vi.fn(async () => ({
+      getSessionFile: () => path,
       getEntries: () => [...entries, ...abandoned] as unknown as SessionEntry[],
-      getBranch: () => entries as unknown as SessionEntry[],
+      getBranch: () => [...entries] as unknown as SessionEntry[],
+      getEntryCount: () => entries.length + abandoned.length,
       getLeafId: () => leafId
     }))
-    Object.assign(h.bridge, {
-      resolveListedSession: vi.fn(async () => path), openCurrentSessionManager: open
-    })
+    Object.assign(h.bridge, { openCurrentSessionManager: open })
     return { entries, leafId, page: (before?: number, limit?: number) => h.bridge.getEntriesPage(before, limit, path),
       index: () => h.bridge.getHistoryIndex(path) }
   }

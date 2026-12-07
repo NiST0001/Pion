@@ -1,10 +1,11 @@
 //! GPUI owns the window, input/IME and presentation; raytrace supplies the material.
 use std::{cell::{Cell, RefCell}, collections::BTreeMap, future::{Future, poll_fn}, path::PathBuf,
     pin::{Pin, pin}, rc::Rc, sync::Arc, task::Poll, time::{Duration, Instant}};
-use gpui::{prelude::*, canvas, div, px, rgb, size, App, Bounds, Context, DispatchPhase, Entity, FocusHandle, KeyDownEvent,
+use gpui::{prelude::*, canvas, div, px, rgb, size, AnyElement, App, Bounds, Context, DispatchPhase, ElementId, Entity, FocusHandle,
+    GlobalElementId, InspectorElementId, KeyDownEvent, LayoutId,
     MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
     ScrollEvent, Size, Window, WindowBounds, WindowOptions, WindowingModes};
-use gpui_wgpu::{register_frame_underlay, DeviceErrorState, FramePhase, TextOutline, TitleGlow, UnderlayFrame, wgpu};
+use gpui_wgpu::{register_frame_underlay, DeviceErrorState, FramePhase, SenderGlow, TextOutline, TitleGlow, UnderlayFrame, wgpu};
 use raw_window_handle::HasWindowHandle;
 use pion_raytrace_lab::{appearance::SettingsSnapshot, dot_matrix::DotAnimation, glass_surface::{ChatGlassSurface, GlassSurface}, ui_material::{UiEmission, UiLight, UiMaterialSnapshot}, panel::{Control, DrawCommand, Panel, PanelDraw, PanelEdit, PanelKey},
     preferences::Preferences, renderer::{RenderOptions, Renderer}};
@@ -17,8 +18,9 @@ mod oneiron_home;
 pub(crate) mod project_picker;
 #[path = "glass_window/startup.rs"]
 mod startup;
+mod shutdown;
 
-use crate::{background_image::DecodedBackground, background_video::{VideoConfig, VideoFrame, VideoSource}, composer_view::{AttachmentControl, ComposerBounds, MainView}, controls::GlassButtonState, system::{file_picker::{self, LocalFilePicker, Picker}, ui_preferences::Store}};
+use crate::{background_image::DecodedBackground, background_video::{VideoConfig, VideoFrame, VideoSource}, composer_view::{AttachmentControl, ComposerBounds, MainView}, controls::GlassButtonState, system::{file_picker::{LocalFilePicker, Picker}, ui_preferences::Store}};
 
 use crate::{backend_chat::Selection, backend_interactions::{InlineReferenceRequest, InteractionPanel, InteractionRequest, WorkspaceAction, WorkspaceRequest},
     backend_workspace, composer_view::BackendPickedFiles, media_dialog::{MediaDialog, MediaDialogRequest}};
@@ -28,7 +30,7 @@ use crate::dot_background::{PreparedBackground, SvgPlayback, SvgRaster, Wallpape
 use crate::sidebar::{NewDraftIntent, SidebarShared, SidebarState, SidebarView};
 use crate::business_workbench::{BusinessScope, Destination};
 use pion_native_dev::{agent_client::HistoryWakeReceiver, conversation_state::ConversationTarget};
-use crate::topbar::{HeldTitle, TabId, TopbarShared, TopbarState, TopbarView, WindowControl};
+use crate::topbar::{HeldTitle, OneironNav, TabId, TopbarShared, TopbarState, TopbarView, WindowControl};
 use crate::{dock_host::DockHandle, dock_view, workspace_dock::Edge};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -42,6 +44,8 @@ type Graphics = Rc<RefCell<GraphicsState>>;
 struct GraphicsState {
     renderer: Option<Renderer>,
     gpu_watch: Option<gpui::Task<()>>,
+    gpu_paused: Option<Rc<Cell<bool>>>,
+    window: Option<gpui::AnyWindowHandle>,
     background: Option<DecodedBackground>,
     wallpaper_settings: WallpaperSettings,
     oneiron: bool,
@@ -55,6 +59,7 @@ struct GraphicsState {
     tick_pending: bool,
     gpu_errors: Option<Arc<DeviceErrorState>>,
     gpu_device: Option<wgpu::Device>,
+    gpu_identity_changed: bool,
     registration_error: Option<Rc<RefCell<Option<String>>>>,
     error_generation: u64,
     error: Option<String>,
@@ -66,7 +71,6 @@ struct GraphicsState {
     dock_close_lights: dock_view::DockCloseLights,
     project_glass: OverlayGlass,
     media_glass: OverlayGlass,
-    slash_glass: OverlayGlass,
     history_bottom_glass: OverlayGlass,
     selected_session_glass: OverlayGlass,
     session_card_glass: Rc<RefCell<Vec<ChatGlassSurface>>>,
@@ -112,9 +116,9 @@ struct LayoutInputs {
 
 struct LayoutGlass {
     ordinary: Vec<ChatGlassSurface>,
-    normal_front: Vec<(ChatGlassSurface, f32)>,
+    normal_front: Vec<(ChatGlassSurface, f32, bool)>,
     cards: Vec<ChatGlassSurface>,
-    transcript: Vec<(ChatGlassSurface, f32)>,
+    transcript: Vec<(ChatGlassSurface, f32, bool)>,
 }
 
 impl LayoutGlass {
@@ -131,14 +135,17 @@ impl LayoutGlass {
         cards: impl Iterator<Item = ChatGlassSurface> + Clone,
         publish: impl FnOnce(&[ChatGlassSurface], &[(ChatGlassSurface, f32)], &[ChatGlassSurface]) -> Result<bool, String>,
     ) -> Result<bool, String> {
-        Self::sync_scoped(previous, ordinary, front, cards, std::iter::empty(), |ordinary, front, cards, _| publish(ordinary, front, cards))
+        Self::sync_scoped(previous, ordinary, front.map(|(face, z)| (face, z, false)), cards, std::iter::empty(), |ordinary, front, cards, _| {
+            let front: Vec<_> = front.iter().map(|&(face, z, _)| (face, z)).collect();
+            publish(ordinary, &front, cards)
+        })
     }
 
     fn sync_scoped(previous: &mut Option<Self>, ordinary: impl Iterator<Item = ChatGlassSurface> + Clone,
-        normal_front: impl Iterator<Item = (ChatGlassSurface, f32)> + Clone,
+        normal_front: impl Iterator<Item = (ChatGlassSurface, f32, bool)> + Clone,
         cards: impl Iterator<Item = ChatGlassSurface> + Clone,
-        transcript: impl Iterator<Item = (ChatGlassSurface, f32)> + Clone,
-        publish: impl FnOnce(&[ChatGlassSurface], &[(ChatGlassSurface, f32)], &[ChatGlassSurface], &[(ChatGlassSurface, f32)]) -> Result<bool, String>,
+        transcript: impl Iterator<Item = (ChatGlassSurface, f32, bool)> + Clone,
+        publish: impl FnOnce(&[ChatGlassSurface], &[(ChatGlassSurface, f32, bool)], &[ChatGlassSurface], &[(ChatGlassSurface, f32, bool)]) -> Result<bool, String>,
     ) -> Result<bool, String> {
         if previous.as_ref().is_some_and(|old| ordinary.clone().eq(old.ordinary.iter().copied())
             && normal_front.clone().eq(old.normal_front.iter().copied()) && cards.clone().eq(old.cards.iter().copied())
@@ -303,6 +310,7 @@ impl GraphicsState {
         self.renderer.is_some() && self.active && !self.paused && !self.closing && !self.preferences.reduced_motion && !self.preferences.forced_colors
     }
     fn poll_video(&mut self) -> Result<(), String> {
+        if self.closing { return Ok(()); }
         let playing = self.media_playing();
         if let Some(video) = &mut self.video {
             if let Some(frame) = video.poll_frame(self.started.elapsed(), playing)? { self.pending_video = Some(frame); }
@@ -322,6 +330,7 @@ impl GraphicsState {
         if let Some(renderer) = &mut self.renderer { renderer.set_scene_time(seconds); }
     }
     fn apply(&mut self, edit: Option<PanelEdit>) {
+        if self.closing { return; }
         let Some(edit) = edit else { return; };
         self.settle_clock();
         if edit.control == Control::Paused {
@@ -368,6 +377,7 @@ impl GraphicsState {
         self.advance_attachment(window);
     }
     fn update_window(&mut self, window: &Window) {
+        if self.closing { return; }
         // A hidden window may skip prepaint entirely.
         if !self.collect_content_glass(window) { self.content_glass.borrow_mut().retire(); }
         let (logical, scale) = scroll_viewport(window);
@@ -395,7 +405,7 @@ impl GraphicsState {
     }
     // True only at the end of a complete material frame's overlay phase.
     fn draw(&mut self, frame: &mut UnderlayFrame<'_>) -> Result<bool, String> {
-        if self.closing { return Err("window graphics are closing".into()); }
+        if self.closing { return Ok(false); }
         if self.gpu_device.is_none() {
             self.gpu_device = Some((*frame.context.device).clone());
             self.gpu_errors = Some(frame.context.errors().clone());
@@ -403,6 +413,7 @@ impl GraphicsState {
         if self.format.is_none() { self.format = Some(frame.format); }
         if self.gpu_device.as_ref() != Some(frame.context.device.as_ref()) || self.format != Some(frame.format)
             || !self.gpu_errors.as_ref().is_some_and(|errors| Arc::ptr_eq(errors, frame.context.errors())) {
+            self.gpu_identity_changed = true;
             return Err("shared GPU identity changed; original resources retained".into());
         }
         if let Some(error) = self.gpu_errors.as_ref().and_then(|errors| errors.completion_error()) {
@@ -424,10 +435,10 @@ impl GraphicsState {
         let renderer = self.renderer.as_mut().expect("initialized material renderer");
         debug_assert!(renderer.uses_device(frame.context.device.as_ref()));
         if frame.phase == FramePhase::Underlay {
-            let held_title = if !self.oneiron && self.active && !self.closing && !self.panel.is_open() {
-                self.topbar.borrow().held_title
-            } else { None };
-            *frame.text_outline = native_text_outline(self.scale, self.preferences.forced_colors, held_title);
+            let glyph_feedback = self.active && !self.closing && !self.panel.is_open();
+            let held_title = if glyph_feedback && !self.oneiron { self.topbar.borrow().held_title } else { None };
+            let sender_glow = if glyph_feedback && !self.composer_hidden { self.chat_frame.borrow().sender_glow } else { None };
+            *frame.text_outline = native_text_outline(self.scale, self.preferences.forced_colors, held_title, sender_glow);
             renderer.set_oneiron_ui(self.oneiron)?;
             let inputs = &mut self.layout_inputs;
             if inputs.size != Some(frame.size) {
@@ -496,7 +507,7 @@ impl GraphicsState {
                 // The first empty snapshot still retires any default renderer inputs.
                 let chat = self.chat_frame.borrow();
                 let dividers = self.divider_glass.get();
-                let overlays = [self.slash_glass.get(), self.project_glass.get(), self.media_glass.get(), self.session_menu_glass.get()];
+                let overlays = [self.project_glass.get(), self.media_glass.get(), self.session_menu_glass.get()];
                 let popup = if Renderer::FOREGROUND_TRANSCRIPT_OPTICS && self.oneiron && !self.preferences.forced_colors
                     && !self.panel.is_open() && self.active && !self.closing {
                     single_popup(overlays)
@@ -518,13 +529,13 @@ impl GraphicsState {
                 let (normal_front, transcript) = layout_foreground(layers, budget.raised, overlays_front);
                 // Both kinds consume the shared Raised budget; only normal_front ends in the popup suffix.
                 let popup = popup.map(|face| (face, legacy_front_count + budget.raised));
-                let normalize_front = |(face, z)| (normalize_patch(face), z);
+                let normalize_front = |(face, z, body)| (normalize_patch(face), z, body);
                 LayoutGlass::sync_scoped(&mut inputs.chat, bases.take(budget.bases)
                     .chain(chat.glass.iter().take(budget.bubbles).copied())
                     .chain(chat.history_marks.iter().take(budget.marks).chain(dividers.iter().flatten()).chain(bottom.iter()).copied())
                     .map(normalize_patch), normal_front.map(normalize_front),
                     cards.iter().take(budget.cards).copied().map(normalize_patch), transcript.map(normalize_front),
-                    |patches, front, cards, transcript| renderer.set_oneiron_layout_glass_scoped(patches, front, cards, transcript))?;
+                    |patches, front, cards, transcript| renderer.set_oneiron_layout_glass_body_scoped(patches, front, cards, transcript))?;
                 // One ordered replacement per viewport, from all admitted hosts.
                 let close = self.dock_close_lights.get();
                 let forced = self.preferences.forced_colors;
@@ -550,8 +561,11 @@ impl GraphicsState {
                         .and_then(|face| frame.set_transcript_glass(
                             gpui_wgpu::TranscriptGlass { bounds: face.bounds, chamfer: px(face.corner_radius) },
                             self.scale, |bytes| renderer.admits_transcript_source(bytes)).map(|rect| (rect, 0))));
+                let bar_source = topbar.replay_crop.filter(|_| self.oneiron && !forced)
+                    .and_then(|bounds| frame.add_topbar_glass(bounds, self.scale,
+                        |rect, _| renderer.admits_topbar_transcript_source(rect, source)));
                 // Never replay a resolved status-tick cache containing an old transcript.
-                let dirty = source.is_some() || renderer.had_transcript_source() || renderer.needs_frame(moving);
+                let dirty = source.is_some() || bar_source.is_some() || renderer.had_transcript_source() || renderer.needs_frame(moving);
                 let cacheable = !dirty && self.static_wallpaper && self.status_animating && !forced
                     && !self.page_animating && !sidebar.animating && !topbar.animating
                     && !control.needs_frame() && !self.panel.is_open()
@@ -560,9 +574,9 @@ impl GraphicsState {
                 let scale = self.scale;
                 let (context, target, view) = (frame.context, frame.target, frame.view);
                 let reused = self.underlay.draw(&context.device, &context.queue, target, view, cacheable, dirty,
-                    |target, view| if let Some((rect, owner)) = source {
-                        renderer.render_into_with_glass_replay(moving, &PanelDraw::default(), scale, forced, target, view,
-                            rect, owner, |encoder, source| frame.paint_transcript_source(encoder, source).map_err(|e| format!("{e:#}")))?;
+                    |target, view| if source.is_some() || bar_source.is_some() {
+                        renderer.render_into_with_local_replays(moving, &PanelDraw::default(), scale, forced, target, view,
+                            source, bar_source, |encoder, source| frame.paint_transcript_source(encoder, source).map_err(|e| format!("{e:#}")))?;
                         let (hdr, guide, reflected) = renderer.transcript_planes().ok_or("missing accepted replay optics")?;
                         frame.finish_transcript_glass(hdr, guide, reflected);
                         Ok(())
@@ -615,49 +629,6 @@ impl GraphicsState {
         !self.closing && !self.preferences.forced_colors && self.error.is_none()
             && (self.page_animating || self.topbar.borrow().animating || self.sidebar.borrow().animating || self.panel.motion_animating() || self.attachment.borrow().needs_frame() || self.pending_video.is_some() || self.moving() || ((self.video.is_none() || self.video_has_frame) && self.renderer.as_ref().is_some_and(|r| r.needs_frame(false))))
     }
-    /// Synchronous barrier: an unknown completion retains this call stack, App and native window.
-    fn finish(&mut self) {
-        if self.finished { return; }
-        self.closing = true;
-        self.content_glass.borrow_mut().retire();
-        self.cancel_panel();
-        if let Err(error) = self.ui_store.finish() { retain_unknown(&error); }
-        if let Some(video) = &mut self.video {
-            if let Err(error) = video.finish_blocking() { retain_unknown(&error); }
-            let error = video.error();
-            if let Some(error) = error { self.fail(error); }
-        }
-        let completion = if let Some(error) = self.gpu_errors.as_ref().and_then(|errors| errors.completion_error()) { Err(error) }
-            else if let Some(renderer) = &self.renderer { renderer.finish() }
-            else if let Some((device, errors)) = self.gpu_device.as_ref().zip(self.gpu_errors.as_ref()) {
-                errors.poll(device, wgpu::PollType::wait_indefinitely(), "GPUI shell finish").map(|_| None)
-            } else { Ok(None) };
-        match completion {
-            Ok(error) => { if let Some(error) = error { self.fail(error); } }
-            Err(error) => self.retain_gpu_unknown(&error),
-        }
-        if let Some(errors) = &self.gpu_errors {
-            if let Some(error) = errors.completion_error() { self.retain_gpu_unknown(&error); }
-            let error = errors.observe_error(&mut self.error_generation);
-            if let Some(error) = error { self.fail(error); }
-        }
-        // Drop our shared GPU handles while GPUI still owns the Wayland display.
-        self.underlay.texture.take();
-        self.renderer.take();
-        self.gpu_device.take();
-        self.finished = true;
-    }
-    fn retain_gpu_unknown(&self, error: &str) -> ! {
-        if let Some(renderer) = self.renderer.as_ref().filter(|_| !self.preferences.forced_colors) {
-            let p = renderer.material_progress();
-            eprintln!("[pion-native] ordinary material: submit_calls={} submit_returns={} last_observed_queue_idle_after={:?}; first_material_present_return_logged={}",
-                p.submit_calls, p.submit_returns, p.last_observed_idle, self.reported_frame);
-        }
-        if !self.preferences.forced_colors {
-            eprintln!("[pion-native] GPU fault: for a separate compatibility launch, try PION_NATIVE_FORCED_COLORS=1 (still requires a working GPU)");
-        }
-        retain_unknown(error)
-    }
 }
 
 fn clear_frame(frame: &UnderlayFrame<'_>) {
@@ -670,11 +641,12 @@ fn clear_frame(frame: &UnderlayFrame<'_>) {
     frame.context.queue.submit(Some(encoder.finish()));
 }
 
-fn native_text_outline(scale: f32, forced_colors: bool, held_title: Option<HeldTitle>) -> Option<TextOutline> {
-    // The title effect is confined to the foreground glyph pass. It never
-    // becomes a light in the glass renderer or dirties its layout inputs.
+fn native_text_outline(scale: f32, forced_colors: bool, held_title: Option<HeldTitle>, sender_glow: Option<SenderGlow>) -> Option<TextOutline> {
+    // Both scopes only affect atlas glyphs. The sender measurement is already
+    // snapped to physical pixels to match its glyph clip.
     (!forced_colors).then(|| TextOutline {
         radius: scale,
+        sender_glow,
         title_glow: held_title.map(|title| {
             let rim = gpui::rgb(pion_raytrace_lab::ui_material::UI_BLUE_SRGB);
             TitleGlow { bounds: title.bounds.map(|edge| edge * scale), strength: title.strength,
@@ -683,22 +655,20 @@ fn native_text_outline(scale: f32, forced_colors: bool, held_title: Option<HeldT
     })
 }
 
-fn retain_unknown(error: &str) -> ! {
-    eprintln!("[pion-native] {error}; retaining PID {} and its GPUI/GPU resources", std::process::id());
-    loop { std::thread::park(); }
-}
-
 const WORKSPACE_KEYS: &str = "PionGlassWorkspace";
 const TAB_KEYS: &str = "PionGlassTabKeys";
 
-fn workspace_tab_bindings() -> Vec<gpui::KeyBinding> {
-    ["tab", "shift-tab", "ctrl-tab"].into_iter().flat_map(|key| {
-        // GPUI resolves keymap actions before raw capture. Reserve the
-        // workspace chords here, including at Input's deeper context.
-        [TAB_KEYS, "PionGlassTabKeys > Input"].map(|context| {
+pub(super) fn workspace_tab_bindings() -> Vec<gpui::KeyBinding> {
+    ["tab", "shift-tab"].into_iter().flat_map(|key| {
+        // GPUI resolves bindings before raw capture. Suppress Root focus
+        // traversal, leaving Input's deeper Tab bindings intact and the
+        // terminal grid's raw Tab handlers reachable.
+        [TAB_KEYS, "PionTerminal"].map(|context| {
             gpui::KeyBinding::new(key, gpui::NoAction, Some(context))
         })
-    }).chain(std::iter::once(gpui::KeyBinding::new(
+    }).chain([TAB_KEYS, "PionGlassTabKeys > Input"].map(|context| {
+        gpui::KeyBinding::new("ctrl-tab", gpui::NoAction, Some(context))
+    })).chain(std::iter::once(gpui::KeyBinding::new(
         "ctrl-tab", gpui::NoAction, Some("PionProjectSearch > Input"),
     ))).chain(["up", "down", "enter", "tab", "escape"].into_iter().map(|key| {
         // The measured command popup adds this ancestor only to a live editor.
@@ -707,6 +677,27 @@ fn workspace_tab_bindings() -> Vec<gpui::KeyBinding> {
         [crate::backend_interactions::MODEL_KEYS, "PionModelDrawer > Input"].map(|context|
             gpui::KeyBinding::new(key, gpui::NoAction, Some(context)))
     })).collect()
+}
+
+pub(super) fn workspace_tab_press(stroke: &gpui::Keystroke, window: &Window) -> bool {
+    let mods = stroke.modifiers;
+    stroke.key == "tab" && !mods.control && !mods.alt && !mods.platform && !mods.function
+        && !window.context_stack().iter().any(|c| c.contains("Input") || c.contains("PionTerminal"))
+}
+
+pub(super) fn dispatch_topbar_shortcut(owner: &Entity<TopbarView>, event: &KeyDownEvent, tab: bool, blocked: bool,
+    window: &mut Window, cx: &mut App,
+) {
+    let handled = owner.update(cx, |view, cx| {
+        view.set_input_guard(blocked, window, cx);
+        !blocked && view.shortcut(event, window, cx)
+    });
+    // Own admitted Tab packets, including repeat/blocked ones; do not let
+    // them fall through to a second navigation or GPUI focus traversal.
+    if handled || tab {
+        window.prevent_default();
+        cx.stop_propagation();
+    }
 }
 
 fn is_chat_mode_chord(stroke: &gpui::Keystroke) -> bool {
@@ -786,8 +777,7 @@ impl RootView {
     pub(super) fn topbar_blocked(owner: &Entity<TopbarView>, window: &mut Window, cx: &mut App, admit: bool) -> bool {
         let Some(root) = Self::for_window(window, cx) else { return true; };
         root.update(cx, |root, cx| {
-            root.topbar != *owner || root.graphics.borrow().panel.is_open()
-                || root.tab_input_blocked(window, cx, admit)
+            root.topbar != *owner || root.topbar_navigation_blocked(window, cx, admit)
         })
     }
 
@@ -852,8 +842,8 @@ impl RootView {
     }
 
     fn owns_tab_keys(&self, window: &Window, cx: &App) -> bool {
-        if self.settings_open || self.context_page.is_some() || self.project_modal.is_some() || self.sidebar.read(cx).project_dialog_open() || self.media_dialog_open(cx)
-            || gpui_base::active_focus_trap(window, cx).is_some() { return false; }
+        if self.context_page.is_some() || self.project_modal.is_some() || self.sidebar.read(cx).project_dialog_open() || self.media_dialog_open(cx)
+            || self.workbench_child_open(cx) || gpui_base::active_focus_trap(window, cx).is_some() { return false; }
         // The editor is focused during construction. GPUI's context_stack()
         // indexes the last *rendered* dispatch tree; the first layout has none.
         if !self.graphics.borrow().reported_frame {
@@ -866,14 +856,64 @@ impl RootView {
                 || self.content.read(cx).owns_text_focus(window, cx))
     }
 
+    fn workspace_tab_scope(&self, window: &Window, cx: &App) -> bool {
+        // Workspace cycling belongs to shell/topbar focus. Page controls keep
+        // normal traversal; Tab from Settings enters its page controls.
+        let bar = self.topbar.read(cx);
+        (window.focused(cx).is_none() || self.panel_focus.is_focused(window) || bar.owns_navigation_focus(window))
+            && (!self.settings_open || !bar.settings_button_focused(window))
+    }
+
     fn tab_input_blocked(&mut self, window: &mut Window, cx: &mut Context<Self>, admit: bool) -> bool {
-        self.graphics.borrow().closing || self.settings_open || self.context_page.is_some() || !window.is_visible() || !window.is_window_active()
-            || self.sidebar.read(cx).project_dialog_open() || cx.has_active_drag() || gpui_base::active_focus_trap(window, cx).is_some()
-            || (!self.dock.profile() && !self.owns_tab_keys(window, cx) && !self.sidebar.read(cx).project_input_focused(window, cx))
-            || (self.dock.profile() && (self.project_modal.is_some() || self.media_dialog_open(cx)
-                || self.workbench_child_open(cx)))
+        self.graphics.borrow().closing || self.context_page.is_some() || !window.is_visible() || !window.is_window_active()
+            || self.project_modal.is_some() || self.sidebar.read(cx).project_dialog_open() || self.media_dialog_open(cx)
+            || self.workbench_child_open(cx) || cx.has_active_drag() || gpui_base::active_focus_trap(window, cx).is_some()
             || self.sidebar.update(cx, |v,cx| v.project_composing(window,cx,admit))
             || self.content.update(cx, |v,cx| v.navigation_blocked(window,cx,admit))
+    }
+
+    fn topbar_navigation_blocked(&mut self, window: &mut Window, cx: &mut Context<Self>, admit: bool) -> bool {
+        self.graphics.borrow().panel.is_open() || self.dock.resizing() || self.sidebar.read(cx).row_menu_open()
+            || self.graphics.borrow().sidebar.borrow().request_chat.is_some()
+            || self.tab_input_blocked(window, cx, admit)
+            || self.terminal.update(cx, |pane, cx| gpui::EntityInputHandler::marked_text_range(pane, window, cx).is_some())
+    }
+
+    /// Settings is a body projection. All topbar activations commit through
+    /// this one action, after the initiating listener releases the strip.
+    fn navigate_topbar(&mut self, owner: &Entity<TopbarView>, nav: OneironNav, window: &mut Window, cx: &mut Context<Self>) {
+        if self.topbar != *owner || self.topbar_navigation_blocked(window, cx, false) { return; }
+        let oneiron = self.graphics.borrow().oneiron;
+        if !oneiron && matches!(nav, OneironNav::Home | OneironNav::Bot) { return; }
+        if nav == OneironNav::Settings {
+            self.set_settings_page(!self.settings_open, window, cx);
+        } else {
+            let tab = match nav {
+                OneironNav::Home | OneironNav::Bot => TabId::Chat,
+                OneironNav::Tab(tab) => tab,
+                OneironNav::Settings => unreachable!(),
+            };
+            if oneiron && matches!(nav, OneironNav::Bot | OneironNav::Tab(TabId::Chat)) {
+                let bot = nav == OneironNav::Bot;
+                if !self.sidebar.update(cx, |view, cx| view.set_navigation_bot_target(bot, window, cx)) { return; }
+            }
+            self.set_settings_page(false, window, cx);
+            self.oneiron_home = nav == OneironNav::Home;
+            self.topbar.update(cx, |view, cx| view.select(tab, window, cx));
+            self.sync_chat_page(window, cx);
+        }
+        self.topbar.update(cx, |view, cx| view.focus_navigation(nav, window, cx));
+        cx.notify();
+        window.refresh();
+    }
+
+    fn set_settings_page(&mut self, settings: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open == settings { return; }
+        self.settings_open = settings;
+        self.sidebar.update(cx, |view, cx| view.set_settings(settings, window, cx));
+        if settings { self.graphics.borrow().sidebar.borrow_mut().section = 0; }
+        else if self.panel_focus.contains_focused(window, cx) && !self.topbar.read(cx).owns_navigation_focus(window) { window.blur(cx); }
+        cx.notify();
     }
 
     fn pane_visible_under_context(&self, tab: TabId, window: &Window) -> bool {
@@ -896,7 +936,7 @@ impl RootView {
     }
 
     fn open_new_draft(&mut self, intent: &NewDraftIntent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.graphics.borrow().panel.is_open() || self.dock.resizing()
+        if self.settings_open || self.graphics.borrow().panel.is_open() || self.dock.resizing()
             || self.tab_input_blocked(window, cx, false)
             || self.sidebar.read(cx).bot_target()
             || self.sidebar.read(cx).active_session().as_deref() != Some(intent.route.as_str())
@@ -909,9 +949,9 @@ impl RootView {
             // reconcile the sidebar with startup/list selection. /new has
             // finished its original-editor cleanup by the time this event runs.
             backend.set_active(true, cx);
-            backend.select_new_draft(&intent.route, cx);
+            backend.request_sidebar_draft(&intent.route, &self.content, window, cx);
             self.oneiron_home = false;
-            sync_chat_page(&self.content, &self.sidebar, &self.dock, window, cx);
+            self.sync_chat_page(window, cx);
             cx.notify();
         }
     }
@@ -925,12 +965,17 @@ impl RootView {
     }
 
     fn workbench_overlay_clear(&self, window: &Window, cx: &App) -> bool {
+        self.graphics.borrow().sidebar.borrow().request_chat.is_none() && self.selection_overlay_clear(window, cx)
+    }
+
+    // Modal, picker, drag and window ownership gate deferred clicks and ACKs.
+    fn selection_overlay_clear(&self, window: &Window, cx: &App) -> bool {
         window.is_visible() && window.is_window_active() && !self.dock.resizing() && self.project_modal.is_none()
             && !cx.has_active_drag() && !self.sidebar.read(cx).project_dialog_open() && !self.media_dialog_open(cx)
             && gpui_base::active_focus_trap(window, cx).is_none() && {
                 let g = self.graphics.borrow();
                 let picker = g.picker.borrow();
-                !g.closing && !g.panel.is_open() && !picker.is_busy() && !picker.closing() && !g.sidebar.borrow().request_chat
+                !g.closing && !g.panel.is_open() && !picker.is_busy() && !picker.closing()
             }
     }
 
@@ -1100,7 +1145,7 @@ impl RootView {
     fn backend_media_visible(&self, window: &Window, cx: &App) -> bool {
         self.context_page.is_none() && self.backend_visible(window, cx) && !self.graphics.borrow().panel.is_open()
             && !self.dock.resizing() && !cx.has_active_drag() && !self.sidebar.read(cx).project_dialog_open()
-            && !self.graphics.borrow().sidebar.borrow().request_chat
+            && self.graphics.borrow().sidebar.borrow().request_chat.is_none()
     }
 
     fn resume_drawer_allowed(&self, window: &Window, cx: &App) -> bool {
@@ -1153,11 +1198,10 @@ impl RootView {
             return None;
         };
         let graphics = self.graphics.borrow();
-        // The clip already excludes inline interaction panels. The floating
-        // Composer and slash panel contribute their actual prepaint bounds.
+        // The status drawer, including slash completion, belongs to the
+        // floating Composer and contributes its single measured silhouette.
         let composer_top = graphics.bounds.borrow().as_ref().map(|composer| composer.bounds.top());
-        let slot = history_bottom_style::slot(offer.clip, composer_top,
-            graphics.slash_glass.get().and_then(popup_replay_bounds));
+        let slot = history_bottom_style::slot(offer.clip, composer_top, None);
         let now = graphics.started.elapsed().as_secs_f64();
         let forced = graphics.preferences.forced_colors;
         let immediate = graphics.preferences.reduced_motion || forced;
@@ -1230,7 +1274,7 @@ impl RootView {
     }
 
     fn can_dock(&mut self, window: &mut Window, cx: &mut Context<Self>, admit: bool) -> bool {
-        !self.graphics.borrow().panel.is_open() && !self.tab_input_blocked(window,cx,admit)
+        !self.settings_open && !self.graphics.borrow().panel.is_open() && !self.tab_input_blocked(window,cx,admit)
     }
 
     pub(super) fn start_divider(&mut self, path: u8, focus: &FocusHandle, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1306,12 +1350,10 @@ impl RootView {
         if !self.content.read(cx).owns_text_focus(window, cx) {
             window.focus(&self.panel_focus, cx);
         }
-        if self.topbar.read(cx).selected_tab() == next {
-            sync_chat_page(&self.content, &self.sidebar, &self.dock, window, cx);
-        } else {
-            // The established tab commit callback synchronizes the chat owner.
+        if self.topbar.read(cx).selected_tab() != next {
             self.topbar.update(cx, |view, cx| view.select(next, window, cx));
         }
+        self.sync_chat_page(window, cx);
         cx.stop_propagation();
         cx.notify();
         window.refresh();
@@ -1329,7 +1371,7 @@ impl RootView {
 
     fn chat_mode_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !is_chat_mode_press(event) { return; }
-        if self.graphics.borrow().panel.is_open() || self.dock.resizing()
+        if self.settings_open || self.graphics.borrow().panel.is_open() || self.dock.resizing()
             || self.graphics.borrow().sidebar.borrow().settings_request == Some(true)
             || self.tab_input_blocked(window, cx, true) { return; }
         // Sidebar owns the Settings-flight exclusion and flips the latest chat target.
@@ -1428,17 +1470,15 @@ impl RootView {
         let mut g = self.graphics.borrow_mut();
         if !g.panel.is_open() {
             if gpui_base::active_focus_trap(window, cx).is_some() { return; }
-            if self.settings_open {
-                if key == "escape" && !mods.modified() && !mods.shift && !mods.function && !event.prefer_character_input {
+            drop(g);
+            if self.settings_open && key == "escape" && !mods.modified() && !mods.shift && !mods.function && !event.prefer_character_input {
+                if !self.topbar_navigation_blocked(window, cx, !event.is_held) {
+                    window.prevent_default();
                     cx.stop_propagation();
-                    if !event.is_held {
-                        g.sidebar.borrow_mut().settings_request = Some(false);
-                        cx.notify();
-                    }
+                    if !event.is_held { self.set_settings_page(false, window, cx); }
                 }
                 return;
             }
-            drop(g);
             if self.context_page.is_some() {
                 if key == "escape" && !mods.modified() && !mods.shift && !mods.function && !event.is_held && !event.prefer_character_input
                     && self.set_context_page(None, window, cx)
@@ -1477,32 +1517,22 @@ impl RootView {
                 let edge=match key { "left"=>Some(Edge::Left), "right"=>Some(Edge::Right), "up"=>Some(Edge::Top), "down"=>Some(Edge::Bottom), _=>None };
                 if let Some(edge)=edge && !self.content.read(cx).owns_text_focus(window,cx) && self.can_dock(window,cx,true)
                     && self.dock.split_selected(edge) {
-                    sync_chat_page(&self.content,&self.sidebar,&self.dock,window,cx);
+                    self.sync_chat_page(window, cx);
                     cx.stop_propagation(); cx.notify(); window.refresh(); return;
                 }
             }
             if event.prefer_character_input || !self.owns_tab_keys(window, cx) { return; }
-            let tab = key == "tab" && !mods.control && !mods.alt && !mods.platform && !mods.function;
-            if tab && self.dock.profile()
-                && window.context_stack().iter().any(|c| c.contains("PionTerminal")) {
-                // The grid keeps bare Tab for terminal completion. Leave
-                // Shift+Tab with terminal input too during live preedit.
-                if !mods.shift || self.terminal.update(cx, |pane, cx| {
-                    gpui::EntityInputHandler::marked_text_range(pane, window, cx).is_some()
-                }) { return; }
-            }
+            let tab = workspace_tab_press(&event.keystroke, window)
+                && !self.content.read(cx).owns_text_focus(window, cx)
+                && self.workspace_tab_scope(window, cx);
             let digit = mods.control && !mods.shift && !mods.alt && !mods.platform && !mods.function
                 && matches!(key.as_bytes(), [b'1'..=b'9']);
             let escape = key == "escape" && !mods.modified() && !mods.shift && !mods.function;
             if !(tab || digit || escape) { return; }
             // Check the live marked range and latched preedit before any
             // shortcut can cancel a press, switch pages, or move focus.
-            let blocked = self.tab_input_blocked(window, cx, !event.is_held);
-            let handled = self.topbar.update(cx, |view, cx| {
-                view.set_input_guard(blocked, window, cx);
-                !blocked && view.shortcut(event, window, cx)
-            });
-            if handled || tab { cx.stop_propagation(); }
+            let blocked = self.topbar_navigation_blocked(window, cx, !event.is_held);
+            dispatch_topbar_shortcut(&self.topbar, event, tab, blocked, window, cx);
             return;
         }
         cx.stop_propagation();
@@ -1540,7 +1570,7 @@ impl RootView {
             drop(g);
             if self.cancel_divider() { cx.notify(); window.refresh(); }
             let hits_tab = self.topbar.read(cx).hits_tab(event.position);
-            let blocked = self.tab_input_blocked(window, cx, hits_tab && event.button == MouseButton::Left);
+            let blocked = self.topbar_navigation_blocked(window, cx, hits_tab && event.button == MouseButton::Left);
             self.topbar.update(cx, |view, cx| {
                 if view.cancel_gesture() { cx.notify(); window.refresh(); }
                 view.set_input_guard(blocked, window, cx);
@@ -1610,6 +1640,8 @@ impl Render for RootView {
         {
             let g = self.graphics.borrow();
             g.sidebar_glass.set(None);
+            // A retiring window must not cause GPUI atlas allocation or new material work.
+            if g.closing { return div().size_full().into_any_element(); }
             if !g.reported_frame {
                 if let Some(error) = &g.error {
                     let detail: String = error.lines().next().unwrap_or_default().chars().take(160).collect();
@@ -1622,9 +1654,11 @@ impl Render for RootView {
                     let owner = Rc::downgrade(&self.graphics);
                     window.on_next_frame(move |_, cx| {
                         let Some(owner) = owner.upgrade() else { return; };
-                        let mut g = owner.borrow_mut();
-                        let error = g.registration_error.as_ref().and_then(|error| error.borrow().clone());
-                        if let Some(error) = error { g.fail(error); cx.quit(); }
+                        let error = owner.borrow().registration_error.as_ref().and_then(|error| error.borrow().clone());
+                        if let Some(error) = error {
+                            owner.borrow_mut().fail(error);
+                            shutdown::request(&owner, &cx.to_async());
+                        }
                     });
                 }
             }
@@ -1666,11 +1700,8 @@ impl Render for RootView {
             // click never becomes a deferred route change after the chooser/IME.
             if !settings || (!self.sidebar.update(cx, |view,cx| view.project_composing(window,cx,true))
                 && self.content.update(cx, |view, cx| view.can_open_settings(window, cx))) {
-                self.settings_open = settings;
+                self.set_settings_page(settings, window, cx);
                 entered = settings;
-                self.sidebar.update(cx, |view, cx| view.set_settings(settings, window, cx));
-                if settings { sidebar.borrow_mut().section = 0; }
-                else if self.panel_focus.contains_focused(window, cx) { window.blur(cx); }
             }
         }
         let slash_auth = self.slash_auth_provider.take();
@@ -1695,22 +1726,24 @@ impl Render for RootView {
         let picker_overlay = self.project_picker_overlay(window, cx);
         if dialog.is_some() || picker_overlay.is_some() { self.content.update(cx, |view, cx| view.dismiss_slash(window, cx)); }
         let blocked = open || media_open || project_picker_open || self.tab_input_blocked(window, cx, false);
-        self.dock.enabled(!blocked);
-        let chat_requested=std::mem::take(&mut sidebar.borrow_mut().request_chat);
+        self.dock.enabled(!blocked && !self.settings_open);
+        let chat_request = sidebar.borrow_mut().request_chat.take();
+        let chat_requested = chat_request.is_some();
         let pending_jump = sidebar.borrow_mut().pending_jump.take().filter(|jump|
             !blocked && !marks_blocked && self.backend.as_ref().is_some_and(|backend|
                 !backend.catalog_navigation_pending() && backend.admits_pending_jump(jump, cx)));
         let footer_selecting = pending_jump.is_some();
-        if (chat_requested && !blocked) || footer_selecting { self.oneiron_home = false; }
+        if (chat_requested && !blocked && !self.settings_open) || footer_selecting { self.oneiron_home = false; }
         let window_chrome = (self.backend.is_some() && self.context_page.is_none())
             .then(|| self.window_control_allowed(window, cx));
         self.topbar.update(cx, |view, cx| {
             view.set_window_chrome(window_chrome, cx);
             view.set_input_guard(blocked, window, cx);
-            if (chat_requested && !blocked) || footer_selecting { view.select(TabId::Chat,window,cx); }
+            if (chat_requested && !blocked && !self.settings_open) || footer_selecting { view.select(TabId::Chat,window,cx); }
             view.advance(window, reduced, open, self.settings_open, cx);
         });
-        let tab_keys = !self.sidebar.read(cx).row_menu_open() && (open || self.owns_tab_keys(window, cx));
+        let tab_keys = !self.sidebar.read(cx).row_menu_open()
+            && (open || self.owns_tab_keys(window, cx) && self.workspace_tab_scope(window, cx));
         let title = crate::sidebar::section_title(sidebar.borrow().section);
         let bot_target = self.sidebar.read(cx).bot_target();
         if !self.settings_open && self.topbar.read(cx).selected_tab() != TabId::Chat {
@@ -1722,17 +1755,17 @@ impl Render for RootView {
         self.content.update(cx, |view, cx| view.set_oneiron(oneiron, home, window, cx));
         let backend_visible = self.backend_visible(window, cx);
         let owner_visible = self.backend_owner_visible(window, cx);
+        let sidebar_exposed = backend_visible && !blocked && !marks_blocked && self.selection_overlay_clear(window, cx);
         if let Some(backend) = &mut self.backend {
             backend.set_active(owner_visible, cx);
             if let Some(jump) = pending_jump.filter(|jump| backend_visible && backend.admits_pending_jump(jump, cx)) {
                 backend.request_pending_jump(jump, cx);
-            } else if chat_requested {
-                let view = self.sidebar.read(cx);
-                let catalog = view.selected_catalog_target();
-                let route = view.active_session();
-                let exposed = !blocked && backend_visible && (catalog.is_none() || !marks_blocked);
-                backend.open_sidebar_session(catalog, route.as_deref(), exposed, &self.content, window, cx);
+            } else if let Some(request) = chat_request {
+                let exposed = if backend.sidebar_open_needs_handoff() { sidebar_exposed }
+                    else { !blocked && backend_visible && (request.catalog.is_none() || !marks_blocked) };
+                backend.request_sidebar_session(request.catalog, request.route.as_deref(), exposed, &self.content, window, cx);
             }
+            backend.drain_sidebar_session(sidebar_exposed, &self.content, window, cx);
             backend.project_sidebar(&self.sidebar, !marks_blocked && window.is_visible() && window.is_window_active() && !cx.has_active_drag(), cx);
         }
         let row_history = self.sidebar.update(cx, |view, _| view.take_row_task_history());
@@ -1763,7 +1796,7 @@ impl Render for RootView {
         session_menu_glass.set(None);
         let row_menu = self.sidebar.update(cx, |view, cx| view.row_menu_overlay(menu_blocked, &session_menu_glass, window, cx));
         if row_menu.is_some() { self.content.update(cx, |view, cx| view.dismiss_slash(window, cx)); }
-        sync_chat_page(&self.content, &self.sidebar, &self.dock, window, cx);
+        self.sync_chat_page(window, cx);
         let auth_visible = self.auth_surface_visible(window, cx);
         if let Some(backend) = &mut self.backend {
             backend.set_auth_surface(auth_visible, cx);
@@ -1773,8 +1806,10 @@ impl Render for RootView {
             let forced = self.graphics.borrow().preferences.forced_colors;
             backend.auth_panel().update(cx, |panel, cx| panel.set_forced_colors(forced, cx));
             backend.project_auth(cx);
-            let route = self.sidebar.read(cx).active_session().unwrap_or_default();
-            if !bot_target { backend.project_chat(&self.content, &route, cx); }
+            if !bot_target {
+                let route = backend.chat_route().unwrap_or_default().to_owned();
+                backend.project_chat(&self.content, &route, cx);
+            }
             if !backend_visible {
                 self.content.update(cx, |view, _| view.retire_history_images(window));
             }
@@ -1793,10 +1828,18 @@ impl Render for RootView {
             && gpui_base::active_focus_trap(window, cx).is_none();
         self.sync_terminal_surface(terminal_input, window, cx);
         let settings_body = self.settings_destination().and_then(|_| self.backend.as_ref()?.workbench()).cloned();
+        let reserve = px(crate::topbar::TOPBAR_HEIGHT);
+        let single_chat = matches!(self.dock.projection().panels().as_slice(), [(TabId::Chat, _)]);
+        let topbar_inset = if oneiron && !forced && !home && self.context_page.is_none()
+            && window.viewport_size().height > reserve && (self.settings_open || single_chat && !bot_target)
+        { reserve } else { px(0.) };
+        // The content owner can use topbar_inset as scrollable leading space.
+        // The actual viewport extends through that space to the window top.
         // Editor preedit can block workspace navigation while the editor still owns the light.
         let corner_blocked = marks_blocked || row_menu.is_some() || self.workbench_child_open(cx)
             || !self.dock_page_exposed(TabId::Chat, window);
         let (hidden, page_moving, status_moving) = self.content.update(cx, |view, cx| {
+            view.set_topbar_inset(topbar_inset, cx);
             view.set_composer_corner_blocked(corner_blocked, cx);
             view.advance_page(self.settings_open, title, settings_body, window, reduced, open, cx)
         });
@@ -1855,7 +1898,7 @@ impl Render for RootView {
                 git: workbench.as_ref().map(|view| view.read(cx).git()),
             };
             let workspace = dock_view::workspace(&self.dock, self.content.clone(), surfaces, self.topbar.read(cx).selected_tab(),
-                dock_view::WorkspaceStyle { settings: self.settings_open, forced, visible: window.is_visible(), enabled: !blocked, reduced, now, oneiron },
+                dock_view::WorkspaceStyle { settings: self.settings_open, forced, visible: window.is_visible(), enabled: !blocked, reduced, now, oneiron, topbar_inset },
                 &divider_glass, &close_lights, &mut self.divider_focus, cx);
             div().relative().size_full().flex().flex_col().child(workspace).children(recents)
         };
@@ -1864,17 +1907,23 @@ impl Render for RootView {
         let sidebar_mounted = !landing && !self.sidebar.read(cx).hide_for_bots();
         self.sidebar.update(cx, |view, cx| view.set_mounted(sidebar_mounted, window, cx));
         if !sidebar_mounted { self.graphics.borrow().session_card_glass.borrow_mut().clear(); }
+        // Put the entire eligible viewport behind 3003, preserving its bottom
+        // anchor. Sidebar and titled panes keep the original top reservation.
+        let bar = graphics.borrow().topbar.clone();
+        let main = ReplayBody { child: main.into_any_element(), bar: bar.clone(), enabled: topbar_inset > px(0.) };
         let row = div().flex().flex_1().min_h_0()
-            .when(oneiron && sidebar_mounted, |el| el.child(self.sidebar.clone()))
-            .child(div().flex_1().min_w_0().h_full().child(main));
-        // Navigation stays outside every body projection. Oneiron spans the
-        // window; explicit media keeps the original full-height rail beside it.
+            .when(oneiron && sidebar_mounted, |el| el.child(div().flex_none().h_full().pt(reserve).child(self.sidebar.clone())))
+            .child(div().flex_1().min_w_0().h_full()
+                .when(oneiron, |el| el.pt(reserve - topbar_inset))
+                .child(main));
+        // Explicit media keeps its original flow and full-height rail. For
+        // Oneiron the same nav Entity paints after the sharp-removal span.
         let surface = div().size_full().flex()
             .when(!oneiron && sidebar_mounted, |el| {
                 el.child(media_sidebar(self.sidebar.clone(), graphics.borrow().sidebar_glass.clone()))
             })
             .child(div().flex().flex_col().flex_1().min_w_0().h_full()
-                .child(self.topbar.clone())
+                .children((!oneiron).then(|| self.topbar.clone()))
                 .child(row));
         let bottom_owner = cx.weak_entity();
         if self.backend.is_none() || home { self.graphics.borrow().history_bottom_glass.set(None); }
@@ -1887,13 +1936,11 @@ impl Render for RootView {
         }, |_, control, window, cx| {
             if let Some(mut control) = control { control.paint(window, cx); }
         }).absolute().inset_0().size_full());
-        let project_mounted = dialog.is_some() || picker_overlay.is_some();
-        let row_mounted = row_menu.is_some();
-        let media_mounted = media_overlay.is_some();
         let capture_popup = Renderer::FOREGROUND_TRANSCRIPT_OPTICS && oneiron && !forced && eligible && !open;
-        let slash_glass = self.graphics.borrow().slash_glass.clone();
-        let popup_start = capture_popup.then(|| popup_replay_barrier(
-            [&slash_glass, &project_glass, &media_glass, &session_menu_glass], false));
+        let popup_bounds = [&project_glass, &media_glass, &session_menu_glass];
+        let popup_start = capture_popup.then(|| popup_replay_barrier(popup_bounds, bar.clone(), false));
+        let popup_end = capture_popup.then(|| popup_replay_barrier(popup_bounds, bar, true));
+        let nav = oneiron.then(|| div().absolute().left(px(0.)).right(px(0.)).top(px(0.)).child(self.topbar.clone()));
         let workspace = div().id("glass-workspace").relative().size_full().track_focus(&self.panel_focus);
         // GPUI dispatches key bindings before raw KeyDown capture. Capture the
         // stock Input Paste action (Ctrl+V) upstream of Textarea's handler.
@@ -1965,13 +2012,12 @@ impl Render for RootView {
             .children(popup_start)
             .child(surface)
             .children(bottom)
+            .children(popup_end)
+            .children(nav)
             .children(ghost)
-            .children((capture_popup && row_mounted).then(|| popup_replay_barrier([&session_menu_glass], true)))
             .children(row_menu)
-            .children((capture_popup && project_mounted).then(|| popup_replay_barrier([&project_glass], true)))
             .children(dialog)
             .children(picker_overlay)
-            .children((capture_popup && media_mounted).then(|| popup_replay_barrier([&media_glass], true)))
             .children(media_overlay);
         let g = self.graphics.borrow();
         content_glass::collect(workspace, g.content_glass.clone(), g.collect_content_glass(window)).into_any_element()
@@ -2004,9 +2050,9 @@ fn single_popup<const N: usize>(patches: [Option<ChatGlassSurface>; N]) -> Optio
     measured.next().is_none().then_some(patch)
 }
 
-fn foreground_faces(selected: Option<ChatGlassSurface>, popups: [Option<ChatGlassSurface>; 4]) -> [(Option<ChatGlassSurface>, f32); 5] {
-    let [slash, project, media, menu] = popups;
-    [(selected, 0.36), (slash, 0.62), (project, 0.62), (media, 0.62), (menu, 0.62)]
+fn foreground_faces(selected: Option<ChatGlassSurface>, popups: [Option<ChatGlassSurface>; 3]) -> [(Option<ChatGlassSurface>, f32); 4] {
+    let [project, media, menu] = popups;
+    [(selected, 0.36), (project, 0.62), (media, 0.62), (menu, 0.62)]
 }
 
 fn popup_replay_bounds(patch: ChatGlassSurface) -> Option<Bounds<Pixels>> {
@@ -2018,8 +2064,8 @@ fn popup_replay_bounds(patch: ChatGlassSurface) -> Option<Bounds<Pixels>> {
 }
 
 fn layout_foreground(layers: &[(ChatGlassSurface, SurfaceLevel)], raised_limit: usize,
-    overlays: [(Option<ChatGlassSurface>, f32); 5],
-) -> (impl Iterator<Item = (ChatGlassSurface, f32)> + Clone + '_, impl Iterator<Item = (ChatGlassSurface, f32)> + Clone + '_) {
+    overlays: [(Option<ChatGlassSurface>, f32); 4],
+) -> (impl Iterator<Item = (ChatGlassSurface, f32, bool)> + Clone + '_, impl Iterator<Item = (ChatGlassSurface, f32, bool)> + Clone + '_) {
     let raised = layers.iter().enumerate().filter_map(|(i, &(face, level))| level.depth().map(|z| (i, face, z, level)));
     let mut kept = Vec::new();
     let trim = raised_limit > 0 && raised.clone().count() > raised_limit;
@@ -2037,18 +2083,64 @@ fn layout_foreground(layers: &[(ChatGlassSurface, SurfaceLevel)], raised_limit: 
         .take(raised_limit);
     // Partition only after shared admission. The renderer packs transcript
     // before normal foreground, so the admitted popup stays the final suffix.
-    let normal_front = admitted.clone().filter_map(|(_, face, z, level)| (level == SurfaceLevel::Raised).then_some((face, z)))
-        .chain(overlays.into_iter().filter_map(|(face, z)| face.map(|face| (face, z))));
-    let transcript = admitted.filter_map(|(_, face, z, level)| (level == SurfaceLevel::TranscriptRaised).then_some((face, z)));
+    let normal_front = admitted.clone().filter_map(|(_, face, z, level)| match level {
+        SurfaceLevel::Raised => Some((face, z, false)),
+        SurfaceLevel::BodyRaised => Some((face, z, true)),
+        _ => None,
+    }).chain(overlays.into_iter().filter_map(|(face, z)| face.map(|face| (face, z, false))));
+    let transcript = admitted.filter_map(|(_, face, z, level)| match level {
+        SurfaceLevel::TranscriptRaised => Some((face, z, false)),
+        SurfaceLevel::BodyTranscriptRaised => Some((face, z, true)),
+        _ => None,
+    });
     (normal_front, transcript)
 }
 
-pub(crate) fn popup_replay_barrier<const N: usize>(glasses: [&OverlayGlass; N], end: bool) -> impl IntoElement + use<N> {
+struct ReplayBody { child: AnyElement, bar: TopbarState, enabled: bool }
+
+impl IntoElement for ReplayBody { type Element = Self; fn into_element(self) -> Self { self } }
+impl gpui::Element for ReplayBody {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> { None }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> { None }
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        {
+            let mut bar = self.bar.borrow_mut();
+            bar.replay_crop = None;
+            bar.replay_body = self.enabled.then(|| bounds.intersect(&window.content_mask().bounds));
+        }
+        if self.enabled { content_glass::under_topbar(window, |window| { self.child.prepaint(window, cx); }); }
+        else { self.child.prepaint(window, cx); }
+    }
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        let crop = topbar_replay_bounds(&self.bar.borrow());
+        self.bar.borrow_mut().replay_crop = crop;
+        if let Some(crop) = crop {
+            gpui_wgpu::paint_topbar_glass_body(window, crop, |window| self.child.paint(window, cx));
+        } else { self.child.paint(window, cx); }
+    }
+}
+
+fn topbar_replay_bounds(bar: &TopbarShared) -> Option<Bounds<Pixels>> {
+    let body = bar.replay_body?;
+    let surface = bar.glass?;
+    let edge = px(surface.y + surface.height);
+    let (l, t) = (body.left().max(px(surface.x)), body.top().max(px(surface.y)));
+    let (r, b) = (body.right().min(px(surface.x + surface.width)), body.bottom().min(edge + px(16.)));
+    (t < edge && l < r && t < b).then(|| Bounds::new(gpui::point(l, t), size(r - l, b - t)))
+}
+
+fn popup_replay_barrier<const N: usize>(glasses: [&OverlayGlass; N], bar: TopbarState, end: bool) -> impl IntoElement + use<N> {
     let glasses = glasses.map(Rc::clone);
     canvas(|_, _, _| (), move |_, _, window, _| {
         // Prepaint has measured the popup by the time either barrier paints.
         // The opening marker selects the same sole measured popup as optics.
         if let Some(bounds) = single_popup(glasses.each_ref().map(|glass| glass.get())).and_then(popup_replay_bounds) {
+            let bounds = topbar_replay_bounds(&bar.borrow()).map_or(bounds, |crop| bounds.union(&crop));
             gpui_wgpu::paint_foreground_glass_barrier(window, bounds, end);
         }
     }).absolute().inset_0().size_full()
@@ -2057,6 +2149,30 @@ pub(crate) fn popup_replay_barrier<const N: usize>(glasses: [&OverlayGlass; N], 
 #[cfg(test)]
 mod status_pacing_tests {
     use super::*;
+
+    #[test]
+    fn topbar_chrome_and_drag_ghost_paint_after_replay_and_below_popups() {
+        let root = include_str!("glass_window.rs");
+        let stack = root.split_once(".children(popup_start)").unwrap().1.split_once(".children(media_overlay)").unwrap().0;
+        let order = [".children(popup_end)", ".children(nav)", ".children(ghost)", ".children(row_menu)", ".children(dialog)"];
+        assert!(order.map(|entry| stack.find(entry).unwrap()).windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn topbar_replay_crops_full_glass_height_and_only_local_donors() {
+        let height = crate::topbar::TOPBAR_HEIGHT;
+        let glass = GlassSurface { x: 0., y: 0., width: 1280., height,
+            viewport_width: 1280., viewport_height: 800., corner_radius: 0. };
+        let body = |top, bottom| Bounds::new(gpui::point(px(416.), px(top)), size(px(864.), px(bottom - top)));
+        let mut bar = TopbarShared { glass: Some(glass), replay_body: Some(body(0., 800.)), ..Default::default() };
+        assert_eq!(topbar_replay_bounds(&bar), Some(body(0., height + 16.)));
+        bar.replay_body = Some(body(3.5, height + 2.));
+        assert_eq!(topbar_replay_bounds(&bar), bar.replay_body);
+        bar.replay_body = Some(body(height, 800.));
+        assert!(topbar_replay_bounds(&bar).is_none());
+        bar.replay_body = None;
+        assert!(topbar_replay_bounds(&bar).is_none());
+    }
 
     #[test]
     fn unchanged_ordered_layout_skips_publication_and_failed_updates_do_not_commit() {
@@ -2112,7 +2228,7 @@ mod status_pacing_tests {
             x: 20., y: 20., width: 120., height: 78., corner_radius: 16., viewport_width: 256., viewport_height: 160.,
         }, clip: [32.25, 24.5, 160., 110.] };
         let menu = ChatGlassSurface { clip: [0., 0., 128., 160.], ..slash };
-        let overlays = [Some(slash), None, None, None];
+        let overlays = [Some(slash), None, None];
         assert_eq!(single_popup(overlays), Some(slash));
         let front = foreground_faces(None, overlays);
         assert_eq!(front.iter().filter(|(face, _)| face.is_some()).count(), 1);
@@ -2121,12 +2237,12 @@ mod status_pacing_tests {
         assert_eq!((crop.left(), crop.top(), crop.right(), crop.bottom()), (px(32.25), px(24.5), px(140.), px(98.)));
         assert!(popup_replay_bounds(ChatGlassSurface { clip: [140., 0., 256., 160.], ..slash }).is_none());
 
-        let conflict = [Some(slash), None, None, Some(menu)];
+        let conflict = [Some(slash), None, Some(menu)];
         assert_eq!(single_popup(conflict), None);
         let front = foreground_faces(Some(slash), conflict);
         assert_eq!(front[0], (Some(slash), 0.36));
         assert_eq!(front[1], (Some(slash), 0.62));
-        assert_eq!(front[4], (Some(menu), 0.62));
+        assert_eq!(front[3], (Some(menu), 0.62));
         assert_eq!(front.iter().filter(|(face, _)| face.is_some()).count(), 3);
         // With no popup, the caller can fall through to the Composer source.
         assert_eq!(single_popup([None; 4]), None);
@@ -2155,15 +2271,15 @@ mod status_pacing_tests {
         let panel = ChatGlassSurface { clip: [20., 20., 110., 68.], ..base };
         let card = ChatGlassSurface { clip: [20., 20., 132., 83.], ..base };
         let layers = [(fragment, SurfaceLevel::TranscriptRaised), (base, SurfaceLevel::Base),
-            (panel, SurfaceLevel::Raised), (card, SurfaceLevel::TranscriptRaised)];
-        let legacy = foreground_faces(Some(fragment), [None, None, Some(base), None]);
+            (panel, SurfaceLevel::BodyRaised), (card, SurfaceLevel::BodyTranscriptRaised)];
+        let legacy = foreground_faces(Some(fragment), [None, Some(base), None]);
         let fixed = legacy.iter().filter(|(face, _)| face.is_some()).count();
         let budget = glass_budget(fixed, 59, 0, 0, 1, 3);
         assert_eq!(budget.raised, 2);
         let mut accepted = None;
         for (layers, limit, expected_normal, expected_transcript) in [
-            (&layers[..], budget.raised, &[(panel, 0.36), (fragment, 0.36), (base, 0.62)][..], &[(card, 0.36)][..]),
-            (&[][..], 0, &[(fragment, 0.36), (base, 0.62)][..], &[][..]),
+            (&layers[..], budget.raised, &[(panel, 0.36, true), (fragment, 0.36, false), (base, 0.62, false)][..], &[(card, 0.36, true)][..]),
+            (&[][..], 0, &[(fragment, 0.36, false), (base, 0.62, false)][..], &[][..]),
         ] {
             let (normal, transcript) = layout_foreground(layers, limit, legacy);
             assert!(LayoutGlass::sync_scoped(&mut accepted, std::iter::empty(), normal, std::iter::empty(), transcript,
@@ -2171,7 +2287,7 @@ mod status_pacing_tests {
                     assert_eq!(normal.len() + transcript.len(), fixed + limit);
                     assert_eq!(normal, expected_normal);
                     assert_eq!(transcript, expected_transcript);
-                    assert_eq!(normal.last(), Some(&(base, 0.62)), "popup remains the renderer's final foreground slot");
+                    assert_eq!(normal.last(), Some(&(base, 0.62, false)), "popup remains the renderer's final foreground slot");
                     Ok(true)
                 }).unwrap());
         }
@@ -2182,10 +2298,12 @@ mod status_pacing_tests {
         let patch = ChatGlassSurface { surface: GlassSurface {
             x: 20., y: 20., width: 96., height: 40., corner_radius: 8., viewport_width: 256., viewport_height: 160.,
         }, clip: [0., 0., 256., 160.] };
-        let item = [(patch, 0.36)];
+        let item = [(patch, 0.36, true)];
+        let normal_item = [(patch, 0.36, false)];
+        let body_item = [(patch, 0.36, true)];
         let mut accepted = None;
         for (normal, transcript, changed) in [
-            (&[][..], &[][..], true), (&item[..], &[][..], true), (&[][..], &item[..], true),
+            (&[][..], &[][..], true), (&normal_item[..], &[][..], true), (&body_item[..], &[][..], true), (&[][..], &item[..], true),
             (&[][..], &item[..], false), (&[][..], &[][..], true), (&[][..], &[][..], false),
         ] {
             let mut published = false;
@@ -2337,6 +2455,7 @@ fn schedule_tick(window: &Window, graphics: &Graphics, workspace: gpui::EntityId
     window.on_next_frame(move |window, cx| {
         let (failed, redraw, workspace_tick, video_tick) = {
             let mut state = graphics.borrow_mut(); state.tick_pending = false;
+            if state.closing { return; }
             if let Err(error) = state.poll_video() { state.fail(error); }
             let error = state.registration_error.as_ref().and_then(|error| error.borrow().clone());
             if let Some(error) = error { state.fail(error); }
@@ -2348,7 +2467,7 @@ fn schedule_tick(window: &Window, graphics: &Graphics, workspace: gpui::EntityId
                 && window.is_visible() && window.is_window_active();
             (state.error.is_some(), state.needs_non_status_frame(), workspace_tick, video_tick)
         };
-        if failed { cx.quit(); return; }
+        if failed { shutdown::request(&graphics, &cx.to_async()); return; }
         schedule_svg(window, cx, &graphics);
         if redraw { window.refresh(); }
         // Same single pending callback, without forcing GPUI to discard cached view paint.
@@ -2409,8 +2528,6 @@ fn svg_visible(window: &Window, state: &GraphicsState) -> bool {
         && window.is_visible() && window.is_window_active()
 }
 
-/// Selection commits need the same route binding as a sidebar reflow,
-/// without waiting for another paint of the old button hitboxes.
 fn terminal_has_workspace_focus(workspace: &FocusHandle, window: &Window, cx: &App) -> bool {
     // Focus can already name the editor before GPUI has a rendered dispatch tree.
     // Only a distinct, rendered descendant of the workspace can belong to its terminal pane.
@@ -2418,12 +2535,30 @@ fn terminal_has_workspace_focus(workspace: &FocusHandle, window: &Window, cx: &A
         && window.context_stack().iter().any(|context| context.contains(dock_view::TERMINAL_PANE_KEYS))
 }
 
-fn sync_chat_page(content: &Entity<MainView>, sidebar: &Entity<SidebarView>, dock:&DockHandle, window: &mut Window, cx: &mut App) {
-    let (bot, route) = sidebar.read(cx).chat_route();
-    let (tab,height)=dock.chat_context();
+impl RootView {
+    fn sync_chat_page(&self, window: &mut Window, cx: &mut App) {
+        // Some("") is an unselected workspace, not a diagnostic preview.
+        let backend_route = self.backend.as_ref().map(|backend| backend.chat_route().unwrap_or_default());
+        sync_chat_page(&self.content, &self.sidebar, &self.dock, backend_route, window, cx);
+    }
+}
+
+fn sync_chat_page(content: &Entity<MainView>, sidebar: &Entity<SidebarView>, dock: &DockHandle,
+    backend_route: Option<&str>, window: &mut Window, cx: &mut App) {
+    let sidebar = sidebar.read(cx);
+    // A catalog Select can reserve the next revision while the source route
+    // still owns the editor. Only the backend's adopted route may replace it.
+    let (bot, route) = match backend_route {
+        Some(route) if !sidebar.bot_target() => (false, std::borrow::Cow::Borrowed(route)),
+        _ => {
+            let (bot, route) = sidebar.preview_chat_route();
+            (bot, std::borrow::Cow::Owned(route))
+        }
+    };
+    let (tab, height) = dock.chat_context();
     content.update(cx, |view, cx| {
-        view.set_pane_height(height,cx);
-        view.set_chat_context(bot,&route,tab,window,cx);
+        view.set_pane_height(height, cx);
+        view.set_chat_context(bot, &route, tab, window, cx);
     });
 }
 
@@ -2452,7 +2587,6 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
     let video = video.map(VideoSource::start).transpose()?;
     let bounds: ComposerBounds = Rc::new(RefCell::new(None));
     let chat_frame = ChatFrameState::default();
-    let slash_glass = OverlayGlass::default();
     let attachment = Rc::new(RefCell::new(GlassButtonState::default()));
     let picker = Rc::new(RefCell::new(LocalFilePicker::default()));
     let sidebar_state = Rc::new(RefCell::new(SidebarShared::default()));
@@ -2465,9 +2599,9 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
     };
     let graphics = Rc::new(RefCell::new(GraphicsState {
         status_animating: false, static_wallpaper, underlay: AcceptedUnderlay::default(), layout_inputs: LayoutInputs::default(),
-        renderer: None, gpu_watch: None, background, wallpaper_settings, oneiron, pending_wallpaper: None, svg: None, svg_task_running: false, video, pending_video: None, video_has_frame: false, video_frame_reports: 0, tick_pending: false, gpu_errors: None, gpu_device: None, registration_error: None, error_generation: 0, error: None, format: None,
+        renderer: None, gpu_watch: None, gpu_paused: None, window: None, background, wallpaper_settings, oneiron, pending_wallpaper: None, svg: None, svg_task_running: false, video, pending_video: None, video_has_frame: false, video_frame_reports: 0, tick_pending: false, gpu_errors: None, gpu_device: None, gpu_identity_changed: false, registration_error: None, error_generation: 0, error: None, format: None,
         bounds: bounds.clone(), chat_frame: chat_frame.clone(), content_glass: Default::default(), divider_glass: Default::default(),
-        dock_close_lights: Default::default(), project_glass: OverlayGlass::default(), media_glass: OverlayGlass::default(), slash_glass: slash_glass.clone(), history_bottom_glass: Default::default(), selected_session_glass: Default::default(), session_card_glass: Default::default(), session_menu_glass: Default::default(), composer_hidden: false, page_animating: false, attachment: attachment.clone(), picker: picker.clone(), sidebar: sidebar_state.clone(), sidebar_glass: Default::default(), topbar: topbar_state.clone(), logical_size: (1280, 800), scale: 1.0, active: true, paused: false,
+        dock_close_lights: Default::default(), project_glass: OverlayGlass::default(), media_glass: OverlayGlass::default(), history_bottom_glass: Default::default(), selected_session_glass: Default::default(), session_card_glass: Default::default(), session_menu_glass: Default::default(), composer_hidden: false, page_animating: false, attachment: attachment.clone(), picker: picker.clone(), sidebar: sidebar_state.clone(), sidebar_glass: Default::default(), topbar: topbar_state.clone(), logical_size: (1280, 800), scale: 1.0, active: true, paused: false,
         closing: false, finished: false, reported_frame: false, startup_probe, started: Instant::now(), scroll_last: None, clock: MotionClock::default(), preferences, options,
         panel: Panel::default(), ui_store, ui_store_ready: false, ui_save_error: None, drag_snapshot: None,
     }));
@@ -2478,16 +2612,9 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
             eprintln!("[pion-startup] stage=app_ready pid={} elapsed_ms={:.3}", std::process::id(), ms(start.elapsed()));
         }
         gpui_base::init(cx); init_workspace_keys(cx); cx.set_reduce_motion(preferences.reduced_motion);
-        let quit_state = state.clone();
-        cx.on_app_quit(move |cx| {
-            // Graphics retains the original Portal receiver after window removal.
-            // Finish it before GPUI's timed shutdown; unknown completion retains the App.
-            let picker = quit_state.borrow().picker.clone();
-            if let Err(error) = file_picker::finish_blocking(&picker, cx.foreground_executor()) { retain_unknown(&error); }
-            quit_state.borrow_mut().finish();
-            std::future::ready(())
-        }).detach();
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        // Use the pre-close decision and one explicit quit after positive receipts.
+        // GPUI clears windows before awaiting on_app_quit (200 ms; no quit veto there).
+        cx.set_quit_mode(gpui::QuitMode::Explicit);
         let close_state = state.clone(); let frame_state = state.clone();
         let window_state = state.clone();
         let window_options = WindowOptions {
@@ -2509,26 +2636,17 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                     (false, false) => "Pion — 诊断预览",
                 });
             }
-            // WM, window chrome and Composer /quit share one close entry.
-            let should_close = Rc::new(move |window: &mut Window, cx: &mut App| {
-                if close_state.borrow().closing { return false; }
-                // Retire the UI once. Graphics keeps the original receiver;
-                // the app-quit hook awaits it after the visible window closes.
-                close_state.borrow().picker.borrow_mut().begin_close();
-                if let Some(root) = RootView::for_window(window, cx) { root.update(cx, |root, cx| {
-                    root.context_page = None;
-                    root.context_scope = None;
-                    if let Some(backend) = &mut root.backend {
-                        backend.sync_workbench(false, cx);
-                        backend.retire_auth_display(cx);
-                    }
-                    if let Some(backend) = &mut root.backend { backend.begin_close(cx); }
-                }); }
-                let mut state = close_state.borrow_mut();
-                state.finish(); true
-            });
-            let wm_should_close = should_close.clone();
-            window.on_window_should_close(cx, move |window, cx| wm_should_close(window, cx));
+            // WM keeps this surface alive while the shared close entry drains its owners.
+            let request_close = Rc::new(move |cx: &mut App| shutdown::request(&close_state, &cx.to_async()));
+            let wm_close = request_close.clone();
+            window.on_window_should_close(cx, move |_, cx| { wm_close(cx); false });
+            // Capture the original device even if underlay registration fails.
+            if let Some((device, errors)) = gpui_linux::startup_toplevel(window).and_then(|t| t.shared_gpu()) {
+                let mut state = window_state.borrow_mut();
+                state.gpu_watch = Some(startup::watch_gpu(&errors, Rc::downgrade(&window_state), cx.to_async()));
+                state.gpu_device = Some(device);
+                state.gpu_errors = Some(errors);
+            }
             let frame_app = cx.to_async();
             match HasWindowHandle::window_handle(window).map_err(|error| error.to_string()).and_then(|handle| {
                 register_frame_underlay(handle.as_raw(), move |mut frame| {
@@ -2537,7 +2655,8 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                         Ok(material) => material,
                         Err(error) => {
                             state.fail(error.clone());
-                            frame_app.spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+                            drop(state);
+                            shutdown::request(&frame_state, &frame_app);
                             anyhow::bail!(error);
                         }
                     };
@@ -2557,21 +2676,20 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                 Ok(guard) => {
                     let mut state = window_state.borrow_mut();
                     state.registration_error = Some(guard.error_state());
-                    if let Some((device, errors)) = gpui_linux::startup_toplevel(window).and_then(|t| t.shared_gpu()) {
-                        state.gpu_watch = Some(startup::watch_gpu(&errors, Rc::downgrade(&window_state), cx.to_async()));
-                        state.gpu_device = Some(device);
-                        state.gpu_errors = Some(errors);
-                    } else {
-                        // Startup requires a shutdown barrier bound to the surface's original device.
-                        state.fail("original Wayland GPU unavailable; material startup stopped".into());
-                        quit_on_first_turn(cx);
-                    }
+                    state.gpu_paused = Some(guard.startup_gpu_pause());
                     *app_registration.borrow_mut() = Some(guard);
+                    if state.gpu_device.is_none() {
+                        state.fail("original Wayland GPU unavailable; material startup stopped".into());
+                        drop(state);
+                        shutdown::request(&window_state, &cx.to_async());
+                    }
                 }
-                Err(error) => { window_state.borrow_mut().fail(error); quit_on_first_turn(cx); }
+                Err(error) => {
+                    window_state.borrow_mut().fail(error);
+                    shutdown::request(&window_state, &cx.to_async());
+                }
             }
-            let content = cx.new(|cx| MainView::new(window, cx, bounds, attachment, picker, preferences.forced_colors, chat_frame)
-                .with_slash_glass(slash_glass.clone()));
+            let content = cx.new(|cx| MainView::new(window, cx, bounds, attachment, picker, preferences.forced_colors, chat_frame));
             let settings = window_state.borrow().wallpaper_settings.clone();
             let preparation_error = if oneiron && !preferences.forced_colors {
                 let (mut source, error) = match prepare_background(&settings, || cx.svg_renderer()) {
@@ -2620,28 +2738,29 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                 if dock.profile() { state.ui_store.profile_dock_layout() } else { state.ui_store.dock_layout() }
             };
             if let Some(layout) = restored_layout { dock.restore(layout); }
-            let page=content.clone(); let rail=sidebar.clone(); let selection=dock.clone();
-            let chrome_should_close = should_close.clone();
+            let selection = dock.clone();
+            let chrome_close = request_close.clone();
             let topbar=cx.new(|cx| TopbarView::new(window,cx,topbar_state.clone(),preferences.forced_colors,dock.clone(),
                 Box::new(move |tab,window,cx| {
                     selection.select(tab);
-                    sync_chat_page(&page,&rail,&selection,window,cx);
-                }),
-                Box::new(move |owner, window, cx| {
-                    let should_close = chrome_should_close.clone();
-                    // Release the TopbarView listener's borrow before entering the shared close gate.
-                    window.defer(cx, move |window, cx| {
-                        if RootView::topbar_window_control_allowed(&owner, window, cx)
-                            && should_close(window, cx)
-                        {
-                            window.remove_window();
+                    // A dock drop can commit directly in Topbar. Root may be
+                    // leased during its own tab actions; read it after dispatch.
+                    window.defer(cx, |window, cx| {
+                        if let Some(root) = RootView::for_window(window, cx) {
+                            root.update(cx, |root, cx| root.sync_chat_page(window, cx));
                         }
                     });
+                }),
+                Box::new(move |owner, window, cx| {
+                    let request_close = chrome_close.clone();
+                    window.defer(cx, move |window, cx| {
+                        if RootView::topbar_window_control_allowed(&owner, window, cx) { request_close(cx); }
+                    });
                 })));
-            topbar.update(cx, |view, cx| view.set_oneiron_navigation(Rc::new(|nav, window, cx| {
+            topbar.update(cx, |view, cx| view.set_oneiron_navigation(Rc::new(|owner, nav, window, cx| {
                 window.defer(cx, move |window, cx| {
                     if let Some(root) = RootView::for_window(window, cx) {
-                        root.update(cx, |root, cx| root.oneiron_navigation(nav, window, cx));
+                        root.update(cx, |root, cx| root.navigate_topbar(&owner, nav, window, cx));
                     }
                 });
             }), cx));
@@ -2897,12 +3016,11 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                         cx.notify();
                         if close.is_some() {
                             let root_id = cx.entity_id();
-                            let should_close = should_close.clone();
-                            // The WM gate updates RootView; release this subscription's borrow first.
+                            let request_close = request_close.clone();
                             window.defer(cx, move |window, cx| {
-                                let Some(root) = RootView::for_window(window, cx).filter(|root| root.entity_id() == root_id) else { return; };
-                                let current = !root.read(cx).graphics.borrow().closing;
-                                if current && should_close(window, cx) { window.remove_window(); }
+                                if RootView::for_window(window, cx).is_some_and(|root| root.entity_id() == root_id) {
+                                    request_close(cx);
+                                }
                             });
                         }
                     }).detach();
@@ -2966,22 +3084,32 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                                     if let Some(error) = graphics.observe_startup_error() { graphics.fail(error); }
                                     if graphics.error.is_some() {
                                         drop(graphics);
-                                        cx.quit();
+                                        shutdown::request(&this.graphics, &cx.to_async());
                                         return false;
                                     }
                                 }
                                 this.sync_project_picker(window, cx);
                                 let visible = this.backend_visible(window, cx);
                                 let owner_visible = this.backend_owner_visible(window, cx);
-                                let (submitted, history_visible) = {
+                                let (submitted, chat_requested) = {
                                     let graphics = this.graphics.borrow();
-                                    (graphics.reported_frame && !graphics.closing,
-                                        visible && this.context_page.is_none() && !graphics.panel.is_open() && !graphics.sidebar.borrow().request_chat)
+                                    let requested = graphics.sidebar.borrow().request_chat.is_some();
+                                    (graphics.reported_frame && !graphics.closing, requested)
                                 };
+                                let model_visible = visible && this.context_page.is_none() && !chat_requested;
+                                // F12 pauses input; the selected model page keeps its opening.
+                                let history_visible = model_visible && !this.graphics.borrow().panel.is_open();
                                 let media_visible = this.backend_media_visible(window, cx);
                                 let clipboard_visible = this.clipboard_surface_visible(window, cx) && !this.workbench_child_open(cx);
                                 let references_allowed = this.inline_references_allowed(window, cx);
                                 let history_input_allowed = history_visible && references_allowed;
+                                let catalog_input_allowed = visible && this.context_page.is_none() && this.selection_overlay_clear(window, cx);
+                                // Capture the latest actual row click before an older ACK.
+                                // Leave the shared intent untouched if render must first expose Chat,
+                                // or when the click fails the current input/admission gates.
+                                let queued_sidebar = catalog_input_allowed
+                                    && this.backend.as_ref().is_some_and(|b| b.sidebar_open_needs_handoff())
+                                    && chat_requested && !this.tab_input_blocked(window, cx, false);
                                 let bottom_allowed = history_input_allowed && !this.workbench_child_open(cx);
                                 let tool_images_visible = bottom_allowed && this.content.read(cx).queue_drawer_current(window, cx);
                                 let auth_visible = this.auth_surface_visible(window, cx);
@@ -2996,10 +3124,24 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                                     && this.backend.as_ref().is_some_and(|backend| backend.clone_drawer_current(cx)))
                                     || this.workbench_input_allowed(window, cx) || this.dock_git_allowed(window, cx);
                                 let Some(backend) = &mut this.backend else { return false; };
+                                let mut sidebar_admitted = false;
+                                if queued_sidebar {
+                                    let sidebar = this.graphics.borrow().sidebar.clone();
+                                    let request = sidebar.borrow().request_chat.clone();
+                                    if let Some(request) = request {
+                                        sidebar_admitted = backend.defer_sidebar_session(request.catalog, request.route.as_deref(), false,
+                                            catalog_input_allowed, &this.content, window, cx).unwrap_or(false);
+                                        if sidebar_admitted {
+                                            sidebar.borrow_mut().request_chat = None;
+                                            this.oneiron_home = false;
+                                            this.topbar.update(cx, |view, cx| view.select(TabId::Chat, window, cx));
+                                        }
+                                    }
+                                }
                                 let auth_changed = backend.set_auth_surface(auth_visible, cx);
                                 backend.sync_workbench(workbench_visible, cx);
                                 backend.retire_history_bottom(bottom_allowed, &this.content, cx);
-                                let (keep, changed) = backend.poll(submitted, history_visible, history_input_allowed, tool_images_visible, media_visible, references_allowed, clipboard_visible, &this.content, window, cx);
+                                let (keep, changed) = backend.poll(submitted, history_visible, model_visible, history_input_allowed, catalog_input_allowed, tool_images_visible, media_visible, references_allowed, clipboard_visible, &this.content, window, cx);
                                 backend.sync_workbench(workbench_visible, cx);
                                 let destination_committed = backend.take_workbench_destination_committed();
                                 if destination_committed && this.context_page.is_some() {
@@ -3011,7 +3153,10 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                                 this.take_command_pane(history_input_allowed, window, cx);
                                 let menu_exposed = menu_exposed && this.session_menu_exposed(window, cx);
                                 this.finish_session_menu(menu_exposed, window, cx);
-                                if changed || visibility_changed || auth_changed { cx.notify(); }
+                                if changed || visibility_changed || auth_changed || sidebar_admitted {
+                                    this.sync_chat_page(window, cx);
+                                    cx.notify();
+                                }
                                 keep
                             });
                             if !matches!(keep, Ok(true)) { break; }
@@ -3031,18 +3176,23 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
             cx.new(|cx| gpui_base::Root::new(root, window, cx))
         });
         match result {
-            Ok(_) if startup_probe.is_none() => cx.activate(true),
-            Ok(_) => {},
-            Err(error) => { graphics_error(&state, error.to_string()); quit_on_first_turn(cx); }
+            Ok(window) => {
+                state.borrow_mut().window = Some(window.into());
+                if startup_probe.is_none() { cx.activate(true); }
+            },
+            Err(error) => {
+                state.borrow_mut().fail(error.to_string());
+                shutdown::request(&state, &cx.to_async());
+            }
         }
     });
-    graphics.borrow_mut().finish();
     drop(registration.borrow_mut().take());
-    let error = graphics.borrow().error.clone();
-    error.map_or(Ok(()), Err)
+    let state = graphics.borrow();
+    if !state.finished { return Err("GPUI event loop ended outside the resource shutdown gate".into()); }
+    state.error.clone().map_or(Ok(()), Err)
 }
-fn graphics_error(state: &Graphics, error: String) { state.borrow_mut().fail(error); }
-const OWNER_PUMP_EARLY_BUDGET: u8 = 2;
+// Allow a wire receipt and a worker completion for each of two history chunks.
+const OWNER_PUMP_EARLY_BUDGET: u8 = 4;
 
 /// `true` means the original timer fired and should be rearmed after the pump.
 /// Early turns keep that timer alive; the budget bounds work even on ready bursts.
@@ -3057,8 +3207,8 @@ async fn wait_for_owner_pump(mut timer: Pin<&mut impl Future<Output = ()>>,
             }).await
         };
         match signal {
-            Some(Ok(())) => { *early_budget -= 1; return false; }
-            Some(Err(_)) => { *history_wake = None; timer.await; }
+            Some(true) => { *early_budget -= 1; return false; }
+            Some(false) => { *history_wake = None; timer.await; }
             None => {}
         }
     } else {
@@ -3068,11 +3218,6 @@ async fn wait_for_owner_pump(mut timer: Pin<&mut impl Future<Output = ()>>,
     if let Some(wake) = history_wake { let _ = wake.try_recv(); }
     *early_budget = OWNER_PUMP_EARLY_BUDGET;
     true
-}
-
-fn quit_on_first_turn(cx: &mut App) {
-    // Linux starts calloop after the application's launch closure returns.
-    cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
 }
 
 #[cfg(test)]
@@ -3086,25 +3231,88 @@ mod tests {
             let wait = wait_for_owner_pump(timer, wake, budget);
             pin!(wait).poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
         }
-        let (tx, rx) = gpui_base::async_util::unbounded();
-        let mut wake = Some(rx);
+        let mut owner = pion_native_dev::read_only_owner::ReadOnlyOwner::new_interactive(1);
+        let mut wake = Some(owner.attach_history_wake().unwrap());
+        let worker = owner.history_wake_notifier().unwrap();
         let mut budget = OWNER_PUMP_EARLY_BUDGET;
-        for _ in 0..OWNER_PUMP_EARLY_BUDGET {
-            tx.try_send(()).unwrap();
+        for remaining in (0..4).rev() {
+            worker.notify();
             assert_eq!(once(std::future::pending(), &mut wake, &mut budget), Poll::Ready(false));
+            assert_eq!(budget, remaining);
         }
-        tx.try_send(()).unwrap();
+        worker.notify();
         assert_eq!(once(std::future::pending(), &mut wake, &mut budget), Poll::Pending);
         assert_eq!(once(std::future::ready(()), &mut wake, &mut budget), Poll::Ready(true));
         assert_eq!(budget, OWNER_PUMP_EARLY_BUDGET);
-        assert!(tx.is_empty());
-        tx.try_send(()).unwrap();
+        assert_eq!(once(std::future::pending(), &mut wake, &mut budget), Poll::Pending);
+        worker.notify();
         assert_eq!(once(std::future::ready(()), &mut wake, &mut budget), Poll::Ready(true));
-        assert!(tx.is_empty());
-        drop(tx);
+        assert_eq!(once(std::future::pending(), &mut wake, &mut budget), Poll::Pending);
+        worker.notify();
+        assert_eq!(once(std::future::pending(), &mut wake, &mut budget), Poll::Ready(false));
+        drop(owner);
+        worker.notify();
         assert_eq!(once(std::future::pending(), &mut wake, &mut budget), Poll::Pending);
         assert!(wake.is_none());
         assert_eq!(once(std::future::ready(()), &mut wake, &mut budget), Poll::Ready(true));
+    }
+
+    #[test]
+    fn chat_binding_keeps_the_source_draft_until_the_backend_adopts_a_route() {
+        use crate::draft_media::DraftMedia;
+        use serde_json::json;
+
+        const A: &str = "session:/fixture/a.jsonl\0a";
+        const B: &str = "session:/fixture/b.jsonl\0b";
+        const C: &str = "session:/fixture/c.jsonl\0c";
+        gpui_platform::headless().run(|cx| {
+            gpui_base::init(cx);
+            let mut entities = None;
+            let win = cx.open_window(WindowOptions::default(), |window, cx| {
+                let page = cx.new(|cx| {
+                    let mut view = MainView::new(window, cx, Default::default(), Default::default(),
+                        Picker::default(), false, Default::default());
+                    view.enable_backend_composer(window, cx);
+                    view
+                });
+                let rail = cx.new(|cx| {
+                    let mut view = SidebarView::new(window, cx, Default::default(), false);
+                    view.start_in_sessions();
+                    view.set_backend_sessions("/fixture", [A, B, C].into_iter().map(|r| (r.into(), r.into())).collect());
+                    view
+                });
+                entities = Some((page.clone(), rail));
+                cx.new(|cx| gpui_base::Root::new(page, window, cx))
+            }).unwrap();
+            let (page, rail) = entities.unwrap();
+            win.update(cx, |_, window, cx| {
+                let dock = DockHandle::default();
+                sync_chat_page(&page, &rail, &dock, Some(A), window, cx);
+                let media = DraftMedia::parse(&json!([{"id":"attachment-0a0529ec-99dd-4049-a3ba-bba56991caa1",
+                    "name":"image.png","mimeType":"image/png","width":1,"height":1,"byteLength":16}]), &json!([])).unwrap();
+                let source = page.read(cx).backend_draft_entity(A, cx).unwrap();
+                let original = page.update(cx, |view, cx| {
+                    let empty = view.backend_draft_receipt(A, cx).unwrap();
+                    view.restore_backend_draft(A, &empty, "原稿 📝", &media, window, cx).unwrap()
+                });
+                for highlight in [Some(B), None, Some(C)] {
+                    rail.update(cx, |view, _| { view.select_backend_route(highlight); });
+                    assert_eq!(rail.read(cx).active_session().as_deref(), highlight);
+                    sync_chat_page(&page, &rail, &dock, Some(A), window, cx);
+                    assert_eq!(page.read(cx).backend_draft_entity(A, cx), Some(source));
+                    assert_eq!(page.read(cx).backend_draft_receipt(A, cx), Some(original.clone()));
+                    assert!(page.read(cx).backend_draft_entity(B, cx).is_none());
+                    assert!(page.read(cx).backend_draft_entity(C, cx).is_none());
+                }
+                sync_chat_page(&page, &rail, &dock, Some(C), window, cx);
+                assert_ne!(page.read(cx).backend_draft_entity(C, cx).unwrap(), source);
+                sync_chat_page(&page, &rail, &dock, Some(A), window, cx);
+                assert_eq!(page.read(cx).backend_draft_entity(A, cx), Some(source));
+                assert_eq!(page.read(cx).backend_draft_receipt(A, cx), Some(original));
+                assert_eq!(page.read(cx).backend_media(A, cx), Some(media));
+            }).unwrap();
+            cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+        });
     }
 
     #[test]
@@ -3143,26 +3351,7 @@ mod tests {
     }
 
     #[test]
-    fn visible_close_retires_picker_without_waiting_or_reclick() {
-        let source = include_str!("glass_window.rs");
-        let close = source.split("let should_close = Rc::new(move").nth(1).unwrap()
-            .split("let wm_should_close").next().unwrap();
-        assert!(close.contains("picker.borrow_mut().begin_close()"));
-        assert!(close.contains("backend.begin_close(cx)"));
-        assert!(close.contains("state.finish(); true"));
-        assert!(close.contains("if close_state.borrow().closing { return false; }"));
-        assert!(!close.contains("is_pending()"));
-        assert!(!close.contains("is_busy()"));
-        assert!(!close.contains("finish_blocking"));
-        let quit = source.split("cx.on_app_quit(move |cx|").nth(1).unwrap()
-            .split("cx.on_window_closed").next().unwrap();
-        assert!(quit.contains("file_picker::finish_blocking(&picker, cx.foreground_executor())"));
-        assert!(quit.contains("retain_unknown(&error)"));
-        assert!(quit.contains("borrow_mut().finish()"));
-    }
-
-    #[test]
-    fn workspace_tab_keys_outrank_root_and_textarea_in_the_real_keymap() {
+    fn workspace_tab_keys_outrank_root_and_preserve_textarea_in_the_real_keymap() {
         gpui_platform::headless().run(|cx| {
             gpui_base::init(cx);
             let keymap = cx.key_bindings();
@@ -3186,9 +3375,10 @@ mod tests {
             cx.bind_keys([gpui::KeyBinding::new("ctrl-tab", gpui_base::input::IndentInline, Some("Input"))]);
             // A context-free fallback is resolved at the focused depth.
             // Register it early so the scene reservation wins at equal depth.
-            cx.bind_keys(["tab", "shift-tab"].map(|key| {
-                gpui::KeyBinding::new(key, gpui_base::input::IndentInline, None)
-            }));
+            cx.bind_keys([
+                gpui::KeyBinding::new("tab", gpui_base::input::IndentInline, None),
+                gpui::KeyBinding::new("shift-tab", gpui_base::input::OutdentInline, None),
+            ]);
             init_workspace_keys(cx);
             assert!(resolve("ctrl-tab", &textarea).is_empty());
             let project_search = ["Root", WORKSPACE_KEYS, "PionProjectSearch", "Input"];
@@ -3199,9 +3389,14 @@ mod tests {
             assert!(resolve("ctrl-tab", &[]).is_empty());
             assert_eq!(other_ctrl_keys.map(|key| resolve(key, &textarea)), other_baseline);
             let scene = ["Root", "PionGlassWorkspace PionGlassTabKeys"];
+            let terminal = ["Root", "PionGlassWorkspace PionGlassTabKeys", "PionTerminal"];
+            let terminal_without_shell_focus = ["Root", WORKSPACE_KEYS, "PionTerminal"];
+            assert_eq!(resolve("tab", &textarea)[0], baseline[0]);
+            assert!(resolve("shift-tab", &textarea)[0].ends_with("OutdentInline"));
             for key in ["tab", "shift-tab"] {
-                assert!(resolve(key, &textarea).is_empty());
                 assert!(resolve(key, &scene).is_empty());
+                assert!(resolve(key, &terminal).is_empty());
+                assert!(resolve(key, &terminal_without_shell_focus).is_empty());
                 assert!(!resolve(key, &foreign_input).is_empty());
                 assert!(!resolve(key, &["Root"]).is_empty());
                 assert!(!resolve(key, &[]).is_empty()); // No workspace reservation outside its scene.
@@ -3246,14 +3441,17 @@ mod tests {
     }
 
     #[test]
-    fn native_text_outline_maps_only_the_held_title_to_physical_pixels() {
-        assert_eq!(native_text_outline(1.5, false, None), Some(TextOutline { radius: 1.5, title_glow: None }));
+    fn native_text_outline_keeps_both_glyph_scopes_and_respects_forced_colors() {
+        assert_eq!(native_text_outline(1.5, false, None, None), Some(TextOutline { radius: 1.5, title_glow: None, sender_glow: None }));
         let held = Some(HeldTitle { bounds: [20., 30., 68., 62.], strength: 0.7 });
-        let glow = native_text_outline(1.5, false, held).unwrap().title_glow.unwrap();
+        let sender = Some(SenderGlow { bounds: [700., 510., 780., 540.], strength: 0.4 });
+        let outline = native_text_outline(1.5, false, held, sender).unwrap();
+        let glow = outline.title_glow.unwrap();
         assert_eq!(glow.bounds, [30., 45., 102., 93.]);
         assert_eq!(glow.strength, 0.7);
         let blue = gpui::rgb(pion_raytrace_lab::ui_material::UI_BLUE_SRGB);
         assert_eq!(glow.color, [blue.r, blue.g, blue.b]);
-        assert_eq!(native_text_outline(1.5, true, held), None);
+        assert_eq!(outline.sender_glow, sender);
+        assert_eq!(native_text_outline(1.5, true, held, sender), None);
     }
 }

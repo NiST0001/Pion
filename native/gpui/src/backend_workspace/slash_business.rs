@@ -33,19 +33,17 @@ impl Workspace {
             Some("此命令无需参数，草稿已保留。")
         } else if !draft.attachment_ids.is_empty() || !draft.reference_ids.is_empty() {
             Some("此命令无需附件或引用，草稿已保留。")
-        } else if self.commands.pending() || self.models.pending() || self.chat.mutation_pending()
-            || self.media.is_busy() || self.reference_preparing() || self.removed.is_some()
-        {
-            Some("正在等待已有操作收口，命令草稿已保留。")
         } else { None };
+        let busy = self.commands.pending() || self.models.pending() || self.chat.mutation_pending()
+            || self.media.is_busy() || self.reference_preparing() || self.removed.is_some();
         self.command_notice = notice.map(str::to_owned);
         self.dirty = true;
-        Some(notice.is_none())
+        Some(notice.is_none() && !busy)
     }
 
     pub(super) fn slash_idle_saved_session(&self, selection: &Selection, cx: &App) -> bool {
         self.chat.selection() == Some(selection) && selection.target.session_path.is_some()
-            && self.chat.can_send() && !self.chat.send_unknown() && !self.chat.mutation_pending()
+            && self.chat.can_send() && !self.chat.mutation_pending()
             && !self.panel.read(cx).resolution_pending()
             && self.chat.queue_lines().is_some_and(|items| items.is_empty())
     }
@@ -63,7 +61,7 @@ impl Workspace {
         }));
         if matches!(submission, CommandSubmission::Pending(_)) {
             self.retire_model_display();
-            self.command_notice = Some("正在执行斜杠命令…".into());
+            self.command_notice = None;
             self.command_draft = Some(CommandIntent { selection, draft, view });
             self.sync_selection_hold();
         }

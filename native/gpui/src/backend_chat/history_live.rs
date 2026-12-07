@@ -10,7 +10,7 @@ use std::{
 use gpui::RenderImage;
 use pion_native_dev::{
     agent_wire::{ReadMethod, Response},
-    chat_state::{ChatScope, ChatState, Entry, EntryId, Role, ThinkingSummary},
+    chat_state::{ChatScope, ChatState, Entry, EntryId, Frozen, Role, ThinkingSummary},
     conversation_time::MessageTime,
     history_browser::{HistoryAction, HistoryBrowser, HistoryRequest, HistoryTarget},
     history_projection::{ProjectedUserImages, ToolCallReceipt},
@@ -44,6 +44,7 @@ impl HistoryUserImages {
     }
 }
 
+#[derive(Clone)]
 struct HistoryToolImages {
     assistant: EntryId,
     call_id: String,
@@ -51,7 +52,7 @@ struct HistoryToolImages {
     slots: HistoryUserImages,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct PublishedKey {
     key: u64,
     unique_disk_user: bool,
@@ -62,31 +63,45 @@ pub struct HistoryLive {
     scope: ChatScope,
     active: bool,
     closed: bool,
-    live: Option<(LiveProjection, ChatState)>,
+    live: Option<(LiveProjection, Arc<ChatState>)>,
     source_backend: Option<String>,
-    published: Vec<Entry>,
+    published: Frozen<Vec<Entry>>,
+    publication_prepared: bool,
+    // A projected text delta leaves placement, keys and receipts intact.
+    worker_deltas: Option<BTreeSet<EntryId>>,
+    publication_deltas: Option<BTreeSet<EntryId>>,
+    live_dirty: bool,
+    live_stamp: u64,
+    groups_retired: bool,
     display_revision: u64,
     /// Content witness only. Settlement and image access use the current disk ticket.
     last_changed_card_root: Option<u64>,
     /// Exact live render key -> admitted publication slot, rebuilt on structural publication.
-    published_live: BTreeMap<u64, usize>,
-    thinking_summaries: BTreeMap<EntryId, ThinkingSummary>,
-    assistant_errors: BTreeMap<EntryId, &'static str>,
-    tool_groups: Vec<ToolActivityGroup>,
+    published_live: Frozen<BTreeMap<u64, usize>>,
+    thinking_summaries: Frozen<BTreeMap<EntryId, ThinkingSummary>>,
+    assistant_errors: Frozen<BTreeMap<EntryId, &'static str>>,
+    tool_groups: Frozen<Vec<ToolActivityGroup>>,
     /// Result SDK ID -> call ID -> unique published group slot (None on conflict).
-    tool_image_anchors: BTreeMap<String, BTreeMap<String, Option<usize>>>,
-    times: BTreeMap<EntryId, MessageTime>,
-    user_images: BTreeMap<EntryId, HistoryUserImages>,
-    tool_images: BTreeMap<String, HistoryToolImages>,
-    keys: BTreeMap<EntryId, PublishedKey>,
-    disk_keys: BTreeMap<String, u64>,
-    live_keys: BTreeMap<u64, u64>,
+    tool_image_anchors: Frozen<BTreeMap<String, BTreeMap<String, Option<usize>>>>,
+    times: Frozen<BTreeMap<EntryId, MessageTime>>,
+    user_images: Frozen<BTreeMap<EntryId, HistoryUserImages>>,
+    tool_images: Frozen<BTreeMap<String, HistoryToolImages>>,
+    keys: Frozen<BTreeMap<EntryId, PublishedKey>>,
+    disk_keys: Frozen<BTreeMap<String, u64>>,
+    live_keys: Frozen<BTreeMap<u64, u64>>,
     serial: u64,
     /// Retain proven bindings across pages. Positions belong to one disk revision.
-    bindings: BTreeMap<u64, String>,
-    positions: BTreeMap<String, Option<u64>>,
+    bindings: Frozen<BTreeMap<u64, String>>,
+    positions: Frozen<BTreeMap<String, Option<u64>>>,
     pending_probes: Option<PageProbes>,
     transfer_evidence: Vec<PageEvidence>,
+}
+
+pub(super) struct HistoryPageCommit {
+    pub(super) context: bool,
+    evidence: Vec<PageEvidence>,
+    new_revision: bool,
+    source_backend: Option<String>,
 }
 
 impl Deref for HistoryLive {
@@ -113,23 +128,29 @@ impl HistoryLive {
             closed: false,
             live: None,
             source_backend: None,
-            published: Vec::new(),
+            published: Frozen::default(),
+            publication_prepared: false,
+            worker_deltas: None,
+            publication_deltas: None,
+            live_dirty: false,
+            live_stamp: 0,
+            groups_retired: false,
             display_revision: 0,
             last_changed_card_root: None,
-            published_live: BTreeMap::new(),
-            thinking_summaries: BTreeMap::new(),
-            assistant_errors: BTreeMap::new(),
-            tool_groups: Vec::new(),
-            tool_image_anchors: BTreeMap::new(),
-            times: BTreeMap::new(),
-            user_images: BTreeMap::new(),
-            tool_images: BTreeMap::new(),
-            keys: BTreeMap::new(),
-            disk_keys: BTreeMap::new(),
-            live_keys: BTreeMap::new(),
+            published_live: Frozen::default(),
+            thinking_summaries: Frozen::default(),
+            assistant_errors: Frozen::default(),
+            tool_groups: Frozen::default(),
+            tool_image_anchors: Frozen::default(),
+            times: Frozen::default(),
+            user_images: Frozen::default(),
+            tool_images: Frozen::default(),
+            keys: Frozen::default(),
+            disk_keys: Frozen::default(),
+            live_keys: Frozen::default(),
             serial: 0,
-            bindings: BTreeMap::new(),
-            positions: BTreeMap::new(),
+            bindings: Frozen::default(),
+            positions: Frozen::default(),
             pending_probes: None,
             transfer_evidence: Vec::new(),
         })
@@ -156,29 +177,30 @@ impl HistoryLive {
         self.active = true;
         self.closed = false;
         self.source_backend = None;
-        // Retain page activity while awaiting the new selection's live state.
-        self.publish_tool_groups(&BTreeMap::new());
+        // Retire old live tool activity without walking the complete branch
+        // on selection. The next accepted projection renews the groups.
+        self.groups_retired = true;
+        self.display_revision += 1;
         Ok(())
     }
     pub fn set_active(&mut self, active: bool) {
         self.disk.set_active(active);
         self.active = active;
         if !active {
+            self.live_dirty = false;
             self.retire_page_images();
             self.source_backend = None;
             if let Some((projection, _)) = &mut self.live { projection.retire(); }
         }
     }
-    pub fn closed(&mut self, epoch: u64) {
-        self.disk.closed(epoch);
-        if self.scope.connection == epoch {
+    pub(super) fn take_closed(&mut self, epoch: u64) -> impl Send + use<> {
+        let disk = self.disk.take_closed(epoch);
+        let live = (self.scope.connection == epoch).then(|| {
             self.closed = true;
             self.last_changed_card_root = None;
-            self.clear_page_images();
-            if let Some((projection, _)) = &mut self.live {
-                projection.retire();
-            }
-        }
+            (self.take_page_images(), self.worker_deltas.take(), self.live.take())
+        });
+        (disk, live)
     }
     pub fn begin(
         &mut self,
@@ -208,14 +230,23 @@ impl HistoryLive {
         self.disk.reject(ticket);
         if self.pending_probes.as_ref().is_some_and(|probes| probes.ticket == ticket) { self.retire_evidence(); }
     }
-    pub fn admission_failed(&mut self, ticket: u64) {
-        self.disk.admission_failed(ticket);
-        if self.pending_probes.as_ref().is_some_and(|probes| probes.ticket == ticket) { self.retire_evidence(); }
+    #[cfg(test)]
+    fn admission_failed(&mut self, ticket: u64) { drop(self.take_admission_failure(ticket)); }
+    pub(super) fn take_admission_failure(&mut self, ticket: u64) -> impl Send + use<> {
+        let evidence = if self.pending_probes.as_ref().is_some_and(|probes| probes.ticket == ticket) {
+            self.pending_probes = None;
+            std::mem::take(&mut self.transfer_evidence)
+        } else { Vec::new() };
+        (self.disk.take_admission_failure(ticket), evidence)
     }
-    fn retire_evidence(&mut self) {
-        self.pending_probes = None;
-        self.transfer_evidence.clear();
+    pub(super) fn fail_work(&mut self, ticket: u64) {
+        self.worker_deltas = None;
+        self.disk.fail_work(ticket);
     }
+    fn take_evidence(&mut self) -> (Option<PageProbes>, Vec<PageEvidence>) {
+        (self.pending_probes.take(), std::mem::take(&mut self.transfer_evidence))
+    }
+    fn retire_evidence(&mut self) { drop(self.take_evidence()); }
     fn retire_page_images(&mut self) {
         self.last_changed_card_root = None;
         if !self.disk.is_complete_mode() { self.clear_page_images(); return; }
@@ -225,29 +256,214 @@ impl HistoryLive {
         self.retire_evidence();
         if !self.user_images.is_empty() || !self.tool_images.is_empty() { self.display_revision += 1; }
     }
-    fn clear_page_images(&mut self) {
+    fn clear_page_images(&mut self) { drop(self.take_page_images()); }
+    fn take_page_images(&mut self) -> impl Send + use<> {
         if !self.user_images.is_empty() || !self.tool_images.is_empty() { self.display_revision += 1; }
-        self.retire_evidence();
-        self.user_images.clear();
-        self.tool_images.clear();
+        (std::mem::take(&mut self.user_images), std::mem::take(&mut self.tool_images), self.take_evidence())
+    }
+    pub(super) fn interrupt_read(&mut self) -> impl Send + use<> {
+        self.disk.preserve_interrupted_refresh();
+        self.abandon_read()
+    }
+    pub(super) fn abandon_read(&mut self) -> impl Send + use<> {
+        (self.disk.abandon_read(), self.take_evidence(), self.worker_deltas.take())
+    }
+    pub(super) fn fail_continuation(&mut self, root: u64, error: &'static str) -> impl Send + use<> {
+        self.publication_prepared = false;
+        (self.disk.fail_continuation(root, error), self.take_evidence(), self.worker_deltas.take())
+    }
+    pub(super) fn take_response_work(&mut self) -> Self {
+        self.worker_deltas = Some(BTreeSet::new());
+        let disk = self.disk.take_response_work();
+        Self { pending_probes: self.pending_probes.take(), transfer_evidence: std::mem::take(&mut self.transfer_evidence),
+            // A retired publication only needs its old rows to renew groups on reuse.
+            published: self.retired_group_rows(),
+            ..self.publication_snapshot(disk) }
+    }
+    fn publication_snapshot(&self, disk: HistoryBrowser) -> Self {
+        Self { disk, scope: self.scope.clone(), active: self.active,
+            closed: self.closed, live: self.live.clone(), source_backend: self.source_backend.clone(),
+            live_stamp: self.live_stamp, live_dirty: self.live_dirty, groups_retired: self.groups_retired,
+            // Leave the front's Vec exclusively owned for the fast text patch.
+            published: Frozen::default(), publication_prepared: false, worker_deltas: None,
+            publication_deltas: None, display_revision: self.display_revision,
+            last_changed_card_root: self.last_changed_card_root, published_live: self.published_live.clone(),
+            thinking_summaries: self.thinking_summaries.clone(), assistant_errors: self.assistant_errors.clone(),
+            tool_groups: self.tool_groups.clone(), tool_image_anchors: self.tool_image_anchors.clone(),
+            times: self.times.clone(), user_images: self.user_images.clone(), tool_images: self.tool_images.clone(),
+            keys: self.keys.clone(), disk_keys: self.disk_keys.clone(), live_keys: self.live_keys.clone(),
+            serial: self.serial, bindings: self.bindings.clone(), positions: self.positions.clone(),
+            pending_probes: None, transfer_evidence: Vec::new() }
+    }
+    /// Export the small prepared preview without moving the ongoing transfer.
+    pub(super) fn context_publication(&self) -> Self {
+        debug_assert!(self.disk.is_context_preview());
+        Self { published: self.published.to_vec().into(), publication_prepared: self.publication_prepared,
+            ..self.publication_snapshot(self.disk.publication_snapshot()) }
+    }
+    pub(super) fn adopt_context_work(&mut self, ticket: u64, work: &mut Self) -> bool {
+        if self.scope != work.scope || self.verified(work.scope.connection, work.scope.selection).is_err()
+            || !self.disk.adopt_context_preview(ticket, &work.disk) { return false; }
+        if work.live_changed_since(self) {
+            // Rare structural live change. Reconcile only the frame-bounded
+            // preview against the latest producer and current render keys.
+            self.publish(false);
+        } else {
+            self.swap_publication(work, false);
+            // Leave the delta log in place for the final worker publication.
+            let deltas = self.worker_deltas.take();
+            for id in deltas.iter().flatten() { self.update_live_text(id); }
+            self.worker_deltas = deltas;
+            self.live_dirty = false;
+        }
+        self.display_revision = self.display_revision.max(work.display_revision) + 1;
+        true
+    }
+    pub(super) fn take_publication_work(&mut self) -> Option<Self> {
+        if !self.live_dirty || !self.active || self.closed { return None; }
+        self.publication_deltas = Some(BTreeSet::new());
+        Some(self.publication_snapshot(self.disk.publication_snapshot()))
+    }
+    pub(super) fn prepare_live_publication(&mut self) { self.publish(self.disk.can_newer()); }
+    pub(super) fn finish_publication_work(&mut self, work: Option<&mut Self>) -> bool {
+        let deltas = self.publication_deltas.take();
+        let Some(work) = work else { return false; };
+        if self.verified(work.scope.connection, work.scope.selection).is_err() || self.scope != work.scope
+            || !self.live_dirty || work.live_changed_since(self)
+            || self.disk.completed_read_ticket() != work.disk.completed_read_ticket()
+            || !self.disk.same_context_preview(&work.disk) {
+            return false;
+        }
+        self.swap_publication(work, false);
+        for id in deltas.iter().flatten() { self.update_live_text(id); }
+        self.display_revision = self.display_revision.max(work.display_revision) + 1;
+        self.live_dirty = false;
+        // Concurrent disk work must keep any render keys first admitted here.
+        self.live_stamp += 1;
+        true
+    }
+    pub(super) fn carry_source_refresh(&mut self, front: &Self) { self.disk.carry_source_refresh(&front.disk); }
+    pub(super) fn live_changed_since(&self, front: &Self) -> bool { self.live_stamp != front.live_stamp }
+    pub(super) fn keep_latest_live(&mut self, front: &mut Self) -> impl Send + use<> {
+        use std::mem::swap;
+        let evidence = (self.source_backend != front.source_backend).then(|| self.take_evidence());
+        swap(&mut self.live, &mut front.live);
+        let deltas = front.worker_deltas.take();
+        swap(&mut self.publication_deltas, &mut front.publication_deltas);
+        if self.publication_prepared {
+            debug_assert!(!self.live_changed_since(front));
+            // The worker's body has a single owner. Catch up only text deltas;
+            // the structural merge and all dependent tables are already ready.
+            for id in deltas.iter().flatten() { self.update_live_text(id); }
+        } else {
+            // Nonterminal, rejected and unchanged pages preserve the actual
+            // front publication. Give old Arc refs to the retired view, too:
+            // assigning new refs here could free a whole branch on the pump.
+            // A certified reuse can renew retired groups without replacing the rows.
+            let renewed_groups = self.last_complete_reused() && !self.groups_retired
+                && front.groups_retired && !self.live_changed_since(front);
+            self.swap_publication(front, renewed_groups);
+            swap(&mut self.source_backend, &mut front.source_backend);
+            swap(&mut self.live_stamp, &mut front.live_stamp);
+            swap(&mut self.live_dirty, &mut front.live_dirty);
+        }
+        if self.publication_prepared && self.display_revision <= front.display_revision {
+            self.display_revision = front.display_revision + 1;
+        } else {
+            self.display_revision = self.display_revision.max(front.display_revision);
+        }
+        (evidence, deltas)
+    }
+    fn swap_publication(&mut self, other: &mut Self, keep_groups: bool) {
+        use std::mem::swap;
+        swap(&mut self.published, &mut other.published);
+        if !keep_groups {
+            swap(&mut self.groups_retired, &mut other.groups_retired);
+            swap(&mut self.tool_groups, &mut other.tool_groups);
+            swap(&mut self.tool_image_anchors, &mut other.tool_image_anchors);
+        }
+        swap(&mut self.published_live, &mut other.published_live);
+        swap(&mut self.thinking_summaries, &mut other.thinking_summaries);
+        swap(&mut self.assistant_errors, &mut other.assistant_errors);
+        swap(&mut self.times, &mut other.times);
+        swap(&mut self.keys, &mut other.keys);
+        swap(&mut self.disk_keys, &mut other.disk_keys);
+        swap(&mut self.live_keys, &mut other.live_keys);
+        swap(&mut self.serial, &mut other.serial);
+        swap(&mut self.bindings, &mut other.bindings);
+        swap(&mut self.positions, &mut other.positions);
+    }
+    fn retired_group_rows(&self) -> Frozen<Vec<Entry>> {
+        if self.groups_retired { self.published.clone() } else { Frozen::default() }
+    }
+    /// Capture only immutable live inputs and placement metadata. Keep the
+    /// disk result on the worker and leave the front's pending fence alone.
+    pub(super) fn take_rebase_work(&mut self) -> impl FnOnce(&mut Self, &HistoryPageCommit) + Send + use<> {
+        let deltas = self.worker_deltas.replace(BTreeSet::new());
+        let live = self.live.clone();
+        let source_backend = self.source_backend.clone();
+        let retired_rows = self.retired_group_rows();
+        let (stamp, dirty, display, groups_retired, serial) = (self.live_stamp, self.live_dirty,
+            self.display_revision, self.groups_retired, self.serial);
+        let (published_live, summaries, errors, groups, anchors, times) = (self.published_live.clone(),
+            self.thinking_summaries.clone(), self.assistant_errors.clone(), self.tool_groups.clone(),
+            self.tool_image_anchors.clone(), self.times.clone());
+        let (keys, disk_keys, live_keys, bindings, positions) = (self.keys.clone(), self.disk_keys.clone(),
+            self.live_keys.clone(), self.bindings.clone(), self.positions.clone());
+        move |work, commit| {
+            drop(deltas); // already part of the captured live snapshot
+            work.live = live;
+            work.source_backend = source_backend;
+            work.live_stamp = stamp;
+            work.live_dirty = dirty;
+            // Converted image changes in the pending page also belong to this publication.
+            work.display_revision = display + 1;
+            work.groups_retired = groups_retired;
+            work.publication_prepared = false;
+            work.published = retired_rows;
+            work.published_live = published_live;
+            work.thinking_summaries = summaries;
+            work.assistant_errors = errors;
+            work.tool_groups = groups;
+            work.tool_image_anchors = anchors;
+            work.times = times;
+            work.keys = keys;
+            work.disk_keys = disk_keys;
+            work.live_keys = live_keys;
+            work.serial = serial;
+            work.bindings = bindings;
+            work.positions = positions;
+            work.publish_page_work(commit);
+        }
     }
     pub fn receive_preserving(&mut self, response: Response, anchor: Option<&str>) -> bool {
+        self.receive_work(response, anchor).0
+    }
+    pub(super) fn receive_work(&mut self, response: Response, anchor: Option<&str>) -> (bool, Option<HistoryPageCommit>) {
         let is_page = response.method == ReadMethod::HistoryPage;
+        let ticket = response.ticket;
         let owned = self.disk.owns_response(&response);
         let evidence = if owned && is_page {
             let probes = self.pending_probes.take().filter(|probes| probes.ticket == response.ticket);
-            probes.as_ref().zip(response.result.as_ref().ok())
+            probes.as_ref().zip(response.result.as_ref().ok().filter(|value| value.get("context").is_none()))
                 .map(|(probes, value)| PageEvidence::read(value, probes, self.disk.is_complete_mode()))
         } else { None };
         let previous = self.disk.source_revision().map(str::to_owned);
         let had_image_ticket = self.disk.image_page_ticket().is_some();
         if !self.disk.receive_preserving(response, anchor) {
+            if owned && self.disk.has_context_preview_from(ticket) && self.disk.has_continuation() {
+                let commit = HistoryPageCommit { context: true, evidence: Vec::new(), new_revision: false,
+                    source_backend: self.source_backend.clone() };
+                self.publish_page_work(&commit);
+                return (false, Some(commit));
+            }
             if owned {
+                self.publication_prepared = false;
                 if self.disk.has_continuation() {
                     if let Some(evidence) = evidence { self.transfer_evidence.push(evidence); }
                 } else { self.transfer_evidence.clear(); }
             }
-            return false;
+            return (false, None);
         }
         if is_page {
             if let Some(evidence) = evidence { self.transfer_evidence.push(evidence); }
@@ -273,25 +489,40 @@ impl HistoryLive {
             if previous_image_counts != image_counts || (!had_image_ticket && image_counts != (0, 0)) {
                 self.display_revision += 1;
             }
-            let evidence = std::mem::take(&mut self.transfer_evidence);
-            let new_revision = previous.as_deref() != self.disk.source_revision();
-            let placement_changed = self.admit_evidence(&evidence, new_revision);
-            let reused = self.disk.last_complete_reused();
-            if !reused { self.last_changed_card_root = self.disk.completed_read_ticket(); }
-            // In complete mode every accepted live event/state already published
-            // against the previous disk rows, including updates during this read.
-            if !reused || placement_changed { self.publish(false); }
+            let commit = HistoryPageCommit { context: false, evidence: std::mem::take(&mut self.transfer_evidence),
+                new_revision: previous.as_deref() != self.disk.source_revision(), source_backend: self.source_backend.clone() };
+            if !self.disk.last_complete_reused() || self.last_changed_card_root.is_none() {
+                self.last_changed_card_root = self.disk.completed_read_ticket();
+            }
+            self.publish_page_work(&commit);
+            return (true, Some(commit));
         }
-        true
+        (true, None)
+    }
+    pub(super) fn publish_page_work(&mut self, commit: &HistoryPageCommit) {
+        if commit.context {
+            self.publish(false);
+            return;
+        }
+        let evidence = if self.source_backend == commit.source_backend { &commit.evidence[..] } else { &[] };
+        let placement_changed = self.admit_evidence(evidence, commit.new_revision);
+        if !self.disk.last_complete_reused() || placement_changed || self.live_dirty {
+            self.publish(false);
+        } else if self.groups_retired {
+            // Zero suffix certifies the row placement. Rebuild only the tool
+            // groups from that placement, without borrowing any retired live claims.
+            self.publish_tool_groups(&BTreeMap::new());
+        }
     }
     pub fn assistant_error(&self, id: &EntryId) -> Option<&'static str> { self.assistant_errors.get(id).copied() }
     pub fn thinking_summary(&self, id: &EntryId) -> Option<&ThinkingSummary> { self.thinking_summaries.get(id) }
     pub fn display_revision(&self) -> u64 { self.display_revision }
+    pub(super) fn transport_ticket(&self) -> u64 { self.disk.transport_ticket() }
     pub fn entries(&self) -> &[Entry] {
         &self.published
     }
     pub fn tool_activity_groups(&self) -> &[ToolActivityGroup] {
-        if self.active && !self.closed { &self.tool_groups } else { &[] }
+        if self.active && !self.closed && !self.groups_retired { &self.tool_groups } else { &[] }
     }
 
     /// Join only after #101 has resolved disk/live membership and conflicts.
@@ -330,7 +561,8 @@ impl HistoryLive {
         self.times.get(id)
     }
     fn turn_file_receipt_ticket(&self) -> Option<u64> {
-        if !self.active || self.closed || self.disk.history_turn_file_changes().is_empty() { return None; }
+        if !self.active || self.closed || self.disk.is_context_preview()
+            || self.disk.history_turn_file_changes().is_empty() { return None; }
         self.disk.completed_read_ticket()
     }
 
@@ -393,12 +625,12 @@ impl HistoryLive {
         }
         Ok(())
     }
-    pub fn domain_state(
-        &mut self,
-        epoch: u64,
-        selection: u64,
-        info: &Value,
-    ) -> Result<LiveOutcome, LiveError> {
+    #[cfg(test)]
+    pub(super) fn domain_state(&mut self, epoch: u64, selection: u64, info: &Value) -> Result<LiveOutcome, LiveError> {
+        self.project_state(epoch, selection, info, false)
+    }
+    pub(super) fn project_state(&mut self, epoch: u64, selection: u64, info: &Value, deferred: bool)
+        -> Result<LiveOutcome, LiveError> {
         self.verified(epoch, selection)?;
         if info["sessionFile"].as_str() != Some(self.disk.target().session_path.as_str())
             || info["sessionId"].as_str() != Some(self.disk.target().session_id.as_str())
@@ -413,15 +645,17 @@ impl HistoryLive {
             }
         }
         let scope = &self.scope;
+        let replacing = self.source_backend.as_deref().is_some_and(|source| source != backend)
+            || self.live.as_ref().is_some_and(|(projection, _)| projection.backend_id() != backend);
         let outcome = match &mut self.live {
             Some((projection, chat)) if projection.scope() == scope && projection.backend_id() == backend => {
-                projection.accept_session_state(scope, chat, &bounded)?
+                projection.accept_session_state(scope, Arc::make_mut(chat), &bounded)?
             }
             Some((projection, chat)) if projection.backend_id() == backend => {
-                let mut rebound = chat.clone();
+                let mut rebound = (**chat).clone();
                 rebound.rebind(scope.clone()).map_err(LiveError::Display)?;
                 let result = projection.rebind_session_state(scope, &mut rebound, &bounded)?;
-                *chat = rebound;
+                *chat = Arc::new(rebound);
                 result
             }
             _ => {
@@ -430,34 +664,42 @@ impl HistoryLive {
                 let result = projection.accept_session_state(scope, &mut chat, &bounded)?;
                 // A disk read may still finish after a producer replacement.
                 // Its optional live receipts cannot bind the replacement's rows.
-                if self.live.is_some() { self.retire_evidence(); }
-                self.live = Some((projection, chat));
+                if self.live.is_some() {
+                    self.retire_evidence();
+                    self.groups_retired = true;
+                }
+                self.live = Some((projection, Arc::new(chat)));
                 // Both local key counters restart only at actual producer replacement.
                 self.bindings.clear();
                 self.live_keys.clear();
                 result
             }
         };
-        // A newly verified runtime may have appended model/session metadata
-        // while resuming this exact file. Rebase once, without polling its bytes.
         if self.source_backend.as_deref() != Some(backend) {
             self.source_backend = Some(backend.to_owned());
-            self.invalidate_source();
+            // A first binding can merge into this selection's actual read or
+            // publication. It supplies no new disk revision or append evidence.
+            // Leave any independent refresh already armed by the disk intact.
+            let current_complete_read = self.disk.is_complete_mode()
+                && (self.disk.accepts_work(self.disk.transport_ticket()) || self.disk.has_continuation()
+                    || self.disk.completed_read_ticket().is_some()
+                    || (self.disk.is_context_preview() && !self.disk.wants_context_preview()));
+            if replacing || !current_complete_read { self.invalidate_source(); }
         }
-        self.publish(self.disk.can_newer());
+        self.invalidate_publication(deferred, self.disk.can_newer());
         Ok(outcome)
     }
-    pub fn domain_event(
-        &mut self,
-        epoch: u64,
-        selection: u64,
-        event: &Value,
-    ) -> Result<LiveOutcome, LiveError> {
+    #[cfg(test)]
+    pub(super) fn domain_event(&mut self, epoch: u64, selection: u64, event: &Value) -> Result<LiveOutcome, LiveError> {
+        self.project_event(epoch, selection, event, false)
+    }
+    pub(super) fn project_event(&mut self, epoch: u64, selection: u64, event: &Value, deferred: bool)
+        -> Result<LiveOutcome, LiveError> {
         self.verified(epoch, selection)?;
         let (projection, chat) = self.live.as_mut().ok_or(LiveError::InvalidSource)?;
         let mut event = event.clone();
         strict_identity(&mut event);
-        let outcome = projection.accept_event(&self.scope, chat, &event)?;
+        let outcome = projection.accept_event(&self.scope, Arc::make_mut(chat), &event)?;
         // Token deltas stay entirely in the live projection. Only accepted
         // append/final receipts can arm a single anchored disk rebase.
         if matches!(event["type"].as_str(), Some("message_end" | "entry_appended")) {
@@ -470,30 +712,49 @@ impl HistoryLive {
             && event["message"]["role"] == "user")
             || (event["type"] == "entry_appended" && event["entry"]["customType"] == "pion-turn-timing")
         {
-            if !self.publish_text_delta(&event, freeze_rows) { self.publish(freeze_rows); }
-        }
+            if !self.publish_text_delta(&event, freeze_rows) {
+                self.invalidate_publication(deferred, freeze_rows);
+            }
+        } else { self.live_stamp += 1; }
         Ok(outcome)
     }
 
+    fn invalidate_publication(&mut self, deferred: bool, freeze_rows: bool) {
+        self.live_stamp += 1;
+        if deferred && self.disk.is_complete_mode() && !self.disk.entries().is_empty() {
+            self.live_dirty = true;
+        } else {
+            self.publish(freeze_rows);
+        }
+    }
     /// Update only an already admitted row, using the producer's real message
-    /// identity and its stable render key. Unknown/structural events use merge.
+    /// identity and its stable render key. An unpublished row may still need
+    /// its latest text when the worker's structural merge is adopted.
     fn publish_text_delta(&mut self, event: &Value, freeze_rows: bool) -> bool {
         if event["type"] != "message_update" || event["assistantMessageEvent"]["type"] != "text_delta" { return false; }
-        if freeze_rows { return true; }
+        if freeze_rows { return false; }
         let source = event.get("_pionLiveMessageId").or_else(|| event["message"].get("_pionLiveMessageId"))
             .and_then(Value::as_str);
-        let Some((projection, chat)) = &self.live else { return false; };
-        let Some(source) = source else { return false; };
+        let Some(((projection, _), source)) = self.live.as_ref().zip(source) else { return true; };
         let mut identities = projection.identities().filter(|id| id.live_message_id.as_deref() == Some(source));
-        let Some(identity) = identities.next() else { return false; };
-        if identities.next().is_some() { return false; }
-        let Some(key) = chat.render_key(&identity.display_id) else { return false; };
+        let Some(identity) = identities.next() else { return true; };
+        if identities.next().is_some() { return true; }
+        let id = identity.display_id.clone();
+        drop(identities);
+        if !self.groups_retired { self.update_live_text(&id); }
+        if let Some(deltas) = &mut self.worker_deltas { deltas.insert(id.clone()); }
+        if let Some(deltas) = &mut self.publication_deltas { deltas.insert(id); }
+        true
+    }
+    fn update_live_text(&mut self, id: &EntryId) -> bool {
+        let Some((_, chat)) = &self.live else { return false; };
+        let Some(key) = chat.render_key(id) else { return false; };
         let Some(&slot) = self.published_live.get(&key) else { return false; };
-        let Some(live) = chat.entries().iter().find(|row| row.id == identity.display_id) else { return false; };
+        let Some(live) = chat.entries().iter().find(|row| &row.id == id) else { return false; };
         let Some(published) = self.published.get_mut(slot) else { return false; };
         if live.role != Role::Assistant || published.role != live.role { return false; }
         // Reapply the same disk-vs-live body authority rule as structural merge.
-        let persisted = self.disk.entries().iter().find(|row| row.id == published.id);
+        let persisted = self.disk.disk_entry(&published.id);
         let body = match persisted {
             Some(disk) if !(live.final_body || !disk.final_body) || (live.truncated && !disk.truncated) => disk,
             _ => live,
@@ -638,6 +899,7 @@ impl HistoryLive {
         bound
     }
     fn publish(&mut self, freeze_rows: bool) {
+        self.live_dirty = false;
         // Borrow the accepted branch. `merge` owns the chosen display rows.
         let disk = self.disk.entries();
         let live: Vec<_> = self.live.as_ref().into_iter()
@@ -689,18 +951,15 @@ impl HistoryLive {
             };
             Some((entry.id.clone(), time))
         }).collect();
-        if self.times != times { self.times = times; self.display_revision += 1; }
+        if *self.times != times { self.times = times.into(); self.display_revision += 1; }
         if freeze_rows { return; }
         let old_keys = std::mem::take(&mut self.keys);
         let old_summaries = std::mem::take(&mut self.thinking_summaries);
         let old_errors = std::mem::take(&mut self.assistant_errors);
-        self.published_live.clear();
+        self.published_live = Frozen::default();
         let mut published = Vec::with_capacity(placed.len());
         let mut placed_live = BTreeMap::new();
         let live_by_key: BTreeMap<_, _> = live.iter().map(|row| (row.key, row)).collect();
-        self.keys.clear();
-        self.thinking_summaries.clear();
-        self.assistant_errors.clear();
         for (entry, live_key) in placed {
             let live_row = live_key.and_then(|key| live_by_key.get(&key)).copied();
             let live_id = live_row.map(|row| &row.entry.id);
@@ -764,13 +1023,15 @@ impl HistoryLive {
         let live_ids: BTreeSet<_> = live.iter().filter_map(|row| row.sdk.as_deref()).collect();
         self.disk_keys
             .retain(|id, _| disk_index.contains_key(id.as_str()) || live_ids.contains(id.as_str()));
-        if self.published != published || self.keys != old_keys || self.thinking_summaries != old_summaries
+        if *self.published != published || self.keys != old_keys || self.thinking_summaries != old_summaries
             || self.assistant_errors != old_errors { self.display_revision += 1; }
-        self.published = published;
+        self.published = published.into();
+        self.publication_prepared = true;
         self.publish_tool_groups(&placed_live);
     }
 
     fn publish_tool_groups(&mut self, placed_live: &BTreeMap<EntryId, EntryId>) {
+        let context = self.disk.is_context_preview();
         let mut disk = BTreeMap::<&str, Vec<&ToolCallReceipt>>::new();
         let mut owners = BTreeMap::<String, EntryId>::new();
         let mut conflicts = self.disk.ambiguous_tool_calls().clone();
@@ -780,7 +1041,8 @@ impl HistoryLive {
         }
         // An older page is wholly disk-owned, even when a live row overlaps it.
         let projection = self.live.as_ref().map(|(projection, _)| projection)
-            .filter(|p| !self.disk.can_newer() && p.scope() == &self.scope);
+            .filter(|p| !self.disk.can_newer() && p.scope() == &self.scope
+                && self.source_backend.as_deref() == Some(p.backend_id()));
         let mut live = BTreeMap::<EntryId, Vec<ToolCallReceipt>>::new();
         if let Some(projection) = projection {
             let (calls, live_conflicts) = projection.tool_calls();
@@ -794,17 +1056,28 @@ impl HistoryLive {
             }
         }
         let mut user = None;
+        let mut context_user = None;
         let mut groups = Vec::new();
         let mut image_anchors = BTreeMap::<String, BTreeMap<String, Option<usize>>>::new();
         for entry in &self.published {
             let Some(key) = self.render_key(&entry.id) else { continue; };
-            if entry.role == Role::User { user = Some((key, &entry.id)); continue; }
-            if entry.role != Role::Assistant { continue; }
+            if entry.role == Role::User {
+                user = Some((key, &entry.id));
+                context_user = user.filter(|_| context && self.disk.render_key(&entry.id).is_some());
+                continue;
+            }
+            if entry.role != Role::Assistant {
+                if entry.role == Role::Compaction { context_user = None; }
+                continue;
+            }
             let stream = live.get(&entry.id).map(Vec::as_slice).unwrap_or_default();
             let persisted = match &entry.id {
                 EntryId::Sdk(id) if self.disk.render_key(&entry.id).is_some() => Some(disk.remove(id.as_str()).unwrap_or_default()),
                 _ => None,
             };
+            // A kept assistant may start after a context cut with no disk user.
+            // A nearby live user alone cannot supply its missing turn anchor.
+            let user = if context && persisted.is_some() { context_user } else { user };
             let calls: Vec<_> = if let Some(persisted) = persisted {
                 // Page membership is authoritative, including an empty final.
                 let by_call: BTreeMap<_, _> = stream.iter().map(|call| (call.call_id.as_str(), call)).collect();
@@ -820,11 +1093,13 @@ impl HistoryLive {
             };
             if calls.is_empty() { continue; }
             let slot = groups.len();
-            for call in &calls {
-                if call.status == ToolStatus::Succeeded && let Some(result) = &call.result_entry_id {
-                    image_anchors.entry(result.clone()).or_default().entry(call.call_id.clone())
-                        .and_modify(|prior| { if *prior != Some(slot) { *prior = None; } })
-                        .or_insert(Some(slot));
+            if !context {
+                for call in &calls {
+                    if call.status == ToolStatus::Succeeded && let Some(result) = &call.result_entry_id {
+                        image_anchors.entry(result.clone()).or_default().entry(call.call_id.clone())
+                            .and_modify(|prior| { if *prior != Some(slot) { *prior = None; } })
+                            .or_insert(Some(slot));
+                    }
                 }
             }
             groups.push(ToolActivityGroup {
@@ -833,9 +1108,10 @@ impl HistoryLive {
                 summary: ToolActivitySummary::from_calls(&calls), calls,
             });
         }
-        if self.tool_groups != groups { self.display_revision += 1; }
-        self.tool_groups = groups;
-        self.tool_image_anchors = image_anchors;
+        if *self.tool_groups != groups || self.groups_retired { self.display_revision += 1; }
+        self.groups_retired = false;
+        self.tool_groups = groups.into();
+        self.tool_image_anchors = image_anchors.into();
     }
 }
 
@@ -905,14 +1181,19 @@ impl PageEvidence {
         let start = value["page"]["start"].as_u64().unwrap_or(0);
         let end = value["page"]["end"].as_u64().unwrap_or(0);
         let total = value["page"]["total"].as_u64().unwrap_or(0);
-        let entries = value["page"]["entries"].as_array().filter(|entries| entries.len() <= 200);
+        let entries = value["page"]["entries"].as_array().filter(|entries| complete || entries.len() <= 200);
         let mut matches = BTreeMap::new();
         let mut dup_entries = BTreeSet::new();
         let mut seen_inputs = BTreeSet::new();
         let mut dup_inputs = BTreeSet::new();
+        // At most one receipt per admitted row plus the exact request probes.
+        // Full chunks are G1 byte-packeted, so the legacy 200-row bound is inapplicable.
+        let receipt_limit = if complete {
+            entries.map_or(0, Vec::len).saturating_add(probes.sdk.len() + probes.inputs.len())
+        } else { 456 };
         if let Some(receipts) = value["liveMatches"]
             .as_array()
-            .filter(|items| items.len() <= 456)
+            .filter(|items| items.len() <= receipt_limit)
         {
             for receipt in receipts {
                 let Some(sdk) = id(&receipt["entryId"]) else {
@@ -1073,6 +1354,63 @@ mod complete_image_tests {
     }
 
     #[test]
+    fn preview_tool_groups_use_sdk_context_then_yield_to_the_full_branch() {
+        let mut h = HistoryLive::new(HistoryTarget { cwd: "/w".into(),
+            session_path: "/sdk/a.jsonl".into(), session_id: "a".into() }, 1, 1).unwrap();
+        let root = h.begin(HistoryAction::Latest, 10).unwrap();
+        let call = |id, name| json!({"type":"toolCall","id":id,"name":name});
+        let assistant = |id, parts| json!({"type":"message","id":id,
+            "message":{"role":"assistant","content":parts,"stopReason":"toolUse"}});
+        let result = |id, call, name| json!({"type":"message","id":id,
+            "message":{"role":"toolResult","toolCallId":call,"toolName":name,"isError":false,
+                "_pionToolSummary":"无输出"}});
+        let entries = vec![
+            result("orphan", "cut-call", "read"),
+            json!({"type":"branch_summary","id":"branch-summary","parentId":"earlier",
+                "timestamp":"2026-01-01T00:00:00Z","summary":"**Real fixture summary**"}),
+            assistant("prefix", vec![call("cut-user", "read")]),
+            user("with-tools"),
+            assistant("assistant", vec![call("known", "read"), call("ambiguous", "grep"), call("ambiguous", "grep")]),
+            result("known-result", "known", "read"),
+            user("tool-free"),
+        ];
+        let total = entries.len() as u64 + 1;
+        let mut preview = chunk(&root, "r1", 0, 0, total, entries.clone());
+        let value = preview.result.as_mut().unwrap();
+        value["context"] = json!(true);
+        value["transfer"]["next"] = json!(0);
+        value["page"]["total"] = json!(entries.len());
+        assert!(h.receive_work(preview, None).1.unwrap().context);
+        let summary = &h.entries()[0];
+        assert_eq!((summary.role, summary.text.as_str()), (Role::Compaction, "**Real fixture summary**"));
+        assert_eq!(summary.id, EntryId::Sdk("branch-summary".into()));
+        assert!(h.message_time(&summary.id).is_none());
+        let [prefix, known] = h.tool_activity_groups() else { panic!("expected two context groups"); };
+        assert!(prefix.user_key.is_none());
+        assert_eq!(prefix.calls[0].status, ToolStatus::Unconfirmed);
+        assert_eq!(known.calls.len(), 1);
+        assert_eq!(known.calls[0].result_entry_id.as_deref(), Some("known-result"));
+        assert_eq!(known.calls[0].summary.as_deref(), Some("无输出"));
+        assert_eq!(known.calls[0].status, ToolStatus::Succeeded);
+        let user_key = h.render_key(&EntryId::Sdk("with-tools".into()));
+        let assistant_key = known.assistant_key;
+        assert!(user_key.is_some());
+        assert_eq!(known.user_key, user_key);
+        assert!(h.ambiguous_tool_calls().contains("ambiguous"));
+        assert!(h.tool_image_anchor("known", "known-result").is_none());
+        assert!(h.index().is_none() && h.completed_read_ticket().is_none() && h.image_page_ticket().is_none());
+
+        let next = h.load_continuation(11).unwrap();
+        let rows = std::iter::once(user("earlier")).chain(entries).collect();
+        assert!(h.receive_preserving(chunk(&next, "r1", 0, 0, total, rows), None));
+        assert_eq!(h.index_ticket(), Some(root.ticket));
+        assert_eq!(h.image_page_ticket(), Some(root.ticket));
+        assert_eq!(h.tool_activity_groups()[1].user_key, user_key);
+        assert_eq!(h.tool_activity_groups()[1].assistant_key, assistant_key);
+        assert!(h.tool_image_anchor("known", "known-result").is_some());
+    }
+
+    #[test]
     fn text_delta_reuses_persisted_bodies_and_only_revises_changed_display() {
         let mut h = HistoryLive::new_legacy(HistoryTarget { cwd: "/w".into(),
             session_path: "/sdk/a.jsonl".into(), session_id: "a".into() }, 1, 1).unwrap();
@@ -1188,15 +1526,35 @@ mod complete_image_tests {
         let mut h = HistoryLive::new(HistoryTarget { cwd: "/w".into(),
             session_path: "/sdk/a.jsonl".into(), session_id: "a".into() }, 1, 1).unwrap();
         let request = h.begin(HistoryAction::Latest, 10).unwrap();
-        assert!(h.receive_preserving(chunk(&request, "r1", 0, 0, 1, vec![user("u0")]), None));
+        let mut row = user("u0");
+        let thumbnail = json!({"mimeType":"image/png","width":1,"height":1,
+            "data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNIOSH3HwAFKAJKziYU3QAAAABJRU5ErkJggg=="});
+        row["message"]["_pionUserImages"] = json!({"version":1,"omitted":0,"items":[
+            {"partIndex":1,"thumbnail":thumbnail}]});
+        let call = json!({"type":"message","id":"assistant","message":{"role":"assistant",
+            "stopReason":"toolUse","content":[{"type":"toolCall","id":"call","name":"read"}]}});
+        let result = json!({"type":"message","id":"result","message":{"role":"toolResult",
+            "toolCallId":"call","toolName":"read","isError":false,"content":[],"_pionToolImages":{
+                "version":1,"kind":"inline","assistantEntryId":"assistant","omitted":0,
+                "items":[{"partIndex":0,"thumbnail":thumbnail}]}}});
+        assert!(h.receive_preserving(chunk(&request, "r1", 0, 0, 3, vec![row, call, result]), None));
         let id = EntryId::Sdk("u0".into());
-        h.user_images.insert(id.clone(), slots());
+        let user_thumbnail = |h: &HistoryLive| h.history_user_images(&id).unwrap().items[0].thumbnail.clone().unwrap();
+        let tool_thumbnail = |h: &HistoryLive| {
+            h.tool_activity_groups().iter().find_map(|group| group.calls.iter()
+                .find_map(|call| h.history_tool_images(group, call)))
+                .and_then(|images| images.items[0].thumbnail.clone())
+        };
+        let user_pixels = user_thumbnail(&h);
+        let tool_pixels = tool_thumbnail(&h).unwrap();
         let text = h.entries()[0].text.as_ptr();
         let visible_revision = h.display_revision();
         let request = h.begin(HistoryAction::Latest, 11).unwrap();
         assert_eq!(h.history_user_images(&id).unwrap().page_ticket, 10);
-        assert!(h.receive_preserving(chunk(&request, "r1", 1, 1, 1, vec![]), None));
+        assert!(h.receive_preserving(chunk(&request, "r1", 3, 3, 3, vec![]), None));
         assert_eq!(h.history_user_images(&id).unwrap().page_ticket, 11);
+        assert!(Arc::ptr_eq(&user_thumbnail(&h), &user_pixels));
+        assert!(Arc::ptr_eq(&tool_thumbnail(&h).unwrap(), &tool_pixels));
         assert_eq!(h.entries()[0].text.as_ptr(), text);
         assert_eq!(h.display_revision(), visible_revision);
         h.set_active(false);
@@ -1207,12 +1565,32 @@ mod complete_image_tests {
         let request = h.begin(HistoryAction::Latest, 20).unwrap();
         assert_eq!(request.params["transfer"]["baseRevision"], "r1");
         assert!(h.history_user_images(&id).is_none());
+        assert!(tool_thumbnail(&h).is_none());
         let hidden_revision = h.display_revision();
-        assert!(h.receive_preserving(chunk(&request, "r1", 1, 1, 1, vec![]), None));
+        let mut worker = h.take_response_work();
+        assert!(worker.receive_preserving(chunk(&request, "r1", 3, 3, 3, vec![]), None));
+        assert!(worker.last_complete_reused());
+        assert!(h.history_user_images(&id).is_none());
+        assert!(tool_thumbnail(&h).is_none());
+        drop(worker.keep_latest_live(&mut h));
+        h = worker;
         assert_eq!(h.history_user_images(&id).unwrap().page_ticket, 20);
+        assert_eq!(h.tool_images["result"].slots.page_ticket, 20);
+        assert_eq!(user_thumbnail(&h).as_bytes(0).unwrap().as_ptr(), user_pixels.as_bytes(0).unwrap().as_ptr());
+        assert_eq!(tool_thumbnail(&h).unwrap().as_bytes(0).unwrap().as_ptr(), tool_pixels.as_bytes(0).unwrap().as_ptr());
         assert!(h.display_revision() > hidden_revision);
-        h.closed(1);
+        let request = h.begin(HistoryAction::Latest, 21).unwrap();
+        let worker = h.take_response_work();
+        let closed = h.take_closed(1);
         assert!(h.user_images.is_empty());
+        assert!(h.history_user_images(&id).is_none());
+        assert!(h.index().is_none());
+        assert!(h.physical_position("u0").is_none());
+        assert!(!h.pending());
+        assert_eq!(h.entries()[0].text.as_ptr(), text);
+        assert!(worker.accepts_work(request.ticket));
+        assert_eq!(worker.user_images[&id].page_ticket, 20);
+        drop((closed, worker));
     }
 
     #[test]

@@ -12,7 +12,9 @@ struct FoldLayout {
     footer: Rc<RefCell<Bounds<Pixels>>>,
     forced: bool,
     blocked: bool,
-    effects: bool,
+    header_effects: bool,
+    drawer_effects: bool,
+    picker_detail: Option<f32>,
 }
 
 impl Render for FoldLayout {
@@ -20,13 +22,14 @@ impl Render for FoldLayout {
         // Mirror the measured-area budget; the editor stand-in has its already-measured height.
         let available = window.viewport_size().height.as_f32() - 91.;
         let bottom = (available - 102. - self.header - 8.).clamp(1., 24.);
-        let space = self.chat.status_space(self.header, available - bottom - self.header - self.editor);
+        let mut space = self.chat.status_space(self.header, available - bottom - self.header - self.editor);
+        if let Some(picker_detail) = self.picker_detail { space.picker_detail = picker_detail; }
         let frame = ChatGlassFrame::new(true);
         // Keep transcript layout without a live owner for link activation.
         let history = self.chat.transcript(&ChatGlassFrame::new(false), self.forced, self.blocked,
             gpui::WeakEntity::new_invalid());
-        let mut status = self.chat.render(&frame, self.forced, self.blocked, space, self.effects, window, cx,
-            |_, _, _| {}, |_, _, _, _| {}, |_, _, _, _| {});
+        let mut status = self.chat.render(&frame, self.forced, self.blocked, space, self.header_effects, self.drawer_effects, window, cx,
+            |_, _, _| {}, |_, _, _, _| {}, |_, _, _, _| {}, None);
         assert!(status.style().background.is_none());
         let footer = self.footer.clone();
         let editor = canvas(move |bounds, _, _| *footer.borrow_mut() = bounds, |_, _, _, _| {})
@@ -42,6 +45,29 @@ impl Render for FoldLayout {
                 .child(div().w_full().min_h(px(0.)).flex_1().flex().flex_col().justify_end()
                     .child(history).child(shell))), self.frame.clone())
     }
+}
+
+#[test]
+fn completion_disclosure_retires_without_changing_manual_detail() {
+    let mut chat = ChatView::default();
+    chat.set_route(false, "local-a");
+    chat.status_immediate = true;
+    assert!(chat.set_slash_detail(true));
+    assert!(chat.view().disclosure.open);
+    assert!(!chat.persistent_detail_requested());
+    assert!(chat.set_slash_detail(false));
+    assert_eq!(chat.view().disclosure.amount, 0.);
+
+    chat.toggle_detail();
+    assert!(chat.persistent_detail_requested());
+    assert!(chat.set_slash_detail(true));
+    assert!(chat.set_slash_detail(false));
+    assert_eq!(chat.view().disclosure.amount, 1.);
+    chat.set_slash_detail(true);
+    chat.set_route(false, "local-b");
+    chat.set_route(false, "local-a");
+    assert!(chat.persistent_detail_requested());
+    assert!(!chat.slash_detail_requested());
 }
 
 #[test]
@@ -70,7 +96,7 @@ fn cold_status_fold_keeps_the_measured_footer_and_detail_insets_stable() {
                 let footer = Rc::new(RefCell::new(Bounds::default()));
                 let window = cx.open_window(options(width, height), |_, cx| cx.new(|_| FoldLayout {
                     chat, header, editor, frame: frame.clone(), shell: shell.clone(), footer: footer.clone(),
-                    forced: false, blocked: false, effects: true,
+                    forced: false, blocked: false, header_effects: true, drawer_effects: true, picker_detail: None,
                 })).unwrap();
 
                 let footer_y = height - bottom - editor;
@@ -266,7 +292,7 @@ fn empty_backend_drawer_has_a_focus_target_and_body_when_height_allows() {
             let footer = Rc::new(RefCell::new(Bounds::default()));
             let window = cx.open_window(options(width, height), |_, cx| cx.new(|_| FoldLayout {
                 chat, header, editor: 102., frame: frame.clone(), shell: shell.clone(), footer: footer.clone(),
-                forced: false, blocked: false, effects: true,
+                forced: false, blocked: false, header_effects: true, drawer_effects: true, picker_detail: None,
             })).unwrap();
             AnyWindowHandle::from(window).update(cx, |root, window, cx| {
                 let view = root.downcast::<FoldLayout>().ok().unwrap();
@@ -290,12 +316,53 @@ fn empty_backend_drawer_has_a_focus_target_and_body_when_height_allows() {
                 assert_eq!(*footer.borrow(), editor_bounds);
                 assert_shell(&frame, &shell, &footer, header, detail);
                 assert_detail_viewport(edges(scroll.bounds()), &shell, editor_bounds.origin.y.as_f32(), detail);
-                assert!(scroll.bounds_for_item(0).unwrap().size.height > px(8.), "drawer needs real empty-state content");
+                assert_eq!(scroll.bounds_for_item(0).unwrap().size.height, px(0.), "empty tools stay quiet without filler text");
                 assert!(toggle.is_focused(window));
                 redraw(&view, window, cx, |layout| layout.action(StatusAction::Detail));
                 assert_shell(&frame, &shell, &footer, header, 0.);
             }).unwrap();
         }
+        quit(cx);
+    });
+}
+
+#[test]
+fn picker_header_keeps_both_tab_stops_without_actual_drawer_room_or_effects() {
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        let mut chat = ChatView::default();
+        chat.set_route(false, "picker-header");
+        chat.use_backend();
+        chat.set_session_controls("picker-header", SessionControls { can_model: true, can_think: true, ..SessionControls::default() });
+        chat.set_activity_owner(gpui::WeakEntity::new_invalid());
+        chat.advance_status(0., false, true, None);
+        chat.toggle_detail();
+        let frame = ChatFrameState::default();
+        let shell = ComposerBounds::default();
+        let footer = Rc::new(RefCell::new(Bounds::default()));
+        // Above the 138 px draft there are only 8 px; a 102 px row leaves 44 px.
+        let window = cx.open_window(options(768., 313.), |_, cx| cx.new(|_| FoldLayout {
+            chat, header: HEADER_HEIGHT, editor: 138., frame: frame.clone(), shell: shell.clone(), footer: footer.clone(),
+            forced: false, blocked: false, header_effects: true, drawer_effects: false, picker_detail: Some(44.),
+        })).unwrap();
+        AnyWindowHandle::from(window).update(cx, |root, window, cx| {
+            let view = root.downcast::<FoldLayout>().ok().unwrap();
+            assert_shell(&frame, &shell, &footer, HEADER_HEIGHT, 0.);
+            window.blur(cx);
+            window.focus_next(cx);
+            let first = window.focused(cx).expect("model header tab stop");
+            window.focus_next(cx);
+            let second = window.focused(cx).expect("thinking header tab stop");
+            assert_ne!(first, second);
+            window.focus_next(cx);
+            assert!(first.is_focused(window), "ordinary detail adds no tab stop without actual room");
+
+            redraw(&view, window, cx, |layout| layout.picker_detail = Some(0.));
+            window.blur(cx);
+            window.focus_next(cx);
+            assert!(window.focused(cx).is_none());
+            assert_shell(&frame, &shell, &footer, HEADER_HEIGHT, 0.);
+        }).unwrap();
         quit(cx);
     });
 }
@@ -314,7 +381,7 @@ fn ordinary_activity_drawer_keeps_the_editor_and_list_position() {
             let footer = Rc::new(RefCell::new(Bounds::default()));
             let window = cx.open_window(options(768., height), |_, cx| cx.new(|_| FoldLayout {
                 chat, header: HEADER_HEIGHT, editor: 174., frame: frame.clone(), shell: shell.clone(), footer: footer.clone(),
-                forced: false, blocked: false, effects: true,
+                forced: false, blocked: false, header_effects: true, drawer_effects: true, picker_detail: None,
             })).unwrap();
             AnyWindowHandle::from(window).update(cx, |root, window, cx| {
                 let view = root.downcast::<FoldLayout>().ok().unwrap();
@@ -407,14 +474,15 @@ fn ordinary_activity_drawer_keeps_the_editor_and_list_position() {
                     // Verify that each host gate removes previously published lights.
                     for (forced, blocked, effects) in [(true, false, true), (false, true, true), (false, false, false)] {
                         redraw(&view, window, cx, |layout| {
-                            (layout.forced, layout.blocked, layout.effects) = (forced, blocked, effects);
+                            (layout.forced, layout.blocked, layout.header_effects, layout.drawer_effects) = (forced, blocked, effects, effects);
                         });
                         assert_drawer(&frame, &shell, &footer, height, detail, false);
                     }
                 }
 
                 redraw(&view, window, cx, |layout| {
-                    layout.effects = true;
+                    layout.header_effects = true;
+                    layout.drawer_effects = true;
                     layout.action(StatusAction::Detail);
                     layout.chat.advance_status(0.19, true, false, None);
                 });

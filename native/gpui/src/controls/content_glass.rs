@@ -10,11 +10,11 @@ use crate::chat_view::measure_local_glass;
 pub(crate) const MAX_LAYERS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SurfaceLevel { Base, Raised, TranscriptRaised }
+pub(crate) enum SurfaceLevel { Base, Raised, BodyRaised, TranscriptRaised, BodyTranscriptRaised }
 
 impl SurfaceLevel {
     pub(crate) fn depth(self) -> Option<f32> {
-        match self { Self::Base => None, Self::Raised | Self::TranscriptRaised => Some(0.36) }
+        match self { Self::Base => None, Self::Raised | Self::BodyRaised | Self::TranscriptRaised | Self::BodyTranscriptRaised => Some(0.36) }
     }
 }
 
@@ -71,6 +71,7 @@ struct Lease {
     frame: Weak<RefCell<Snapshot>>,
     generation: u64,
     transcript: bool,
+    under_topbar: bool,
 }
 
 impl Lease {
@@ -78,7 +79,14 @@ impl Lease {
         let mut snapshot = frame.borrow_mut();
         snapshot.retire();
         Self { window: window.window_handle().window_id(), window_address: window,
-            frame: Rc::downgrade(frame), generation: snapshot.generation, transcript: false }
+            frame: Rc::downgrade(frame), generation: snapshot.generation, transcript: false, under_topbar: false }
+    }
+
+    fn deferred(mut self) -> Self {
+        // Layout may itself run inside virtualized prepaint. Only an active
+        // prepaint scope, never a saved lease, proves in-flow topbar ancestry.
+        self.under_topbar = false;
+        self
     }
 
     fn belongs_to(&self, window: &Window) -> bool {
@@ -94,7 +102,12 @@ impl Lease {
         let face = ChatGlassSurface { surface: GlassSurface {
             corner_radius: radius.max(0.).min(face.surface.width.min(face.surface.height) * 0.5), ..face.surface
         }, ..face };
-        let level = if self.transcript && level == SurfaceLevel::Raised { SurfaceLevel::TranscriptRaised } else { level };
+        let level = match level {
+            SurfaceLevel::Raised if self.transcript && self.under_topbar => SurfaceLevel::BodyTranscriptRaised,
+            SurfaceLevel::Raised if self.transcript => SurfaceLevel::TranscriptRaised,
+            SurfaceLevel::Raised if self.under_topbar => SurfaceLevel::BodyRaised,
+            _ => level,
+        };
         snapshot.push(face, level);
     }
 }
@@ -126,6 +139,14 @@ fn current(window: &Window) -> Option<Lease> {
     CURRENT.with(|slot| slot.borrow().as_ref().filter(|lease| lease.belongs_to(window)).cloned())
 }
 
+/// Scope only in-flow prepaint, including nested views. GPUI's deferred
+/// prepaint runs outside this call and retains its original foreground role.
+pub(crate) fn under_topbar(window: &mut Window, prepaint: impl FnOnce(&mut Window)) {
+    let scoped = current(window).map(|mut lease| { lease.under_topbar = true; lease });
+    let _scope = ScopeGuard::enter(scoped);
+    prepaint(window);
+}
+
 /// For actual prepaint measurements (e.g. inline text ranges).
 pub(crate) fn register(bounds: Bounds<Pixels>, level: SurfaceLevel, radius: f32, window: &Window) {
     if let Some(lease) = current(window) { lease.register(bounds, level, radius, window); }
@@ -138,9 +159,9 @@ impl RenderOnce for Surface {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         // GPUI Deferred lays out its child under the collector, then takes it
         // out of the tree and prepaints it later (including gpui-base Popup).
-        let lease = current(window);
+        let lease = current(window).map(Lease::deferred);
         canvas(move |bounds, window, _| {
-            if let Some(lease) = lease.or_else(|| current(window)) {
+            if let Some(lease) = current(window).or(lease) {
                 lease.register(bounds, self.level, self.radius, window);
             }
         }, |_, _, _, _| {}).absolute().inset_0().size_full()
@@ -179,10 +200,8 @@ impl Element for Transcript {
     }
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, lease: &mut Self::RequestLayoutState, window: &mut Window, cx: &mut App) {
         // Carry the original scoped lease if GPUI deferred this subtree.
-        let scoped = match lease {
-            Some(lease) => lease.belongs_to(window).then(|| lease.clone()),
-            None => Self::lease(window),
-        };
+        let scoped = Self::lease(window).or_else(|| lease.as_ref()
+            .filter(|lease| lease.belongs_to(window)).cloned().map(Lease::deferred));
         let _scope = ScopeGuard::enter(scoped);
         self.child.prepaint(window, cx);
     }

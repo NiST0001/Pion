@@ -4,19 +4,24 @@ import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { FileEntry, SessionEntry } from '@earendil-works/pi-coding-agent'
 import { sessionDiscoveryDirectory } from '../../../main/agent/session-discovery'
-import { sessionTasks, sessionTurnTimings } from '../../../main/agent/wire'
+import { sessionTasks } from '../../../main/agent/wire'
 import type { NativeP4PersistedTaskDisplay } from '../../../shared/desktop-protocol/native-p4-tasks'
 import type { TurnTiming } from '../../../shared/conversation-timing'
 import { stripComputerUseAgentImages } from '../../../shared/computer-use-agent'
+import { IMAGE_GENERATION_TOOL_NAME } from '../../../shared/image-generation'
 import { parseNativeHistoryParams } from '../../../shared/desktop-protocol/native-history'
-import { historyLiveEvidence, indexHistoryLiveEvidence, type HistoryLiveIndex } from './history-live-evidence'
-import { HistoryPublication, historyPublications, historyTransferFingerprints, historyTransferPrefix, scopedHistoryGuards } from './history-transfer'
+import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
+import { historyLiveEvidence, scanHistoryLiveEvidence, type HistoryLiveIndex } from './history-live-evidence'
+import { HistoryPublication, historyPublications, scanHistoryFingerprints, scanHistoryPrefix, scopedHistoryGuards } from './history-transfer'
+import { encodeHistoryRow, historyFrameBudget, NATIVE_HISTORY_RESPONSE_BYTES, registerEncodedHistoryPage, type EncodedHistoryRow } from './history-encoding'
+import { scanHistoryBranch, type HistoryAncestry } from './history-branch'
+import { batchHistory, historyCheckpoint, historyTurn, type HistoryCheckpoint } from './history-work'
 import { nativeDisplayPayload } from './display-payload'
 import { assistantErrorKind, historyAssistantErrors } from './assistant-error'
-import { attachHistoryUserImages, historyImageSource, type FrozenHistoryPreviews, type HistoryImageSource, type HistoryJpegEncoder } from './history-user-images'
+import { attachHistoryUserImages, scanHistoryImageBlock, type HistoryImageSource, type HistoryJpegEncoder } from './history-user-images'
 import type { HistoryAssistantImagePrivacy } from './history-tool-images'
-import { attachHistoryFileChanges, resolveHistoryTools, type HistoryFileChangeTrials } from './history-file-changes'
-import { attachHistoryToolSummaries, historyToolSummary } from './tool-summary'
+import { attachHistoryFileChanges, scanHistoryTools, type HistoryToolLink } from './history-file-changes'
+import { historyToolSummary, privateToolDisplay } from './tool-summary'
 import type {
   NativeHistoryIndexParams, NativeHistoryIndexResponse, NativeHistoryPageParams,
   NativeHistoryPageResponse, NativeHistoryResponses, NativeHistoryTarget
@@ -26,9 +31,7 @@ import { captureSnapshotThinkingSummary } from '../../../shared/responses-displa
 
 export type { NativeHistoryPageParams, NativeHistoryPageResponse, NativeHistoryIndexParams, NativeHistoryIndexResponse }
 
-// Reserve envelope space within the existing 1 MiB Agent pipe frame. A smaller
-// negotiated transport must apply its own final envelope check as well.
-export const NATIVE_HISTORY_RESPONSE_BYTES = 1024 * 1024 - 16 * 1024
+export { NATIVE_HISTORY_RESPONSE_BYTES } from './history-encoding'
 export class NativeHistoryReadError extends Error {
   constructor(readonly closeUnknown = false) { super('Native history unavailable') }
 }
@@ -83,16 +86,29 @@ function verifiedEntries(bytes: Buffer, target: NativeHistoryTarget,
   return entries as unknown as FileEntry[]
 }
 
-function visible(entry: SessionEntry, timing?: TurnTiming | null, displaySummary = false): WireEntry {
+const summaryEntry = (entry: SessionEntry) => entry.type === 'compaction' || entry.type === 'branch_summary'
+const historySlot = ({ type, id, parentId, timestamp }: SessionEntry): WireEntry => ({ type, id, parentId, timestamp })
+
+function visible(entry: SessionEntry, timing?: TurnTiming | null, displaySummary = false, showContextSummary = false,
+  context = false): WireEntry {
   // Every physical branch slot survives projection; opaque payloads stay local.
-  const slot: WireEntry = { type: entry.type, id: entry.id, parentId: entry.parentId, timestamp: entry.timestamp }
-  if (entry.type === 'compaction' && (typeof entry.summary !== 'string' || !identity(entry.firstKeptEntryId)
-    || !Number.isSafeInteger(entry.tokensBefore) || entry.tokensBefore < 0)) return { ...slot, type: '_pion_omitted' }
+  const slot = historySlot(entry)
+  if (summaryEntry(entry)) {
+    if (!showContextSummary || privateToolDisplay(entry) || ('redacted' in entry && entry.redacted === true)) return slot
+    if (typeof entry.summary !== 'string') return { ...slot, type: '_pion_omitted' }
+    if (entry.type === 'branch_summary') return { ...slot, summary: entry.summary }
+    if (!identity(entry.firstKeptEntryId) || !Number.isSafeInteger(entry.tokensBefore) || entry.tokensBefore < 0) {
+      return { ...slot, type: '_pion_omitted' }
+    }
+    return { ...slot, summary: entry.summary, firstKeptEntryId: entry.firstKeptEntryId, tokensBefore: entry.tokensBefore }
+  }
   if (entry.type !== 'message') return slot
-  const message = stripComputerUseAgentImages(entry.message)
+  const original = entry.message
+  // Check the original before ComputerUse sanitization drops private markers.
+  if ('widgetKey' in original || 'widgetLines' in original || ('redacted' in original && original.redacted === true)
+    || (context && original.role === 'toolResult' && (privateToolDisplay(original) || privateToolDisplay(original.details)))) return slot
+  const message = stripComputerUseAgentImages(original)
   if (message.role !== 'user' && message.role !== 'assistant' && message.role !== 'toolResult') return slot
-  // Reserved UI/auth envelopes remain opaque even when stored as a message.
-  if ('widgetKey' in message || 'widgetLines' in message) return slot
   if (message.role === 'toolResult' && !identity(message.toolCallId)) return slot
   const parts: WireContentPart[] = []
   // Tool bodies stay local. The file card and summary have independent receipts.
@@ -104,13 +120,15 @@ function visible(entry: SessionEntry, timing?: TurnTiming | null, displaySummary
     for (const part of message.content) {
       if (!record(part) || !text(part.type)) return fail()
       if ('widgetKey' in part || 'widgetLines' in part) return slot
+      if (context && original.role === 'toolResult' && (part.redacted === true || privateToolDisplay(part))) return slot
+      if (part.redacted === true) continue
       if (part.type === 'text') {
         if (typeof part.text !== 'string') return fail()
         if (showText) {
           parts.push({ type: 'text', text: part.text })
         }
       } else if (message.role === 'assistant' && part.type === 'toolCall') {
-        if (!identity(part.id) || !identity(part.name)) continue
+        if (!identity(part.id) || !identity(part.name) || (context && (privateToolDisplay(original) || privateToolDisplay(part)))) continue
         // Actual SDK call identity only; arguments, details and images stay local.
         parts.push({ type: 'toolCall', id: part.id, name: part.name })
       }
@@ -152,34 +170,47 @@ function messageSnippet(entry: WireEntry): string {
   return snippet
 }
 function budget<T>(response: T): T {
-  if (Buffer.byteLength(JSON.stringify(response), 'utf8') > NATIVE_HISTORY_RESPONSE_BYTES) return fail()
+  // Legacy index/task metadata still goes through the generic pipe serializer.
+  if (Buffer.byteLength(JSON.stringify(response), 'utf8') > NATIVE_HISTORY_RESPONSE_BYTES - 16 * 1024) return fail()
   return response
 }
 interface Opened { path: string; handle: FileHandle; stamp: string; directory: boolean }
 interface Snapshot {
-  entries: FileEntry[]; branch: SessionEntry[]; leafId: string | null; sourceRevision: string
+  entries: readonly FileEntry[]; branch: readonly SessionEntry[]; leafId: string | null; sourceRevision: string
+  contextEntries?: readonly SessionEntry[]
+  contextById?: ReadonlyMap<string, SessionEntry>
+  displayBranch?: readonly SessionEntry[]
+  displayEdits?: ReadonlySet<string>
+  displayToolIds?: ReadonlySet<string>
   landmarks?: HistoryLandmark[]
-  timings?: ReturnType<typeof sessionTurnTimings>
-  tools?: ReturnType<typeof resolveHistoryTools>
+  ancestry?: HistoryAncestry
+  tools?: ReadonlyMap<string, HistoryToolLink>
   imageSource?: HistoryImageSource
   liveIndex?: HistoryLiveIndex
+  fingerprints?: { text?: string[]; media?: string[] }
 }
 /** Node-private SDK payload; only the reader's bounded projections enter G1. */
 export interface NativeHistorySourceSnapshot {
-  sessionId: string
-  entries: FileEntry[]
-  branch: SessionEntry[]
-  leafId: string | null
-  sourceRevision: string
+  readonly sessionId: string
+  readonly entries: readonly FileEntry[]
+  readonly branch: readonly SessionEntry[]
+  /** Active SDK context in Pi order. Pi supplies original entries; injected
+   * sources may provide display replacements at an existing physical ID. */
+  readonly contextEntries?: readonly SessionEntry[]
+  readonly leafId: string | null
+  readonly sourceRevision: string
+  /** Reserved for Bridge's reviewed SDK membership: stable lists and entry bodies. */
+  readonly immutableEntries?: true
 }
-export type NativeHistorySource = (sessionPath: string) => Promise<NativeHistorySourceSnapshot>
+export type NativeHistorySource = (sessionPath: string, assertCurrent: () => void) => Promise<NativeHistorySourceSnapshot>
+const textImageSource: HistoryImageSource = { blocked: false, edited: new Set() }
 
 type MediaMode = 'text' | 'selected' | 'selected-helper'
 interface HistoryTransfer {
   mode: MediaMode; publication: HistoryPublication
-  key: string; id: string; snapshot: Snapshot; fingerprints: string[]
+  key: string; id: string; snapshot: Snapshot; fingerprints?: string[]
   readonly assistantImagePrivacy: HistoryAssistantImagePrivacy
-  previews?: FrozenHistoryPreviews
+  pendingRow?: { index: number; row: EncodedHistoryRow }
   baseRevision: string | null; prefix: number; next: number
   assertCurrent: () => void
 }
@@ -187,12 +218,24 @@ interface HistoryTransfer {
 interface CompletedTransfer {
   key: string; sourceRevision: string; fingerprints: string[]; mode: MediaMode; publication: HistoryPublication
 }
+interface HistoryCompletion { key?: string; base?: CompletedTransfer; pending?: object }
+function rememberLast(completion: HistoryCompletion, candidate: CompletedTransfer): void {
+  const token = completion.pending = {}
+  candidate.publication.whenLastPublished(reusable => {
+    if (completion.pending !== token) return
+    // The peer can now hold a lossy projection with the same revision as the old base.
+    completion.base = reusable ? candidate : undefined
+    completion.pending = undefined
+  })
+}
 
 // Retained guards capture only the caller's checks, not the request, snapshot,
 // or preview helper from the projection that created them.
 function historyGuard(check: () => void, assertSelected?: () => void): () => void {
   return assertSelected ? () => { check(); assertSelected() } : check
 }
+
+const historyKey = (target: NativeConversationTarget) => JSON.stringify([target.cwd, target.sessionPath, target.sessionId, target.selectionRevision])
 
 function readerGuards(life: { retired: boolean; closeUnknown: boolean }) {
   return scopedHistoryGuards(() => {
@@ -229,18 +272,37 @@ export class NativeHistoryReader {
   // One fully verified source; raw SDK entries stay private to projections.
   // Every request still opens/rechecks/closes the actual source.
   private cachedSnapshot: CachedSnapshot | undefined
+  private cachedSdkSnapshot?: { source: NativeHistorySourceSnapshot; key: string; snapshot: Snapshot }
+  // Undefined is standalone/legacy mode; null is a real choice with no file.
+  private sdkSelectionKey?: string | null
   private transfer: HistoryTransfer | undefined
-  private completedTransfer: CompletedTransfer | undefined
-  private transferRequest: object | undefined
+  private completion: HistoryCompletion = {}
+  private transferRequest?: { key: string }
 
   constructor(sdkAgentDir: string, private readonly source?: NativeHistorySource) {
     if (!source && (!text(sdkAgentDir) || !isAbsolute(sdkAgentDir) || resolve(sdkAgentDir) !== sdkAgentDir)) throw new TypeError('Explicit SDK root required')
     this.root = sdkAgentDir
   }
 
+  /** Host-only: release the lost selection's keepers, leaving actual work in pending. */
+  selectSdkSource(target: NativeConversationTarget | null): void {
+    if (!this.source || this.life.retired) return
+    const key = target?.sessionPath && target.sessionId ? historyKey(target) : null
+    if (key === this.sdkSelectionKey) return
+    this.sdkSelectionKey = key
+    if (this.cachedSdkSnapshot?.key !== key) this.cachedSdkSnapshot = undefined
+    if (this.transfer?.key !== key) this.transfer = undefined
+    this.completion = {}
+    if (this.transferRequest?.key !== key) this.transferRequest = undefined
+  }
+
+  private canKeepSdkSource(key: string): boolean {
+    return this.sdkSelectionKey === undefined || this.sdkSelectionKey === key
+  }
+
   retire(): void {
-    this.life.retired = true; this.cachedSnapshot = undefined
-    this.transfer = undefined; this.completedTransfer = undefined; this.transferRequest = undefined
+    this.life.retired = true; this.cachedSnapshot = undefined; this.cachedSdkSnapshot = undefined
+    this.transfer = undefined; this.completion = {}; this.transferRequest = undefined
   }
 
   async shutdown(): Promise<void> {
@@ -254,66 +316,69 @@ export class NativeHistoryReader {
     return this.run(async check => {
       const p = parseNativeHistoryParams('session.history.page', JSON.stringify(params))
       if (p.transfer) return this.transferPage(p, check, images)
-      const snapshot = await this.snapshot(p.target, check)
-      check()
+      const current = historyGuard(check, images?.assertSelected)
+      const snapshot = await this.snapshot(p.target, current)
+      current()
       if (p.sourceRevision !== null && p.sourceRevision !== snapshot.sourceRevision) {
         return { target: p.target, sourceInvalidated: true as const }
       }
       const total = snapshot.branch.length
       const anchor = p.anchorEntryId === undefined ? undefined
-        : snapshot.branch.findIndex(entry => entry.id === p.anchorEntryId)
+        : (await this.ancestry(snapshot, current, historyCheckpoint(current))).firstPosition(p.anchorEntryId)
+      current()
       if (anchor === -1) return { target: p.target, sourceInvalidated: true as const }
+      if (p.limit === null) return fail() // The protocol allows null only with transfer.
       const end = anchor === undefined ? p.before ?? total : Math.min(total, anchor + p.limit)
       if (end > total) return fail()
-      return this.projectRange(snapshot, p, Math.max(0, end - p.limit), end, check, images, undefined, anchor)
+      return (await this.projectRange(snapshot, p, Math.max(0, end - p.limit), end, current, images, undefined, anchor)).response
     }, assertCurrent)
   }
 
   private async transferPage(p: NativeHistoryPageParams, check: () => void,
     images?: { assertSelected: () => void; jpeg?: HistoryJpegEncoder }): Promise<NativeHistoryPageResponse> {
     const request = p.transfer!
-    const key = JSON.stringify([p.target.cwd, p.target.sessionPath, p.target.sessionId, p.target.selectionRevision])
-    // Retired selections release only their private transfer state. No timer,
-    // row cap, disk rescan or current-source comparison touches a pinned stream.
-    for (const state of [this.transfer, this.completedTransfer]) {
-      if (!state) continue
-      try { state.publication.current(); if (state.key !== key) throw new NativeHistoryReadError() }
-      catch {
-        if (this.transfer === state) this.transfer = undefined
-        if (this.completedTransfer === state) this.completedTransfer = undefined
-      }
-    }
+    const key = historyKey(p.target)
     let state: HistoryTransfer
     if (request.snapshotId === null) {
-      const admission = {}
+      const guard = historyGuard(check, images?.assertSelected)
+      guard() // A stale root must not take the slot from a current selection.
+      if (!this.canKeepSdkSource(key)) return fail()
+      const admission = { key }
       this.transferRequest = admission
       this.transfer = undefined
-      const { entries, branch, leafId, sourceRevision } = await this.snapshot(p.target, check)
-      check()
-      if (this.transferRequest !== admission) return fail()
-      const mode: MediaMode = !images ? 'text' : images.jpeg ? 'selected-helper' : 'selected'
-      const guard = historyGuard(check, images?.assertSelected)
-      guard()
-      // SDK JSONL entries in getEntries() and getBranch() share objects. Clone
-      // the graph together so each shared entry is copied once and no later
-      // SDK mutation can affect the pinned stream.
-      const snapshot: Snapshot = structuredClone({ entries, branch, leafId, sourceRevision })
-      const timings = snapshot.timings = sessionTurnTimings(snapshot.branch, true)
-      const tools = snapshot.tools = resolveHistoryTools(snapshot.branch, snapshot.branch)
-      const imageSource = snapshot.imageSource = historyImageSource(snapshot.entries, snapshot.branch)
-      const fingerprints = historyTransferFingerprints(snapshot.branch, timings, tools, imageSource)
-      const previous = this.completedTransfer
-      // Recheck after the source await. A fresh selection/refresh can establish a
-      // different projection mode, but must then send the complete branch.
-      const base = previous?.key === key && previous.mode === mode && request.baseRevision === previous.sourceRevision
-        && previous.publication.reusable() ? previous : undefined
-      const prefix = base ? historyTransferPrefix(base.fingerprints, fingerprints, snapshot.branch) : 0
-      const publication = new HistoryPublication()
-      publication.accept(check, images?.assertSelected)
-      if (prefix && base && mode !== 'text') publication.borrow(base.publication)
-      state = { key, id: `history-${randomUUID()}`, snapshot, fingerprints, baseRevision: base?.sourceRevision ?? null,
-        prefix, next: prefix, mode, publication, assertCurrent: guard, assistantImagePrivacy: new WeakMap() }
-      this.transfer = state
+      if (this.completion.key !== key) this.completion = { key }
+      const current = () => { guard(); if (this.transferRequest !== admission) fail() }
+      const checkpoint = historyCheckpoint(current)
+      try {
+        const snapshot = await this.snapshot(p.target, current)
+        current()
+        const mode: MediaMode = !images ? 'text' : images.jpeg ? 'selected-helper' : 'selected'
+        const publication = new HistoryPublication()
+        publication.accept(check, images?.assertSelected)
+        state = { key, id: `history-${randomUUID()}`, snapshot, baseRevision: null,
+          prefix: 0, next: 0, mode, publication, assertCurrent: guard, assistantImagePrivacy: new WeakMap() }
+        if (p.context && snapshot.branch.length && snapshot.contextEntries?.length) {
+          const { response } = await this.projectRange(snapshot, p, 0, snapshot.contextEntries.length, current,
+            undefined, state, undefined, guard, true)
+          current()
+          historyPublications.set(response, publication)
+          this.transfer = state
+          return response
+        }
+        const { fingerprints, branch } = await this.fingerprints(snapshot, mode, current, checkpoint)
+        state.fingerprints = fingerprints
+        const previous = this.completion.base
+        let base = previous?.key === key && previous.mode === mode && request.baseRevision === previous.sourceRevision
+          && previous.publication.reusable() ? previous : undefined
+        let prefix = base ? await batchHistory(scanHistoryPrefix(base.fingerprints, fingerprints, branch), checkpoint) : 0
+        current()
+        // A final write may retire the base while the prefix scan yields.
+        if (base && (this.completion.base !== base || !base.publication.reusable())) { base = undefined; prefix = 0 }
+        if (prefix && base && mode !== 'text') publication.borrow(base.publication)
+        state.baseRevision = base?.sourceRevision ?? null
+        state.prefix = state.next = prefix
+        this.transfer = state
+      } finally { if (this.transferRequest === admission) this.transferRequest = undefined }
     } else {
       const active = this.transfer
       if (!active || active.key !== key || active.id !== request.snapshotId
@@ -321,100 +386,272 @@ export class NativeHistoryReader {
         || active.snapshot.sourceRevision !== p.sourceRevision) return fail()
       state = active
     }
+    // Match exact continuation identity before evaluating/retiring its state.
+    // A rejected stale request has no authority over another stream or base.
+    const checkPublication = () => {
+      try { state.publication.current() }
+      catch (error) { if (this.transfer === state) this.transfer = undefined; throw error }
+    }
+    checkPublication()
     // Only a root admits a mode. A selected continuation must still have a
     // live selection of its own, even when its window contains no media.
     if (state.mode === 'text') images = undefined
     else if (!images || (state.mode === 'selected-helper' && !images.jpeg)) return fail()
     else if (state.mode === 'selected' && images.jpeg) images = { assertSelected: images.assertSelected }
     const chunkGuard = request.snapshotId === null ? state.assertCurrent : historyGuard(check, images?.assertSelected)
-    chunkGuard()
     const offset = state.next
-    // Trials share successes within this request. A racing continuation sees
-    // only the last committed map; its per-entry part maps are copy-on-write.
-    const previews: FrozenHistoryPreviews | undefined = images && new Map(state.previews)
-    const response = await this.projectRange(state.snapshot, p, offset,
-      Math.min(state.snapshot.branch.length, offset + p.limit), check, images, { ...state, previews })
-    chunkGuard()
-    state.publication.current()
-    if (this.transfer !== state || state.next !== offset) return fail()
+    const current = () => {
+      if (this.transfer !== state || state.next !== offset) fail()
+      checkPublication()
+      chunkGuard()
+    }
+    current()
+    // The context packet only pins the SDK graph. Derive the complete branch
+    // now, after the peer has received its first display.
+    const fingerprints = state.fingerprints ?? (await this.fingerprints(state.snapshot, state.mode, current, historyCheckpoint(current))).fingerprints
+    current()
+    const { response, pendingRow } = await this.projectRange(state.snapshot, p, offset,
+      Math.min(state.snapshot.branch.length, offset + (p.limit ?? state.snapshot.branch.length)), current, images,
+      state, undefined, chunkGuard)
+    current()
     if (request.snapshotId !== null) state.publication.accept(check, images?.assertSelected)
     historyPublications.set(response, state.publication)
     state.next = response.page.end
+    state.fingerprints = fingerprints
+    state.pendingRow = pendingRow
     if (response.transfer!.done) {
-      // Retain fingerprints and publication evidence, not the frozen SDK graph.
-      this.completedTransfer = { key, sourceRevision: state.snapshot.sourceRevision, fingerprints: state.fingerprints,
-        mode: state.mode, publication: state.publication }
+      // A queued or dropped final reply leaves the last delivered base intact.
+      rememberLast(this.completion, { key, sourceRevision: state.snapshot.sourceRevision, fingerprints,
+        mode: state.mode, publication: state.publication })
       this.transfer = undefined
-    } else {
-      // Only the unaccepted part of a forward trial (at most one page ahead)
-      // can be visited again. Never accumulate previews of the full branch.
-      if (previews?.size) for (let i = offset; i < state.next; i++) previews.delete(state.snapshot.branch[i]!)
-      state.previews = previews?.size ? previews : undefined
     }
     return response
   }
 
-  /** Shared ordinary-page and fixed-snapshot projection. A forward transfer
-   * always retains its first physical slot while shrinking its end for G1. */
-  private async projectRange(snapshot: Snapshot, p: NativeHistoryPageParams, start: number, end: number,
+  private async projectRange(snapshot: Snapshot, p: NativeHistoryPageParams, lower: number, upper: number,
     check: () => void, images?: { assertSelected: () => void; jpeg?: HistoryJpegEncoder },
-    transfer?: HistoryTransfer, anchor?: number): Promise<NativeHistoryPageResponse> {
-    const total = snapshot.branch.length
-    const timings = snapshot.timings ??= sessionTurnTimings(snapshot.branch, true)
-    const tools = snapshot.tools ??= resolveHistoryTools(snapshot.branch, snapshot.branch)
-    const checkImages = images && historyGuard(historyGuard(check, transfer?.assertCurrent), images.assertSelected)
-    // Forward budget retries use prefixes of the same frozen window. Share
-    // row derivation within this request only; reapply wire/page budgets and
-    // media guards on each trial. Ordinary pages may hold live SDK objects.
-    const project = (entry: SessionEntry) => {
-      const row = visible(entry, timings.get(entry.id), true)
-      const link = tools.get(entry.id)
-      return { row, summary: row.message?.role === 'toolResult' && link ? historyToolSummary(link, p.target.cwd) : undefined }
+    transfer?: HistoryTransfer, anchor?: number, publicationCheck = check, context = false) {
+    const checkpoint = historyCheckpoint(check)
+    const branch = context ? snapshot.contextEntries! : await this.displayBranch(snapshot, check, checkpoint)
+    // Pi's preview is already the exact membership and order. The full
+    // archive only exposes boundary text at IDs retained in that context.
+    const contextById = context ? undefined : snapshot.contextById
+    const total = branch.length
+    const derived = context ? undefined : await this.derive(snapshot, !!images, check, checkpoint)
+    const liveIndex = !derived || p.liveProbes === undefined ? undefined : snapshot.liveIndex ?? await batchHistory(
+      scanHistoryLiveEvidence(snapshot.entries, snapshot.branch, p.target, derived.positions), checkpoint)
+    check()
+    if (liveIndex) snapshot.liveIndex ??= liveIndex
+    const responseFor = (rows: WireEntry[], start: number, end: number): NativeHistoryPageResponse => ({
+      target: p.target, sourceRevision: snapshot.sourceRevision,
+      page: { entries: rows, toolResults: [], start, end, total, leafId: snapshot.leafId, mode: 'build' },
+      ...(liveIndex && p.liveProbes ? { liveMatches: historyLiveEvidence(liveIndex, start, end, p.liveProbes) } : {}),
+      ...(context ? { context: true as const } : {}),
+      ...(transfer ? { transfer: { snapshotId: transfer.id, baseRevision: transfer.baseRevision, prefix: transfer.prefix,
+        offset: context ? 0 : start, next: context ? 0 : end, total: snapshot.branch.length, done: !context && end === total } } : {})
+    })
+    const seed = responseFor([], upper, upper)
+    const evidence = new Map(seed.liveMatches?.map(match => [match.entryId, match.inputId]))
+    const liveCost = (index: number) => {
+      const match = liveIndex?.pagePositions.get(index)
+      return match && evidence.get(match.entryId) !== match.inputId ? 1 + Buffer.byteLength(JSON.stringify({
+        entryId: match.entryId, position: match.position, inputId: match.inputId
+      })) : 0
     }
-    const prepared: ReturnType<typeof project>[] | undefined = transfer && []
-    const fileChanges: HistoryFileChangeTrials | undefined = transfer && new WeakMap()
-    let omitted = false
-    for (;;) {
-      check()
-      const window = snapshot.branch.slice(start, end)
-      const summaries = new Map<object, NonNullable<ReturnType<typeof historyToolSummary>>>()
-      const entries = window.map((entry, i): WireEntry => {
-        if (omitted) return { type: '_pion_omitted', id: entry.id, parentId: entry.parentId, timestamp: entry.timestamp }
-        const { row, summary } = prepared ? (prepared[i] ??= project(entry)) : project(entry)
-        if (summary && row.message) summaries.set(row.message, summary)
-        return row
-      })
-      const response: NativeHistoryPageResponse = { target: p.target, sourceRevision: snapshot.sourceRevision,
-        page: { entries, toolResults: [], start, end, total, leafId: snapshot.leafId, mode: 'build' },
-        ...(p.liveProbes === undefined ? {} : {
-          liveMatches: historyLiveEvidence(snapshot.liveIndex ??= indexHistoryLiveEvidence(snapshot.entries, snapshot.branch, p.target),
-            start, end, p.liveProbes)
-        }),
-        ...(transfer ? { transfer: { snapshotId: transfer.id, baseRevision: transfer.baseRevision,
-          prefix: transfer.prefix, offset: start, next: end, total, done: end === total } } : {}) }
-      attachHistoryFileChanges(response, p.target.cwd, tools, entries, fileChanges)
-      attachHistoryToolSummaries(response, summaries)
-      if (checkImages && !omitted) {
-        try {
-          await attachHistoryUserImages(response, snapshot.entries, snapshot.branch, window, timings,
-            checkImages, images?.jpeg, tools, snapshot.imageSource, transfer?.assistantImagePrivacy, transfer?.previews)
-        } catch { check() } // Optional media keeps the original base-page behavior.
-      }
-      check()
+    const project = (index: number) => {
+      if (!context && transfer?.pendingRow?.index === index) return transfer.pendingRow.row
+      const entry = branch[index]!
+      const row = visible(entry, derived?.timings.get(entry.id), true, context || contextById?.get(entry.id) === entry, context)
+      const link = derived?.tools.get(entry.id)
+      const summary = row.message?.role === 'toolResult' && link ? historyToolSummary(link, p.target.cwd) : undefined
       try {
-        // Include transfer metadata, file/tool receipts and derived images in
-        // exactly the same clipped envelope that the pipe will serialize.
-        budget(nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value: response }, 'session.history.page'))
-        return response
+        const encoded = encodeHistoryRow(row, summary)
+        encoded.file = row.message?.isError === false && (link?.name === 'edit' || link?.name === 'write')
+        const content = entry.type === 'message' && (entry.message.role === 'user' || entry.message.role === 'toolResult' && !!link)
+          ? entry.message.content : undefined
+        encoded.media = !!images && !derived?.imageSource.blocked && !derived?.imageSource.edited.has(entry.id)
+          && Array.isArray(content) && (link?.name === IMAGE_GENERATION_TOOL_NAME || content.some(part => record(part) && part.type === 'image'))
+        return encoded
       } catch {
-        const length = end - start
-        if (!length || (length === 1 && omitted)) return fail()
-        if (length === 1) omitted = true
-        else if (transfer || (anchor !== undefined && anchor < start + Math.ceil(length / 2))) {
-          end = start + Math.ceil(length / 2)
-        } else start = end - Math.ceil(length / 2)
+        return { ...encodeHistoryRow({ type: '_pion_omitted', id: entry.id, parentId: entry.parentId, timestamp: entry.timestamp }), oversized: true }
       }
     }
+    const prepared = new Map<number, EncodedHistoryRow>()
+    const pack = async (forward: boolean, from: number) => {
+      const fit = historyFrameBudget(seed, !context && p.limit !== null)
+      const rows: EncodedHistoryRow[] = []
+      let pendingRow: HistoryTransfer['pendingRow']
+      let projectionLost = false
+      let index = forward ? from : upper - 1
+      while (index >= lower && index < upper) {
+        const pause = checkpoint(); if (pause) await pause
+        let row = prepared.get(index) ?? project(index)
+        const cost = liveCost(index)
+        if (anchor !== undefined) prepared.set(index, row)
+        if ((row.oversized && rows.length && !context && p.limit !== null) || !fit(row, rows.length, cost)) {
+          if (rows.length) { pendingRow = { index, row }; break }
+          const { id, parentId, timestamp } = row.row
+          row = encodeHistoryRow({ type: '_pion_omitted', id, parentId, timestamp })
+          if (!fit(row, 0, cost)) return fail()
+          projectionLost = true
+        }
+        // A deferred row is still eligible on the next page. Only count shells
+        // actually substituted by the packer or by a failed row encode.
+        if (row.oversized) projectionLost = true
+        rows.push(row)
+        index += forward ? 1 : -1
+        if (row.oversized && !context && p.limit !== null) break
+      }
+      return { rows: forward ? rows : rows.reverse(), start: forward ? from : index + 1,
+        end: forward ? index : upper, pendingRow: forward ? pendingRow : undefined, projectionLost }
+    }
+    // Reverse traversal admits the maximal context/latest tail. Legacy anchors
+    // retain their exact row even when a dense newer tail exhausts the frame.
+    let packed = await pack(!context && (!!transfer || anchor !== undefined && anchor < lower + Math.ceil((upper - lower) / 2)), lower)
+    if (anchor !== undefined && (anchor < packed.start || anchor >= packed.end)) packed = await pack(true, anchor)
+    const { rows, start, end, pendingRow } = packed
+    let projectionLost = packed.projectionLost
+    if (context) await this.contextTools(branch, start, end, rows, p.target.cwd, check, checkpoint)
+    const entries = rows.map(row => row.row)
+    const response = responseFor(entries, start, end)
+    if (derived) {
+      attachHistoryFileChanges(response, p.target.cwd, derived.tools, entries)
+      if (images && rows.some(row => row.media)) {
+        const checkImages = historyGuard(historyGuard(publicationCheck, transfer?.assertCurrent), images.assertSelected)
+        // Only admitted rows reach the codec. Keep exact slot indices when a
+        // pathological row was represented by its opaque identity shell.
+        const window = branch.slice(start, end).map((entry, i) => rows[i]?.omitted
+          ? { type: 'custom' as const, id: entry.id, parentId: entry.parentId, timestamp: entry.timestamp, customType: '' } : entry)
+        try {
+          await attachHistoryUserImages(response, snapshot.entries, snapshot.branch, window, derived.timings,
+            checkImages, images.jpeg, derived.tools, derived.imageSource, transfer?.assistantImagePrivacy, undefined, checkpoint, check)
+        } catch { check(); projectionLost = true }
+      }
+    }
+    check()
+    const complete = registerEncodedHistoryPage(response, rows)
+    // Context is a preview; only losses in the full transfer disqualify its
+    // fingerprints. Fixed per-row truncation receipts are part of that projection.
+    if (!context && transfer && (!complete || projectionLost)) transfer.publication.canReuse = false
+    return { response, pendingRow }
+  }
+
+  private async contextTools(branch: readonly SessionEntry[], start: number, end: number, rows: EncodedHistoryRow[],
+    cwd: string, check: () => void, checkpoint: HistoryCheckpoint) {
+    if (!rows.some(({ row }) => row.message?.role === 'toolResult')) return
+    // Use only the byte-admitted SDK tail. A result whose call is missing or
+    // opaque keeps its physical slot without supplying a speculative outcome.
+    const window = branch.slice(start, end)
+    const { wanted, positions } = await batchHistory(scanHistoryBranch(window), checkpoint)
+    const tools = await batchHistory(scanHistoryTools(window, wanted), checkpoint)
+    check()
+    const visibleCalls = new Map<number, Map<unknown, unknown>>()
+    for (const [index, encoded] of rows.entries()) {
+      const { message } = encoded.row
+      if (message?.role !== 'toolResult') continue
+      const pause = checkpoint(); if (pause) await pause
+      const link = tools.get(encoded.row.id)
+      const owner = link ? positions.get(link.assistantEntryId) : undefined
+      // The raw scan detects tool ambiguity; also require the actual call to
+      // have survived row projection (privacy checks and per-row budgets).
+      let calls = owner === undefined ? undefined : visibleCalls.get(owner)
+      if (owner !== undefined && !calls) {
+        visibleCalls.set(owner, calls = new Map())
+        const parts = rows[owner]?.row.message?.content
+        if (Array.isArray(parts)) for (const part of parts) if (part.type === 'toolCall') calls.set(part.id, part.name)
+      }
+      if (!link || calls?.get(message.toolCallId) !== link.name) {
+        rows[index] = encodeHistoryRow(historySlot(window[index]!))
+        continue
+      }
+      encoded.contextToolName = link.name
+      encoded.output = historyToolSummary(link, cwd)
+    }
+  }
+
+  private async contextById(snapshot: Snapshot, check: () => void, checkpoint: HistoryCheckpoint) {
+    if (snapshot.contextById || !snapshot.contextEntries?.length) return snapshot.contextById
+    const current = await batchHistory((function* () {
+      const entries = new Map<string, SessionEntry>()
+      for (const entry of snapshot.contextEntries!) { yield; entries.set(entry.id, entry) }
+      return entries
+    })(), checkpoint)
+    check()
+    return snapshot.contextById ??= current
+  }
+
+  private async displayBranch(snapshot: Snapshot, check: () => void, checkpoint: HistoryCheckpoint) {
+    if (snapshot.displayBranch) return snapshot.displayBranch
+    const context = await this.contextById(snapshot, check, checkpoint)
+    if (!context) return snapshot.branch
+    // Check only SDK context IDs against the normal ancestry pass. Same-object
+    // membership (Pi) needs no extra branch traversal or copy.
+    const { positions } = await this.ancestry(snapshot, check, checkpoint)
+    const { branch, edits, toolIds } = await batchHistory((function* () {
+      const edits = new Set<string>(), toolIds = new Set<string>()
+      let replacement: SessionEntry[] | undefined
+      for (const [id, entry] of context) {
+        yield
+        const position = positions.get(id)
+        if (position === undefined || snapshot.branch[position] === entry) continue
+        edits.add(id)
+        if (entry.type === 'message' && entry.message.role === 'toolResult') toolIds.add(entry.message.toolCallId)
+        replacement ??= snapshot.branch.slice()
+        replacement[position] = entry
+      }
+      return { branch: replacement ?? snapshot.branch, edits, toolIds }
+    })(), checkpoint)
+    check()
+    if (!snapshot.displayBranch) {
+      snapshot.displayBranch = branch
+      snapshot.displayEdits = edits
+      snapshot.displayToolIds = toolIds
+    }
+    return snapshot.displayBranch
+  }
+
+  private async fingerprints(snapshot: Snapshot, mode: MediaMode, check: () => void, checkpoint: HistoryCheckpoint) {
+    const kind = mode === 'text' ? 'text' : 'media'
+    const branch = await this.displayBranch(snapshot, check, checkpoint)
+    const { positions, timings, tools, imageSource } = await this.derive(snapshot, kind === 'media', check, checkpoint)
+    const cache = snapshot.fingerprints ??= {}
+    if (!cache[kind]) {
+      const fingerprints = await batchHistory(scanHistoryFingerprints(branch, timings, tools, imageSource), checkpoint)
+      // The same raw boundary can gain or lose its displayed summary when a
+      // later compaction changes membership. Retire any stale reused prefix.
+      for (const entry of snapshot.contextById?.values() ?? []) {
+        const pause = checkpoint(); if (pause) await pause
+        const position = positions.get(entry.id)
+        if (summaryEntry(entry) && position !== undefined && branch[position] === entry) fingerprints[position] += ':context'
+      }
+      check()
+      cache[kind] ??= fingerprints
+    }
+    return { fingerprints: cache[kind], branch }
+  }
+
+  private async ancestry(snapshot: Snapshot, check: () => void, checkpoint: HistoryCheckpoint) {
+    if (snapshot.ancestry) return snapshot.ancestry
+    const ancestry = await batchHistory(scanHistoryBranch(snapshot.branch), checkpoint)
+    check()
+    return snapshot.ancestry ??= ancestry
+  }
+
+  private async derive(snapshot: Snapshot, media: boolean, check: () => void, checkpoint: HistoryCheckpoint) {
+    const { positions, timings, wanted, edited } = await this.ancestry(snapshot, check, checkpoint)
+    check()
+    const branch = await this.displayBranch(snapshot, check, checkpoint)
+    const tools = snapshot.tools ?? await batchHistory(scanHistoryTools(branch,
+      snapshot.displayToolIds?.size ? new Set([...wanted, ...snapshot.displayToolIds]) : wanted), checkpoint)
+    check()
+    snapshot.tools ??= tools
+    const imageSource = !media ? textImageSource : snapshot.imageSource ?? {
+      edited: snapshot.displayEdits?.size ? new Set([...edited, ...snapshot.displayEdits]) : edited,
+      blocked: await batchHistory(scanHistoryImageBlock(snapshot.entries), checkpoint)
+    }
+    check()
+    if (media) snapshot.imageSource ??= imageSource
+    return { positions, timings, tools, imageSource }
   }
 
   index(params: NativeHistoryIndexParams, assertCurrent: () => void): Promise<NativeHistoryResponses['session.history.index']> {
@@ -426,16 +663,23 @@ export class NativeHistoryReader {
         return { target: p.target, sourceInvalidated: true as const }
       }
       const landmarks: HistoryLandmark[] = snapshot.landmarks ?? []
-      if (!snapshot.landmarks) snapshot.branch.forEach((entry, entryIndex) => {
-        if (entry.type !== 'message' || entry.message.role !== 'user') return
-        const projected = visible(entry)
-        // Image-only user entries still have real landmarks, with no image data.
-        const timestamp: unknown = entry.message.timestamp
-        if (timestamp !== undefined && !clock(timestamp)) return fail()
-        landmarks.push({ entryId: entry.id, entryIndex, ordinal: landmarks.length + 1,
-          snippet: messageSnippet(projected), timestamp: entry.timestamp,
-          ...(timestamp === undefined ? {} : { messageTimestamp: timestamp }) })
-      })
+      const checkpoint = historyCheckpoint(check)
+      if (!snapshot.landmarks) {
+        const context = await this.contextById(snapshot, check, checkpoint)
+        for (const [entryIndex, raw] of snapshot.branch.entries()) {
+          const pause = checkpoint(); if (pause) await pause
+          const entry = context?.get(raw.id) ?? raw
+          if (entry.type !== 'message' || entry.message.role !== 'user') continue
+          const projected = visible(entry)
+          // Image-only user entries still have real landmarks, with no image data.
+          const timestamp: unknown = entry.message.timestamp
+          if (timestamp !== undefined && !clock(timestamp)) return fail()
+          landmarks.push({ entryId: entry.id, entryIndex, ordinal: landmarks.length + 1,
+            snippet: messageSnippet(projected), timestamp: entry.timestamp,
+            ...(timestamp === undefined ? {} : { messageTimestamp: timestamp }) })
+        }
+      }
+      check()
       snapshot.landmarks = landmarks
       const start = p.cursor ?? 0
       if (start > landmarks.length) return fail()
@@ -455,6 +699,9 @@ export class NativeHistoryReader {
         } catch {
           if (end - start <= 1) return fail()
           end = start + Math.floor((end - start) / 2)
+          check()
+          await historyTurn()
+          check()
         }
       }
     }, assertCurrent)
@@ -467,7 +714,7 @@ export class NativeHistoryReader {
       const p = parseNativeHistoryParams('session.history.index', JSON.stringify({ target, sourceRevision: null }))
       const snapshot = await this.snapshot(p.target, check)
       check()
-      const tasks = sessionTasks(snapshot.branch, snapshot.leafId)
+      const tasks = sessionTasks([...snapshot.branch], snapshot.leafId)
       check()
       return budget({ status: 'persisted-display' as const, target: p.target,
         sourceRevision: snapshot.sourceRevision, leafId: snapshot.leafId, tasks })
@@ -490,13 +737,23 @@ export class NativeHistoryReader {
   }
 
   private async snapshot(target: NativeHistoryTarget, check: () => void): Promise<Snapshot> {
+    check()
     if (this.source) {
-      const { sessionId, entries, branch, leafId, sourceRevision } = await this.source(target.sessionPath)
+      const source = await this.source(target.sessionPath, check)
       check()
+      const { sessionId, entries, branch, contextEntries, leafId, sourceRevision } = source
       if (sessionId !== target.sessionId) return fail()
-      // The Bridge still owns the SDK manager cache. Its revision is a cursor,
-      // not proof that a new read (or its projections) has identical content.
-      return { entries, branch, leafId, sourceRevision }
+      // Only the SDK seam promises stable membership and immutable bodies.
+      // Custom sources may reuse and mutate both arrays and their shared rows.
+      if (source.immutableEntries !== true) return structuredClone({ entries, branch, contextEntries, leafId, sourceRevision })
+      const key = historyKey(target)
+      const cached = this.cachedSdkSnapshot
+      if (cached?.source === source && cached.key === key) return cached.snapshot
+      const snapshot = { entries, branch, contextEntries, leafId, sourceRevision }
+      // Compatibility text reads remain available, but a non-selected read
+      // can neither retain a lost source nor displace the selected projections.
+      if (this.canKeepSdkSource(key)) this.cachedSdkSnapshot = { source, key, snapshot }
+      return snapshot
     }
     for (let attempt = 0; ; attempt++) {
       try { return await this.readSnapshot(target, check) }
@@ -592,6 +849,7 @@ export class NativeHistoryReader {
       for (const source of opened) {
         check()
         const actual = await source.handle.stat({ bigint: true })
+        check()
         const named = await lstat(source.path, { bigint: true })
         verifyRoot(source.path, actual)
         verifyRoot(source.path, named)
@@ -622,6 +880,7 @@ export class NativeHistoryReader {
     if (cached) return cached.snapshot
     if (!bytes || !verifiedStamp || !this.rootIdentity) return fail()
     const { SessionManager, parseSessionEntries } = await import('@earendil-works/pi-coding-agent')
+    check()
     const entries = verifiedEntries(bytes, target, parseSessionEntries)
     check()
     // SDK session-manager: inMemory passes persist=false and these entries to

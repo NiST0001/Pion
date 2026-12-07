@@ -8,12 +8,13 @@ use serde_json::json;
 
 const SAFE: u64 = 9_007_199_254_740_991;
 const BLOCKED: &str = "请先结束输入法组合及草稿操作，并保持当前输入框为空。";
+const SWITCH_BLOCKED: &str = "工作树切换未提交；请核对路径、结束输入法组合并等待在途操作后重新确认。原草稿已保留。";
 const FAILED: &str = "目标选择未获确认；当前会话和草稿已保留。";
 const ACK_FAILED: &str = "已打开新会话并保留草稿；服务未确认应用回执。";
 
 #[derive(Default)]
 pub(crate) struct WorkbenchNavigation {
-    git: Option<(u64, Guard)>,
+    git: Option<(u64, SwitchGuard)>,
     flight: Option<Flight>,
     committed: bool,
 }
@@ -35,6 +36,13 @@ impl Guard {
     }
 }
 
+struct SwitchGuard { source: Selection, generation: u64 }
+impl SwitchGuard {
+    fn current(&self, source: Option<&Selection>, generation: u64) -> bool {
+        self.generation == generation && source == Some(&self.source)
+    }
+}
+
 struct Flight {
     epoch: u64,
     ticket: u64,
@@ -44,7 +52,7 @@ struct Flight {
 }
 enum Operation {
     Take { guard: Guard, next: Selection, take: SessionTakeover, event: SessionOperationReceipt },
-    Switch { guard: Guard, next: Selection },
+    Switch { guard: SwitchGuard, next: Selection },
     Ack { next: Selection },
 }
 
@@ -76,27 +84,45 @@ impl Workspace {
         Some(ticket)
     }
 
+    fn workbench_navigation_ready(&self, source: &Selection, revision: u64, exposed: bool,
+        window: &mut Window, cx: &App) -> bool {
+        exposed && window.is_visible() && window.is_window_active() && !cx.has_active_drag()
+            && self.active && self.chat.workbench_source(source, revision)
+            && self.pending_jump.is_none() && !self.drafts.is_pending() && !self.drafts.transaction_pending()
+            && !self.commands.pending() && !self.models.pending() && !self.media_active(cx)
+            && !self.reference_preparing() && self.removed.is_none() && !self.panel.read(cx).resolution_pending()
+    }
+
     pub(super) fn workbench_draft(&self, source: &Selection, revision: u64, exposed: bool,
         content: &Entity<MainView>, window: &mut Window, cx: &mut App) -> Option<DraftReceipt> {
-        if !exposed || !window.is_visible() || !window.is_window_active() || cx.has_active_drag()
-            || !self.active || !self.chat.workbench_source(source, revision)
-            || self.pending_jump.is_some() || self.drafts.is_pending() || self.drafts.transaction_pending()
-            || !self.drafts.editor_ready(source) || self.commands.pending() || self.models.pending()
-            || self.media_active(cx) || self.reference_preparing() || self.removed.is_some()
-            || self.panel.read(cx).resolution_pending() { return None; }
+        if !self.workbench_navigation_ready(source, revision, exposed, window, cx)
+            || !self.drafts.editor_ready(source) { return None; }
         content.update(cx, |view, cx| {
             if view.navigation_blocked(window, cx, false) { return None; }
             view.completed_backend_draft_receipt(&source.route, window, cx).filter(empty_draft)
         })
     }
 
+    fn workbench_scope_source(&self, scope: &BusinessScope) -> Option<&Selection> {
+        self.chat.selection().filter(|source| scope.active && scope.epoch == self.chat.epoch()
+            && scope.selection == source.revision && scope.target.as_ref() == Some(&source.target))
+    }
+
     fn workbench_guard(&self, scope: &BusinessScope, generation: u64, exposed: bool,
         content: &Entity<MainView>, window: &mut Window, cx: &mut App) -> Option<Guard> {
-        let source = self.chat.selection()?;
-        if !scope.active || scope.epoch != self.chat.epoch() || scope.selection != source.revision
-            || scope.target.as_ref() != Some(&source.target) { return None; }
+        let source = self.workbench_scope_source(scope)?;
         let draft = self.workbench_draft(source, source.revision, exposed, content, window, cx)?;
         Some(Guard { source: source.clone(), draft, generation })
+    }
+
+    // Route binding parks the existing editor and its media. Pure navigation
+    // does not capture a draft receipt or depend on its journal registration.
+    fn workbench_switch_ready(&self, source: &Selection, revision: u64, exposed: bool,
+        content: &Entity<MainView>, window: &mut Window, cx: &mut App) -> bool {
+        self.workbench_navigation_ready(source, revision, exposed, window, cx)
+            && !content.update(cx, |view, cx| view.navigation_blocked(window, cx, false)
+                || view.backend_draft_has_preedit(window, cx))
+            && !self.panel.update(cx, |view, cx| view.question_composing(window, cx))
     }
 
     /// Ordinary archive navigation must use the exact discovered identity and
@@ -148,18 +174,20 @@ impl Workspace {
     pub(crate) fn workbench_git_switch(&mut self, event: &GitWorktreeSwitch, confirmed_cwd: Option<String>,
         scope: &BusinessScope, generation: u64, exposed: bool, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
         if !event.confirmed {
-            self.workbench_navigation.git = self.workbench_guard(scope, generation, exposed, content, window, cx)
-                .filter(|_| self.workbench_navigation.flight.is_none()).map(|guard| (event.ticket(), guard));
-            if self.workbench_navigation.git.is_none() { self.workbench_notice(BLOCKED); }
+            self.workbench_navigation.git = self.workbench_scope_source(scope)
+                .filter(|source| !self.workbench_destination_pending()
+                    && self.workbench_switch_ready(source, source.revision, exposed, content, window, cx))
+                .map(|source| (event.ticket(), SwitchGuard { source: source.clone(), generation }));
+            if self.workbench_navigation.git.is_none() { self.workbench_notice(SWITCH_BLOCKED); }
             return;
         }
         if self.workbench_navigation.git.as_ref().map(|(ticket, _)| *ticket) != Some(event.ticket()) { return; }
         let (_, guard) = self.workbench_navigation.git.take().unwrap();
         let admitted = (|| {
             let cwd = confirmed_cwd?;
-            if cwd == self.chat.cwd() || self.workbench_navigation.flight.is_some() { return None; }
-            let current = self.workbench_guard(scope, generation, exposed, content, window, cx)?;
-            if guard.source != current.source || !guard.matches(Some(&current.draft), generation) { return None; }
+            if cwd == self.chat.cwd() || self.workbench_destination_pending()
+                || !guard.current(self.workbench_scope_source(scope), generation)
+                || !self.workbench_switch_ready(&guard.source, guard.source.revision, exposed, content, window, cx) { return None; }
             let target = ConversationTarget::new_session(cwd);
             if !target.valid() || !std::path::Path::new(&target.cwd).is_absolute() { return None; }
             let route = format!("local-draft:{}", new_local_id()?);
@@ -176,24 +204,26 @@ impl Workspace {
             self.dirty = true;
             Some(())
         })().is_some();
-        if !admitted { self.workbench_notice("工作树切换未提交；请核对路径和当前输入后重新确认。"); }
+        if !admitted { self.workbench_notice(SWITCH_BLOCKED); }
     }
 
     /// Call on every Root paint/poll and before processing an owner event.
-    /// Latch retirement instead of allowing a later visible/empty ABA to revive it.
+    /// Latch retirement so a later return to the same view cannot revive it.
     pub(crate) fn recheck_workbench_navigation(&mut self, generation: u64, exposed: bool,
         content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
         let flight_current = self.workbench_navigation.flight.as_ref().is_none_or(|f| match &f.operation {
-            Operation::Take { guard, next, .. } | Operation::Switch { guard, next } => {
+            Operation::Take { guard, next, .. } => {
                 let current = self.workbench_draft(&guard.source, next.revision, exposed, content, window, cx);
                 guard.matches(current.as_ref(), generation)
             }
+            Operation::Switch { guard, next } => guard.current(self.chat.selection(), generation)
+                && self.workbench_switch_ready(&guard.source, next.revision, exposed, content, window, cx),
             Operation::Ack { .. } => true,
         });
         if !flight_current && let Some(f) = &mut self.workbench_navigation.flight { f.retired = true; }
         let git_current = self.workbench_navigation.git.as_ref().is_none_or(|(_, guard)| {
-            let current = self.workbench_draft(&guard.source, guard.source.revision, exposed, content, window, cx);
-            guard.matches(current.as_ref(), generation)
+            !self.workbench_destination_pending() && guard.current(self.chat.selection(), generation)
+                && self.workbench_switch_ready(&guard.source, guard.source.revision, exposed, content, window, cx)
         });
         if !git_current { self.workbench_navigation.git = None; }
     }
@@ -249,7 +279,7 @@ impl Workspace {
                         }
                         Some(())
                     })().is_some();
-                    if !applied { self.workbench_recover(&guard, next.revision, retired, cx); }
+                    if !applied { self.workbench_recover(&guard.source, next.revision, retired, cx); }
                 }
             }
             Operation::Switch { guard, next } => {
@@ -258,7 +288,7 @@ impl Workspace {
                     if !retired { self.workbench_notice(FAILED); }
                 } else if retired || !response.is_some_and(|r| selected(r, &next))
                     || self.finish_workbench_selection(&guard.source, next.clone(), cx).is_err() {
-                    self.workbench_recover(&guard, next.revision, retired, cx);
+                    self.workbench_recover(&guard.source, next.revision, retired, cx);
                 }
             }
             Operation::Ack { next } => {
@@ -274,8 +304,8 @@ impl Workspace {
         None
     }
 
-    fn workbench_recover(&mut self, guard: &Guard, reserved: u64, retired: bool, cx: &mut App) {
-        self.chat.recover_workbench_selection(&guard.source, reserved);
+    fn workbench_recover(&mut self, source: &Selection, reserved: u64, retired: bool, cx: &mut App) {
+        self.chat.recover_workbench_selection(source, reserved);
         self.update_panel(cx);
         if !retired { self.workbench_notice(FAILED); }
     }
@@ -307,6 +337,23 @@ impl Workspace {
 mod tests {
     use super::*;
     use super::super::workbench_host::display_scope;
+
+    #[test]
+    fn switch_rechecks_source_without_capturing_the_edit_revision() {
+        let source = Selection { route: "source".into(), revision: 4, target: ConversationTarget::new_session("/source".into()) };
+        let guard = SwitchGuard { source: source.clone(), generation: 7 };
+        let take = Guard { source: source.clone(), generation: 7,
+            draft: DraftReceipt { revision: 2, text: String::new(), attachment_ids: vec![], reference_ids: vec![] } };
+        let edited = DraftReceipt { revision: 3, text: "parked draft".into(), attachment_ids: vec!["image".into()],
+            reference_ids: vec!["reference".into()] };
+        assert!(!empty_draft(&edited));
+        assert!(!take.matches(Some(&edited), 7));
+        assert!(guard.current(Some(&source), 7));
+        assert!(!guard.current(None, 7));
+        assert!(!guard.current(Some(&source), 8));
+        assert!(!guard.current(Some(&Selection { revision: 5, ..source.clone() }), 7));
+        assert!(!guard.current(Some(&Selection { target: ConversationTarget::new_session("/other".into()), ..source }), 7));
+    }
 
     #[test]
     fn reserved_destination_preserves_captured_source_and_only_commit_closes() {

@@ -108,6 +108,26 @@ fn all_registered_projects_and_exact_worktrees_render_from_a_non_target_start() 
 }
 
 #[test]
+fn directory_probe_failures_keep_visible_exact_sessions_openable() {
+    let (mut catalog, organizations) = fixture();
+    let target = catalog.projects[1].branches[1].sessions[0].target.clone();
+    let mut tree = Tree::demo();
+    tree.set_backend_sessions(START, vec![]);
+    for (unavailable, topology_unavailable) in [(true, false), (false, true)] {
+        catalog.projects[1].topology_unavailable = topology_unavailable;
+        catalog.projects[1].branches[1].unavailable = unavailable;
+        assert!(tree.set_project_catalog(&catalog, &organizations));
+        let key = row_key(&tree, "shared title", LINKED);
+        assert!(tree.session_activation_enabled(&key));
+        assert!(tree.registered_session(&key).is_none());
+        tree.select(key);
+        assert_eq!(tree.selected_catalog_target(""), Some((target.clone(), "Shared title".into())));
+        let hint = if unavailable { "会话暂不可用" } else { "分支目录暂不可用" };
+        assert_eq!(count(&tree, "", |row| matches!(row, Row::Group { name, .. } if name.ends_with(hint))), 1);
+    }
+}
+
+#[test]
 fn catalog_open_keeps_the_clicked_rows_original_slot_before_active_list_ack() {
     let (catalog, organizations) = fixture();
     let mut tree = Tree::demo();

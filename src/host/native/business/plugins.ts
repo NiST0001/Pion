@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { isOfficialPluginUrl, normalizePackageSource, type PluginManager } from '../../../main/plugin-manager'
+import { isClosedPluginCliFailure, isOfficialPluginUrl, normalizePackageSource, type PluginManager } from '../../../main/plugin-manager'
 import type { PluginCatalogItem } from '../../../shared/types'
 import { NATIVE_P5_PLUGIN_OPERATIONS, NATIVE_PLUGIN_PAGE_BYTES, parseNativePluginInput,
   type NativePluginOperation, type NativePluginOperations, type NativePluginResponse,
@@ -41,7 +41,6 @@ export function createNativeP5PluginsDomain(ports: NativeP5PluginsPorts): Native
   let catalogState: NativePluginCollectionState = { state: 'unloaded', id: null, total: 0, stale: false }
   let installedState: NativePluginCollectionState = { state: 'unknown', id: null, total: 0 }
   let mutation: Promise<NativePluginMutation> | null = null
-  let unknownMutation = false
   let mutationOperationId: string | null = null
   let catalogPending: Promise<void> | null = null
   let installedPending: Promise<void> | null = null
@@ -74,12 +73,13 @@ export function createNativeP5PluginsDomain(ports: NativeP5PluginsPorts): Native
         catalogState = { state: 'ready', id: catalog.id, total: catalog.items.length, stale: cached.stale }
       } catch { catalogState = { state: 'error', id: null, total: 0, stale: false, errorCode: 'plugins.invalid-cache' } }
     }
+    const lastMutation = mutationOperationId ? operations.get(mutationOperationId) : undefined
+    const mutationState = mutation ? 'pending' : lastMutation?.state === 'unknown' ? 'unknown' : 'idle'
     return { kind: 'snapshot', scope: scope ? { ...scope } : null,
       catalogState: { ...catalogState, stale: catalogState.stale || cached?.stale || false },
-      installedState: { ...installedState }, mutationState: mutation ? 'pending' : unknownMutation ? 'unknown' : 'idle',
-      mutationOperationId,
+      installedState: { ...installedState }, mutationState, mutationOperationId,
       available: { catalog: !retired, installed: !retired && !!(ports.scope || ports.getScope),
-        mutation: !retired && ports.mutationAvailable && !!(ports.scope || ports.getScope) && !mutation && !unknownMutation,
+        mutation: !retired && ports.mutationAvailable && !!(ports.scope || ports.getScope) && mutationState === 'idle',
         open: !retired && !!ports.opener } }
   }
   function project(item: PluginCatalogItem): NativePluginItem {
@@ -207,10 +207,10 @@ export function createNativeP5PluginsDomain(ports: NativeP5PluginsPorts): Native
           result = { kind: 'mutation', operationId, state: 'succeeded', source, action }
           // Preserve the mutation fact even when refresh notification or UI publication fails.
           try { await ports.resourcesChanged?.() } catch { result.warning = 'plugins.resources-refresh-failed' }
-        } catch {
-          result = { kind: 'mutation', operationId, state: dispatched ? 'unknown' : 'failed', source, action,
-            warning: dispatched ? 'plugins.mutation-unknown' : 'plugins.mutation-failed' }
-          if (dispatched) unknownMutation = true
+        } catch (failure) {
+          const closeUnknown = dispatched && !isClosedPluginCliFailure(failure)
+          result = { kind: 'mutation', operationId, state: closeUnknown ? 'unknown' : 'failed', source, action,
+            warning: closeUnknown ? 'plugins.mutation-unknown' : 'plugins.mutation-failed' }
         }
         if (dispatched) {
           installed = null
@@ -223,7 +223,7 @@ export function createNativeP5PluginsDomain(ports: NativeP5PluginsPorts): Native
       mutation = task
       const result = await task
       live(context)
-      return result
+      return { ...result }
     }
     if (operation === 'operation') {
       const result = operations.get((args as NativePluginOperations['operation']).operationId)

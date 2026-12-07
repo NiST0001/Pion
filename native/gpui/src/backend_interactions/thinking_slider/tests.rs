@@ -1,5 +1,6 @@
 use super::*;
-use gpui::{AnyWindowHandle, MouseDownEvent, PlatformInput, TouchEvent, TouchId, WindowOptions, point};
+use gpui::{AnyWindowHandle, KeyDownEvent, KeyUpEvent, MouseDownEvent, PlatformInput, TouchEvent, TouchId, WindowOptions, point};
+use std::cell::RefCell;
 
 const TOKEN: u64 = 19;
 const REVISION: u64 = 47;
@@ -74,9 +75,10 @@ fn command_drawer_thinking_slider_previews_and_commits_real_gpui_input() {
                 panel.headless_input = true;
                 panel.set_model_search("model-test", Some(ModelSearch { opening: TOKEN, kind: ModelSearchKind::Thinking }), cx);
                 panel.set_thinking_scale(Some(ThinkingScale { token: TOKEN, snapshot: "runtime".into(),
-                    levels: vec![(6, "low".into()), (9, "medium".into()), (2, "high".into())], current: Some(0) }), cx);
+                    levels: vec![(6, "low".into()), (9, "medium".into()), (2, "high".into())], current: Some(0), desired: None }), cx);
                 panel.set_controls(Some(WorkspaceControls { revision: REVISION, auth_revision: 0, history_pending: false,
-                    model_label: Some("选择思考等级".into()), resume_label: None, auth_label: None, auth_text: None, queue_detail: None,
+                    model_label: Some("选择思考等级".into()), model_actions_enabled: true, model_choices_enabled: true,
+                    resume_label: None, auth_label: None, auth_text: None, queue_detail: None,
                     actions: vec![(WorkspaceAction::Model(TOKEN, ModelAction::Close), "".into()), (MIDDLE, "medium".into()), (HIGH, "high".into())],
                 }), cx);
             });
@@ -112,12 +114,28 @@ fn command_drawer_thinking_slider_previews_and_commits_real_gpui_input() {
             }).unwrap()
         };
         let numeric = |value| Some(ActionData::NumericValue(value));
-        let preview = |cx: &App| panel.read(cx).thinking_slider.as_ref().unwrap().preview;
+        let preview = |cx: &App| panel.read(cx).thinking_slider.as_ref().unwrap().preview();
+        let displayed = |cx: &App| panel.read(cx).thinking_slider.as_ref().unwrap().display_position();
+        let project = |cx: &mut App, current: Option<usize>, desired: Option<usize>| panel.update(cx, |panel, cx| {
+            let mut scale = panel.thinking_scale.clone().unwrap();
+            let mut controls = panel.controls.clone().unwrap();
+            scale.current = current;
+            scale.desired = desired;
+            controls.actions.truncate(1);
+            controls.actions.extend(scale.levels.iter().enumerate().map(|(position, (index, level))| {
+                let action = if desired.is_none() && current == Some(position) {
+                    ModelAction::Current(*index)
+                } else { ModelAction::Choose(*index) };
+                (WorkspaceAction::Model(TOKEN, action), level.clone().into())
+            }));
+            panel.set_controls(Some(controls), cx);
+            panel.set_thinking_scale(Some(scale), cx);
+        });
         let slider_node = |window: &mut Window, cx: &mut App| panel.update(cx, |panel, cx| {
             let slider = panel.thinking_slider.as_ref().unwrap();
             // Linux headless has no AccessKit adapter. Resolve the production
             // indicator and inspect the same Element metadata GPUI prepaints.
-            let element = slider.indicator(&slider.readout(), rgb(0xffffff), cx)
+            let element = slider.indicator(rgb(0xffffff), cx)
                 .render(window, cx).into_element();
             assert!(element.id().is_some(), "GPUI needs an ID to publish the node");
             let role = element.a11y_role().expect("the indicator must publish a role");
@@ -132,6 +150,7 @@ fn command_drawer_thinking_slider_previews_and_commits_real_gpui_input() {
         let at = |fraction| point(bounds.left() + bounds.size.width * fraction, bounds.center().y);
         let low = at(0.12_f32);
         let middle = at(0.54_f32);
+        let high = at(0.89_f32);
         let outside = at(1.20_f32);
 
         let set_value = a11y(cx, AccessibleAction::SetValue);
@@ -143,14 +162,51 @@ fn command_drawer_thinking_slider_previews_and_commits_real_gpui_input() {
         win.update(cx, |_, window, cx| {
             assert!(root.read(cx).editor.is_focused(window));
             let node = slider_node(window, cx);
-            assert_eq!(node.label(), Some("思考强度 · 预览：medium"));
+            assert_eq!(node.label(), Some("思考强度 · medium"));
             assert_eq!(node.numeric_value(), Some(1.));
             assert_eq!(panel.read(cx).thinking_slider.as_ref().unwrap().scale.current, Some(0));
         }).unwrap();
-        send(cx, up(middle));
-        send(cx, up(middle));
+        win.update(cx, |_, window, cx| {
+            window.dispatch_event(up(middle), cx);
+            assert_eq!(displayed(cx), Some(1), "release holds before WorkspaceRequest adoption");
+            window.dispatch_event(up(middle), cx);
+        }).unwrap();
         assert_eq!(&*requests.borrow(), &[(REVISION, MIDDLE)]);
         assert_eq!(preview(cx), None);
+        assert_eq!(displayed(cx), Some(1));
+        project(cx, Some(0), None);
+        assert_eq!(displayed(cx), Some(0), "unchanged host projection consumes a rejected local choice");
+
+        // Multiple real packets may arrive inside one GPUI update. A queued
+        // component Release from the first drag must leave the next one alone.
+        redraw(cx);
+        requests.borrow_mut().clear();
+        win.update(cx, |_, window, cx| {
+            for packet in [down(middle), up(middle), down(high)] { window.dispatch_event(packet, cx); }
+            project(cx, Some(0), None); // Publication ahead of action delivery has yet to adopt the release.
+        }).unwrap();
+        assert_eq!(preview(cx), Some(2));
+        assert_eq!(&*requests.borrow(), &[(REVISION, MIDDLE)]);
+        send(cx, up(high));
+        assert_eq!(&*requests.borrow(), &[(REVISION, MIDDLE), (REVISION, HIGH)]);
+        assert_eq!(preview(cx), None);
+        assert_eq!(displayed(cx), Some(2));
+        project(cx, Some(0), None);
+
+        // Retirement between the admitted release and effect delivery must
+        // discard the choice even when the workspace token stays the same.
+        requests.borrow_mut().clear();
+        win.update(cx, |_, window, cx| {
+            window.dispatch_event(down(high), cx);
+            window.dispatch_event(up(high), cx);
+            CommandDrawer::retire(&panel, cx);
+        }).unwrap();
+        assert!(requests.borrow().is_empty());
+        redraw(cx);
+        assert_eq!(preview(cx), None);
+        send(cx, down(middle));
+        send(cx, up(middle));
+        assert_eq!(&*requests.borrow(), &[(REVISION, MIDDLE)]);
 
         redraw(cx);
         send(cx, down(low));
@@ -161,6 +217,8 @@ fn command_drawer_thinking_slider_previews_and_commits_real_gpui_input() {
         send(cx, up(outside)); // release coordinate wins, even past the track's hitbox
         assert_eq!(&*requests.borrow(), &[(REVISION, MIDDLE), (REVISION, HIGH)]);
         requests.borrow_mut().clear();
+        project(cx, Some(2), None);
+        redraw(cx);
 
         send(cx, touch(TouchPhase::Started, low));
         send(cx, touch(TouchPhase::Moved, middle));
@@ -168,12 +226,14 @@ fn command_drawer_thinking_slider_previews_and_commits_real_gpui_input() {
         assert!(requests.borrow().is_empty());
         send(cx, touch(TouchPhase::Cancelled, middle));
         assert_eq!(preview(cx), None);
+        assert_eq!(displayed(cx), Some(2));
         assert!(requests.borrow().is_empty());
         send(cx, touch(TouchPhase::Started, low));
         send(cx, touch(TouchPhase::Moved, middle));
         send(cx, touch(TouchPhase::Ended, middle));
         assert_eq!(&*requests.borrow(), &[(REVISION, MIDDLE)]);
         requests.borrow_mut().clear();
+        project(cx, Some(0), None);
 
         root.update(cx, |root, cx| { root.block_press = true; cx.notify(); });
         redraw(cx);
@@ -237,7 +297,7 @@ fn command_drawer_thinking_slider_previews_and_commits_real_gpui_input() {
             assert!(node.supports_action(AccessibleAction::Increment));
             assert!(node.supports_action(AccessibleAction::Decrement));
             assert!(node.supports_action(AccessibleAction::SetValue));
-            assert_eq!(node.label(), Some("思考强度 · 当前：low"));
+            assert_eq!(node.label(), Some("思考强度 · low"));
             assert_eq!(node.numeric_value(), Some(0.));
             assert_eq!(node.min_numeric_value(), Some(0.));
             assert_eq!(node.max_numeric_value(), Some(2.));
@@ -263,16 +323,17 @@ fn command_drawer_thinking_slider_previews_and_commits_real_gpui_input() {
         assert_eq!(&*requests.borrow(), &[(REVISION, HIGH)]);
         requests.borrow_mut().clear();
 
-        panel.update(cx, |panel, cx| {
-            let mut scale = panel.thinking_scale.clone().unwrap();
-            scale.current = None;
-            let mut controls = panel.controls.clone().unwrap();
-            controls.actions.push((LOW, "low".into()));
-            panel.set_model_search("model-test", Some(ModelSearch { opening: TOKEN, kind: ModelSearchKind::Thinking }), cx);
-            panel.set_thinking_scale(Some(scale), cx);
-            panel.set_controls(Some(controls), cx);
-        });
+        panel.update(cx, |panel, cx| panel.set_model_search("model-test", Some(ModelSearch {
+            opening: TOKEN, kind: ModelSearchKind::Thinking,
+        }), cx));
+        project(cx, None, None);
         redraw(cx);
+        win.update(cx, |_, window, cx| {
+            assert!(panel.read(cx).thinking_slider.as_ref().unwrap().readout().is_none());
+            let node = slider_node(window, cx);
+            assert_eq!(node.label(), Some("思考强度"));
+            assert_eq!(node.numeric_value(), None);
+        }).unwrap();
         let set_value = a11y(cx, AccessibleAction::SetValue);
         for invalid in [None, Some(ActionData::Value("0".into())), numeric(f64::NAN), numeric(1. + f64::EPSILON), numeric(-1.), numeric(3.)] {
             set_value(cx, invalid);
@@ -286,6 +347,110 @@ fn command_drawer_thinking_slider_previews_and_commits_real_gpui_input() {
         set_value(cx, numeric(2.));
         assert_eq!(&*requests.borrow(), &[(REVISION, LOW), (REVISION, MIDDLE), (REVISION, HIGH)]);
         assert_eq!(preview(cx), None);
+        requests.borrow_mut().clear();
+
+        project(cx, Some(0), None);
+        redraw(cx);
+        let (state, focus, origin) = {
+            let slider = panel.read(cx).thinking_slider.as_ref().unwrap();
+            (slider.state.clone(), slider.focus.clone(), slider.origin())
+        };
+        win.update(cx, |_, window, cx| {
+            root.read(cx).editor.clone().focus(window, cx);
+            window.focus_next(cx);
+            assert!(focus.is_focused(window));
+        }).unwrap();
+        redraw(cx);
+        let right = Keystroke::parse_with_os("right", cx.platform_info().os).unwrap();
+        let step = |cx: &mut App| {
+            send(cx, PlatformInput::KeyDown(KeyDownEvent { keystroke: right.clone(), is_held: false, prefer_character_input: false }));
+            send(cx, PlatformInput::KeyUp(KeyUpEvent { keystroke: right.clone() }));
+        };
+        // A/B/C: a key steps from the desired stop during A. C can even
+        // reselect the SDK's old stop, and its drag survives A's ACK.
+        step(cx);
+        assert_eq!(displayed(cx), Some(1));
+        project(cx, Some(0), Some(1));
+        redraw(cx);
+        step(cx);
+        assert_eq!(displayed(cx), Some(2));
+        project(cx, Some(0), Some(2));
+        redraw(cx);
+        send(cx, down(low));
+        assert_eq!(preview(cx), Some(0));
+        let hover = panel.read(cx).thinking_slider.as_ref().unwrap().hover.observed.clone();
+        project(cx, Some(1), Some(2));
+        redraw(cx);
+        assert_eq!(preview(cx), Some(0));
+        assert!(Rc::ptr_eq(&hover, &panel.read(cx).thinking_slider.as_ref().unwrap().hover.observed));
+        send(cx, up(low));
+        assert_eq!(displayed(cx), Some(0));
+        project(cx, Some(1), Some(0));
+        redraw(cx);
+        assert_eq!(&*requests.borrow(), &[(REVISION, MIDDLE), (REVISION, HIGH), (REVISION, LOW)]);
+        assert!(panel.read(cx).thinking_slider.as_ref().unwrap().is_origin(origin));
+        assert_eq!(state.read(cx).bounds(), bounds);
+
+        project(cx, Some(2), Some(0)); // B ACK leaves C onscreen.
+        redraw(cx);
+        win.update(cx, |_, window, cx| {
+            assert!(focus.is_focused(window));
+            let node = slider_node(window, cx);
+            assert_eq!(node.label(), Some("思考强度 · low"));
+            assert_eq!(node.numeric_value(), Some(0.));
+            assert!(node.supports_action(AccessibleAction::SetValue));
+        }).unwrap();
+        assert_eq!(state.read(cx).value().end(), 0.);
+        send(cx, down(middle));
+        hover.set(true);
+        win.update(cx, |_, window, cx| root.read(cx).editor.clone().focus(window, cx)).unwrap();
+        redraw(cx);
+        assert!(!panel.read(cx).thinking_slider.as_ref().unwrap().hover.observed.get());
+        send(cx, up(middle));
+        assert_eq!(preview(cx), None);
+        assert_eq!(displayed(cx), Some(0)); // focus-out drops just the gesture
+        assert_eq!(requests.borrow().len(), 3);
+
+        project(cx, Some(2), None); // Ordinary C failure restores the actual SDK value.
+        redraw(cx);
+        assert_eq!(displayed(cx), Some(2));
+        assert_eq!(state.read(cx).value().end(), 2.);
+        win.update(cx, |_, window, cx| assert!(root.read(cx).editor.is_focused(window))).unwrap();
+        step(cx);
+        assert_eq!(requests.borrow().len(), 3);
+        send(cx, down(low));
+        send(cx, up(low)); // A deliberate new choice remains eligible after failure.
+        assert_eq!(&*requests.borrow(), &[(REVISION, MIDDLE), (REVISION, HIGH), (REVISION, LOW), (REVISION, LOW)]);
+        project(cx, Some(2), Some(0));
+        project(cx, Some(0), None); // ACK adopts the same visible choice.
+        redraw(cx);
+        assert_eq!(displayed(cx), Some(0));
+        let slider = panel.read(cx).thinking_slider.as_ref().unwrap();
+        assert_eq!(slider.state, state);
+        assert_eq!(slider.focus, focus);
+
+        let stale_set_value = a11y(cx, AccessibleAction::SetValue);
+        panel.update(cx, |panel, cx| {
+            panel.pause_picker_input(); // Window loss or a masked drawer retires old inputs in place.
+            cx.notify();
+        });
+        stale_set_value(cx, numeric(2.));
+        redraw(cx);
+        assert_eq!(displayed(cx), Some(0));
+        assert_eq!(panel.read(cx).thinking_slider.as_ref().unwrap().focus, focus);
+        assert_eq!(requests.borrow().len(), 4);
+
+        panel.update(cx, |panel, cx| panel.set_model_search("model-test", Some(ModelSearch {
+            opening: TOKEN + 2, kind: ModelSearchKind::Thinking,
+        }), cx));
+        redraw(cx);
+        let reopened = panel.read(cx).thinking_slider.as_ref().unwrap().focus.clone();
+        assert_ne!(reopened, focus);
+        let mut changed_selection = panel.read(cx).controls.clone().unwrap();
+        changed_selection.revision += 1;
+        panel.update(cx, |panel, cx| panel.set_controls(Some(changed_selection), cx));
+        redraw(cx);
+        assert_ne!(panel.read(cx).thinking_slider.as_ref().unwrap().focus, reopened);
 
         cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
     });

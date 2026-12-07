@@ -1,6 +1,6 @@
 //! Resident business panes. Destination changes retire publication, never the transport slot.
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
-use gpui::{div, prelude::*, px, rgb, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, Subscription, Window};
+use gpui::{div, prelude::*, px, rgb, Context, Entity, EventEmitter, FocusHandle, Pixels, ScrollHandle, Subscription, Window};
 use pion_native_dev::{agent_wire::{AgentMethod, Response}, p4_tasks::RustTasksPanel, p4_verification::{VerificationPanel, DOMAIN as VERIFICATION_DOMAIN}, theme::NativePalette};
 use crate::{p4_models::ModelsPanel, p4_capabilities::CapabilitiesPanel, p4_git::GitPanel,
     p4_sessions::{CloneChoice, RustSessionsPanel}, p4_usage::UsagePanel, p5_plugins::PluginsPanel,
@@ -128,12 +128,14 @@ mod tests {
 pub struct BusinessWorkbench {
     models: Entity<ModelsPanel>, capabilities: Entity<CapabilitiesPanel>, tasks: Entity<RustTasksPanel>,
     git: Entity<GitPanel>, verification: Entity<VerificationPanel>, sessions: Entity<RustSessionsPanel>, usage: Entity<UsagePanel>,
+    auth: Entity<crate::backend_interactions::InteractionPanel>,
     destination: Option<Destination>, navigation_revision: u64, scope: BusinessScope, palette: NativePalette, pending: BTreeMap<u64, (u64, usize)>,
     _subscriptions: Vec<Subscription>,
     switch_subscribed: bool,
     dock_git: Option<(bool, bool)>,
     plugins: Entity<PluginsPanel>,
     focus: FocusHandle, focus_after_navigation: bool,
+    topbar_inset: Pixels,
     sessions_scroll: ScrollHandle,
     task_return_to_live: bool,
 }
@@ -163,11 +165,13 @@ impl BusinessWorkbench {
         if cx.try_global::<PanelGlass>().is_none() {
             cx.set_global(PanelGlass(|radius| surface(SurfaceLevel::Raised, radius).into_any_element()));
         }
+        let header = auth.clone();
         let models = cx.new(|cx| ModelsPanel::new(tickets.clone(), window, cx)
-            .with_header(move || auth.clone().into_any_element()));
+            .with_header(move || header.clone().into_any_element()));
         let capabilities = cx.new(|cx| CapabilitiesPanel::new(tickets.clone(), window, cx));
         let tasks = cx.new(|cx| RustTasksPanel::new(tickets.clone(), window, cx));
-        let git = cx.new(|cx| GitPanel::new(tickets.clone(), window, cx));
+        let git = cx.new(|cx| GitPanel::new(tickets.clone(), window, cx)
+            .with_review_base(|| surface(SurfaceLevel::Base, 0.).into_any_element()));
         let verification = cx.new(|cx| VerificationPanel::new(tickets.clone(), window, cx));
         let sessions = cx.new(|cx| RustSessionsPanel::new(tickets.clone(), window, cx));
         let usage = cx.new(|cx| UsagePanel::new(tickets.clone(), window, cx));
@@ -217,12 +221,12 @@ impl BusinessWorkbench {
             cx.subscribe(&capabilities, |this, _, event: &ModeChanged, cx| {
                 if this.destination == Some(Destination::Capabilities) && this.scope.active && event.scope == this.scope { cx.emit(event.clone()); }
             })];
-        Self { models, capabilities, tasks, git, verification, sessions, usage, plugins, destination: None, navigation_revision: 0,
+        Self { models, capabilities, tasks, git, verification, sessions, usage, plugins, auth, destination: None, navigation_revision: 0,
             scope: BusinessScope { target: None, epoch: 0, selection: 0, active: false },
             palette: NativePalette::default(), pending: BTreeMap::new(), _subscriptions: subscriptions,
             switch_subscribed: false, dock_git: None,
             focus: cx.focus_handle(),
-            focus_after_navigation: false, sessions_scroll: ScrollHandle::default(), task_return_to_live: false }
+            focus_after_navigation: false, topbar_inset: px(0.), sessions_scroll: ScrollHandle::default(), task_return_to_live: false }
     }
     pub(crate) fn set_dock_git(&mut self, dock: Option<(bool, bool)>, cx: &mut Context<Self>) {
         if self.dock_git == dock { return; }
@@ -242,9 +246,29 @@ impl BusinessWorkbench {
     pub(crate) fn set_destination(&mut self, destination: Option<Destination>, cx: &mut Context<Self>) {
         if self.destination == destination { return; }
         self.navigation_revision = self.navigation_revision.saturating_add(1);
+        self.inset_destination(self.destination, px(0.), cx);
         self.destination = destination;
+        self.inset_destination(destination, self.topbar_inset, cx);
         self.sync(cx);
         cx.notify();
+    }
+
+    /// Pass the overlay height for Settings, or zero when the topbar reserves its own space.
+    pub fn set_topbar_inset(&mut self, inset: Pixels, cx: &mut Context<Self>) {
+        if self.topbar_inset == inset { return; }
+        self.topbar_inset = inset;
+        self.inset_destination(self.destination, inset, cx);
+    }
+
+    fn inset_destination(&self, destination: Option<Destination>, inset: Pixels, cx: &mut Context<Self>) {
+        match destination {
+            Some(Destination::Models | Destination::Providers) => self.models.update(cx, |pane, cx| pane.set_topbar_inset(inset, cx)),
+            Some(Destination::Capabilities) => self.capabilities.update(cx, |pane, cx| pane.set_topbar_inset(inset, cx)),
+            Some(Destination::Usage) => self.usage.update(cx, |pane, cx| pane.set_topbar_inset(inset, cx)),
+            Some(Destination::Plugins) => self.plugins.update(cx, |pane, cx| pane.set_topbar_inset(inset, cx)),
+            // Context pages and Composer's Clone drawer are not Settings destinations.
+            Some(Destination::TaskHistory | Destination::Verification | Destination::Organizer | Destination::Clone) | None => {}
+        }
     }
 
     pub(crate) fn open_row_history(&mut self, target: pion_native_dev::conversation_state::ConversationTarget, title: String, cx: &mut Context<Self>) -> bool {
@@ -339,6 +363,16 @@ impl BusinessWorkbench {
         self.focus_page(window, cx);
         cx.notify();
         true
+    }
+    /// Only the mounted Settings destination may hold navigation for preedit.
+    pub(crate) fn settings_composing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.scope.active { return false; }
+        match self.destination {
+            Some(Destination::Models) => self.models.update(cx, |pane, cx| pane.settings_composing(window, cx)),
+            Some(Destination::Providers) => self.auth.update(cx, |pane, cx| pane.auth_composing(window, cx)),
+            Some(Destination::Plugins) => self.plugins.update(cx, |pane, cx| pane.settings_composing(window, cx)),
+            _ => false,
+        }
     }
     pub fn contains_focus(&self, window: &Window, cx: &gpui::App) -> bool {
         self.focus.contains_focused(window, cx)

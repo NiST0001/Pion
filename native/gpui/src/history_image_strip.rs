@@ -117,13 +117,15 @@ impl ToolStrip {
             let alt = format!("工具结果预览 {}", index + 1);
             let frame = preview_frame(outline).w_full().h(px(200.)).id("frame")
                 .when(forced, |frame| frame.bg(rgb(0x000000)))
-                .when(!forced, |frame| frame.child(surface(SurfaceLevel::Raised, PREVIEW_RADIUS)));
+                .when(!forced && (slot.thumbnail.is_some() || !slot.pending || self.inline_result.is_some()),
+                    |frame| frame.child(surface(SurfaceLevel::Raised, PREVIEW_RADIUS)));
             let frame = if let Some(image) = &slot.thumbnail {
                 track(image);
                 frame.role(Role::Image).aria_label(alt).child(preview_image(image))
+            } else if slot.pending && self.inline_result.is_none() {
+                frame.role(Role::Image).aria_label(alt)
             } else {
                 let status = if self.inline_result.is_some() { format!("{alt}不可用") }
-                    else if slot.pending { "图片预览加载中…".into() }
                     else { "预览加载失败，请查看工具输出中的原图路径。".into() };
                 frame.flex().items_center().justify_center().px(px(12.))
                     .child(div().min_w_0().text_center().text_size(px(12.)).child(status))
@@ -149,16 +151,19 @@ impl ToolStrip {
 mod tests {
     use super::*;
     use crate::controls::content_glass::{Frame, collect};
-    use gpui::{AnyWindowHandle, AppContext, Context, Render, Window, WindowOptions};
+    use gpui::{AnyWindowHandle, AppContext, Bounds, Context, Pixels, Render, Window, WindowOptions};
+    use std::{cell::Cell, rc::Rc};
 
-    struct Preview { frame: Frame, forced: bool, tracked: bool, strip: ToolStrip }
+    struct Preview { frame: Frame, forced: bool, tracked: bool, strip: ToolStrip, extent: Rc<Cell<Bounds<Pixels>>> }
 
     impl Render for Preview {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let mut tracked = false;
             let tile = self.strip.render("tool-images".into(), rgb(0xffffff), self.forced, |_| tracked = true);
             self.tracked = tracked;
-            collect(div().size_full().child(tile), self.frame.clone(), true)
+            let extent = self.extent.clone();
+            collect(div().size_full().child(tile).on_children_prepainted(move |children, _, _| extent.set(children[0])),
+                self.frame.clone(), true)
         }
     }
 
@@ -169,15 +174,14 @@ mod tests {
             let slot = ToolSlot { part_index: 1, dimensions: Some((2, 3)), thumbnail: None, pending: true };
             let strip = |slot| ToolStrip::new(std::iter::once(slot), None).unwrap();
             let window = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Preview {
-                frame: frame.clone(), forced: false, tracked: false, strip: strip(slot.clone()),
+                frame: frame.clone(), forced: false, tracked: false, strip: strip(slot.clone()), extent: Rc::default(),
             })).unwrap();
             AnyWindowHandle::from(window).update(cx, |view, window, cx| {
                 let view = view.downcast::<Preview>().ok().unwrap();
                 window.draw(cx).clear(cx);
-                let faces = frame.borrow().surfaces.clone();
-                assert_eq!(faces.len(), 1);
-                assert_eq!(faces[0].1, SurfaceLevel::Raised);
-                assert_eq!(faces[0].0.surface.corner_radius, PREVIEW_RADIUS);
+                assert!(frame.borrow().surfaces.is_empty(), "pending preview has no empty glass face");
+                let extent = view.read(cx).extent.get();
+                assert!(extent.size.height > px(200.));
                 assert!(!view.read(cx).tracked);
 
                 let ready = Arc::new(RenderImage::new([image::Frame::new(image::RgbaImage::new(2, 3))]));
@@ -190,7 +194,13 @@ mod tests {
                     });
                     window.draw(cx).clear(cx);
                     assert_eq!(view.read(cx).tracked, has_thumbnail);
-                    assert_eq!(frame.borrow().surfaces.as_slice(), if forced { &[] } else { &faces[..] });
+                    assert_eq!(view.read(cx).extent.get(), extent, "preview state preserves the original layout slot");
+                    let faces = &frame.borrow().surfaces;
+                    assert_eq!(faces.len(), usize::from(!forced));
+                    if !forced {
+                        assert_eq!(faces[0].1, SurfaceLevel::Raised);
+                        assert_eq!(faces[0].0.surface.corner_radius, PREVIEW_RADIUS);
+                    }
                 }
             }).unwrap();
             cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();

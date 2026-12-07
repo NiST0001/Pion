@@ -21,6 +21,8 @@
 
 各 crate 的 manifest 独立维护，当前并无统一 workspace。`gpui/`、`raytrace/` 和 `computer-use/` 各有 `Cargo.lock`；`gpui/` 与 `raytrace/` 各有 `rust-toolchain.toml`。`ui/` 当前没有独立锁文件或 toolchain 文件，作为路径依赖参与调用方的解析。依赖和工具链按各自边界维护。`gpui-wgpu/` 和 `gpui-linux/` 作为 `gpui` 的固定版本路径补丁沿其锁文件解析，保留上游许可与来源。
 
+普通交互会话先显示 Pi 当前上下文的单帧尾窗，原 GPUI 后台执行器经 guardian 补齐完整分支；完整缓存、索引、图片和未读进度在根传输终点原子采用。接线与验证见[Pi 当前上下文首显](../docs/native/history/gpui-pi-context-first-history.md)；编辑器作用域、旧传输收口和异步关闭见[大会话切换与打开](../docs/native/history/gpui-large-history-switch-performance.md)。实际窗口耗时仍单独验收。
+
 聊天的实测玻璃、裁剪和预绘制帧发布集中在 [`gpui/src/chat_view/glass_frame.rs`](gpui/src/chat_view/glass_frame.rs)，由 `chat_view` 复用于气泡、历史跳转短条与浮层。
 
 开发、退役与交付边界见 [GPUI 切换台账](../docs/native/gpui-transition-ledger.md)；更多原生文档见 [原生文档索引](../docs/native/README.md)；光追背景历史及所属快照见 [背景记录](../docs/gpui-ui-background-reset.md)。

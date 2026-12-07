@@ -1,0 +1,259 @@
+//! Adopt scoped runtime samples from State or the verified Resume receipt.
+use super::{BackendChat, BackendEvent, Pending, PreDispatchRejection, Response, RuntimeStatus,
+    STATE_READ_FAILED, TurnHistoryRefresh, Value, live_source, positive_idle, resume_backend};
+
+impl BackendChat {
+    /// Only the owner-correlated, current State ticket reaches this path.
+    pub(super) fn receive_runtime_state(&mut self, runtime_changed: bool, ticket: u64, result: Result<Value, String>) {
+        self.state_ticket = None;
+        let read_failed = result.is_err();
+        if read_failed {
+            self.error = Some(STATE_READ_FAILED);
+            // A settled read failure says nothing about the pinned runtime.
+            if self.live.as_ref().is_some_and(|source| self.expected_resume_backend.as_deref()
+                .is_none_or(|expected| expected == source.backend.as_str())) { return; }
+        }
+        let valid = result.ok().filter(|value| {
+            let backend = value["liveState"]["backendId"].as_str();
+            self.expected_resume_backend.as_deref().is_none_or(|expected| backend == Some(expected)
+                && self.selected.as_ref().is_some_and(|scope| value["sessionId"].as_str() == scope.target.session_id.as_deref()))
+                && (!runtime_changed || self.live.as_ref().is_some_and(|old| backend == Some(old.backend.as_str())))
+        });
+        self.runtime_absent = self.expected_resume_backend.is_none() && !runtime_changed
+            && !self.resume_pending() && valid.as_ref().is_some_and(Value::is_null);
+        if !valid.as_ref().is_some_and(|info| self.adopt_runtime_info(info, ticket, !runtime_changed, false)) && !runtime_changed {
+            // Only the explicit scoped null above proves runtime absence.
+            if self.runtime_absent && self.error == Some(STATE_READ_FAILED) { self.error = None; }
+            self.streaming = None;
+            self.live = None;
+            self.runtime_status = None;
+            self.invalidate_idle();
+            self.queue.unavailable();
+        }
+        if !read_failed { self.refresh_settled_history(); }
+    }
+
+    /// Correlated Resume outcome. The accepted info is the same SDK sample
+    /// prepared and verified by Node for this activation, never a State reply.
+    pub(super) fn receive_runtime_resume(&mut self, pending: &Pending, response: &Response,
+        pre_dispatch: Option<PreDispatchRejection>) -> Option<BackendEvent>
+    {
+        let scope = pending.scope.as_ref()?;
+        if self.current(pending) {
+            let value = response.result.as_ref().ok().filter(|v| v["target"] == scope.target.wire(scope.revision));
+            if let Some((value, backend)) = value.and_then(|v| Some((v, resume_backend(scope, v)?))) {
+                let info = &value["info"];
+                if self.resume_info_complete(info, &backend)
+                    && self.adopt_runtime_info(info, response.ticket, true, true)
+                {
+                    // Retire only State's display permission. Its actual owner
+                    // and pending entry still await their original settlement.
+                    self.state_ticket = None;
+                    self.refresh_settled_history();
+                } else {
+                    let _ = self.queue.observe_info(&scope.target, &backend, info);
+                    self.expected_resume_backend = Some(backend);
+                    self.refresh_state_now();
+                }
+            } else {
+                self.error = Some(if pre_dispatch == Some(PreDispatchRejection::Busy) {
+                    "resume not submitted: backend busy"
+                } else if value.is_some_and(|v| v["phase"] == "not-sent") {
+                    "resume rejected before activation"
+                } else {
+                    "resume outcome unconfirmed"
+                });
+                // Resample state without replaying activation.
+                self.refresh_state_now();
+            }
+        }
+        Some(BackendEvent::Changed)
+    }
+
+    fn resume_info_complete(&self, info: &Value, backend: &str) -> bool {
+        let Some(source) = live_source(&info["liveState"]) else { return false; };
+        let queue = &info["queuedMessages"];
+        let queue_scope = &queue["queueScope"];
+        let live = &info["liveState"];
+        // Compare only real source and revision facts. An independently
+        // observed replacement or newer lifecycle keeps the original State path.
+        self.expected_resume_backend.as_deref().is_none_or(|expected| expected == backend)
+            && self.live.as_ref().is_none_or(|old| old.backend == backend && old.revision <= source.revision)
+            && self.early_lifecycle.as_ref().is_none_or(|(path, observed, _)|
+                live["sessionPath"].as_str() != Some(path.as_str())
+                    || (observed.backend == backend && observed.revision <= source.revision))
+            && RuntimeStatus::parse(info).is_some() && live["events"].is_array()
+            && info["isCompacting"].is_boolean() && info["pendingMessageCount"].as_u64().is_some()
+            && super::queue_projection::summaries(queue).is_some()
+            && live_source(queue_scope).is_some_and(|queue| queue.backend == backend)
+            && queue_scope["cwd"] == live["cwd"] && queue_scope["sessionPath"] == live["sessionPath"]
+    }
+
+    fn adopt_runtime_info(&mut self, info: &Value, ticket: u64, may_confirm_idle: bool, from_resume: bool) -> bool {
+        if !self.hydrate_runtime_info(info, true, from_resume) { return false; }
+        // Resume bypasses the usual State admission-time idle invalidation.
+        if from_resume { self.idle_confirmed = false; }
+        if self.error == Some(STATE_READ_FAILED) { self.error = None; }
+        self.runtime_absent = false;
+        self.runtime_status = RuntimeStatus::parse(info);
+        if let Some(revision) = self.project_queue_info(info) {
+            // In either path use the actual correlation ticket of the request
+            // that sampled SessionInfo. The queue fence still checks causality.
+            self.reconcile_queue_mutation(ticket, revision);
+        }
+        self.expected_resume_backend = None;
+        if may_confirm_idle && self.streaming == Some(false) && positive_idle(info) {
+            self.idle_confirmed = true;
+        }
+        if self.runtime_mode.is_none() && self.mode_ticket.is_none() {
+            // Existing exact-backend, in-memory P4 mode receipt; no SDK read.
+            if let Err(error) = self.read_runtime_mode() { self.error = Some(error); }
+        }
+        true
+    }
+
+    pub(super) fn hydrate(&mut self, value: &Value, observe_streaming: bool) -> bool {
+        self.hydrate_runtime_info(value, observe_streaming, false)
+    }
+
+    fn hydrate_runtime_info(&mut self, value: &Value, observe_streaming: bool, require_projection: bool) -> bool {
+        if !self.selected_on_host() { return false; }
+        let scope = self.selected.as_ref().unwrap();
+        if !scope.target.matches_snapshot(value) || value["sessionId"].as_str() != scope.target.session_id.as_deref() { return false; }
+        let Some(mut source) = live_source(&value["liveState"]) else { return false; };
+        let Some(running) = value["isStreaming"].as_bool() else { return false; };
+        if self.live.as_ref().is_some_and(|old| (old.backend == source.backend && old.revision > source.revision)
+            || (old.backend != source.backend && !observe_streaming)) { return false; }
+        let Some(browser) = self.history.get_mut(&scope.route) else { return false; };
+        let projected = browser.project_state(self.epoch, scope.revision, value, self.history_executor.is_some()).is_ok();
+        if !projected && (require_projection || !observe_streaming || !value["liveState"]["events"].is_array()) { return false; }
+        // A scoped State can still report lifecycle when a cached transcript
+        // keeps its own HistoryLive producer fence.
+        if let Some(old) = self.live.as_ref().filter(|old| old.backend == source.backend && old.revision == source.revision) {
+            source.lifecycle = old.lifecycle;
+        }
+        if observe_streaming {
+            self.streaming = Some(source.lifecycle.unwrap_or(running));
+            if running || value["isCompacting"].as_bool() == Some(true) {
+                self.turn_history_refresh = TurnHistoryRefresh::Needed;
+            }
+        }
+        if self.early_lifecycle.as_ref().is_some_and(|(path, early, _)|
+            Some(path.as_str()) == scope.target.session_path.as_deref() && early.backend == source.backend) {
+            let (_, early, running) = self.early_lifecycle.take().unwrap();
+            if early.revision >= source.revision {
+                source = early;
+                self.streaming = Some(running);
+            }
+        }
+        let replaced = self.live.as_ref().is_none_or(|old| old.backend != source.backend);
+        let changed = replaced || self.live.as_ref().is_some_and(|old| old.revision != source.revision);
+        if replaced { self.runtime_status = None; self.invalidate_idle(); }
+        self.live = Some(source);
+        if changed { self.mark_runtime_changed(); }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::*;
+
+    fn selected_chat() -> (BackendChat, Selection, history_load_tests::TestWire) {
+        let owner = Rc::new(RefCell::new(ReadOnlyOwner::new_interactive(1)));
+        let mut chat = BackendChat::new(owner, "/work".into()).unwrap();
+        let scope = Selection { route: "a".into(), revision: 1, target: ConversationTarget {
+            cwd: "/work".into(), session_path: Some("/sdk/a.jsonl".into()), session_id: Some("a".into()),
+        } };
+        chat.revision = scope.revision;
+        chat.selected = Some(scope.clone());
+        chat.admission.selected = true;
+        chat.admission.trusted = true;
+        chat.admission.policy_ready = true;
+        let wire = history_load_tests::TestWire::default();
+        chat.history_test_wire = Some(wire.clone());
+        chat.history.insert(scope.route.clone(), HistoryLive::new(scope.target.history_target().unwrap(), 1, 1).unwrap());
+        (chat, scope, wire)
+    }
+
+    fn info() -> Value {
+        json!({"sessionFile":"/sdk/a.jsonl","sessionId":"a","isStreaming":false,"isCompacting":false,
+            "pendingMessageCount":0,"nativeControls":{"active":true,"mode":"build","thinking":"off","levels":["off"],
+                "selected":{"provider":"p","id":"m","transport":"api"}},
+            "queuedMessages":{"queueScope":{"backendId":"backend-1","cwd":"/work","sessionPath":"/sdk/a.jsonl","revision":4},
+                "steering":[],"followUp":[],"nativeFollowUpCount":0},
+            "liveState":{"backendId":"backend-1","cwd":"/work","sessionPath":"/sdk/a.jsonl","revision":2,"events":[]}})
+    }
+
+    fn reply(ticket: u64, method: Method, value: Value) -> OwnerEvent {
+        OwnerEvent::Response(Response { connection_epoch: 1, id: ticket, ticket, method, result: Ok(value) })
+    }
+
+    #[test]
+    fn resume_adopts_info_without_repeating_state_and_drains_late_state() {
+        let (mut chat, scope, wire) = selected_chat();
+        let resume = chat.resume().unwrap();
+        // A State can really be admitted while Resume is awaiting its receipt.
+        let old_rejection = chat.refresh_state().unwrap();
+        chat.refresh_state_now();
+        let old_state = chat.state_ticket.unwrap();
+        assert_eq!(wire.borrow_mut().drain(..).map(|(method, _, ticket)| (method, ticket)).collect::<Vec<_>>(),
+            [(Method::ConversationResume, resume), (Method::State, old_rejection), (Method::State, old_state)]);
+        let snapshot = info();
+        assert!(matches!(chat.handle_event(reply(resume, Method::ConversationResume,
+            json!({"phase":"accepted","target":scope.target.wire(scope.revision),"info":snapshot}))), Some(BackendEvent::Changed)));
+        assert_eq!(chat.runtime_status, RuntimeStatus::parse(&snapshot));
+        assert_eq!(chat.live.as_ref().map(|l| l.backend.as_str()), Some("backend-1"));
+        assert_eq!(chat.streaming, Some(false));
+        assert!(chat.idle_confirmed && !chat.runtime_absent);
+        assert!(chat.expected_resume_backend.is_none() && chat.state_ticket.is_none());
+        assert!(wire.borrow().iter().all(|(method, _, _)| *method != Method::State));
+        for ticket in [old_rejection, old_state] {
+            assert!(chat.pending.get(&ticket).is_some_and(|p| p.method == Method::State));
+        }
+        assert!(!chat.pending.contains_key(&resume));
+        let error = chat.error();
+        chat.handle_event(OwnerEvent::Rejected { ticket: old_rejection });
+        assert!(!chat.pending.contains_key(&old_rejection));
+        assert_eq!(chat.error(), error);
+
+        // Same producer/revision would otherwise pass the runtime-changed fence.
+        let mut late = snapshot.clone();
+        late["isStreaming"] = json!(true);
+        late["nativeControls"]["mode"] = json!("plan");
+        assert!(chat.handle_event(reply(old_state, Method::State, late)).is_none());
+        assert!(!chat.pending.contains_key(&old_state));
+        assert_eq!(chat.streaming, Some(false));
+        assert_eq!(chat.runtime_status, RuntimeStatus::parse(&snapshot));
+        assert!(chat.idle_confirmed);
+        assert!(wire.borrow().iter().all(|(method, _, _)| *method != Method::State));
+    }
+
+    #[test]
+    fn incomplete_or_foreign_resume_info_uses_the_real_state_fallback() {
+        for field in ["nativeControls", "events", "sessionId", "queueScope", "nativeFollowUpCount", "followUp"] {
+            let (mut chat, scope, wire) = selected_chat();
+            let resume = chat.resume().unwrap();
+            wire.borrow_mut().clear();
+            let mut snapshot = info();
+            match field {
+                "events" => snapshot["liveState"][field] = Value::Null,
+                "queueScope" => snapshot["queuedMessages"][field]["backendId"] = json!("other"),
+                "sessionId" => snapshot[field] = json!("other"),
+                "nativeFollowUpCount" => snapshot["queuedMessages"][field] = json!(1),
+                "followUp" => snapshot["queuedMessages"][field] = json!([42]),
+                _ => snapshot[field] = Value::Null,
+            }
+            chat.handle_event(reply(resume, Method::ConversationResume,
+                json!({"phase":"accepted","target":scope.target.wire(scope.revision),"info":snapshot})));
+            assert!(chat.live.is_none() && chat.runtime_status.is_none());
+            let fallback = chat.state_ticket.unwrap();
+            let (method, _, ticket) = wire.borrow_mut().pop_front().unwrap();
+            assert_eq!((method, ticket), (Method::State, fallback));
+            assert!(wire.borrow().is_empty());
+            assert!(chat.pending.get(&fallback).is_some_and(|p| p.method == Method::State));
+            chat.handle_event(reply(fallback, Method::State, info()));
+            assert!(chat.live.is_some() && chat.idle_confirmed);
+        }
+    }
+}

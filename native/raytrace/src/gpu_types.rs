@@ -75,7 +75,7 @@ pub struct GpuUniforms {
     pub reserved1: [u32; 4],
     /// X reserved; AA contrast threshold, AA radius and AA enabled in YZW.
     pub post: [f32; 4],
-    /// Chat IOR half-spread in X; YZW reserved.
+    /// Chat IOR half-spread, Lower popup owner, its Frost sigma, replay Frost band bits (1/2).
     pub glass_optics: [f32; 4],
     /// Reserved, preserving the byte offset of packed chat records.
     pub reserved2: [f32; 4],

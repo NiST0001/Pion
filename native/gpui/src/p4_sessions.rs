@@ -5,7 +5,7 @@ use gpui::{div, prelude::*, px, rgb, Context, Entity, EntityInputHandler, EventE
 use gpui_base::{Button, input::{InputBase, InputEvent, InputState, Textarea, TextareaState}};
 use pion_native_dev::p4_models::panel_style;
 use serde_json::{json, Value};
-use pion_native_dev::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRequest, BusinessScope}, conversation_state::ConversationTarget, theme::NativePalette};
+use pion_native_dev::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessReply, BusinessRequest, BusinessScope}, conversation_state::ConversationTarget, theme::NativePalette};
 
 const CARD_RADIUS: f32 = 12.;
 fn button(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, palette: NativePalette) -> Button {
@@ -197,8 +197,39 @@ pub enum CloneChoice { Confirm, Open, Dismiss }
 struct SlashClone { token: u64, scope: BusinessScope, phase: ClonePhase }
 enum ClonePhase {
     Reading, Confirm, Copying, Created { receipt: SessionOperationReceipt, opening: bool, blocked: bool },
-    Notice(&'static str),
+    Notice(String),
 }
+
+const INVALID_MUTATION_RECEIPT: &str = "会话变更回执无效；结果未确认。";
+
+fn reply_error<'a>(reply: &BusinessReply, response: &'a Response) -> Option<&'a str> {
+    (reply.current && reply.error).then(|| response.result.as_ref().err()
+        .map_or("会话操作回执无效。", String::as_str))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MutationPhase { Accepted, Partial, Unknown, Rejected }
+impl MutationPhase {
+    fn read(reply: &BusinessReply) -> Option<Self> {
+        if reply.error || reply.payload["operation"] != reply.operation { return None; }
+        match reply.payload["phase"].as_str()? {
+            "accepted" if reply.payload["partial"] == true => Some(Self::Partial),
+            "accepted" => Some(Self::Accepted),
+            "unknown" => Some(Self::Unknown),
+            "pre-mutation-rejected" if reply.payload["partial"] != true => Some(Self::Rejected),
+            _ => None,
+        }
+    }
+    fn notice(self, payload: &Value) -> Option<&str> {
+        match self {
+            Self::Accepted => None,
+            Self::Partial => Some("会话文件已部分变更；后续元数据或 FD 收尾已隔离，请勿重复操作。"),
+            Self::Unknown => Some("实际调用结果未知；操作已隔离，请勿重试。"),
+            Self::Rejected => Some(payload["warning"].as_str().unwrap_or("变更前拒绝；原会话与草稿保留。")),
+        }
+    }
+}
+
 /// Root reserves an actual empty composer before the private Node take/adopt
 /// transaction. Late facts remain journaled without navigating the current UI.
 #[derive(Clone, Debug)]
@@ -277,8 +308,8 @@ pub struct RustSessionsPanel {
     slash_clone: Option<SlashClone>, clone_flight: Option<u64>,
     rewind: Option<RewindDisplay>,
     selected: Option<Item>, destination: Option<String>, migration_destination: Option<String>, confirmation: Option<Confirmation>,
-    show_archived: bool, notice: Option<&'static str>, pending_ticket: Option<(u64, u64)>,
-    fork_points: Option<ForkPoints>, selected_entry: Option<String>, mutation_unknown: bool,
+    show_archived: bool, notice: Option<String>, pending_ticket: Option<(u64, u64)>,
+    fork_points: Option<ForkPoints>, selected_entry: Option<String>,
     drag: DragState,
     organizer_selection: Option<ConversationTarget>,
     organizer_row: Option<(u64, RowOrganizerIntent)>,
@@ -302,7 +333,7 @@ impl RustSessionsPanel {
             archive_query, archive_search: String::new(), _archive_subscription: subscription,
             writable: false, source_scope: None, result: None, result_scope: None, open_pending: false, slash_clone: None, clone_flight: None, rewind: None,
             selected: None, destination: None, migration_destination: None, confirmation: None, show_archived: false, notice: None, pending_ticket: None,
-            fork_points: None, selected_entry: None, mutation_unknown: false, drag: DragState::default(), organizer_selection: None, organizer_row: None }
+            fork_points: None, selected_entry: None, drag: DragState::default(), organizer_selection: None, organizer_row: None }
     }
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
         let old = self.state.scope();
@@ -313,7 +344,7 @@ impl RustSessionsPanel {
             self.organizer_row = None;
             self.slash_clone = None;
             self.rewind = None;
-            self.drag.retire(); self.migration_destination = None; self.confirmation = None;
+            self.drag.retire(); self.migration_destination = None; self.confirmation = None; self.notice = None;
             self.fork_points = None; self.selected_entry = None; self.result_scope = None; self.source_scope = None; self.open_pending = false;
         }
         self.state.set_scope(scope); cx.notify();
@@ -369,14 +400,14 @@ impl RustSessionsPanel {
 
     fn apply_row_organizer(&mut self, intent: RowOrganizerIntent, cx: &mut Context<Self>) {
         if !row_organizer_scope(&intent, self.state.scope()) || !self.select_organizer_target(&intent.target) {
-            self.notice = Some("目标会话已变化；请从侧栏重新打开菜单。");
+            self.notice = Some("目标会话已变化；请从侧栏重新打开菜单。".into());
             return;
         }
         let Some(snapshot) = self.current() else { return; };
         let Some(row) = snapshot.sessions.iter().find(|row| Some(&row.path) == intent.target.session_path.as_ref()) else { return; };
         use RowOrganizerAction::*;
         if row.archived {
-            self.notice = Some("目标会话已归档；原设置已保留。");
+            self.notice = Some("目标会话已归档；原设置已保留。".into());
             return;
         }
         let operation = match intent.action {
@@ -392,8 +423,8 @@ impl RustSessionsPanel {
             Fork => "fork",
             Delete => "delete",
         };
-        if !snapshot.mutations.contains(operation) || self.mutation_unknown {
-            self.notice = Some("当前会话的源操作暂不可用；原会话与草稿保留。");
+        if !snapshot.mutations.contains(operation) {
+            self.notice = Some("当前会话的源操作暂不可用；原会话与草稿保留。".into());
             return;
         }
         match intent.action {
@@ -431,7 +462,7 @@ impl RustSessionsPanel {
         if self.owns_explicit_open(event) {
             self.open_pending = false;
             self.result_scope = Some(self.state.scope().clone());
-            self.notice = Some("新会话已保留。请先处理当前输入，再点击打开。"); cx.notify();
+            self.notice = Some("新会话已保留。请先处理当前输入，再点击打开。".into()); cx.notify();
         }
     }
     pub(crate) fn set_rewind_display(&mut self, display: Option<RewindDisplay>, cx: &mut Context<Self>) {
@@ -470,14 +501,14 @@ impl RustSessionsPanel {
                         cx.emit(RewindAction { scope: scope.clone(), action: RewindClick::Status });
                     }
                 })));
-            if let Some(RewindDisplay::Notice(text) | RewindDisplay::Pending(text)) = self.rewind { section = section.child(text); }
+            if let Some(RewindDisplay::Notice(text)) = self.rewind { section = section.child(text); }
         }
         section
     }
 
     pub fn command_snapshot(&mut self, cx: &mut Context<Self>) -> Option<u64> {
         let Some(request) = self.state.request("snapshot", json!({})) else {
-            self.notice = Some("会话操作仍在进行，请稍后重新执行命令"); cx.notify(); return None;
+            cx.notify(); return None;
         };
         let ticket = request.ticket;
         self.pending_ticket = Some((ticket, self.state.scope().epoch));
@@ -489,7 +520,7 @@ impl RustSessionsPanel {
         self.slash_clone.as_ref().is_some_and(|clone| &clone.scope == self.state.scope())
     }
     pub(crate) fn clone_available(&self) -> bool {
-        self.slash_clone.is_none() && !self.state.busy() && !self.mutation_unknown
+        self.slash_clone.is_none() && !self.state.busy()
     }
     pub(crate) fn begin_clone(&mut self) -> Option<BusinessRequest> {
         if !self.clone_available() { return None; }
@@ -501,16 +532,15 @@ impl RustSessionsPanel {
     pub(crate) fn clone_controls(&self) -> Option<(String, u64, Vec<(CloneChoice, &'static str)>)> {
         let clone = self.slash_clone.as_ref().filter(|clone| &clone.scope == self.state.scope())?;
         let (label, actions) = match &clone.phase {
-            ClonePhase::Reading => ("正在核对当前会话…".into(), vec![(CloneChoice::Dismiss, "取消")]),
+            ClonePhase::Reading => (String::new(), vec![(CloneChoice::Dismiss, "取消")]),
             ClonePhase::Confirm => (format!("将当前会话的活动分支复制为新会话？原会话保持不变。\n{}",
                 clone.scope.target.as_ref()?.session_path.as_deref()?), vec![(CloneChoice::Confirm, "确认复制"), (CloneChoice::Dismiss, "取消")]),
-            ClonePhase::Copying => ("正在复制会话…".into(), vec![(CloneChoice::Dismiss, "关闭")]),
-            ClonePhase::Notice(text) => ((*text).into(), vec![(CloneChoice::Dismiss, "关闭")]),
+            ClonePhase::Copying => (String::new(), vec![(CloneChoice::Dismiss, "关闭")]),
+            ClonePhase::Notice(text) => (text.clone(), vec![(CloneChoice::Dismiss, "关闭")]),
             ClonePhase::Created { receipt, opening, blocked } => {
                 let target = receipt.created_target()?;
                 let mut label = format!("已创建副本\n{} · {}", target.session_id?, target.session_path?);
                 if let Some(warning) = receipt.payload["warning"].as_str() { label.push('\n'); label.push_str(warning); }
-                if *opening { label.push_str("\n已请求打开新会话。"); }
                 if *blocked { label.push_str("\n新会话已保留。请先处理当前输入，再点击打开。"); }
                 let mut actions = Vec::new();
                 if !*opening && receipt.take_candidate(&clone.scope).is_some() { actions.push((CloneChoice::Open, "打开新会话")); }
@@ -522,7 +552,7 @@ impl RustSessionsPanel {
     }
     pub(crate) fn clone_copy(&mut self, token: u64) -> Option<BusinessRequest> {
         let clone = self.slash_clone.as_mut().filter(|clone| clone.token == token && &clone.scope == self.state.scope())?;
-        if self.mutation_unknown || !matches!(clone.phase, ClonePhase::Confirm) { return None; }
+        if !matches!(clone.phase, ClonePhase::Confirm) { return None; }
         let request = self.state.request("copy", json!({"selectionEpoch":clone.scope.epoch,"selectionIntent":clone.scope.selection,"confirmed":true}))?;
         clone.phase = ClonePhase::Copying;
         self.clone_flight = Some(request.ticket);
@@ -540,83 +570,80 @@ impl RustSessionsPanel {
     pub(crate) fn owns_clone_request(&self, request: &BusinessRequest) -> bool {
         self.clone_flight == Some(request.ticket) && self.state.can_dispatch(request)
     }
-    fn receive_clone(&mut self, reply: pion_native_dev::business_wire::BusinessReply) {
-        // Uncertain mutation outcomes still quarantine the shared source lane
-        // after the drawer has retired. No late reply publishes a new action.
-        let phase = reply.payload["phase"].as_str();
-        let valid = !reply.error && reply.payload["operation"] == "copy"
-            && matches!(phase, Some("accepted" | "unknown" | "pre-mutation-rejected"));
-        let partial = reply.payload["partial"] == true;
-        if reply.operation == "copy" && (!valid || phase == Some("unknown") || partial) { self.mutation_unknown = true; }
+    fn receive_clone(&mut self, reply: BusinessReply, response: &Response) {
         let Some(clone) = self.slash_clone.as_mut().filter(|clone| reply.current && &clone.scope == self.state.scope()) else { return; };
-        clone.phase = if reply.operation == "snapshot" {
-            let eligible = !reply.error && clone.scope.target.as_ref().is_some_and(|target| {
+        clone.phase = if let Some(error) = reply_error(&reply, response) {
+            ClonePhase::Notice(error.into())
+        } else if reply.operation == "snapshot" {
+            let eligible = clone.scope.target.as_ref().is_some_and(|target| {
                 Snapshot::parse_for_owner(&reply.payload, &target.cwd, clone.scope.epoch).is_some_and(|s| {
                     self.snapshots.get(&(clone.scope.epoch, target.cwd.clone())).is_none_or(|old| old.revision <= s.revision)
                         && s.clone_source(target)
                 })
             });
-            if eligible { ClonePhase::Confirm } else { ClonePhase::Notice("当前会话不可复制；请确认已保存且后端已就绪。") }
-        } else if !valid || phase == Some("unknown") {
-            ClonePhase::Notice("实际调用结果未知；操作已隔离，请勿重试。")
-        } else if partial {
-            ClonePhase::Notice("会话文件已部分变更；后续元数据或 FD 收尾已隔离，请勿重复操作。")
-        } else if phase == Some("accepted") {
-            let current = reply.payload["displayCurrent"] == true
-                && reply.payload["selectionEpoch"] == clone.scope.epoch && reply.payload["selectionIntent"] == clone.scope.selection;
-            let receipt = SessionOperationReceipt { payload: reply.payload, current };
-            if receipt.created_target().is_some() { ClonePhase::Created { receipt, opening: false, blocked: false } }
-            else { ClonePhase::Notice("创建请求已收口；未收到可核验的新会话标识。") }
-        } else { ClonePhase::Notice("变更前拒绝；原会话与草稿保留。") };
+            if eligible { ClonePhase::Confirm } else { ClonePhase::Notice("当前会话不可复制；请确认已保存且后端已就绪。".into()) }
+        } else if let Some(phase) = MutationPhase::read(&reply) {
+            if let Some(notice) = phase.notice(&reply.payload) {
+                ClonePhase::Notice(notice.into())
+            } else {
+                let current = reply.payload["displayCurrent"] == true
+                    && reply.payload["selectionEpoch"] == clone.scope.epoch && reply.payload["selectionIntent"] == clone.scope.selection;
+                let receipt = SessionOperationReceipt { payload: reply.payload, current };
+                if receipt.created_target().is_some() { ClonePhase::Created { receipt, opening: false, blocked: false } }
+                else { ClonePhase::Notice("创建请求已收口；未收到可核验的新会话标识。".into()) }
+            }
+        } else { ClonePhase::Notice(INVALID_MUTATION_RECEIPT.into()) };
     }
     pub fn receive(&mut self, response: &Response, cx: &mut Context<Self>) {
         let Some(reply) = self.state.receive(response) else { return; };
         if self.clone_flight == Some(response.ticket) {
             self.clone_flight = None;
-            self.receive_clone(reply);
+            self.receive_clone(reply, response);
             cx.notify();
             return;
         }
         self.pending_ticket = None;
         let row = self.organizer_row.take().filter(|(ticket, _)| *ticket == response.ticket);
+        // Only the host owns mutation/FD isolation. A settled RPC error supplies
+        // a diagnostic, not a receipt about what changed on disk.
+        if let Some(error) = reply_error(&reply, response) {
+            self.notice = Some(error.into());
+            if reply.operation == "forkPoints" { self.fork_points = None; self.selected_entry = None; }
+            cx.notify(); return;
+        }
         if ["copy", "fork", "rename", "delete", "migrate"].contains(&reply.operation.as_str()) {
-            let phase = reply.payload["phase"].as_str();
-            let accepted = phase == Some("accepted"); let unknown = phase == Some("unknown");
-            let partial = reply.payload["partial"] == true;
-            let valid = !reply.error && reply.payload["operation"] == reply.operation
-                && matches!(phase, Some("accepted" | "unknown" | "pre-mutation-rejected"));
-            if !valid || unknown || partial { self.mutation_unknown = true; }
-            let current = valid && reply.current && reply.payload["displayCurrent"] == true
+            let Some(phase) = MutationPhase::read(&reply) else {
+                if reply.current { self.notice = Some(INVALID_MUTATION_RECEIPT.into()); }
+                cx.notify(); return;
+            };
+            let current = reply.current && reply.payload["displayCurrent"] == true
                 && reply.payload["selectionEpoch"] == self.state.scope().epoch
                 && reply.payload["selectionIntent"] == self.state.scope().selection;
-            if matches!(reply.operation.as_str(), "copy" | "fork") {
-                let receipt = SessionOperationReceipt { payload: reply.payload, current };
-                if valid && receipt.created_target().is_some() {
+            let creates = matches!(reply.operation.as_str(), "copy" | "fork");
+            if current {
+                self.notice = Some(phase.notice(&reply.payload).unwrap_or(if creates {
+                    "创建请求已收口；以实际新会话标识确认结果。"
+                } else { "源会话变更已接受。" }).into());
+                if phase != MutationPhase::Rejected { self.fork_points = None; self.selected_entry = None; }
+            }
+            let receipt = SessionOperationReceipt { payload: reply.payload, current };
+            if creates {
+                if receipt.created_target().is_some() {
                     self.result = Some(receipt); self.open_pending = false;
                     self.result_scope = current.then(|| self.state.scope().clone());
                 }
-            } else if valid { cx.emit(SessionOperationReceipt { payload: reply.payload, current }); }
-            if !current {
-                if !valid { self.notice = Some("实际调用结果未知；操作已隔离，请勿重试。"); }
-                cx.notify(); return;
-            }
-            self.notice = Some(if !valid || unknown { "实际调用结果未知；操作已隔离，请勿重试。" }
-                else if partial { "会话文件已部分变更；后续元数据或 FD 收尾已隔离，请勿重复操作。" }
-                else if accepted && matches!(reply.operation.as_str(), "copy" | "fork") {
-                    "创建请求已收口；以实际新会话标识确认结果。"
-                } else if accepted { "源端口已接受；接管交由根选择 owner。" } else { "变更前拒绝；原会话与草稿保留。" });
-            self.fork_points = None; self.selected_entry = None;
+            } else { cx.emit(receipt); }
             cx.notify(); return;
         }
         if !reply.current { cx.notify(); return; }
         if reply.operation == "forkPoints" {
-            self.fork_points = if reply.error { None } else { ForkPoints::parse(&reply.payload) };
+            self.fork_points = ForkPoints::parse(&reply.payload);
             self.selected_entry = None;
-            if self.fork_points.is_none() { self.notice = Some("真实 entry 读取失败；分叉与撤销保持停用。"); }
+            if self.fork_points.is_none() { self.notice = Some("真实 entry 读取失败；分叉与撤销保持停用。".into()); }
+            else { self.notice = None; }
             cx.notify(); return;
         }
         self.writable = false;
-        if reply.error { self.notice = Some("整理操作失败；原列表与输入保留，请显式刷新核对。"); cx.notify(); return; }
         let Some(cwd) = self.state.scope().target.as_ref().map(|t| t.cwd.clone()) else { return; };
         let key = (self.state.scope().epoch, cwd.clone());
         match Snapshot::parse_for_owner(&reply.payload, &cwd, key.0) {
@@ -632,12 +659,12 @@ impl RustSessionsPanel {
                 if self.snapshots.len() >= 8 && !self.snapshots.contains_key(&key) { self.snapshots.pop_first(); }
                 self.snapshots.insert(key, snapshot); self.notice = None; self.writable = true;
                 if let Some(target) = self.organizer_selection.take() {
-                    if !self.select_organizer_target(&target) { self.notice = Some("当前会话尚未出现在已核验列表中。"); }
+                    if !self.select_organizer_target(&target) { self.notice = Some("当前会话尚未出现在已核验列表中。".into()); }
                 }
                 self.source_scope = Some(self.state.scope().clone());
                 if let Some((_, row)) = row { self.apply_row_organizer(row, cx); }
             },
-            _ => self.notice = Some("整理回执无效；原列表保留。"),
+            _ => self.notice = Some("整理回执无效；原列表保留。".into()),
         }
         cx.notify();
     }
@@ -647,7 +674,7 @@ impl RustSessionsPanel {
             self.clone_flight = None;
             self.state.rejected(ticket);
             if let Some(clone) = &mut self.slash_clone {
-                clone.phase = ClonePhase::Notice("请求未提交；原会话与草稿保留。");
+                clone.phase = ClonePhase::Notice("请求未提交；原会话与草稿保留。".into());
             }
             cx.notify();
             return;
@@ -655,7 +682,7 @@ impl RustSessionsPanel {
         if self.pending_ticket.is_none_or(|(own, _)| own != ticket) { return; }
         self.state.rejected(ticket); self.pending_ticket = None;
         if self.organizer_row.as_ref().is_some_and(|(own, _)| *own == ticket) { self.organizer_row = None; }
-        self.notice = Some("请求未提交；原列表保留。"); cx.notify();
+        self.notice = Some("请求未提交；原列表保留。".into()); cx.notify();
     }
     pub fn closed(&mut self, epoch: u64, cx: &mut Context<Self>) {
         self.state.owner_closed(epoch);
@@ -686,7 +713,7 @@ impl RustSessionsPanel {
         cx.notify();
     }
     fn source_request(&mut self, operation: &'static str, args: Value, cx: &mut Context<Self>) {
-        if self.mutation_unknown || !self.writable || self.source_scope.as_ref() != Some(self.state.scope()) { return; }
+        if !self.writable || self.source_scope.as_ref() != Some(self.state.scope()) { return; }
         if let Some(request) = self.state.request(operation, args) {
             self.drag.retire();
             self.pending_ticket = Some((request.ticket, self.state.scope().epoch));
@@ -694,7 +721,7 @@ impl RustSessionsPanel {
         }
     }
     fn source_confirm(&mut self, operation: &'static str, name: Option<String>, cx: &mut Context<Self>) {
-        if operation == "revert" || self.state.busy() || self.mutation_unknown || !self.writable || self.source_scope.as_ref() != Some(self.state.scope()) { return; }
+        if operation == "revert" || self.state.busy() || !self.writable || self.source_scope.as_ref() != Some(self.state.scope()) { return; }
         let Some(snapshot) = self.current() else { return; };
         let scope = self.state.scope();
         let Some(target) = scope.target.as_ref() else { return; };
@@ -800,7 +827,7 @@ impl Render for RustSessionsPanel {
             .child(div().flex().justify_between().child("会话文件夹与归档")
                 .child(button("sessions-refresh", "刷新", self.palette)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))));
-        if let Some(notice) = self.notice { panel = panel.child(div().text_color(rgb(c.warm)).child(notice)); }
+        if let Some(notice) = &self.notice { panel = panel.child(div().text_color(rgb(c.warm)).child(notice.clone())); }
         if let Some(target) = self.state.scope().target.as_ref().filter(|t| self.state.scope().active
             && t.session_path.is_some() && t.session_id.is_some()) {
             panel = panel.child(self.rewind_controls(target, cx));
@@ -822,7 +849,7 @@ impl Render for RustSessionsPanel {
                         cx.notify();
                     }))));
         }
-        if !self.state.scope().active { return panel.child("选择会话后可整理显示元数据。"); }
+        if !self.state.scope().active { return panel; }
         // Keep the requested focus target mounted while the first read is pending.
         let focused = self.input.focus_handle(cx).is_focused(window);
         panel = panel.child(panel_style::raised(InputBase::new("sessions-name").w_full().p_2(), self.palette, c.surface, 8., cx).focused(focused)
@@ -831,7 +858,7 @@ impl Render for RustSessionsPanel {
                 d.border_1().border_color(rgb(c.accent)).when(high_contrast, |d| d.border_2())
             })
             .accessibility_label("文件夹或会话显示名称").child(Textarea::new(&self.input)));
-        let Some(snapshot) = self.current() else { return panel.child("请刷新读取整理元数据；读取失败时保留原数据。"); };
+        let Some(snapshot) = self.current() else { return panel; };
         let disabled = self.state.busy() || !self.writable;
         panel = panel.child(button("sessions-create", "新建文件夹", self.palette).disabled(disabled)
             .on_click(cx.listener(|this, _, window, cx| this.name(true, window, cx))));
@@ -986,9 +1013,7 @@ impl Render for RustSessionsPanel {
         if let Some(confirmation) = self.confirmation.clone() {
             panel = panel.child(self.render_confirmation(confirmation, snapshot, cx));
         }
-        if self.mutation_unknown {
-            panel = panel.child("会话变更未知 · 本实例保持隔离，刷新保留未知事实。");
-        } else if self.source_scope.as_ref() == Some(self.state.scope())
+        if self.source_scope.as_ref() == Some(self.state.scope())
             && self.state.scope().target.as_ref().is_some_and(|t| snapshot.active_source(self.selected.as_ref(), t)) {
             panel = panel.child("源操作仅作用于根工作区当前真实会话；选择其他行仅整理元数据。");
             for (operation, label) in [("copy", "复制当前会话…"), ("fork", "从所选真实 entry 分叉…"), ("delete", "删除当前会话历史…") ] {
@@ -1020,8 +1045,6 @@ impl Render for RustSessionsPanel {
                 }
             }
         }
-        panel = panel.child(div().text_color(rgb(c.muted)).child("仅已注入真实源端口的操作开放；迁移目标来自已登记项目/工作树。accepted 后按根 owner 收据接管，partial / unknown 保持隔离。"));
-        if self.state.busy() { panel = panel.child("保存或读取中 · 原列表与草稿保留"); }
         panel
     }
 }
@@ -1046,6 +1069,43 @@ mod tests {
         intent.action = RowOrganizerAction::Archive;
         scope.selection += 1;
         assert!(!row_organizer_scope(&intent, &scope));
+    }
+
+    #[test]
+    fn settled_session_error_keeps_its_text_and_drains_only_the_original_ticket() {
+        let mut state = BusinessPanelState::new("sessions", Rc::new(Cell::new(0)));
+        state.set_scope(BusinessScope { target: Some(ConversationTarget {
+            cwd: "/work".into(), session_path: Some("/real-a.jsonl".into()), session_id: Some("a".into()),
+        }), epoch: 9, selection: 4, active: true });
+        let request = state.request("copy", json!({})).unwrap();
+        assert!(state.request("snapshot", json!({})).is_none());
+        let mut response = Response { connection_epoch: 8, ticket: request.ticket, id: 1, method: request.method,
+            result: Err("original failure".into()) };
+        assert!(state.receive(&response).is_none());
+        assert!(state.busy());
+        response.connection_epoch = 9;
+        let mut reply = state.receive(&response).unwrap();
+        assert_eq!(reply_error(&reply, &response), Some("original failure"));
+        assert_eq!(MutationPhase::read(&reply), None);
+        reply.current = false;
+        assert_eq!(reply_error(&reply, &response), None);
+        assert!(!state.busy());
+        assert!(state.request("snapshot", json!({})).unwrap().ticket > request.ticket);
+    }
+
+    #[test]
+    fn source_receipts_keep_preflight_rejection_partial_and_unknown_distinct() {
+        let mut reply = BusinessReply { operation: "copy".into(), current: true, error: false,
+            payload: json!({"operation":"copy", "phase":"pre-mutation-rejected", "warning":"source missing"}) };
+        assert_eq!(MutationPhase::read(&reply), Some(MutationPhase::Rejected));
+        assert_eq!(MutationPhase::Rejected.notice(&reply.payload), Some("source missing"));
+        reply.payload["phase"] = json!("unknown");
+        assert_eq!(MutationPhase::read(&reply), Some(MutationPhase::Unknown));
+        reply.payload["phase"] = json!("accepted");
+        reply.payload["partial"] = json!(true);
+        assert_eq!(MutationPhase::read(&reply), Some(MutationPhase::Partial));
+        reply.payload["operation"] = json!("fork");
+        assert_eq!(MutationPhase::read(&reply), None);
     }
 
     #[test]

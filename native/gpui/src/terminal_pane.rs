@@ -96,22 +96,20 @@ impl Render for TerminalPane {
         let cwd = self.cwd();
         let session = cwd.and_then(|cwd| self.model.current(cwd));
         let status = match self.model.availability {
-            Availability::Unavailable => "终端不可用 · 需要显式配置私有 Node PTY".to_owned(),
-            Availability::Checking => "等待终端服务…".to_owned(),
-            Availability::Failed => "终端服务未获确认".to_owned(),
-            Availability::Ready if cwd.is_none() => "选择会话后可打开其工作目录".to_owned(),
-            Availability::Ready if self.model.opening() => "正在打开终端…".to_owned(),
+            Availability::Unavailable => Some("终端不可用 · 需要显式配置私有 Node PTY".to_owned()),
+            Availability::Checking => None,
+            Availability::Failed => Some("终端服务未获确认".to_owned()),
+            Availability::Ready if cwd.is_none() => Some("选择会话后可打开其工作目录".to_owned()),
             Availability::Ready if self.model.open_error.as_deref().is_some_and(|path| Some(path) == cwd) =>
-                "终端打开未获确认 · 检查私有 PTY 与项目目录".to_owned(),
-            Availability::Ready => match session {
+                Some("终端打开未获确认 · 检查私有 PTY 与项目目录".to_owned()),
+            Availability::Ready => Some(match session {
                 Some(s) if s.vt.closed => "终端已关闭".to_owned(),
                 Some(s) if s.notice.is_some() => s.notice.unwrap().to_owned(),
-                Some(s) if s.vt.close_requested => "等待进程退出…".to_owned(),
                 Some(s) if s.vt.meta.exit_code.is_some() => format!("进程已退出 ({})", s.vt.meta.exit_code.unwrap()),
                 Some(s) if s.vt.lost => "部分输出已丢失 · 已重放可用内容".to_owned(),
                 Some(s) => format!("{} · {} × {}", s.vt.meta.shell, s.vt.size.columns, s.vt.size.rows),
                 None => "终端以当前系统用户权限运行".to_owned(),
-            },
+            }),
         };
         let palette = if self.forced { NativePalette::Contrast } else { Default::default() };
         let available = self.enabled && self.model.availability == Availability::Ready && cwd.is_some();
@@ -160,7 +158,7 @@ impl Render for TerminalPane {
         div().size_full().overflow_hidden().flex().flex_col().text_color(rgb(0xffffff))
             .when(forced, |el| el.bg(rgb(0x000000)))
             .child(header)
-            .child(div().px_2().text_size(px(12.)).truncate().flex_none().child(status))
+            .when_some(status, |pane, status| pane.child(div().px_2().text_size(px(12.)).truncate().flex_none().child(status)))
             .child(div().id("terminal-grid").relative().flex_1().min_h(px(0.)).w_full().overflow_hidden()
                 .when(self.enabled, |el| el.track_focus(&self.focus).key_context("PionTerminal")
                     .on_key_down(cx.listener(Self::key_down))

@@ -12,7 +12,9 @@ pub(super) struct SearchEditor {
     pub(super) saw_preedit: bool,
     // Keep the observer's latch even if a redraw resamples the live mark.
     preedit_latched: bool,
+    interactive: bool,
     exit_pending: bool,
+    draining: bool,
     _events: Subscription,
     _composition: Subscription,
 }
@@ -23,9 +25,11 @@ impl ComposerView {
     }
 
     pub(super) fn start_model_search(&mut self, opening: ModelSearch, panel: &Entity<InteractionPanel>,
-        scroll: ScrollHandle, window: &mut Window, cx: &mut Context<Self>,
+        scroll: ScrollHandle, interactive: bool, window: &mut Window, cx: &mut Context<Self>,
     ) {
-        if self.model_search.is_some() || self.composition_blocks(false, window, cx) { return; }
+        // The initiating input already honored the press's IME latch. On
+        // mounting, only a real mark in the original editor delays the swap.
+        if self.model_search.is_some() || self.editor.has_preedit(window, cx) { return; }
         let label = match opening.kind {
             ModelSearchKind::Model => "搜索模型（提供商、ID 或名称）",
             ModelSearchKind::Thinking => "拖动滑条，或聚焦后用方向键选择强度",
@@ -52,7 +56,7 @@ impl ComposerView {
             if matches!(event, InputEvent::Change | InputEvent::Blur) {
                 search.revision = search.revision.saturating_add(1);
             }
-            if opening.kind == ModelSearchKind::Model && matches!(event, InputEvent::Change) {
+            if !search.draining && !search.exit_pending && opening.kind == ModelSearchKind::Model && matches!(event, InputEvent::Change) {
                 let query = input.read(cx).value();
                 scroll.set_offset(point(px(0.), px(0.)));
                 let _ = panel.update(cx, |panel, cx| panel.set_model_query(opening, &query, cx));
@@ -62,7 +66,7 @@ impl ComposerView {
             let Some(search) = this.model_search.as_mut().filter(|search| search.input == input) else { return; };
             let marked = input.update(cx, |input, cx| input.marked_text_range(window, cx).is_some());
             search.preedit_latched |= marked;
-            if search.exit_pending && !marked { cx.notify(); }
+            if (search.exit_pending || search.draining) && !marked { cx.notify(); }
         });
         self.slash.dismiss();
         self.retire_sender();
@@ -70,9 +74,18 @@ impl ComposerView {
         self.editor.scroll.cancel();
         self.editor.input.read(cx).focus_handle(cx).tab_stop(false);
         self.model_search = Some(SearchEditor { opening, input: input.clone(), revision: 0, saw_preedit: false,
-            preedit_latched: false, exit_pending: false, _events: events, _composition: composition });
-        input.update(cx, |input, cx| input.focus(window, cx));
+            preedit_latched: false, interactive, exit_pending: false, draining: false, _events: events, _composition: composition });
+        input.read(cx).focus_handle(cx).tab_stop(interactive);
+        if interactive { input.update(cx, |input, cx| input.focus(window, cx)); }
         cx.notify();
+    }
+
+    fn set_model_search_input(&mut self, interactive: bool, cx: &mut Context<Self>) {
+        let Some(search) = &mut self.model_search else { return; };
+        if std::mem::replace(&mut search.interactive, interactive) != interactive {
+            search.input.read(cx).focus_handle(cx).tab_stop(interactive && !search.exit_pending && !search.draining);
+            cx.notify();
+        }
     }
 
     fn park_model_choice_focus(&mut self, opening: ModelSearch, window: &mut Window, cx: &mut Context<Self>) {
@@ -92,35 +105,46 @@ impl ComposerView {
         let pending = completed == Some(search.opening);
         if search.exit_pending != pending {
             search.exit_pending = pending;
+            search.input.read(cx).focus_handle(cx).tab_stop(search.interactive && !pending && !search.draining);
             cx.notify();
         }
     }
 
-    // A live IME mark owns the input handler through commit or cancellation.
-    // The navigation latch is deliberately separate: it can outlive the mark.
-    pub(super) fn model_search_exit_ready(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.model_search.as_ref().is_some_and(|search| search.exit_pending
-            && search.input.update(cx, |input, cx| input.marked_text_range(window, cx).is_none()))
+    pub(super) fn search_draining(&self) -> bool {
+        self.model_search.as_ref().is_some_and(|search| search.exit_pending || search.draining)
     }
 
-    fn finish_completed_model_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.model_search_exit_ready(window, cx) { return false; }
-        // A subsequent focus move (even to another drawer control) wins.
-        self.retire_model_search(true, false, window, cx);
+    // A live IME mark owns the original input handler through commit or
+    // cancellation, even when the aperture has gone away. Keep the mark and
+    // the navigation latch separate: the latter may outlive composition.
+    pub(super) fn defer_model_search_exit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(search) = &mut self.model_search else { return false; };
+        if search.input.update(cx, |input, cx| input.marked_text_range(window, cx).is_none()) { return false; }
+        if !search.draining {
+            search.draining = true;
+            search.input.read(cx).focus_handle(cx).tab_stop(false);
+            cx.notify();
+        }
+        true
+    }
+
+    pub(super) fn model_search_exit_ready(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.search_draining() && self.visible_input().update(cx, |input, cx| input.marked_text_range(window, cx).is_none())
+    }
+
+    fn finish_completed_model_search(&mut self, restore: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.model_search.as_ref().is_some_and(|search| search.exit_pending)
+            || !self.model_search_exit_ready(window, cx) { return false; }
+        self.finish_model_search(restore, window, cx);
         true
     }
 
     pub(super) fn finish_model_search(&mut self, restore: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.retire_model_search(restore, true, window, cx)
-    }
-
-    fn retire_model_search(&mut self, restore: bool, from_drawer: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(search) = self.model_search.take() else { return false; };
         self.retire_sender();
         let focused = search.input.read(cx).focus_handle(cx).is_focused(window);
-        let drawer_focused = from_drawer && window.context_stack().iter().any(|context| context.contains(MODEL_KEYS));
         self.editor.input.read(cx).focus_handle(cx).tab_stop(!self.blocked);
-        if restore && (focused || drawer_focused) {
+        if restore && focused {
             self.editor.input.update(cx, |input, cx| input.focus(window, cx));
         } else if focused {
             window.blur(cx);
@@ -137,7 +161,7 @@ impl ComposerView {
             search.preedit_latched = marked;
             search.saw_preedit = marked;
         }
-        Some(blocked)
+        Some(blocked || search.draining || search.exit_pending)
     }
 
     pub(super) fn render_model_search(&self, search: &SearchEditor) -> gpui::Div {
@@ -153,12 +177,20 @@ impl ComposerView {
             .child(div().relative().min_w_0().flex_1().text_size(px(if self.oneiron { 21. } else { 24. }))
                 .child(self.editor.scroll.editor_wheel_boundary())
                 .child(Textarea::new(&search.input)))
+            // Preserve the Textarea and its platform IME handler while its
+            // pointer lane is paused or the opening is draining.
+            .when(!search.interactive || self.search_draining(), |row| row.child(div().id("search-paused").absolute().inset_0().occlude()
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_scroll(|_, _, cx| cx.stop_propagation())))
     }
 }
 
 impl MainView {
     pub(crate) fn show_model_picker_page(&mut self, route: &str, cx: &mut Context<Self>) -> bool {
-        if self.chat.backend_drawer_requested(false) && self.model_picker_owns_drawer(cx)
+        if self.model_picker_requested(cx)
             && self.composer.read(cx).active_backend_route() == Some(route) {
             // Keep the aperture/scroll handle during horizontal switches.
             self.chat.retire_drawer_actions(cx);
@@ -169,30 +201,62 @@ impl MainView {
         self.open_command_drawer(route, cx)
     }
 
-    pub(super) fn model_picker_owns_drawer(&self, cx: &App) -> bool {
-        self.composer.read(cx).active_backend_route().is_some_and(|route|
-            self.backend_panel.as_ref().is_some_and(|panel| panel.read(cx).model_search(route).is_some()))
+    fn desired_model_search(&self, cx: &App) -> Option<ModelSearch> {
+        if !self.chat.backend_drawer_requested(false) { return None; }
+        let route = self.composer.read(cx).active_backend_route()?;
+        self.backend_panel.as_ref()?.read(cx).model_search(route)
+    }
+
+    pub(super) fn model_picker_requested(&self, cx: &App) -> bool {
+        self.desired_model_search(cx).is_some()
+    }
+
+    pub(super) fn model_search_current(&self, cx: &App) -> bool {
+        let composer = self.composer.read(cx);
+        !composer.search_draining() && composer.model_search.as_ref()
+            .is_some_and(|search| self.desired_model_search(cx) == Some(search.opening))
+    }
+
+    fn picker_presentation_has_room(&self, window: &Window) -> bool {
+        let height = self.content_height(window);
+        self.chat_visible() && status_header_height(height).is_some_and(|header|
+            ChatView::picker_has_room(self.picker_status_space(height, header)))
+    }
+
+    pub(super) fn picker_input_allowed(&self, window: &Window, cx: &App) -> bool {
+        self.command_surface_allowed(window, cx) && self.picker_presentation_has_room(window)
+    }
+
+    pub(super) fn pause_model_picker_input(&self, cx: &mut App) {
+        if let Some(panel) = &self.backend_panel { panel.update(cx, |panel, _| panel.pause_picker_input()); }
     }
 
     pub(super) fn advance_model_picker(&mut self, window: &Window, cx: &mut Context<Self>) -> (bool, bool) {
         let Some(panel) = self.backend_panel.clone() else { return (false, false); };
         let route = self.composer.read(cx).active_backend_route().map(str::to_owned);
-        let visible = window.is_visible() && self.chat.backend_drawer_requested(false) && self.command_input_allowed(window, cx);
-        let interactive = visible && self.chat.backend_drawer_open();
+        let visible = self.picker_presentation_has_room(window) && self.model_picker_requested(cx)
+            && !self.composer.read(cx).search_draining();
+        let interactive = visible && self.command_drawer_current(window, cx);
         let (now, immediate) = self.picker_frame;
         let immediate = immediate || cx.reduce_motion();
-        panel.update(cx, |panel, _| panel.advance_picker(route.as_deref(), visible, interactive, now, immediate))
+        let (changed, moving) = panel.update(cx, |panel, _| panel.advance_picker(route.as_deref(), visible, interactive, now, immediate));
+        (changed, moving && !self.panel_open && self.status_window_visible(window) && self.status_window_active(window))
     }
 
     pub(super) fn toggle_status_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let completing = self.chat.slash_detail_requested();
+        let requested = self.chat.persistent_detail_requested();
+        if completing { self.dismiss_slash(window, cx); }
         if self.chat.backend_drawer_requested(false) {
             if let Some(panel) = &self.backend_panel {
                 panel.update(cx, |panel, _| panel.suspend_picker());
             }
-            self.composer.update(cx, |view, cx| view.finish_model_search(true, window, cx));
+            self.composer.update(cx, |view, cx| {
+                if !view.defer_model_search_exit(window, cx) { view.finish_model_search(true, window, cx); }
+            });
         }
         self.chat.retire_drawer_focus(false, window, cx);
-        self.chat.toggle_detail();
+        if !completing || requested { self.chat.toggle_detail(); }
         self.status_press = None;
         self.chat_scope = self.chat_scope.wrapping_add(1);
         self.chat_frame.borrow_mut().status_lights.clear();
@@ -218,38 +282,57 @@ impl MainView {
         self.composer.update(cx, |view, cx| view.set_model_search_completion(completed, cx));
     }
 
-    pub(super) fn sync_model_search(&mut self, room: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn sync_model_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = self.backend_panel.clone();
-        let admitted = room && self.workspace_focus_available() && self.status_effects(window, cx)
-            && gpui_base::active_focus_trap(window, cx).is_none();
+        let room = self.picker_presentation_has_room(window);
+        let interactive = room && self.command_surface_allowed(window, cx);
         let drawer_requested = self.chat.backend_drawer_requested(false);
-        let desired = (admitted && drawer_requested).then(|| {
-            let route = self.composer.read(cx).active_backend_route()?;
-            panel.as_ref()?.read(cx).model_search(route)
-        }).flatten();
+        let requested = self.desired_model_search(cx);
+        // Activation and modal changes pause input only. Exit still follows
+        // the real opening, workspace page, and resize/IME lifetime.
+        let desired = requested.filter(|_| room);
+        self.composer.update(cx, |view, cx| view.set_model_search_input(interactive && desired.is_some(), cx));
         let search = self.composer.read(cx).model_search.as_ref();
-        if admitted && desired.is_none() && let Some((completed, false)) = self.picker_completion
+        let restore_allowed = !self.panel_open && !window.has_active_prompt()
+            && gpui_base::active_focus_trap(window, cx).is_none();
+        if room && desired.is_none() && let Some((completed, false)) = self.picker_completion
             && search.is_none_or(|search| search.opening == completed) {
-            if search.is_none() || self.composer.update(cx, |view, cx| view.finish_completed_model_search(window, cx)) {
+            if search.is_none() || self.composer.update(cx, |view, cx| view.finish_completed_model_search(restore_allowed, window, cx)) {
                 self.picker_completion = Some((completed, true));
                 if drawer_requested { self.toggle_status_detail(window, cx); }
             }
             return;
         }
         let previous = search.map(|search| search.opening);
-        if previous == desired { return; }
+        let draining = search.is_some_and(|search| search.draining || search.exit_pending);
+        if previous == desired && !draining { return; }
         if previous.is_some() {
-            self.composer.update(cx, |view, cx| view.finish_model_search(admitted && desired.is_none(), window, cx));
+            if self.composer.update(cx, |view, cx| view.defer_model_search_exit(window, cx)) {
+                return;
+            }
+            let restore = desired.is_none() || draining && requested == previous;
+            let focused = self.composer.update(cx, |view, cx| view.finish_model_search(restore && restore_allowed && !view.blocked, window, cx));
+            if restore && focused && self.pane_too_short() { self.restore_focus = true; }
+            if draining && previous == requested {
+                // Space may have recovered before the composition ended. Finish
+                // this exit once; do not immediately remount the same opening.
+                self.toggle_status_detail(window, cx);
+                return;
+            }
         }
         if let (Some(desired), Some(panel)) = (desired, panel) {
             let scroll = self.chat.command_scroll();
-            self.composer.update(cx, |view, cx| view.start_model_search(desired, &panel, scroll, window, cx));
+            self.composer.update(cx, |view, cx| view.start_model_search(desired, &panel, scroll, interactive, window, cx));
         }
     }
 
     /// Raw workspace key capture, before the slash menu or global tab shortcuts.
     pub(crate) fn model_search_key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.command_input_allowed(window, cx) && self.model_search_surface_key(event, window, cx)
+        let draining_ime = self.composer.read(cx).search_draining() && !self.panel_open
+            && self.status_window_visible(window) && self.status_window_active(window)
+            && !window.has_active_prompt() && gpui_base::active_focus_trap(window, cx).is_none();
+        (self.picker_input_allowed(window, cx) && self.model_search_current(cx) || draining_ime)
+            && self.model_search_surface_key(event, window, cx)
     }
 
     pub(super) fn model_search_surface_key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -284,6 +367,9 @@ impl MainView {
     fn fold_model_search(&mut self, opening: ModelSearch, window: &mut Window, cx: &mut Context<Self>) {
         if self.model_drawer_can_close(window, cx) && self.composer.read(cx).active_backend_route().is_some_and(|route|
             self.backend_panel.as_ref().is_some_and(|panel| panel.read(cx).model_search(route) == Some(opening))) {
+            // Escape inside a candidate explicitly hands off to the search
+            // editor; other focus changes win during the normal fold.
+            self.composer.update(cx, |view, cx| view.park_model_choice_focus(opening, window, cx));
             self.toggle_status_detail(window, cx);
         }
     }
@@ -291,7 +377,7 @@ impl MainView {
     /// Close may be requested as soon as the picker opens; mutation buttons
     /// keep the original fully-expanded drawer admission.
     pub(crate) fn model_drawer_can_close(&self, window: &Window, cx: &App) -> bool {
-        self.command_input_allowed(window, cx) && self.chat.backend_drawer_requested(false)
+        self.picker_input_allowed(window, cx) && self.model_search_current(cx)
             && self.chat.command_drawer_present(cx)
     }
 }
@@ -299,7 +385,7 @@ impl MainView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{AnyWindowHandle, KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput, WindowOptions};
+    use gpui::{AnyWindowHandle, FocusHandle, KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput, WindowOptions};
 
     const OPENING: ModelSearch = ModelSearch { opening: 1, kind: ModelSearchKind::Model };
 
@@ -312,7 +398,7 @@ mod tests {
 
     impl Render for Surface {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            self.composer.update(cx, |view, cx| view.finish_completed_model_search(window, cx));
+            self.composer.update(cx, |view, cx| view.finish_completed_model_search(true, window, cx));
             div().size_full().flex().flex_col().child(self.composer.clone())
                 .child(div().key_context(MODEL_KEYS)
                     .when(!self.requested, |d| d.child(Button::new("candidate").track_focus(&self.candidate)
@@ -329,6 +415,7 @@ mod tests {
     #[test]
     fn folding_picker_keeps_draft_selection_and_emits_no_workspace_action() {
         use crate::backend_interactions::WorkspaceRequest;
+        use serde_json::json;
         gpui_platform::headless().run(|cx| {
             gpui_base::init(cx);
             const ROUTE: &str = "session:picker-test";
@@ -353,13 +440,29 @@ mod tests {
                     assert!(main.open_command_drawer(ROUTE, cx));
                     let scroll = main.chat.command_scroll();
                     let (draft, receipt, range) = main.composer.update(cx, |view, cx| {
-                        assert!(view.editor.replace_draft("draft: 原稿保留", &DraftMedia::default(), &view.revision_clock, window, cx));
                         let draft = view.editor.input.clone();
+                        draft.update(cx, |input, cx| {
+                            input.focus(window, cx);
+                            input.replace_and_mark_text_in_range(None, "海", None, window, cx);
+                        });
+                        assert!(view.editor.has_preedit(window, cx));
+                        view.start_model_search(OPENING, &panel, scroll.clone(), true, window, cx);
+                        assert_eq!(view.visible_input(), &draft);
+                        assert!(view.editor.has_preedit(window, cx));
+                        draft.update(cx, |input, cx| input.replace_text_in_range(None, "海风", window, cx));
+
+                        let media = DraftMedia::parse(
+                            &json!([{"id":"attachment-00000000-0000-4000-8000-000000000001", "name":"image.png", "mimeType":"image/png", "width":1, "height":1, "byteLength":16}]),
+                            &json!([{"id":"reference-00000000-0000-4000-8000-000000000001", "name":"notes.txt", "path":"notes.txt", "mimeType":"text/plain", "byteLength":16}]),
+                        ).unwrap();
+                        assert!(view.editor.replace_draft("draft: 原稿保留\n第二行", &media, &view.revision_clock, window, cx));
                         draft.update(cx, |input, cx| input.set_selected_range(1..3, cx));
                         let range = draft.read(cx).selected_range();
                         let receipt = view.editor.receipt(cx);
-                        view.start_model_search(OPENING, &panel, scroll, window, cx);
+                        view.editor.saw_preedit = true; // a retained latch, no live mark
+                        view.start_model_search(OPENING, &panel, scroll, true, window, cx);
                         let search = view.visible_input().clone();
+                        assert_ne!(search, draft);
                         search.update(cx, |input, cx| input.replace_and_mark_text_in_range(None, "海", None, window, cx));
                         assert_eq!(view.search_composition_blocks(false, window, cx), Some(true));
                         search.update(cx, |input, cx| input.replace_text_in_range(None, "海风", window, cx));
@@ -388,7 +491,7 @@ mod tests {
                     let panel = cx.new(|cx| InteractionPanel::new(window, cx));
                     composer.update(cx, |view, cx| {
                         assert!(view.editor.replace_draft("原草稿", &DraftMedia::default(), &view.revision_clock, window, cx));
-                        view.start_model_search(OPENING, &panel, ScrollHandle::new(), window, cx);
+                        view.start_model_search(OPENING, &panel, ScrollHandle::new(), true, window, cx);
                     });
                     let root = cx.new(|cx| Surface {
                         composer, candidate: cx.focus_handle(), other: cx.focus_handle(), requested: false,

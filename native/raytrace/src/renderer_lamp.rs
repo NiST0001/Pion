@@ -125,9 +125,10 @@ impl FrameLamps {
 }
 
 fn lamp_budget(size: (u32, u32)) -> u64 {
-    // Reserve the optional transcript Frost and crop, and the resolved host cache.
+    // Lamp allocation can grow after replay admission. Reserve both potential
+    // replay Frost layers, the shared crop atlas and the resolved host cache.
     let reserved = frame_image_bytes(size).and_then(|base|
-        base.checked_add(lens::FrostFrame::byte_size(size)?)?.checked_add((16 + 32) * 1024 * 1024));
+        base.checked_add(ReplayFrost::Both.byte_size(size)?)?.checked_add((16 + 32) * 1024 * 1024));
     reserved.map_or(0, |bytes| FRAME_IMAGE_BUDGET.saturating_sub(bytes))
 }
 
@@ -290,7 +291,7 @@ mod tests {
     #[test]
     fn native_lamp_budget_reserves_both_host_uses_and_frost() {
         let size = (3440, 1440);
-        let reserved = frame_image_bytes(size).unwrap() + lens::FrostFrame::byte_size(size).unwrap()
+        let reserved = frame_image_bytes(size).unwrap() + 2 * lens::FrostFrame::byte_size(size).unwrap()
             + (16 + 32) * 1024 * 1024;
         assert_eq!(reserved + lamp_budget(size), FRAME_IMAGE_BUDGET);
         assert_eq!(lamp_budget((8192, 8192)), 0);

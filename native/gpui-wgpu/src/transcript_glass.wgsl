@@ -2,6 +2,10 @@ struct Params {
     crop_origin: vec2u,
     encode_srgb: u32,
     foreground_id: u32,
+    atlas_y: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -38,7 +42,7 @@ fn fs_glass(@builtin(position) position: vec4f) -> @location(0) vec4f {
         remaining = min(1.0 - composer, textureLoad(reflected, pixel, 0).a);
     } else if owner != 3000.0 { discard; }
 
-    let p = pixel - vec2i(params.crop_origin);
+    let p = pixel - vec2i(params.crop_origin) + vec2i(0, i32(params.atlas_y));
     let before = textureLoad(before_transcript, p, 0);
     let after = textureLoad(after_transcript, p, 0);
     if before.a != 1.0 || after.a != 1.0 || all(before.rgb == after.rgb) { discard; }

@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use pion_ui::animation::ScalarTransition;
+
 pub(super) const TABS: [TabId; 3] = [TabId::Chat, TabId::Memory, TabId::Status];
 const HOLD: Duration = Duration::from_millis(400);
 const TITLE_FADE: Duration = Duration::from_millis(200);
@@ -58,10 +60,14 @@ pub(super) fn parse_order(keys: &[&str]) -> Option<Order> {
     Some(order)
 }
 
-pub(super) fn shortcut(order: Order, selected: TabId, key: &str, control: bool) -> Option<TabId> {
-    match (control, key.as_bytes()) {
-        (false, b"tab") => Some(order[(index(order, selected) + 1) % order.len()]),
-        (true, [digit @ b'1'..=b'9']) => order.get(usize::from(digit - b'1')).copied(),
+pub(super) fn step<const N: usize>(order: [TabId; N], selected: TabId, backwards: bool) -> TabId {
+    order[(index(order, selected) + if backwards { N - 1 } else { 1 }) % N]
+}
+
+pub(super) fn shortcut<const N: usize>(order: [TabId; N], selected: TabId, key: &str, control: bool, shift: bool) -> Option<TabId> {
+    match (control, shift, key.as_bytes()) {
+        (false, backwards, b"tab") => Some(step(order, selected, backwards)),
+        (true, false, [digit @ b'1'..=b'9']) => order.get(usize::from(digit - b'1')).copied(),
         _ => None,
     }
 }
@@ -157,6 +163,30 @@ pub(super) fn title_fade(published: f32, age: Duration) -> Option<f32> {
     Some(published * remaining * remaining * (3.0 - 2.0 * remaining))
 }
 
+/// The Oneiron route's glyph color and underline share one displayed selection amount.
+#[derive(Default)]
+pub(super) struct SelectionFade {
+    selected: bool,
+    displayed: f32,
+    curve: ScalarTransition,
+}
+
+impl SelectionFade {
+    pub(super) fn advance(&mut self, now: f64, selected: bool, immediate: bool) -> (f32, bool) {
+        let target = if selected { 1. } else { 0. };
+        if immediate {
+            self.curve = ScalarTransition::new(target);
+        } else if self.selected != selected {
+            // Start at the last rendered amount, even if the next frame is late.
+            self.curve = ScalarTransition::new(self.displayed);
+            self.curve.retarget(now, target, if selected { 0.160 } else { 0.220 });
+        }
+        self.selected = selected;
+        self.displayed = self.curve.sample(now);
+        (self.displayed, self.curve.active(now))
+    }
+}
+
 pub(super) fn reorder<const N: usize>(mut order: [TabId; N], from: usize, to: usize) -> [TabId; N] {
     if from < to {
         order[from..=to].rotate_left(1);
@@ -223,6 +253,27 @@ mod tests {
     }
 
     #[test]
+    fn selection_cross_fade_reverses_from_displayed_amounts_and_snaps_when_immediate() {
+        let mut tab = SelectionFade::default();
+        let mut link = SelectionFade::default();
+        assert_eq!(tab.advance(0., true, true), (1., false));
+        assert_eq!(tab.advance(1., false, false), (1., true));
+        assert_eq!(link.advance(1., true, false), (0., true));
+        let (dimming, tab_active) = tab.advance(1.08, false, false);
+        let (brightening, link_active) = link.advance(1.08, true, false);
+        assert!(tab_active && link_active);
+        assert!(dimming > 0. && dimming < 1. && brightening > 0. && brightening < 1.);
+        assert_eq!(tab.advance(1.12, true, false), (dimming, true));
+        assert_eq!(link.advance(1.12, false, false), (brightening, true));
+        assert!(tab.advance(1.20, true, false).0 > dimming);
+        assert!(link.advance(1.20, false, false).0 < brightening);
+        assert_eq!(tab.advance(2., true, false), (1., false));
+        assert_eq!(link.advance(2., false, false), (0., false));
+        assert_eq!(tab.advance(3., false, true), (0., false));
+        assert_eq!(link.advance(3., true, true), (1., false));
+    }
+
+    #[test]
     fn click_slop_long_press_and_drag_release_are_distinct() {
         let t = Duration::from_millis(399);
         let nearby = [18.0, 10.0];
@@ -271,13 +322,16 @@ mod tests {
     #[test]
     fn shortcuts_follow_committed_slots_and_skip_missing_slots() {
         let order = [Memory, Status, Chat];
-        assert_eq!(shortcut(order, Chat, "1", true), Some(Memory));
-        assert_eq!(shortcut(order, Chat, "3", true), Some(Chat));
-        assert_eq!(shortcut(order, Chat, "tab", false), Some(Memory));
-        assert_eq!(shortcut(order, Memory, "tab", false), Some(Status));
+        assert_eq!(shortcut(order, Chat, "1", true, false), Some(Memory));
+        assert_eq!(shortcut(order, Chat, "3", true, false), Some(Chat));
+        assert_eq!(shortcut(order, Chat, "tab", false, false), Some(Memory));
+        assert_eq!(shortcut(order, Memory, "tab", false, false), Some(Status));
+        assert_eq!(shortcut(order, Memory, "tab", false, true), Some(Chat));
+        assert_eq!(shortcut(order, Chat, "tab", false, true), Some(Status));
         for key in ["4", "5", "6", "7", "8", "9", "0", "tab", "f12"] {
-            assert_eq!(shortcut(order, Chat, key, true), None);
+            assert_eq!(shortcut(order, Chat, key, true, false), None);
         }
-        assert_eq!(shortcut(order, Chat, "1", false), None);
+        assert_eq!(shortcut(order, Chat, "1", true, true), None);
+        assert_eq!(shortcut(order, Chat, "1", false, false), None);
     }
 }

@@ -7,12 +7,9 @@ use crate::{
     theme::NativePalette,
 };
 use gpui::{
-    ClickEvent, Context, ElementId, Entity, EventEmitter, Window, div, prelude::*, px, rgb,
+    AnyElement, ClickEvent, Context, ElementId, Entity, EventEmitter, Window, div, prelude::*, px, rgb,
 };
-use gpui_base::{
-    Button,
-    input::{Input, InputState},
-};
+use gpui_base::{Button, input::InputState};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{cell::Cell, collections::BTreeSet, rc::Rc};
@@ -55,6 +52,8 @@ struct DiffLine {
     hunk_id: String,
     kind: String,
     text: String,
+    old_line: Option<u64>,
+    new_line: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,6 +90,15 @@ impl Source {
             && self.stamp == s.stamp
             && self.revision == s.revision
             && self.snapshot_id == s.snapshot_id
+    }
+    fn matches_args(&self, args: &Value) -> bool {
+        args["root"] == self.root && args["stamp"] == self.stamp
+            && args["revision"] == self.revision && args["snapshotId"] == self.snapshot_id
+    }
+}
+impl Status {
+    fn source_args(&self) -> Value {
+        json!({"root": self.root, "stamp": self.stamp, "revision": self.revision, "snapshotId": self.snapshot_id})
     }
 }
 
@@ -133,6 +141,8 @@ pub struct GitPanel {
     palette: NativePalette,
     status: Option<Status>,
     diff: Option<Diff>,
+    review: review::ReviewView,
+    review_base: Option<fn() -> AnyElement>,
     history: ViewedHistory,
     history_refs_open: bool,
     worktrees: Vec<Worktree>,
@@ -147,10 +157,10 @@ pub struct GitPanel {
     selected_lines: BTreeSet<String>,
     generation: u64,
     pending: Option<BusinessRequest>,
-    history_source: Option<Source>,
     dock: Option<(bool, bool)>,
     history_scroll: gpui::ScrollHandle,
     history_stale: bool,
+    history_notice: Option<&'static str>,
     worktree_source: Option<Source>,
     switch_available: bool,
     switch_proposal: Option<Worktree>,
@@ -170,6 +180,8 @@ impl GitPanel {
             palette: NativePalette::default(),
             status: None,
             diff: None,
+            review: review::ReviewView::default(),
+            review_base: None,
             history: ViewedHistory::default(),
             history_refs_open: false,
             worktrees: vec![],
@@ -187,10 +199,10 @@ impl GitPanel {
             selected_lines: BTreeSet::new(),
             generation: 0,
             pending: None,
-            history_source: None,
             dock: None,
             history_scroll: gpui::ScrollHandle::default(),
             history_stale: false,
+            history_notice: None,
             worktree_source: None,
             switch_available: false,
             switch_proposal: None,
@@ -199,8 +211,16 @@ impl GitPanel {
             inputs_dirty: false,
         }
     }
+    /// The window provides the same measured Base as the settings workbench.
+    pub fn with_review_base(mut self, surface: fn() -> AnyElement) -> Self {
+        self.review_base = Some(surface);
+        self
+    }
     pub fn set_palette(&mut self, palette: NativePalette, cx: &mut Context<Self>) {
-        self.palette = palette;
+        if self.palette != palette {
+            self.palette = palette;
+            self.review.style_editor(palette, cx);
+        }
         cx.notify();
     }
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
@@ -213,6 +233,7 @@ impl GitPanel {
             || old.selection != scope.selection
         {
             self.clear_review();
+            self.review.reset_scope();
             self.clear_history();
             self.effect_receipt = None;
             self.notice = None;
@@ -252,12 +273,18 @@ impl GitPanel {
             return None;
         }
         let (_, cwd) = self.switch_ready.take()?;
-        self.notice = Some("工作树切换已交给工作区处理；以工作区实际选择为准。");
         self.changed(cx);
         Some(cwd)
     }
     pub fn set_dock(&mut self, dock: Option<(bool, bool)>, cx: &mut Context<Self>) {
         if self.dock == dock { return; }
+        if self.dock.is_some_and(|(review, _)| review)
+            && !dock.is_some_and(|(review, _)| review)
+        {
+            self.clear_review();
+            self.review.reset_scope();
+            self.inputs_dirty = true;
+        }
         self.dock = dock;
         // Retire this view's admission, retaining the committed history and cursor.
         self.confirmation = None;
@@ -279,6 +306,7 @@ impl GitPanel {
     fn clear_review(&mut self) {
         self.status = None;
         self.diff = None;
+        self.review.clear();
         self.selected_lines.clear();
         self.worktrees.clear();
         self.worktree_source = None;
@@ -300,11 +328,16 @@ impl GitPanel {
             return false;
         };
         self.pending = Some(request.clone());
-        self.notice = None;
-        if is_mutation(operation) {
-            // Results never authorize another write. Fresh status is required even on error.
+        if operation == "history" {
+            self.history_notice = None;
+        } else {
+            self.notice = None;
+        }
+        if is_git_write(operation) {
+            // Retire authority at admission; retain only the local editor for the actual pending write.
+            let draft = if review::conflict_write(operation) { self.review.take_conflict_editor(cx) } else { None };
             self.clear_review();
-            self.history_stale = self.history_source.is_some();
+            self.review.pending_edit = draft;
             self.effect_receipt = None;
         }
         self.changed(cx);
@@ -391,14 +424,10 @@ impl GitPanel {
         let (Some(s), Some(d)) = (&self.status, &self.diff) else {
             return;
         };
-        if !s.mutations_enabled
-            || s.truncated
-            || !d.selectable
-            || d.truncated
-            || d.binary
-            || d.review_receipt.is_none()
+        if !self.review_selection_enabled(s, d)
+            || !matches!(action, "stage" | "unstage" | "discard")
             || (action == "unstage") != (d.scope == "staged")
-            || (hunk.is_none() && self.selected_lines.is_empty())
+            || !review::valid_selection(d, hunk.as_deref(), &self.selected_lines)
         {
             return;
         }
@@ -488,13 +517,21 @@ impl GitPanel {
             return;
         };
         let switching = self.switch_pending.take();
+        self.review.finish_preview_read();
         self.changed(cx);
+        let operation = reply.operation.as_str();
         if !reply.current || request.ticket != response.ticket {
+            if operation != "history" {
+                self.review.pending_edit = None;
+            }
             return;
         }
         let args = &request.params["args"];
-        let operation = reply.operation.as_str();
-        if is_mutation(operation) {
+        if is_git_write(operation) {
+            if review::conflict_write(operation) {
+                self.receive_conflict_write(operation, &reply.payload, reply.error, cx);
+                return;
+            }
             self.effect_receipt = (!reply.error)
                 .then(|| mutation_receipt(operation, args, &reply.payload))
                 .flatten();
@@ -508,7 +545,14 @@ impl GitPanel {
             return;
         }
         let value = reply.payload;
-        if reply.error || value.to_string().len() > 256 * 1024 {
+        let failed = reply.error || value.to_string().len() > 256 * 1024;
+        // Only the original graph read verifies graph freshness. Workspace
+        // reads and writes retain the cursor for the next graph read to check.
+        if operation == "history" {
+            self.receive_history(value, args, failed);
+            return;
+        }
+        if failed {
             self.read_failed();
             return;
         }
@@ -520,13 +564,6 @@ impl GitPanel {
         if !source.valid(root.as_deref()) {
             self.read_failed();
             return;
-        }
-        if self
-            .history_source
-            .as_ref()
-            .is_some_and(|old| old != &source)
-        {
-            self.history_stale = true;
         }
         let valid = match operation {
             "status" => match serde_json::from_value::<Status>(value) {
@@ -547,7 +584,9 @@ impl GitPanel {
                         .status
                         .as_ref()
                         .is_some_and(|s| source.matches_status(s))
-                        && valid_diff(&diff, args, &source) =>
+                        && self.review.expects(&diff)
+                        && valid_diff(&diff, args, &source)
+                        && review::unique_line_keys(&diff) =>
                 {
                     self.selected_lines.clear();
                     self.diff = Some(diff);
@@ -555,7 +594,7 @@ impl GitPanel {
                 }
                 _ => false,
             },
-            "history" => self.publish_history(value, args, source),
+            "readConflict" => self.publish_conflict(value, args, source),
             "worktrees" => match serde_json::from_value::<Worktrees>(value) {
                 Ok(w) if valid_worktrees(&w, &source.root) => {
                     if self
@@ -598,20 +637,24 @@ impl GitPanel {
     }
     fn read_failed(&mut self) {
         self.clear_review();
-        self.history_stale |= self.history_source.is_some();
-        self.notice = Some("读取失败、来源变化或超出显示预算；保留已有提交页，请显式刷新。");
+        self.notice = Some("读取失败、审查来源变化或超出显示预算；请显式刷新 Git 状态。");
     }
     pub fn rejected(&mut self, ticket: u64, cx: &mut Context<Self>) {
         let Some(request) = self.pending.as_ref().filter(|r| r.ticket == ticket) else {
             return;
         };
         let current = self.state.can_dispatch(request);
+        let history = request.params["operation"] == "history";
         self.state.rejected(ticket);
         self.pending = None;
         self.switch_pending = None;
-        self.refresh_renamed_worktrees = false;
-        if current {
-            self.notice = Some("请求未派发；可显式刷新后再操作。");
+        self.review.finish_preview_read();
+        const NOTICE: &str = "请求未派发；可显式刷新后再操作。";
+        if history {
+            if current { self.history_notice = Some(NOTICE); }
+        } else {
+            self.refresh_renamed_worktrees = false;
+            if current { self.notice = Some(NOTICE); }
         }
         self.changed(cx);
     }
@@ -619,6 +662,7 @@ impl GitPanel {
         self.state.owner_closed(epoch);
         if !self.state.busy() {
             self.pending = None;
+            self.review.finish_preview_read();
         }
         if self.state.scope().epoch == epoch {
             let mut scope = self.state.scope().clone();
@@ -662,6 +706,7 @@ impl GitPanel {
                 && this.ready()
                 && this.generation == generation
                 && window.is_window_active()
+                && !this.conflict_edit_composing(window, cx)
             {
                 action(this, cx);
             }
@@ -674,6 +719,9 @@ mod history;
 #[path = "p4_git_history_view.rs"]
 mod history_view;
 use history::ViewedHistory;
+#[path = "p4_git_review.rs"]
+mod review;
+use crate::p4_models::panel_style;
 
 impl Render for GitPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -686,18 +734,18 @@ impl Render for GitPanel {
             });
             self.new_branch = cx.new(|cx| InputState::new(window, cx).placeholder("新分支名称"));
         }
-        let c = self.palette.colors();
+        let contrast = self.palette == NativePalette::Contrast;
         let locked = self.confirmation.is_some() || self.switch_proposal.is_some();
+        let root = div().relative().size_full().min_h_0().min_w_0().overflow_hidden()
+            .when(contrast, |d| d.bg(rgb(self.palette.colors().panel)))
+            .when(!contrast, |d| d.children(self.review_base.map(|base| base())));
         let mut body = div()
-            .id("p4-git-scroll")
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .size_full()
-            .overflow_y_scroll()
-            .p(px(12.))
-            .text_color(rgb(c.text))
-            .child(div().text_lg().child("Git 审查 · 本地工作区"));
+            .id(if locked { "p4-git-confirm-scroll" } else { "p4-git-scroll" })
+            .relative().flex().flex_col().gap(px(9.)).size_full().min_h_0().min_w_0()
+            .overflow_y_scroll().p(px(12.)).text_size(px(12.))
+            .when(!locked, |d| d.track_scroll(&self.review.scroll))
+            .text_color(review::review_ink(self.palette, false))
+            .child(div().text_lg().child("Git 审查"));
         if let Some((operation, args)) = &self.confirmation {
             let detail = match operation.as_str() {
                 "commit" => format!("提交全部暂存更改 · 说明：{}", args["message"]),
@@ -711,253 +759,88 @@ impl Render for GitPanel {
                     args["cwd"], args["branch"], args["newBranch"]
                 ),
                 "applySelection" => format!(
-                    "{} · {} · hunk {} · 行 {}",
-                    args["action"], args["path"], args["hunkId"], args["lineIds"]
+                    "{} · {} · {}",
+                    review::write_label(args["action"].as_str().unwrap_or_default()), args["path"],
+                    if args["hunkId"].is_null() {
+                        format!("所选 {} 行", args["lineIds"].as_array().map_or(0, Vec::len))
+                    } else { "整个差异块".to_owned() }
                 ),
-                _ => format!("{} · {}", operation, args["paths"]),
+                _ if review::conflict_write(operation) => self.conflict_confirmation_detail(operation, args),
+                _ => format!("{} · {}", review::write_label(operation), args["paths"][0]),
             };
-            return body
-                .child(format!("仓库 {} · {}", args["root"], detail))
-                .child(if operation == "discard" || args["action"] == "discard" {
-                    "丢弃将覆盖所选未暂存内容；普通未跟踪文件将直接删除。"
-                } else {
-                    "本地 Git 配置（如 filters、hooks、签名程序）可能执行外部程序。"
+            return root.child(body.child(self.review_card(cx)
+                .child("确认 Git 写入").child(self.review_rule())
+                .child(format!("仓库 {}", args["root"])).child(detail)
+                .when(operation == "discard" || args["action"] == "discard", |d| {
+                    d.child("丢弃将覆盖所选未暂存内容；普通未跟踪文件将直接删除。")
                 })
-                .child(self.button(
-                    "git-confirm-write",
-                    "确认本次写入及配置程序副作用",
-                    false,
-                    cx,
-                    |this, cx| {
-                        if let Some((operation, args)) = this.confirmation.take() {
-                            if !this.request(&operation, args, cx) {
-                                this.changed(cx);
+                .child("本地 Git 配置（如 filters、hooks、签名程序）可能执行外部程序。")
+                .when(args["strategy"] == "content", |d| d.child(self.frozen_conflict_content(args)))
+                .child(review::actions()
+                    .child(self.review_cancel("取消", window, cx))
+                    .child(self.review_button("git-confirm-write", if operation == "abortOperation" {
+                        "确认中止及上述影响"
+                    } else { "确认本次写入及配置程序副作用" }, false, false,
+                        window, cx, |this, window, cx| {
+                            if let Some((operation, args)) = this.confirmation.take() {
+                                if review::conflict_write(&operation) && !this.recheck_conflict_intent(&operation, &args, window, cx) {
+                                    this.notice = Some("来源或编辑已变化；请核对后重新确认。");
+                                    this.changed(cx);
+                                } else if !this.request(&operation, args, cx) { this.changed(cx); }
                             }
-                        }
-                    },
-                ))
-                .child(
-                    self.button("git-cancel-write", "取消", false, cx, |this, cx| {
-                        this.confirmation = None;
-                        this.changed(cx);
-                    }),
-                );
+                        })))));
         }
         if let Some(tree) = &self.switch_proposal {
-            return body
-                .child(format!(
-                    "从 {:?} 切换到 {:?}？保留原会话和草稿。",
-                    self.selected_root().unwrap_or_default(),
-                    tree.cwd
-                ))
-                .child(self.button(
-                    "git-confirm-switch",
-                    "核对登记并切换",
-                    false,
-                    cx,
-                    Self::confirm_switch,
-                ))
-                .child(
-                    self.button("git-cancel-switch", "取消", false, cx, |this, cx| {
-                        this.switch_proposal = None;
-                        this.changed(cx);
-                    }),
-                );
+            return root.child(body.child(self.review_card(cx)
+                .child(format!("从 {:?} 切换到 {:?}？保留原会话和草稿。",
+                    self.selected_root().unwrap_or_default(), tree.cwd))
+                .child(review::actions()
+                    .child(self.review_cancel("取消", window, cx))
+                    .child(self.review_button("git-confirm-switch", "核对登记并切换", false, false, window, cx,
+                        |this, _, cx| this.confirm_switch(cx))))));
         }
-        body = body.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(6.))
-                .child(
-                    self.button("git-refresh", "刷新状态", locked, cx, |this, cx| {
-                        this.request("status", json!({}), cx);
-                    }),
-                )
-                .when(self.dock.is_none(), |body| body.child(self.button(
-                    "git-history", "提交图 · 刷新", locked, cx, |this, cx| {
-                        this.request("history", json!({"cursor":null}), cx);
-                    },
-                )))
-                .child(self.button(
-                    "git-worktrees",
-                    "刷新工作树",
-                    locked,
-                    cx,
-                    |this, cx| {
-                        this.request("worktrees", json!({}), cx);
-                    },
-                )),
-        );
-        if self.state.busy() {
-            body = body.child("等待实际操作收口…");
-        }
+        body = body.child(review::actions()
+            .child(self.review_button("git-refresh", "刷新状态", false, false, window, cx, |this, _, cx| {
+                this.request("status", json!({}), cx);
+            }))
+            .when(self.dock.is_none(), |body| body.child(self.button(
+                "git-history", "提交图 · 刷新", false, cx, |this, cx| {
+                    this.request("history", json!({"cursor":null}), cx);
+                },
+            ))));
         if let Some(notice) = self.notice {
-            body = body.child(div().text_color(rgb(c.warm)).child(notice));
+            body = body.child(div().text_color(review::review_ink(self.palette, true)).child(notice));
         }
         if let Some(receipt) = &self.effect_receipt {
             body = body.child(receipt.clone());
         }
-        if let Some(status) = &self.status {
-            let writes = status.mutations_enabled && !status.truncated;
-            body = body.child(format!(
-                "{:?} · {} · Git 工作区 {} 个变更文件",
-                status.root,
-                status.branch.as_deref().unwrap_or("detached HEAD"),
-                status.total_files
-            ));
-            if status.truncated {
-                body = body.child(format!(
-                    "文件显示已截断：{}/{}，仅供审查。",
-                    status.files.len(),
-                    status.total_files
-                ));
-            } else if !writes {
-                body = body.child("当前仓库写入门未就绪。");
-            }
-            if writes && status.files.iter().any(|f| f.staged) && self.ready() {
-                body = body.child(Input::new(&self.message)).child(self.button(
-                    "git-propose-commit",
-                    "提交暂存区…",
-                    false,
-                    cx,
-                    |this, cx| this.propose("commit", None, cx),
-                ));
-            }
-            for (index, file) in status.files.iter().enumerate() {
-                let mut row = div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .child(format!("{} {:?}", file.kind, file.path));
-                for (scope, enabled, label) in [
-                    ("unstaged", file.unstaged, "未暂存 diff"),
-                    ("staged", file.staged, "已暂存 diff"),
-                ] {
-                    if !enabled {
-                        continue;
-                    }
-                    let args = json!({"snapshotId":status.snapshot_id,"stamp":status.stamp,"revision":status.revision,"path":file.path,"scope":scope});
-                    row = row.child(self.button(
-                        (scope, index),
-                        label,
-                        !relative(&file.path),
-                        cx,
-                        move |this, cx| {
-                            this.request("diff", args.clone(), cx);
-                        },
-                    ));
-                }
-                for (operation, enabled, label) in [
-                    ("stage", file.unstaged, "暂存…"),
-                    ("unstage", file.staged, "取消暂存…"),
-                    ("discard", file.unstaged, "丢弃此文件…"),
-                ] {
-                    if !enabled {
-                        continue;
-                    }
-                    let path = file.path.clone();
-                    row = row.child(self.button(
-                        (operation, index),
-                        label,
-                        !writes || file.conflicted || !relative(&path),
-                        cx,
-                        move |this, cx| this.propose(operation, Some(path.clone()), cx),
-                    ));
-                }
-                body = body.child(row);
-            }
-        }
-        if let Some(diff) = &self.diff {
-            body = body.child(
-                div()
-                    .text_color(rgb(c.accent))
-                    .child(format!("{} · {:?}", diff.scope, diff.path)),
-            );
-            if diff.binary {
-                body = body.child("二进制文件：无文本预览");
-            }
-            if diff.truncated {
-                body = body.child("Diff 预览已截断（120 行 / 64 KiB）。");
-            }
-            let actions: &[(&str, &str)] = if diff.scope == "staged" {
-                &[("unstage", "取消暂存选区…")]
-            } else {
-                &[("stage", "暂存选区…"), ("discard", "丢弃选区…")]
-            };
-            if diff.selectable {
-                for &(action, label) in actions {
-                    body = body.child(self.button(
-                        (action, 512usize),
-                        label,
-                        self.selected_lines.is_empty(),
-                        cx,
-                        move |this, cx| this.propose_selection(action, None, cx),
-                    ));
-                }
-            }
-            for (index, line) in diff.lines.iter().enumerate() {
-                let (color, prefix) = match line.kind.as_str() {
-                    "add" => (c.accent, "+"),
-                    "delete" => (c.warm, "-"),
-                    "meta" => (c.muted, ""),
-                    _ => (c.text, " "),
-                };
-                let mut row = div().text_xs().text_color(rgb(color));
-                if diff.selectable && matches!(line.kind.as_str(), "add" | "delete") {
-                    let id = line.id.clone();
-                    row = row.child(self.button(
-                        ("git-select-line", index),
-                        if self.selected_lines.contains(&id) {
-                            "取消选择该行"
-                        } else {
-                            "选择该行"
-                        },
-                        false,
-                        cx,
-                        move |this, cx| {
-                            if !this.selected_lines.remove(&id) {
-                                this.selected_lines.insert(id.clone());
-                            }
-                            this.changed(cx);
-                        },
-                    ));
-                }
-                row = row.child(format!("{}{}", prefix, line.text));
-                if diff.selectable && line.kind == "meta" {
-                    for &(action, label) in actions {
-                        let hunk = line.hunk_id.clone();
-                        row = row.child(self.button(
-                            (action, index + 513),
-                            label,
-                            false,
-                            cx,
-                            move |this, cx| this.propose_selection(action, Some(hunk.clone()), cx),
-                        ));
-                    }
-                }
-                body = body.child(row);
-            }
-        }
+        if let Some(draft) = self.pending_conflict_draft(cx) { body = body.child(draft); }
+        body = body.children(self.review_workspace(window, cx));
         if self.dock.is_none() { body = body.child(self.history_rows(false, cx)); }
-        if !self.worktrees.is_empty() {
-            if self.worktree_writes && self.ready() {
-                body = body.child(Input::new(&self.branch)).child(self.button(
-                    "git-create-worktree",
-                    "创建工作树…",
-                    false,
-                    cx,
-                    |this, cx| this.propose_worktree("createWorktree", None, None, cx),
-                ));
-            } else {
-                body = body.child("工作树增删需先刷新状态、再刷新工作树，且生命周期门须就绪。");
-            }
-            if !self.switch_available {
-                body = body.child("当前工作区未启用工作树切换。");
-            }
+        let open = self.review.worktrees_open;
+        let mut worktrees = review::stack().child(self.review_rule()).child(review::actions()
+            .child(self.review_button("git-worktrees-disclosure", if open { "▾ 工作树" } else { "▸ 工作树" },
+                false, false, window, cx, |this, _, cx| {
+                    this.review.worktrees_open = !this.review.worktrees_open;
+                    this.changed(cx);
+                }).aria_expanded(open))
+            .child(self.review_button("git-worktrees", "刷新工作树", false, false, window, cx, |this, _, cx| {
+                if this.request("worktrees", json!({}), cx) { this.review.worktrees_open = true; }
+            })));
+        if !open { return root.child(body.child(worktrees)); }
+        if !self.worktrees.is_empty() && self.worktree_writes {
+            worktrees = worktrees.child(panel_style::input(&self.branch, self.palette, cx)).child(self.review_button(
+                "git-create-worktree", "创建工作树…", false, false, window, cx,
+                |this, window, cx| this.review_proposal(window, cx,
+                    |this, cx| this.propose_worktree("createWorktree", None, None, cx))));
+        } else if self.worktree_source.is_some() {
+            worktrees = worktrees.child("工作树增删需先刷新状态、再刷新工作树，且生命周期门须就绪。");
         }
-        if self.ready() && self.worktrees.iter().any(|tree| self.can_rename(tree)) {
-            body = body.child(Input::new(&self.new_branch));
+        if !self.switch_available {
+            worktrees = worktrees.child("当前工作区未启用工作树切换。");
+        }
+        if self.worktrees.iter().any(|tree| self.can_rename(tree)) {
+            worktrees = worktrees.child(panel_style::input(&self.new_branch, self.palette, cx));
         }
         for (index, tree) in self.worktrees.iter().enumerate() {
             let selected = Some(tree.cwd.as_str()) == self.selected_root();
@@ -966,49 +849,30 @@ impl Render for GitPanel {
             let (destination, cwd, branch) =
                 (tree.clone(), tree.cwd.clone(), tree.git_branch.clone());
             let rename_target = tree.clone();
-            body = body.child(
-                div()
-                    .text_sm()
-                    .child(format!(
-                        "{} · {:?}{}",
-                        tree.name,
-                        tree.cwd,
-                        if selected { " · 当前" } else { "" }
-                    ))
-                    .child(self.button(
-                        ("git-switch", index),
-                        "切换到此工作树…",
-                        selected || !self.switch_available,
-                        cx,
-                        move |this, cx| this.propose_switch(destination.clone(), cx),
-                    ))
-                    .when(selected, |row| row.child(self.button(
-                        ("git-rename-branch", index),
-                        "重命名当前分支…",
-                        !self.can_rename(tree),
-                        cx,
-                        move |this, cx| this.propose_rename(&rename_target, cx),
-                    )))
-                    .child(self.button(
-                        ("git-delete-worktree", index),
-                        "删除此工作树及分支…",
-                        !self.worktree_writes || !can_delete,
-                        cx,
-                        move |this, cx| {
-                            this.propose_worktree(
-                                "deleteWorktree",
-                                Some(cwd.clone()),
-                                branch.clone(),
-                                cx,
-                            )
-                        },
-                    )),
-            );
+            worktrees = worktrees.child(div().child(format!("{} · {:?}{}", tree.name, tree.cwd,
+                if selected { " · 当前" } else { "" })).child(review::actions()
+                .child(self.review_button(("git-switch", index), "切换到此工作树…",
+                    selected || !self.switch_available, false, window, cx,
+                    move |this, window, cx| this.review_proposal(window, cx,
+                        |this, cx| this.propose_switch(destination.clone(), cx))))
+                .when(selected, |row| row.child(self.review_button(("git-rename-branch", index),
+                    "重命名当前分支…", !self.can_rename(tree), false, window, cx,
+                    move |this, window, cx| this.review_proposal(window, cx,
+                        |this, cx| this.propose_rename(&rename_target, cx)))))
+                .child(self.review_button(("git-delete-worktree", index), "删除此工作树及分支…",
+                    !self.worktree_writes || !can_delete, false, window, cx,
+                    move |this, window, cx| this.review_proposal(window, cx, |this, cx| {
+                        this.propose_worktree("deleteWorktree", Some(cwd.clone()), branch.clone(), cx);
+                    })))));
         }
-        body
+        root.child(body.child(worktrees))
     }
 }
 
 #[path = "p4_git_checks.rs"]
 mod checks;
 use checks::*;
+
+fn is_git_write(operation: &str) -> bool {
+    is_mutation(operation) || review::conflict_write(operation)
+}

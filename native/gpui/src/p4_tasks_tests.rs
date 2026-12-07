@@ -55,6 +55,29 @@ fn run_usage_unknown_is_preserved() {
 }
 
 #[test]
+fn only_accepted_live_snapshot_marks_empty_data_unavailable() {
+    let scope = BusinessScope {
+        target: Some(ConversationTarget::new_session("/p".into())),
+        epoch: 1,
+        selection: 2,
+        active: true,
+    };
+    let snapshot = json!({
+        "scope": {"cwd":"/p", "sessionPath":null, "sessionId":null, "backendId":"b", "revision":1},
+        "taskState":"unavailable", "runsState":"unavailable", "runs":[]
+    });
+    let mut state = TaskState::default();
+    assert_eq!((state.live_task_note(), state.run_window_note()), (None, None));
+
+    assert!(state.snapshot(&scope, &snapshot));
+    assert_eq!(state.live_task_note(), Some("任务数据不可用"));
+    assert_eq!(state.run_window_note(), Some("运行数据不可用"));
+
+    state.suspend_live();
+    assert_eq!((state.live_task_note(), state.run_window_note()), (None, None));
+}
+
+#[test]
 fn history_snapshot_never_replaces_live_tasks_or_enables_live_details() {
     let mut target = ConversationTarget::new_session("/p".into());
     target.session_path = Some("/s".into());
@@ -75,7 +98,14 @@ fn history_snapshot_never_replaces_live_tasks_or_enables_live_details() {
     }});
     assert!(state.persisted_snapshot(&scope, &receipt));
     assert!(state.task_unknown && state.runs_unknown);
-    assert_eq!(state.tasks.as_ref().unwrap()[0].title, "live");
+    assert_eq!(state.live_task_note(), Some("既有快照"));
+    assert_eq!(state.run_window_note(), None);
+    let live = &state.tasks.as_ref().unwrap()[0];
+    assert_eq!(live.title, "live");
+    assert_eq!(task_status(&live.state), "进行中");
+    let (revision, leaf) = state.persisted_receipt.as_ref().unwrap();
+    assert_eq!(Some(revision.as_str()), receipt["persistedDisplay"]["sourceRevision"].as_str());
+    assert_eq!(leaf.as_deref(), Some("leaf"));
     assert_eq!(
         state.persisted_tasks.as_ref().unwrap()[0]
             .description
@@ -85,6 +115,8 @@ fn history_snapshot_never_replaces_live_tasks_or_enables_live_details() {
     assert!(Read::Run("r".into()).args(state.scope.as_ref(), scope.selection).is_none());
     let next = json!({"scope":source, "runs":[], "runsState":"unavailable", "taskState":"available", "tasks":[]});
     assert!(state.snapshot(&scope, &next));
+    assert_eq!(state.live_task_note(), None);
+    assert_eq!(state.run_window_note(), Some("运行数据不可用"));
     assert!(state.tasks.as_ref().unwrap().is_empty());
     assert_eq!(state.persisted_tasks.as_ref().unwrap()[0].title, "archive");
 }

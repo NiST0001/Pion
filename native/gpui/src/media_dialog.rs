@@ -466,7 +466,6 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
         } else {
             popup = popup.child(overlay_glass_layer(&self.glass, corner));
         }
-        let pending = open.pending.is_some();
         let error = open.error.clone();
         let confirm = open.confirm.and_then(|r| open.item(r).map(|item| row_label(r, item)));
         let preview = open.preview.as_ref().and_then(|(r, image)| open.item(*r).map(|i| (row_label(*r, i), image.clone())));
@@ -490,7 +489,6 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
             body = body.child(div().child("草稿含正文。确认移除？请核对正文中的引用和图像编号。"))
                 .child(div().truncate().child(label)).child(div().flex().gap_2().child(cancel).child(confirm));
         } else {
-            if pending { body = body.child("处理中…"); }
             if let Some(error) = error { body = body.child(div().truncate().child(error)); }
             if let Some((label, image)) = preview {
                 let size = image.size(0);

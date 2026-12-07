@@ -47,10 +47,9 @@ it('records actual resume preparation, then a scoped redacted failure, and clear
   let started!: () => void, fail!: (reason: Error) => void
   const entered = new Promise<void>(resolve => { started = resolve })
   const history = new Promise<void>((_, reject) => { fail = reject })
-  const prepareResume = vi.fn(async () => { throw new Error('should not run') })
+  const prepareResume = vi.fn(async () => { started(); await history; throw new Error('unexpected success') })
   const invoke = vi.fn(async () => ({ decision: 'trusted' }))
-  const service = createNativeConversationService({ invoke, assertCurrent: () => {}, prepare: prepareResume,
-    prepareResume, validateTarget: async () => { started(); await history } })
+  const service = createNativeConversationService({ invoke, assertCurrent: () => {}, prepare: vi.fn(), prepareResume })
   const select = (t: typeof target) => service.request('conversation.select', JSON.stringify({ target: t }))
   await select(target)
   const resume = service.request('conversation.resume', JSON.stringify({ target }))
@@ -62,7 +61,7 @@ it('records actual resume preparation, then a scoped redacted failure, and clear
   expect(report).toMatchObject({ activity: 'idle', recent: [{ operation: 'resume', outcome: 'not-sent', category: 'preparation-failed' }] })
   expect(JSON.stringify(report)).not.toContain('fixture-private-path')
   expect(invoke).toHaveBeenCalledTimes(1)
-  expect(prepareResume).not.toHaveBeenCalled()
+  expect(prepareResume).toHaveBeenCalledOnce()
   const next = { ...target, selectionRevision: 2 }
   await select(next)
   expect(service.diagnostics(next).recent).toEqual([])

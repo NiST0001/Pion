@@ -179,7 +179,7 @@ fn history_params(method: ReadMethod, params: &Value) -> bool {
     let page = method == ReadMethod::HistoryPage;
     let mut keys = if page { vec!["target", "before", "limit", "sourceRevision"] }
         else { vec!["target", "sourceRevision"] };
-    let optional: &[&str] = if page { &["liveProbes", "anchorEntryId", "transfer"] } else { &["cursor", "limit"] };
+    let optional: &[&str] = if page { &["liveProbes", "anchorEntryId", "transfer", "context"] } else { &["cursor", "limit"] };
     for &key in optional {
         if params.get(key).is_some() { keys.push(key); }
     }
@@ -209,6 +209,10 @@ fn history_params(method: ReadMethod, params: &Value) -> bool {
             || (if snapshot.is_null() { transfer["offset"] != 0 || !params["sourceRevision"].is_null() }
                 else { params["sourceRevision"].is_null() }) { return false; }
     }
+    if let Some(context) = params.get("context") {
+        if !page || context != true || params.get("transfer").is_none()
+            || !params["transfer"]["snapshotId"].is_null() { return false; }
+    }
     if !page {
         if let Some(cursor) = params.get("cursor") {
             if !cursor.as_u64().is_some_and(|n| n <= SAFE_INTEGER && (n == 0 || !params["sourceRevision"].is_null())) { return false; }
@@ -224,7 +228,8 @@ fn history_params(method: ReadMethod, params: &Value) -> bool {
         && (params["sourceRevision"].is_null() || text(&params["sourceRevision"], 512));
     valid && (!page || ((params["before"].is_null()
         || params["before"].as_u64().is_some_and(|n| n <= SAFE_INTEGER))
-        && params["limit"].as_u64().is_some_and(|n| (1..=200).contains(&n))))
+        && ((params["limit"].is_null() && params.get("transfer").is_some())
+            || params["limit"].as_u64().is_some_and(|n| (1..=200).contains(&n)))))
 }
 fn text(value: &Value, limit: usize) -> bool {
     value.as_str().is_some_and(|s| !s.is_empty() && !s.contains('\0') && s.encode_utf16().count() <= limit)
@@ -402,6 +407,41 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
     };
     if valid { Ok(()) } else { Err("agent parameters") }
 }
+pub(crate) const GIT_CONFLICT_TEXT_BYTES: usize = 32 * 1024;
+pub(crate) const BUSINESS_PARAMS_BYTES: usize = 96 * 1024;
+
+pub(crate) fn git_conflict_path(path: &str) -> bool {
+    !path.is_empty() && path.len() <= 4096 && !path.contains(['\0', '\\'])
+        && path.encode_utf16().nth(1) != Some(b':' as u16)
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+// Only the new conflict routes are handled here. Host-side review ownership,
+// current repository policy and the actual Git snapshot CAS remain independent.
+fn git_conflict_params(p: &Value, operation: &str) -> bool {
+    let args = &p["args"];
+    if !project_path(&args["root"]) || args["root"] != p["target"]["cwd"]
+        || !text(&args["stamp"], 512) || !text(&args["revision"], 512) || !text(&args["snapshotId"], 256)
+    {
+        return false;
+    }
+    let path = || args["path"].as_str().is_some_and(git_conflict_path);
+    let confirmed = || args["confirmed"] == true && args["sideEffectsConfirmed"] == true;
+    match operation {
+        "readConflict" => exact(args, &["root", "stamp", "revision", "snapshotId", "path"]) && path(),
+        "resolveConflict" => exact(args, &["root", "stamp", "revision", "snapshotId", "confirmed",
+            "sideEffectsConfirmed", "path", "strategy", "content"]) && confirmed() && path()
+            && match args["strategy"].as_str() {
+                Some("ours" | "theirs") => args["content"].is_null(),
+                Some("content") => args["content"].as_str().is_some_and(|s| s.len() <= GIT_CONFLICT_TEXT_BYTES && !s.contains('\0')),
+                _ => false,
+            },
+        "continueOperation" | "abortOperation" => exact(args, &["root", "stamp", "revision", "snapshotId",
+            "confirmed", "sideEffectsConfirmed"]) && confirmed(),
+        _ => false,
+    }
+}
+
 fn business_params(p: &Value) -> bool {
     fn bounded(v: &Value, depth: usize, nodes: &mut usize) -> bool {
         *nodes += 1;
@@ -463,6 +503,8 @@ fn business_params(p: &Value) -> bool {
                             && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
                         && cursor["offset"].as_u64().is_some_and(|n| n <= 0x7fff_ffff - 200)))
             }
+            Some("git") if matches!(p["operation"].as_str(), Some("readConflict" | "resolveConflict" | "continueOperation" | "abortOperation")) =>
+                git_conflict_params(p, p["operation"].as_str().unwrap_or_default()),
             Some("models" | "capabilities" | "tasks" | "git" | "usage") => true,
             _ => false,
         }
@@ -471,7 +513,7 @@ fn business_params(p: &Value) -> bool {
         && id(&p["intentRevision"]).is_ok()
         && (p["target"].is_null() || conversation_target(&p["target"], true))
         && bounded(p, 1, &mut 0)
-        && serde_json::to_vec(p).is_ok_and(|bytes| bytes.len() <= 96 * 1024)
+        && serde_json::to_vec(p).is_ok_and(|bytes| bytes.len() <= BUSINESS_PARAMS_BYTES)
 }
 // `workflows` is the legacy wire domain for standalone verification only.
 // Mirror native-p4-verification.ts; the host still owns canonical paths and run identity.
@@ -960,6 +1002,58 @@ mod tests {
         let (_, frame) = session.request(AgentMethod::BusinessRequest, base, 88).unwrap();
         assert_eq!(parse_json(&frame[4..]).unwrap()["method"], "business.request");
     }
+    #[test]
+    fn git_conflict_wire_binds_the_project_and_admits_only_exact_confirmed_intents() {
+        let source = json!({"root":"/project", "stamp":"stamp", "revision":"revision", "snapshotId":"snapshot"});
+        let mut read = source.clone();
+        read["path"] = json!("src/冲突.txt");
+        let mut write = source;
+        write["confirmed"] = json!(true);
+        write["sideEffectsConfirmed"] = json!(true);
+        let mut resolve = write.clone();
+        resolve["path"] = read["path"].clone();
+        resolve["strategy"] = json!("content");
+        resolve["content"] = json!("");
+        let request = |operation, args: Value| json!({"domain":"git", "operation":operation, "args":args,
+            "target":{"cwd":"/project", "sessionPath":null, "sessionId":null, "selectionRevision":1}, "intentRevision":2});
+        let check = |p: &Value| validate_request(AgentMode::Interactive, AgentMethod::BusinessRequest, p).is_ok();
+        let mut session = ready();
+        for (operation, args) in [("readConflict", &read), ("resolveConflict", &resolve),
+            ("continueOperation", &write), ("abortOperation", &write)] {
+            let p = request(operation, args.clone());
+            assert!(check(&p), "{operation}");
+            assert!(validate_request(AgentMode::ReadOnly, AgentMethod::BusinessRequest, &p).is_err());
+            let (_, frame) = session.request(AgentMethod::BusinessRequest, p.clone(), 88).unwrap();
+            assert_eq!(parse_json(&frame[4..]).unwrap()["params"], p);
+            let mut invalid = p.clone(); invalid["target"]["cwd"] = json!("/other");
+            assert!(!check(&invalid));
+            invalid["target"] = Value::Null;
+            assert!(!check(&invalid));
+            let mut invalid = p.clone(); invalid["args"]["extra"] = Value::Null;
+            assert!(!check(&invalid));
+            for key in args.as_object().unwrap().keys() {
+                let mut missing = p.clone(); missing["args"].as_object_mut().unwrap().remove(key);
+                assert!(!check(&missing), "{operation} missing {key}");
+            }
+        }
+        for path in ["/src/a", "..", "src/../a", "src//a", "src\\a", "C:src/a", "é:src/a", "src/a\0"] {
+            let mut args = read.clone(); args["path"] = json!(path);
+            assert!(!check(&request("readConflict", args)), "{path:?}");
+        }
+        for key in ["confirmed", "sideEffectsConfirmed"] {
+            let mut args = write.clone(); args[key] = json!(false);
+            assert!(!check(&request("abortOperation", args)));
+        }
+        for (strategy, content, valid) in [("ours", Value::Null, true), ("theirs", Value::Null, true),
+            ("theirs", json!(""), false), ("content", Value::Null, false), ("invalid", Value::Null, false),
+            ("content", json!("é".repeat(GIT_CONFLICT_TEXT_BYTES / 2)), true),
+            ("content", json!("é".repeat(GIT_CONFLICT_TEXT_BYTES / 2 + 1)), false),
+            ("content", json!("a\0b"), false), ("content", json!("\u{1}".repeat(GIT_CONFLICT_TEXT_BYTES)), false)] {
+            let mut args = resolve.clone(); args["strategy"] = json!(strategy); args["content"] = content;
+            assert_eq!(check(&request("resolveConflict", args)), valid, "{strategy}");
+        }
+    }
+
     #[test]
     fn verification_business_wire_admits_only_exact_scoped_routes() {
         let check = |mode, p: &Value| validate_request(mode, AgentMethod::BusinessRequest, p).is_ok();

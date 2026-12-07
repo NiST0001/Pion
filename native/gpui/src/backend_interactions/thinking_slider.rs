@@ -5,13 +5,13 @@ use super::command_drawer::{picker_ink, picker_mark, picker_muted};
 use crate::controls::content_glass::{SurfaceLevel, surface};
 use gpui::{AccessibleAction, Axis, FocusHandle, FontWeight, HitboxBehavior, MouseMoveEvent, MouseUpEvent, Orientation, Point, Rgba, Role, TouchDragEvent, TouchPhase, WeakFocusHandle, canvas, relative};
 use gpui::accesskit::ActionData;
-use gpui_base::slider::{SliderEvent, SliderIndicator, SliderState, SliderValue};
-use std::cell::RefCell;
+use gpui_base::slider::{SliderIndicator, SliderState, SliderValue};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Pointer { Mouse, Touch(Point<Pixels>) }
 
-struct Gesture { pointer: Pointer, focus: Option<WeakFocusHandle> }
+#[derive(Clone)]
+struct Gesture { pointer: Pointer, focus: Option<WeakFocusHandle>, preview: Option<usize> }
 
 impl Gesture {
     fn owns_focus(&self, window: &Window, cx: &App) -> bool {
@@ -22,100 +22,186 @@ impl Gesture {
     }
 }
 
-type LocalGesture = Rc<RefCell<Option<Gesture>>>;
+#[derive(Default)]
+struct LocalGesture(Cell<Option<Gesture>>);
+
+impl LocalGesture {
+    fn get(&self) -> Option<Gesture> {
+        let gesture = self.0.take();
+        let snapshot = gesture.clone();
+        self.0.set(gesture);
+        snapshot
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Origin {
+    state: gpui::EntityId,
+    generation: u64,
+    projection: u64,
+}
 
 pub(super) struct SliderPaint {
     pub(super) element: AnyElement,
-    pub(super) confirmed_level: Option<String>,
 }
 
 pub(super) struct ThinkingSlider {
     scale: ThinkingScale,
     generation: u64,
+    projection: u64,
+    invalidated: bool,
     enabled: bool,
     state: Entity<SliderState>,
     focus: FocusHandle,
-    gesture: LocalGesture,
+    gesture: Rc<LocalGesture>,
     visible: Rc<Cell<bool>>,
     hover: Hover,
-    preview: Option<usize>,
-    _events: gpui::Subscription,
+    focused: bool,
+    // Only bridges input to the next host publication. BackendModels owns the
+    // desired value and all pending writes once the original action is adopted.
+    handoff: Option<(usize, Rc<Cell<bool>>)>,
+    close_gesture: bool,
 }
 
 impl Drop for ThinkingSlider {
     fn drop(&mut self) {
         // The last painted listeners can still receive input before repaint.
         self.visible.set(false);
-        self.gesture.borrow_mut().take();
+        self.gesture.0.take();
     }
 }
 
 impl ThinkingSlider {
-    pub(super) fn matches(&self, scale: &ThinkingScale, generation: u64, enabled: bool) -> bool {
-        self.scale == *scale && self.generation == generation && self.enabled == enabled
+    fn new_state(scale: &ThinkingScale, cx: &mut Context<InteractionPanel>) -> Entity<SliderState> {
+        cx.new(|_| SliderState::new().min(0.).max((scale.levels.len() - 1) as f32)
+            .step(1.).default_value(scale.desired.or(scale.current).unwrap_or(0) as f32))
     }
 
-    pub(super) fn new(scale: ThinkingScale, generation: u64, enabled: bool, window: &mut Window, cx: &mut Context<InteractionPanel>) -> Self {
-        let state = cx.new(|_| SliderState::new().min(0.).max((scale.levels.len() - 1) as f32)
-            .step(1.).default_value(scale.current.unwrap_or(0) as f32));
-        let events = cx.subscribe_in(&state, window, |panel, state, event: &SliderEvent, window, cx| {
-            let Some(slider) = panel.thinking_slider.as_mut().filter(|slider| slider.state == *state) else { return; };
-            match event {
-                SliderEvent::Change(value) => {
-                    if slider.gesture.borrow().is_none() { return; }
-                    let next = slider.position(*value);
-                    if slider.preview != next { slider.preview = next; cx.notify(); }
-                }
-                SliderEvent::Release(value) => {
-                    let gesture = slider.gesture.borrow_mut().take();
-                    let request = gesture.filter(|g| g.owns_focus(window, cx))
-                        .and_then(|_| slider.position(*value)).and_then(|next| slider.request(next));
-                    slider.preview = None;
-                    slider.reset(window, cx);
-                    if let Some(request) = request { panel.emit_thinking_slider(request, window, cx); }
-                }
-            }
-        });
-        Self { scale, enabled, generation, state, focus: cx.focus_handle().tab_stop(enabled),
-            gesture: Rc::default(), visible: Rc::default(), hover: Hover::default(), preview: None,
-            _events: events }
+    pub(super) fn new(scale: ThinkingScale, generation: u64, enabled: bool, cx: &mut Context<InteractionPanel>) -> Self {
+        let state = Self::new_state(&scale, cx);
+        Self { scale, enabled, generation, projection: 0, invalidated: false, state, focus: cx.focus_handle().tab_stop(enabled),
+            gesture: Rc::default(), visible: Rc::default(), hover: Hover::default(), focused: false,
+            handoff: None, close_gesture: false }
+    }
+
+    // Retire the painted incarnation immediately, while keeping the focus and
+    // value storage owned by this opening. No focus request survives a repaint.
+    pub(super) fn invalidate(&mut self) {
+        self.visible.set(false);
+        self.cancel_input();
+        self.invalidated = true;
+    }
+
+    fn clear_hover(&mut self) -> bool {
+        let hovered = self.hover.observed.get() || self.hover.hovered || self.hover.displayed > 0.;
+        if hovered { self.hover = Hover::default(); }
+        hovered
+    }
+
+    fn cancel_input(&mut self) -> bool {
+        let cancelled = self.gesture.0.take().is_some();
+        self.close_gesture |= cancelled;
+        self.clear_hover() || cancelled
+    }
+
+    fn same_stops(&self, scale: &ThinkingScale) -> bool {
+        self.scale.token == scale.token && self.scale.snapshot == scale.snapshot && self.scale.levels == scale.levels
+    }
+
+    // Current and desired can advance during a drag. Only a changed
+    // candidate snapshot retires geometry/listeners from the previous paint.
+    pub(super) fn publish(&mut self, scale: &ThinkingScale) -> bool {
+        if !self.same_stops(scale) {
+            self.invalidate();
+            self.handoff = None;
+            return true;
+        }
+        let adopted = self.handoff.as_ref().is_some_and(|(_, emitted)| emitted.get());
+        if adopted { self.handoff = None; }
+        let changed = self.scale != *scale;
+        if changed { self.scale = scale.clone(); }
+        changed || adopted
+    }
+
+    pub(super) fn reproject(&mut self, scale: &ThinkingScale, enabled: bool, cx: &mut Context<InteractionPanel>) {
+        if !self.invalidated && self.same_stops(scale) && self.enabled == enabled { return; }
+        self.invalidate();
+        self.visible = Rc::default();
+        self.gesture = Rc::default();
+        self.projection = self.projection.saturating_add(1);
+        self.enabled = enabled && self.projection != u64::MAX;
+        self.focus = self.focus.clone().tab_stop(self.enabled);
+        if self.scale.levels.len() != scale.levels.len() {
+            self.state = Self::new_state(scale, cx);
+            self.close_gesture = false;
+        }
+        self.scale = scale.clone();
+        self.invalidated = false;
+    }
+
+    fn sync_state(&mut self, window: &mut Window, cx: &mut Context<InteractionPanel>) {
+        let value = self.display_position().unwrap_or(0) as f32;
+        let release = std::mem::take(&mut self.close_gesture);
+        if release || self.state.read(cx).value().end() != value {
+            self.state.update(cx, |state, cx| {
+                if release { state.handle_release(cx); }
+                if state.value().end() != value { state.set_value(value, window, cx); }
+            });
+        }
+    }
+
+    fn origin(&self) -> Origin {
+        Origin { state: self.state.entity_id(), generation: self.generation, projection: self.projection }
+    }
+
+    fn is_origin(&self, origin: Origin) -> bool {
+        !self.invalidated && self.state.entity_id() == origin.state && self.generation == origin.generation
+            && self.projection == origin.projection
+    }
+
+    pub(super) fn accepts_origin(&self, origin: Origin) -> bool {
+        self.is_origin(origin) && self.enabled && self.visible.get()
     }
 
     fn position(&self, value: SliderValue) -> Option<usize> {
         let SliderValue::Single(value) = value else { return None; };
         position(f64::from(value), self.scale.levels.len())
     }
-    fn baseline(&self) -> f32 { self.scale.current.unwrap_or(0) as f32 }
+    fn preview(&self) -> Option<usize> { self.gesture.get().and_then(|gesture| gesture.preview) }
 
-    fn reset(&self, window: &mut Window, cx: &mut Context<InteractionPanel>) {
-        let baseline = self.baseline();
-        self.state.update(cx, |state, cx| state.set_value(baseline, window, cx));
-        cx.notify();
+    fn selected(&self) -> Option<usize> {
+        self.handoff.as_ref().map(|(position, _)| *position).or(self.scale.desired).or(self.scale.current)
     }
 
-    fn request(&self, position: usize) -> Option<WorkspaceAction> {
-        if !self.enabled || !self.visible.get() || self.scale.current == Some(position) { return None; }
+    fn display_position(&self) -> Option<usize> { self.preview().or(self.selected()) }
+
+    pub(super) fn stage_choice(&mut self, position: usize) -> Option<(WorkspaceAction, Rc<Cell<bool>>)> {
+        if self.selected() == Some(position) { return None; }
         let (index, _) = self.scale.levels.get(position)?;
-        Some(WorkspaceAction::Model(self.scale.token, ModelAction::Choose(*index)))
+        let emitted = Rc::new(Cell::new(false));
+        self.handoff = Some((position, emitted.clone()));
+        Some((WorkspaceAction::Model(self.scale.token, ModelAction::Choose(*index)), emitted))
     }
 
-    fn readout(&self) -> String {
-        match self.preview.or(self.scale.current) {
-            Some(index) => format!("{}：{}", if self.preview.is_some() { "预览" } else { "当前" }, self.scale.levels[index].1),
-            None => "当前等级未确认".into(),
-        }
+    pub(super) fn discard_choice(&mut self, choice: &Rc<Cell<bool>>) -> bool {
+        if self.handoff.as_ref().is_some_and(|(_, current)| Rc::ptr_eq(current, choice)) {
+            self.handoff = None;
+            true
+        } else { false }
+    }
+
+    fn readout(&self) -> Option<String> {
+        self.display_position().and_then(|index| self.scale.levels.get(index)).map(|(_, name)| name.clone())
     }
 
     fn a11y_listener(&self, action: AccessibleAction, panel: gpui::WeakEntity<InteractionPanel>)
         -> impl Fn(Option<&ActionData>, &mut Window, &mut App) + use<>
     {
-        let state_id = self.state.entity_id();
-        let generation = self.generation;
+        let origin = self.origin();
         move |data, window, cx| {
             let _ = panel.update(cx, |panel, cx| {
                 let Some(slider) = panel.thinking_slider.as_ref().filter(|slider|
-                    slider.state.entity_id() == state_id && panel.command_generation == generation
-                        && slider.gesture.borrow().is_none() && slider.preview.is_none()) else { return; };
+                    slider.accepts_origin(origin) && slider.gesture.get().is_none()) else { return; };
                 let value = match action {
                     // AT-SPI CurrentValue writes carry a numeric payload.
                     AccessibleAction::SetValue => match data {
@@ -124,7 +210,7 @@ impl ThinkingSlider {
                     },
                     AccessibleAction::Increment | AccessibleAction::Decrement => {
                         let state = slider.state.read(cx);
-                        let baseline = slider.baseline();
+                        let baseline = slider.selected().unwrap_or(0) as f32;
                         let direction = if action == AccessibleAction::Increment { 1. } else { -1. };
                         let next = (baseline + direction * state.step_value()).clamp(state.min_value(), state.max_value());
                         if next == baseline { return; } // A step at the endpoint stays a no-op.
@@ -134,20 +220,20 @@ impl ThinkingSlider {
                 };
                 // Submit explicit choices without changing the preview state. A
                 // numeric 0 can select the first stop while the runtime is unknown.
-                if let Some(request) = position(value, slider.scale.levels.len()).and_then(|next| slider.request(next)) {
-                    panel.emit_thinking_slider(request, window, cx);
+                if let Some(next) = position(value, slider.scale.levels.len()) {
+                    panel.emit_thinking_slider(origin, next, window, cx);
                 }
             });
         }
     }
 
-    fn indicator(&self, readout: &str, accent: gpui::Rgba, cx: &mut Context<InteractionPanel>) -> SliderIndicator {
+    fn indicator(&self, accent: gpui::Rgba, cx: &mut Context<InteractionPanel>) -> SliderIndicator {
         let state = self.state.read(cx);
-        let state_id = self.state.entity_id();
+        let origin = self.origin();
         // SliderIndicator supplies the element ID and updates SliderState's bounds.
         let indicator = SliderIndicator::new(&self.state).role(Role::Slider)
-            .aria_label(format!("思考强度 · {readout}"))
-            .aria_numeric_value(state.value().end() as f64)
+            .aria_label(self.readout().map_or_else(|| "思考强度".to_owned(), |value| format!("思考强度 · {value}")))
+            .when_some(self.display_position(), |indicator, pos| indicator.aria_numeric_value(pos as f64))
             .aria_min_numeric_value(state.min_value() as f64)
             .aria_max_numeric_value(state.max_value() as f64)
             .aria_numeric_value_step(state.step_value() as f64)
@@ -159,13 +245,13 @@ impl ThinkingSlider {
         let mut indicator = indicator.track_focus(&self.focus)
             .focus_visible(move |s| s.border_1().border_color(accent))
             .on_key_down(cx.listener(move |panel, e: &gpui::KeyDownEvent, window, cx| {
-                let Some(slider) = panel.thinking_slider.as_ref().filter(|slider| slider.state.entity_id() == state_id
-                    && slider.focus.is_focused(window) && slider.gesture.borrow().is_none()) else { return; };
+                let Some(slider) = panel.thinking_slider.as_ref().filter(|slider| slider.accepts_origin(origin)
+                    && slider.focus.is_focused(window) && slider.gesture.get().is_none()) else { return; };
                 let stroke = &e.keystroke;
                 if window.default_prevented() || e.prefer_character_input || stroke.modifiers.modified()
                     || stroke.modifiers.shift || stroke.modifiers.function { return; }
-                let Some(next) = keyboard_position(&stroke.key, slider.scale.current, slider.scale.levels.len()) else { return; };
-                if !e.is_held && let Some(request) = slider.request(next) { panel.emit_thinking_slider(request, window, cx); }
+                let Some(next) = keyboard_position(&stroke.key, slider.selected(), slider.scale.levels.len()) else { return; };
+                if !e.is_held { panel.emit_thinking_slider(origin, next, window, cx); }
                 window.prevent_default();
                 cx.stop_propagation();
             }));
@@ -176,6 +262,13 @@ impl ThinkingSlider {
     }
 
     pub(super) fn render(&mut self, palette: NativePalette, now: f64, window: &mut Window, cx: &mut Context<InteractionPanel>) -> SliderPaint {
+        // A clipped parent may skip the aperture altogether on this frame.
+        self.visible.set(false);
+        let focused = self.focus.is_focused(window);
+        if self.focused && !focused { self.clear_hover(); }
+        if self.gesture.get().is_some_and(|g| !g.owns_focus(window, cx)) { self.cancel_input(); }
+        self.focused = focused;
+        self.sync_state(window, cx);
         let contrast = palette == NativePalette::Contrast;
         let enabled = self.enabled;
         let hovered = enabled && !window.last_input_was_keyboard() && !window.last_input_was_touch()
@@ -185,32 +278,35 @@ impl ThinkingSlider {
         let thumb = if enabled {
             marker.blend(picker_ink(palette).alpha(self.hover.displayed * 0.65))
         } else { picker_muted(palette) };
-        let pos = self.preview.or(self.scale.current);
-        let input = PointerInput { panel: cx.weak_entity(), state: self.state.clone(), gesture: self.gesture.clone(),
-            visible: self.visible.clone(), baseline: self.baseline() };
+        let pos = self.display_position();
+        let input = PointerInput { panel: cx.weak_entity(), state: self.state.clone(), origin: self.origin(), gesture: self.gesture.clone(),
+            visible: self.visible.clone() };
         let ruler = Ruler::new(&self.scale);
-        let bar = ruler.rail(self.indicator(&self.readout(), marker, cx), palette, thumb, pos, self.hover.displayed);
+        let bar = ruler.rail(self.indicator(marker, cx), palette, thumb, pos, self.hover.displayed);
         let state_id = self.state.entity_id();
-        let hover = self.hover.observed.clone();
+        let origin = input.origin;
         let track = div().id("thinking-slider-slot").relative().w(relative(ruler.width()))
-            .when(enabled, |d| d.cursor_pointer().on_hover(cx.listener(move |_, over: &bool, _, cx| {
-                if hover.replace(*over) != *over { cx.notify(); }
+            .when(enabled, |d| d.cursor_pointer().on_hover(cx.listener(move |panel, over: &bool, _, cx| {
+                if let Some(slider) = panel.thinking_slider.as_ref().filter(|slider| slider.accepts_origin(origin))
+                    && slider.hover.observed.replace(*over) != *over { cx.notify(); }
             })))
             .child(bar)
             // Paint the pointer layer last so its bubble listener runs before
             // the Indicator's default mouse focus, keeping the editor's IME.
             .children(enabled.then(|| input.clone().canvas()));
-        let track = Aperture { track: track.into_any_element(), input, hover: self.hover.observed.clone(),
-            lit: self.hover.displayed > 0. || self.hover.hovered };
-        let face = slider_face(div().id(("backend-thinking-slider", state_id)), palette, true);
-        slider_paint(face, &self.scale, palette, self.preview, track)
+        let track = Aperture { track: track.into_any_element(), input, focus: self.focus.clone() };
+        // While masked, keep the path of the actual focus without adding a Tab stop.
+        let face = slider_face(div().id(("backend-thinking-slider", state_id)), palette, true)
+            .when(!enabled && self.focus.is_focused(window), |face| face.track_focus(&self.focus).tab_stop(false));
+        slider_paint(face, &self.scale, palette, pos, track)
     }
 
     pub(super) fn paint_copy(scale: &ThinkingScale, palette: NativePalette) -> SliderPaint {
         let ruler = Ruler::new(scale);
-        let bar = ruler.rail(div(), palette, picker_mark(palette), scale.current, 0.);
+        let pos = scale.desired.or(scale.current);
+        let bar = ruler.rail(div(), palette, picker_mark(palette), pos, 0.);
         let track = div().w(relative(ruler.width())).child(bar);
-        slider_paint(slider_face(div(), palette, true), scale, palette, None, track)
+        slider_paint(slider_face(div(), palette, true), scale, palette, pos, track)
     }
 }
 
@@ -255,21 +351,13 @@ fn slider_face<E: Styled + ParentElement + FluentBuilder>(element: E, palette: N
 }
 
 fn slider_paint<E: ParentElement + IntoElement>(face: E, scale: &ThinkingScale, palette: NativePalette,
-    preview: Option<usize>, track: impl IntoElement,
+    pos: Option<usize>, track: impl IntoElement,
 ) -> SliderPaint {
-    let current = scale.current.map(|i| scale.levels[i].1.clone());
     let muted = picker_muted(palette);
     let mark = picker_mark(palette);
-    let ink = picker_ink(palette);
-    let value = |label, name: String, color| div().min_w_0().flex_1().flex().items_center().gap(px(6.))
-        .child(div().flex_none().text_size(px(11.)).line_height(px(16.)).text_color(muted).child(label))
-        .child(div().min_w_0().truncate().text_size(px(15.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD)
-            .text_color(color).child(name));
-    let pos = preview.or(scale.current);
-    let element = face.child(div().min_w_0().flex().items_center().gap(px(4.))
-        .child(value("当前", current.clone().unwrap_or_else(|| "未确认".into()), ink))
-        .children(preview.filter(|i| Some(*i) != scale.current)
-            .map(|i| value("预览", scale.levels[i].1.clone(), mark).justify_end())))
+    let element = face.child(div().w_full().min_w_0().h(px(20.)).truncate().text_size(px(15.))
+        .line_height(px(20.)).font_weight(FontWeight::SEMIBOLD)
+        .children(pos.and_then(|i| scale.levels.get(i)).map(|(_, name)| name.clone())))
         .child(div().w_full().flex().justify_center().child(track))
         .child(div().w_full().flex().text_size(px(11.)).line_height(px(16.)).text_color(muted)
             .children(scale.levels.iter().enumerate().map(|(i, (_, name))| div().flex_1().min_w_0().text_center().truncate()
@@ -277,53 +365,83 @@ fn slider_paint<E: ParentElement + IntoElement>(face: E, scale: &ThinkingScale, 
                     .when(palette == NativePalette::Contrast, |d| d.underline()))
                 .child(name.clone()))))
         .into_any_element();
-    SliderPaint { element, confirmed_level: current }
+    SliderPaint { element }
 }
 
 #[derive(Clone)]
 struct PointerInput {
     panel: gpui::WeakEntity<InteractionPanel>,
     state: Entity<SliderState>,
-    gesture: LocalGesture,
+    origin: Origin,
+    gesture: Rc<LocalGesture>,
     visible: Rc<Cell<bool>>,
-    baseline: f32,
 }
 
 impl PointerInput {
     fn available(&self, window: &Window, cx: &App) -> bool {
         self.visible.get() && !cx.has_active_drag() && !window.has_active_prompt()
             && gpui_base::active_focus_trap(window, cx).is_none()
-            && self.panel.upgrade().is_some_and(|panel| panel.read(cx).window_input_active(window))
+            && self.panel.upgrade().is_some_and(|panel| {
+                let panel = panel.read(cx);
+                panel.window_input_active(window)
+                    && panel.thinking_slider.as_ref().is_some_and(|slider| slider.accepts_origin(self.origin))
+            })
     }
 
     fn start(&self, pointer: Pointer, window: &Window, cx: &App) -> bool {
-        if !self.available(window, cx) || self.gesture.borrow().is_some()
+        if !self.available(window, cx) || self.gesture.get().is_some()
             || self.state.read(cx).bounds().size.width <= px(0.) { return false; }
         // Keep the editor's focus and IME session. For a mouse start the shell
         // already checked preedit in capture and prevented default focusing.
-        *self.gesture.borrow_mut() = Some(Gesture { pointer, focus: window.focused(cx).map(|f| f.downgrade()) });
+        self.gesture.0.set(Some(Gesture { pointer, focus: window.focused(cx).map(|f| f.downgrade()), preview: None }));
         true
     }
 
     fn owns(&self, pointer: Pointer) -> bool {
-        self.gesture.borrow().as_ref().is_some_and(|gesture| gesture.pointer == pointer)
+        self.gesture.get().is_some_and(|gesture| gesture.pointer == pointer)
     }
 
     fn still_current(&self, window: &Window, cx: &App) -> bool {
-        self.available(window, cx) && self.gesture.borrow().as_ref().is_some_and(|gesture| gesture.owns_focus(window, cx))
+        self.available(window, cx) && self.gesture.get().is_some_and(|gesture| gesture.owns_focus(window, cx))
+    }
+
+    fn sample_value(&self, point: Point<Pixels>, window: &mut Window, cx: &mut App) -> Option<SliderValue> {
+        self.state.update(cx, |state, cx| {
+            if state.bounds().size.width <= px(0.) { return None; }
+            state.update_value_by_position(Axis::Horizontal, point, false, window, cx);
+            Some(state.value())
+        })
     }
 
     fn sample(&self, point: Point<Pixels>, window: &mut Window, cx: &mut App) {
-        self.state.update(cx, |state, cx| {
-            if state.bounds().size.width > px(0.) { state.update_value_by_position(Axis::Horizontal, point, false, window, cx); }
+        let value = self.sample_value(point, window, cx);
+        let _ = self.panel.update(cx, |panel, cx| {
+            let Some(slider) = panel.thinking_slider.as_ref().filter(|slider| slider.accepts_origin(self.origin)) else { return; };
+            if let Some(mut gesture) = self.gesture.get() {
+                let next = value.and_then(|value| slider.position(value));
+                if gesture.preview != next {
+                    gesture.preview = next;
+                    self.gesture.0.set(Some(gesture));
+                    cx.notify();
+                }
+            }
         });
     }
 
-    fn release(&self, window: &mut Window, cx: &mut App, commit: bool) {
-        if !commit { self.gesture.borrow_mut().take(); }
-        self.state.update(cx, |state, cx| {
-            if !commit { state.set_value(self.baseline, window, cx); }
-            state.handle_release(cx);
+    fn release(&self, window: &mut Window, cx: &mut App, point: Option<Point<Pixels>>) {
+        // Consume this input packet's gesture, rather than whichever gesture is
+        // present when gpui-base's queued SliderEvent::Release is delivered.
+        let Some(gesture) = self.gesture.0.take() else { return; };
+        let value = point.filter(|_| self.available(window, cx) && gesture.owns_focus(window, cx))
+            .and_then(|point| self.sample_value(point, window, cx));
+        let _ = self.panel.update(cx, |panel, cx| {
+            let Some(slider) = panel.thinking_slider.as_mut().filter(|slider| slider.is_origin(self.origin)) else { return; };
+            let next = value.and_then(|value| slider.position(value));
+            slider.close_gesture = true;
+            if next.is_none() { slider.cancel_input(); }
+            if let Some(next) = next { panel.emit_thinking_slider(self.origin, next, window, cx); }
+            if let Some(slider) = &mut panel.thinking_slider { slider.sync_state(window, cx); }
+            cx.notify();
         });
     }
 
@@ -347,14 +465,12 @@ impl PointerInput {
                     if e.dragging() && input.still_current(window, cx) {
                         input.sample(e.position, window, cx);
                         cx.stop_propagation();
-                    } else { input.release(window, cx, false); }
+                    } else { input.release(window, cx, None); }
                 });
                 let input = self.clone();
                 window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                     if phase.bubble() || e.button != MouseButton::Left || !input.owns(Pointer::Mouse) { return; }
-                    let commit = input.still_current(window, cx);
-                    if commit { input.sample(e.position, window, cx); }
-                    input.release(window, cx, commit);
+                    input.release(window, cx, Some(e.position));
                     cx.stop_propagation();
                 });
                 window.on_mouse_event(move |e: &TouchDragEvent, phase, window, cx| {
@@ -364,11 +480,12 @@ impl PointerInput {
                             || !self.start(pointer, window, cx) { return; }
                         window.prevent_default(); // claim this contact from scrolling
                     } else if phase.bubble() || !self.owns(pointer) { return; }
-                    if e.phase == TouchPhase::Cancelled || !self.still_current(window, cx) {
-                        self.release(window, cx, false);
+                    if e.phase == TouchPhase::Ended {
+                        self.release(window, cx, Some(e.position));
+                    } else if e.phase == TouchPhase::Cancelled || !self.still_current(window, cx) {
+                        self.release(window, cx, None);
                     } else {
                         self.sample(e.position, window, cx);
-                        if e.phase == TouchPhase::Ended { self.release(window, cx, true); }
                     }
                     cx.stop_propagation();
                 });
@@ -378,7 +495,7 @@ impl PointerInput {
 }
 
 /// Keep the track's layout slot while clipping it out of hit testing, Tab and a11y.
-struct Aperture { track: AnyElement, input: PointerInput, hover: Rc<Cell<bool>>, lit: bool }
+struct Aperture { track: AnyElement, input: PointerInput, focus: FocusHandle }
 impl IntoElement for Aperture {
     type Element = Self;
     fn into_element(self) -> Self { self }
@@ -392,24 +509,21 @@ impl Element for Aperture {
         (self.track.request_layout(window, cx), ())
     }
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> bool {
-        let visible = !window.content_mask().bounds.intersect(&bounds).is_empty();
-        self.input.visible.set(visible);
-        if !self.input.available(window, cx) || self.input.gesture.borrow().as_ref().is_some_and(|g| !g.owns_focus(window, cx)) {
-            let cancel = self.input.gesture.borrow_mut().take().is_some();
-            if self.hover.replace(false) || self.lit || cancel {
-                let input = self.input.clone();
-                window.defer(cx, move |window, cx| {
-                    let _ = input.panel.update(cx, |panel, cx| {
-                        if let Some(slider) = panel.thinking_slider.as_mut().filter(|slider| slider.state == input.state) {
-                            slider.hover = Hover::default();
-                            cx.notify();
-                        }
-                    });
-                    if cancel && input.gesture.borrow().is_none() { input.release(window, cx, false); }
-                });
-            }
+        let clipped = window.content_mask().bounds.intersect(&bounds);
+        let visible = !clipped.is_empty();
+        self.input.visible.set(visible && clipped == bounds);
+        let admitted = self.input.available(window, cx);
+        if !admitted || self.input.gesture.get().is_some_and(|g| !g.owns_focus(window, cx)) {
+            let _ = self.input.panel.update(cx, |panel, cx| {
+                if let Some(slider) = panel.thinking_slider.as_mut().filter(|slider| slider.is_origin(self.input.origin))
+                    && slider.cancel_input() {
+                    slider.sync_state(window, cx);
+                    cx.notify();
+                }
+            });
         }
         if visible { self.track.prepaint(window, cx); }
+        self.focus.clone().tab_stop(admitted);
         visible
     }
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), visible: &mut bool, window: &mut Window, cx: &mut App) {

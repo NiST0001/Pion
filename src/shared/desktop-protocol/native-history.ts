@@ -16,8 +16,11 @@ export interface NativeHistoryTarget {
 export interface NativeHistoryPageParams {
   target: NativeHistoryTarget
   before: number | null
-  limit: number
+  /** Null packs a complete-transfer chunk by framed bytes, without a row ceiling. */
+  limit: number | null
   sourceRevision: string | null
+  /** First current-context preview; only valid on a fresh complete-transfer root. */
+  context?: true
   liveProbes?: string[]
   /** Locate this exact selected-branch entry in a fresh source, without old coordinates. */
   anchorEntryId?: string
@@ -58,6 +61,8 @@ export interface NativeHistoryPageResponse {
    * outside that shell, sharing the derived-image budget with user rows.
    */
   page: SessionEntriesPage
+  /** Display-only Pi context preview; complete branch offsets remain in transfer. */
+  context?: true
   liveMatches?: Array<{ entryId: string; position: number | null; inputId?: string }>
   transfer?: {
     snapshotId: string; baseRevision: string | null; prefix: number
@@ -110,11 +115,12 @@ export function parseNativeHistoryParams<M extends NativeHistoryMethod>(method: 
   const page = method === 'session.history.page'
   if ((!page && method !== 'session.history.index')
     || !fields(p, page ? ['target', 'before', 'limit', 'sourceRevision',
-      ...(['liveProbes', 'anchorEntryId', 'transfer'].filter(key => p && typeof p === 'object' && Object.hasOwn(p, key)))]
+      ...(['liveProbes', 'anchorEntryId', 'transfer', 'context'].filter(key => p && typeof p === 'object' && Object.hasOwn(p, key)))]
       : ['target', 'sourceRevision',
         ...(['cursor', 'limit'].filter(key => p && typeof p === 'object' && Object.hasOwn(p, key)))])
     || !target(p.target) || !sourceRevision(p.sourceRevision)
-    || (page && !((p.before === null || unsigned(p.before)) && unsigned(p.limit) && p.limit >= 1 && p.limit <= 200))) {
+    || (page && !((p.before === null || unsigned(p.before)) && (p.limit === null
+      ? Object.hasOwn(p, 'transfer') : unsigned(p.limit) && p.limit >= 1 && p.limit <= 200)))) {
     throw new Error('Invalid native history parameters')
   }
   if (!page && ((Object.hasOwn(p, 'cursor') && (!unsigned(p.cursor) || (p.cursor > 0 && p.sourceRevision === null)))
@@ -134,6 +140,10 @@ export function parseNativeHistoryParams<M extends NativeHistoryMethod>(method: 
       || (t.snapshotId === null ? t.offset !== 0 || p.sourceRevision !== null : p.sourceRevision === null)) {
       throw new Error('Invalid native history transfer')
     }
+  }
+  if (Object.hasOwn(p, 'context') && (!page || p.context !== true
+    || !Object.hasOwn(p, 'transfer') || (p.transfer as { snapshotId?: unknown }).snapshotId !== null)) {
+    throw new Error('Invalid native history context preview')
   }
   if (Object.hasOwn(p, 'liveProbes')) {
     const probes = p.liveProbes

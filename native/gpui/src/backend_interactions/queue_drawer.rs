@@ -11,7 +11,11 @@ pub(crate) struct QueueDrawer {
 
 impl QueueDrawer {
     pub(crate) fn summary(panel: &Entity<InteractionPanel>, cx: &App) -> Option<SharedString> {
-        panel.read(cx).controls.as_ref()?.queue_detail.as_ref().map(|detail| detail.status.clone())
+        panel.read(cx).controls.as_ref()?.queue_detail.as_ref()?.status.clone()
+    }
+
+    pub(crate) fn present(panel: &Entity<InteractionPanel>, cx: &App) -> bool {
+        panel.read(cx).controls.as_ref().is_some_and(|controls| controls.queue_detail.is_some())
     }
 
     pub(crate) fn retire(panel: &Entity<InteractionPanel>, cx: &mut App) {
@@ -30,13 +34,8 @@ impl RenderOnce for QueueDrawer {
     }
 }
 
-pub(crate) fn status(count: Option<usize>, has_notice: bool) -> Option<SharedString> {
-    match count {
-        None => Some("队列状态未知".into()),
-        Some(0) if has_notice => Some("队列为空".into()),
-        Some(0) => None,
-        Some(count) => Some(format!("队列 · {count} 条").into()),
-    }
+pub(crate) fn status(count: Option<usize>) -> Option<SharedString> {
+    count.filter(|count| *count > 0).map(|count| format!("队列 · {count} 条").into())
 }
 
 pub(super) fn body(detail: Option<&QueueDetail>, actions: Option<gpui::Stateful<Div>>,
@@ -45,7 +44,7 @@ pub(super) fn body(detail: Option<&QueueDetail>, actions: Option<gpui::Stateful<
     if let Some(detail) = detail {
         let c = palette.colors();
         slot = slot.p_2().text_size(px(12.)).text_color(rgb(c.text))
-            .child(div().text_color(rgb(c.muted)).child(detail.status.clone()))
+            .children(detail.status.as_ref().map(|status| div().text_color(rgb(c.muted)).child(status.clone())))
             .children(detail.label.as_ref().map(|label| div().text_color(rgb(c.muted)).child(label.clone())))
             .children(detail.notice.map(|notice| div().child(notice)))
             .children(actions)
@@ -66,10 +65,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn queue_status_distinguishes_absence_empty_unknown_and_recovery() {
-        assert!(status(Some(0), false).is_none());
-        assert_eq!(status(None, false).as_deref(), Some("队列状态未知"));
-        assert_eq!(status(Some(2), false).as_deref(), Some("队列 · 2 条"));
-        assert_eq!(status(Some(0), true).as_deref(), Some("队列为空"));
+    fn recovery_detail_stays_present_without_an_unknown_or_empty_summary() {
+        gpui_platform::headless().run(|cx| {
+            gpui_base::init(cx);
+            cx.open_window(gpui::WindowOptions::default(), |window, cx| {
+                let panel = cx.new(|cx| InteractionPanel::new(window, cx));
+                for count in [None, Some(0)] {
+                    panel.update(cx, |panel, cx| panel.set_controls(Some(WorkspaceControls {
+                        revision: 1, auth_revision: 0, history_pending: false,
+                        model_label: None, model_actions_enabled: false, model_choices_enabled: false,
+                        resume_label: None, auth_label: None, auth_text: None,
+                        queue_detail: Some(QueueDetail { status: status(count), label: None, start: 0,
+                            notice: Some("取回失败"), rows: vec![] }),
+                        actions: vec![(WorkspaceAction::RecoverQueueEdit(7), "取回编辑".into())],
+                    }), cx));
+                    assert!(QueueDrawer::present(&panel, cx));
+                    assert!(QueueDrawer::summary(&panel, cx).is_none());
+                    let controls = panel.read(cx).controls.as_ref().unwrap();
+                    assert_eq!(controls.queue_detail.as_ref().unwrap().notice, Some("取回失败"));
+                    assert_eq!(controls.actions[0].0, WorkspaceAction::RecoverQueueEdit(7));
+                }
+                panel.update(cx, |panel, cx| panel.set_controls(None, cx));
+                assert!(!QueueDrawer::present(&panel, cx));
+                cx.new(|cx| gpui_base::Root::new(panel, window, cx))
+            }).unwrap();
+            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+        });
+    }
+
+    #[test]
+    fn queue_summary_only_reports_known_nonempty_rows() {
+        assert!(status(Some(0)).is_none());
+        assert!(status(None).is_none());
+        assert_eq!(status(Some(2)).as_deref(), Some("队列 · 2 条"));
     }
 }

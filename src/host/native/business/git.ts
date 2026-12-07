@@ -3,9 +3,11 @@ import { isAbsolute, resolve } from 'node:path'
 import { Buffer } from 'node:buffer'
 import type { GitService } from '../../../main/git-service'
 import type { BranchInfo, GitWorkspaceSnapshot } from '../../../shared/types'
-import type { GitCommitTreeCursor } from '../../../shared/git-commit-tree'
 import { NATIVE_P4_GIT_OPERATIONS, NATIVE_GIT_FILE_LIMIT, NATIVE_GIT_DIFF_LINES, NATIVE_GIT_DIFF_BYTES,
-  parseNativeP4GitArgs, type NativeGitSource, type NativeGitDiff, type NativeGitSelectionArgs, type NativeGitMutationArgs, type NativeGitWorktreeArgs, type NativeGitWorktreeOperation } from '../../../shared/desktop-protocol/native-p4-git'
+  NATIVE_GIT_CONFLICT_TEXT_BYTES, NATIVE_GIT_CONFLICT_JSON_BYTES, isNativeGitConflictMutation, parseNativeP4GitArgs,
+  type NativeGitSource, type NativeGitDiff, type NativeGitHistory, type NativeGitSelectionArgs, type NativeGitMutationArgs, type NativeGitWorktreeArgs,
+  type NativeGitWorktreeOperation, type NativeGitConflict, type NativeGitConflictArgs, type NativeGitOperationArgs,
+  type NativeGitResolveConflictArgs, type NativeGitConflictMutation, type NativeGitConflictMutationResult } from '../../../shared/desktop-protocol/native-p4-git'
 import type { NativeBusinessContext, NativeBusinessDomain } from './types'
 
 export interface NativeP4GitPorts {
@@ -22,9 +24,46 @@ export interface NativeP4GitPorts {
   mutationsAvailable?(cwd: string): boolean
   mutate?(operation: 'stage' | 'unstage' | 'commit' | 'discard', args: NativeGitMutationArgs, assertCaptured: () => void): Promise<unknown>
   applySelection?(args: NativeGitSelectionArgs, assertCaptured: () => void): Promise<unknown>
+  readConflict?(cwd: string, args: NativeGitConflictArgs, assertCaptured: () => void): ReturnType<GitService['readConflict']>
+  mutateConflict?(cwd: string, intent: NativeGitConflictIntent, assertCaptured: () => void): Promise<NativeGitConflictWrite>
+  publishConflictSnapshot?(snapshot: GitWorkspaceSnapshot): void
   worktreesAvailable?(cwd: string): boolean
   mutateWorktree?(operation: NativeGitWorktreeOperation, args: NativeGitWorktreeArgs, ownerId: number, assertCaptured: () => void): Promise<unknown>
 }
+export type NativeGitConflictIntent =
+  | { operation: 'resolveConflict'; args: NativeGitResolveConflictArgs }
+  | { operation: Exclude<NativeGitConflictMutation, 'resolveConflict'>; args: NativeGitOperationArgs; active: Exclude<GitWorkspaceSnapshot['operation'], 'none'> }
+
+export type NativeGitConflictWrite = { outcome: 'completed'; snapshot: GitWorkspaceSnapshot }
+  | { outcome: 'completed-review-unavailable' } | { outcome: 'temporary-cleanup-unconfirmed' }
+
+function projectConflict(source: NativeGitSource, snapshotId: string, conflict: Awaited<ReturnType<GitService['readConflict']>>, complete: boolean): NativeGitConflict {
+  const ordinary = Object.values(conflict.stageModes).every(mode => mode === null || mode === '100644' || mode === '100755')
+  const result: NativeGitConflict = { ...source, snapshotId, path: conflict.path, binary: conflict.binary, stages: conflict.stages,
+    stageModes: conflict.stageModes, base: null, ours: null, theirs: null, working: null, truncated: conflict.truncated,
+    reviewReceipt: complete && ordinary && !conflict.binary && !conflict.truncated && conflict.working !== undefined ? randomUUID() : null }
+  if (result.binary) return result
+  // Reserve the encoded metadata first. Replacing null with a quoted string
+  // only needs the bytes inside its quotes (the remaining two bytes are spare).
+  let budget = NATIVE_GIT_CONFLICT_JSON_BYTES - Buffer.byteLength(JSON.stringify(result), 'utf8')
+  if (budget < 0) throw new Error('Git conflict metadata exceeds display budget')
+  for (const key of ['base', 'ours', 'theirs', 'working'] as const) {
+    const value = conflict[key]
+    if (value === undefined) continue
+    let end = 0, bytes = 0
+    for (const point of value) {
+      const size = Buffer.byteLength(point, 'utf8')
+      const jsonSize = Buffer.byteLength(JSON.stringify(point), 'utf8') - 2
+      if (bytes + size > NATIVE_GIT_CONFLICT_TEXT_BYTES || jsonSize > budget) break
+      bytes += size; budget -= jsonSize; end += point.length
+    }
+    result[key] = value.slice(0, end)
+    if (end < value.length) result.truncated = true
+  }
+  if (result.truncated) result.reviewReceipt = null
+  return result
+}
+
 const sameSource = (a: NativeGitSource, b: NativeGitSource): boolean =>
   a.root === b.root && a.stamp === b.stamp && a.revision === b.revision
 function assertSource(s: NativeGitSource, cwd: string): void {
@@ -40,8 +79,9 @@ export function createNativeP4GitDomain(ports: NativeP4GitPorts): NativeBusiness
   let pending: Promise<unknown> | undefined
   // Only a successfully published review can authorize writes. Consume before
   // invoking; command failure/unknown/late completion never revives its receipt.
-  let review: { source: NativeGitSource; snapshotId: string; ownerId: number; target: string; complete: boolean; registeredBranch?: string } | undefined
+  let review: { source: NativeGitSource; snapshot: GitWorkspaceSnapshot; ownerId: number; target: string; complete: boolean; registeredBranch?: string } | undefined
   let selectionReview: { args: NativeGitSelectionArgs; ownerId: number; target: string; hunks: Map<string, Set<string>> } | undefined
+  let conflictReview: { status: NonNullable<typeof review>; path: string; receipt: string } | undefined
   const assertLive = (ctx: NativeBusinessContext): void => {
     ctx.assertCurrent()
     if (retired) throw new Error('Git domain retired')
@@ -53,13 +93,69 @@ export function createNativeP4GitDomain(ports: NativeP4GitPorts): NativeBusiness
     ports.assertOfflineReads()
     const cwd = ctx.target?.cwd
     if (!cwd || !isAbsolute(cwd) || resolve(cwd) !== cwd) throw new Error('Exact selected Git cwd required')
+    if (operation === 'history' && 'cursor' in args) {
+      // The original commit tree verifies its graph revision around each page.
+      // The index and dirty/ignored files are only sources for workspace review.
+      const page = await ports.git.getCommitTree(cwd, args.cursor ?? undefined); assertLive(ctx)
+      if (page.root !== cwd || (args.cursor && page.revision !== args.cursor.revision)) throw new Error('Git history source changed')
+      if (Buffer.byteLength(JSON.stringify(page), 'utf8') > 192 * 1024) throw new Error('Git history metadata exceeds display budget')
+      // Keep the display envelope, with graph-only identity distinct from write review.
+      return { root: page.root, stamp: 'commit-tree', revision: page.revision, snapshotId: page.revision, page } satisfies NativeGitHistory
+    }
+    if ((operation === 'readConflict' || isNativeGitConflictMutation(operation)) && (!('root' in args) || args.root !== cwd)) {
+      throw new Error('Git conflict review stale; refresh status')
+    }
+    // A new preview retires the previous token even if the readback fails.
+    // One write attempt consumes the captured status and token before its first read.
+    const conflictWrite = isNativeGitConflictMutation(operation)
+    const preview = conflictReview, capturedStatus = review
+    if (operation === 'readConflict' || operation === 'status' || conflictWrite) conflictReview = undefined
+    if (conflictWrite) { review = undefined; selectionReview = undefined }
     const source = await ports.captureSource(cwd); assertLive(ctx); assertSource(source, cwd)
     const before = await ports.git.getStatus(cwd); assertLive(ctx)
     if (before.root !== cwd) throw new Error('Git root differs from selected cwd')
     let result: unknown
     let currentRegisteredBranch: string | undefined
-    if (operation === 'applySelection' && 'reviewReceipt' in args) {
-      const captured = selectionReview; selectionReview = undefined; review = undefined
+    let inspected: NativeGitConflict | undefined
+    const matchesReview = (captured: typeof review, request: NativeGitOperationArgs | NativeGitConflictArgs) =>
+      captured && captured.ownerId === ctx.ownerId && captured.target === JSON.stringify(ctx.target)
+      && request.snapshotId === before.snapshotId && sameSnapshot(captured.snapshot, before)
+      && sameSource(captured.source, source) && sameSource(request, source)
+    if (conflictWrite && 'root' in args && 'confirmed' in args) {
+      if (!capturedStatus?.complete || !matchesReview(capturedStatus, args)) throw new Error('Git conflict review stale; refresh status')
+      if (!ports.mutateConflict || !ports.mutationsAvailable?.(cwd)) throw new Error('Git mutation gates unavailable')
+      let intent: NativeGitConflictIntent
+      if (operation === 'resolveConflict' && 'strategy' in args) {
+        if (!before.files.some(file => file.path === args.path && file.conflicted)) throw new Error('Git conflict path stale')
+        if (args.strategy === 'content' && (preview?.status !== capturedStatus || preview.path !== args.path || preview.receipt !== args.reviewReceipt)) {
+          throw new Error('Manual resolution requires a complete text conflict preview')
+        }
+        intent = { operation, args }
+      } else if (operation !== 'resolveConflict' && before.operation !== 'none') {
+        if (operation === 'continueOperation' && before.conflictCount) throw new Error('Unresolved Git conflicts remain')
+        intent = { operation, args, active: before.operation }
+      } else throw new Error('No matching Git operation')
+      const returned = await ports.mutateConflict(cwd, intent, () => assertLive(ctx))
+      const unavailable = { outcome: 'completed-review-unavailable', changed: null, refreshRequired: true } satisfies NativeGitConflictMutationResult
+      if (returned.outcome === 'completed-review-unavailable') return unavailable
+      if (returned.outcome === 'temporary-cleanup-unconfirmed') {
+        assertLive(ctx)
+        if (intent.operation !== 'resolveConflict' || intent.args.strategy !== 'content') throw new Error('Unexpected conflict cleanup receipt')
+        return { outcome: returned.outcome, changed: null, refreshRequired: true } satisfies NativeGitConflictMutationResult
+      }
+      try {
+        assertLive(ctx)
+        const afterSource = await ports.captureSource(cwd); assertLive(ctx); assertSource(afterSource, cwd)
+        const after = await ports.git.getStatus(cwd); assertLive(ctx)
+        const verified = await ports.captureSource(cwd); assertLive(ctx); assertSource(verified, cwd)
+        if (afterSource.stamp !== source.stamp || !sameSource(afterSource, verified) || !sameSnapshot(returned.snapshot, after)) return unavailable
+        const changed = !sameSnapshot(before, after) || !sameSource(source, afterSource)
+        if (changed) ports.publishConflictSnapshot?.(after)
+        return { outcome: 'completed', changed, refreshRequired: true } satisfies NativeGitConflictMutationResult
+      } catch { return unavailable }
+    }
+    if (operation === 'applySelection' && 'action' in args) {
+      const captured = selectionReview; selectionReview = undefined; review = undefined; conflictReview = undefined
       if (!captured || captured.ownerId !== ctx.ownerId || captured.target !== JSON.stringify(ctx.target)
         || !sameSource(args, source) || !sameSource(captured.args, source) || before.snapshotId !== args.snapshotId
         || captured.args.snapshotId !== args.snapshotId || captured.args.path !== args.path
@@ -72,9 +168,9 @@ export function createNativeP4GitDomain(ports: NativeP4GitPorts): NativeBusiness
       return ports.applySelection(args, () => assertLive(ctx))
     }
     if ((operation === 'createWorktree' || operation === 'deleteWorktree' || operation === 'renameBranch') && 'branch' in args) {
-      const captured = review; review = undefined; selectionReview = undefined
+      const captured = review; review = undefined; selectionReview = undefined; conflictReview = undefined
       if (!captured || !captured.complete || captured.ownerId !== ctx.ownerId || captured.target !== JSON.stringify(ctx.target)
-        || args.root !== cwd || args.snapshotId !== captured.snapshotId || before.snapshotId !== args.snapshotId
+        || args.root !== cwd || args.snapshotId !== captured.snapshot.snapshotId || before.snapshotId !== args.snapshotId
         || !sameSource(captured.source, source) || !sameSource(args, source)) throw new Error('Worktree review stale; refresh status')
       if (operation === 'renameBranch' && (args.cwd !== cwd || captured.registeredBranch !== args.branch
         || before.branch !== args.branch || !before.head
@@ -84,8 +180,8 @@ export function createNativeP4GitDomain(ports: NativeP4GitPorts): NativeBusiness
     }
     if (['stage', 'unstage', 'commit', 'discard'].includes(operation) && 'paths' in args) {
       const captured = review
-      review = undefined; selectionReview = undefined
-      if (!captured || !captured.complete || captured.ownerId !== ctx.ownerId || captured.target !== JSON.stringify(ctx.target) || args.root !== cwd || args.snapshotId !== captured.snapshotId
+      review = undefined; selectionReview = undefined; conflictReview = undefined
+      if (!captured || !captured.complete || captured.ownerId !== ctx.ownerId || captured.target !== JSON.stringify(ctx.target) || args.root !== cwd || args.snapshotId !== captured.snapshot.snapshotId
         || before.snapshotId !== args.snapshotId || !sameSource(captured.source, source) || !sameSource(args, source)) throw new Error('Git mutation review stale; refresh review')
       if (!ports.mutate || !ports.mutationsAvailable?.(cwd)) throw new Error('Git mutation gates unavailable')
       if (before.operation !== 'none' || before.conflictCount) throw new Error('Git operation/conflicts require dedicated resolution')
@@ -107,6 +203,13 @@ export function createNativeP4GitDomain(ports: NativeP4GitPorts): NativeBusiness
         operation: before.operation, files, totalFiles: before.files.length,
         truncated: files.length !== before.files.length,
         mutationsEnabled: files.length === before.files.length && before.operation === 'none' && !before.conflictCount && Boolean(ports.mutationsAvailable?.(cwd)) }
+    } else if (operation === 'readConflict' && 'root' in args && 'path' in args) {
+      if (!matchesReview(review, args) || !before.files.some(file => file.path === args.path && file.conflicted)) throw new Error('Git conflict review stale; refresh status')
+      if (!ports.readConflict) throw new Error('Original Git conflict service unavailable')
+      const conflict = await ports.readConflict(cwd, args, () => assertLive(ctx)); assertLive(ctx)
+      if (conflict.path !== args.path) throw new Error('Git conflict path changed')
+      inspected = projectConflict(source, before.snapshotId, conflict, Boolean(review?.complete))
+      result = inspected
     } else if (operation === 'diff' && 'scope' in args) {
       selectionReview = undefined
       if (args.snapshotId !== before.snapshotId || args.stamp !== source.stamp || args.revision !== source.revision || !before.files.some(f => f.path === args.path)) throw new Error('Git snapshot stale; refresh review')
@@ -134,12 +237,6 @@ export function createNativeP4GitDomain(ports: NativeP4GitPorts): NativeBusiness
       result = { ...source, snapshotId: before.snapshotId, path: args.path, scope: args.scope,
         binary: diff.binary, lines, totalLines, truncated: clipped, selectable, patchDigest, patchBytes,
         reviewReceipt: selectable ? randomUUID() : null }
-    } else if (operation === 'history' && 'cursor' in args) {
-      const page = await ports.git.getCommitTree(cwd, (args.cursor ?? undefined) as GitCommitTreeCursor | undefined); assertLive(ctx)
-      if (page.root !== cwd || page.head !== before.head || page.currentBranch !== before.branch
-        || (args.cursor && page.revision !== args.cursor.revision)) throw new Error('Git history source changed')
-      if (Buffer.byteLength(JSON.stringify(page), 'utf8') > 192 * 1024) throw new Error('Git history metadata exceeds display budget')
-      result = { ...source, snapshotId: before.snapshotId, page }
     } else if (operation === 'worktrees') {
       const worktrees = await ports.listWorktrees(cwd); assertLive(ctx)
       if (!worktrees.some(w => w.cwd === cwd) || worktrees.some(w => !isAbsolute(w.cwd) || resolve(w.cwd) !== w.cwd)
@@ -167,10 +264,15 @@ export function createNativeP4GitDomain(ports: NativeP4GitPorts): NativeBusiness
       }
     }
     if (operation === 'worktrees' && review && review.ownerId === ctx.ownerId && review.target === JSON.stringify(ctx.target)
-      && review.snapshotId === before.snapshotId && sameSource(source, review.source)) review.registeredBranch = currentRegisteredBranch
-    if (operation === 'status') { selectionReview = undefined }
-    if (operation === 'status') review = { source, snapshotId: before.snapshotId, ownerId: ctx.ownerId, target: JSON.stringify(ctx.target), complete: before.files.length <= NATIVE_GIT_FILE_LIMIT
-      && Buffer.byteLength(JSON.stringify(before.files), 'utf8') <= NATIVE_GIT_DIFF_BYTES }
+      && review.snapshot.snapshotId === before.snapshotId && sameSource(source, review.source)) review.registeredBranch = currentRegisteredBranch
+    if (operation === 'status') {
+      selectionReview = undefined; conflictReview = undefined
+      review = { source, snapshot: { ...before }, ownerId: ctx.ownerId, target: JSON.stringify(ctx.target), complete: before.files.length <= NATIVE_GIT_FILE_LIMIT
+        && Buffer.byteLength(JSON.stringify(before.files), 'utf8') <= NATIVE_GIT_DIFF_BYTES }
+    }
+    // The same opaque token is returned by G1. A dropped reply leaves no
+    // callable capability, and newer previews/retirement never reuse its token.
+    if (inspected?.reviewReceipt && review) conflictReview = { status: review, path: inspected.path, receipt: inspected.reviewReceipt }
     return result
   }
   return {
@@ -183,7 +285,7 @@ export function createNativeP4GitDomain(ports: NativeP4GitPorts): NativeBusiness
       void call.finally(() => { if (pending === call) pending = undefined }).catch(() => {})
       return call
     },
-    retire() { retired = true; review = undefined; selectionReview = undefined },
+    retire() { retired = true; review = undefined; selectionReview = undefined; conflictReview = undefined },
     async shutdown() { retired = true; await pending?.catch(() => {}) }
   }
 }

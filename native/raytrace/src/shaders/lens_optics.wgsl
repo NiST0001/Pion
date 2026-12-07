@@ -13,10 +13,10 @@ struct Uniforms {
 @group(0) @binding(4) var out_color: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(5) var out_reflection: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(6) var out_guide: texture_storage_2d<rgba32float, write>;
-@group(0) @binding(7) var frost_scene: texture_2d<f32>;
+@group(0) @binding(7) var frost_scene: texture_2d_array<f32>;
 @group(0) @binding(8) var composer_crop: texture_2d<f32>;
 @group(0) @binding(9) var frost_linear: sampler;
-@group(0) @binding(10) var composer_frost: texture_2d<f32>;
+@group(0) @binding(10) var composer_frost: texture_2d_array<f32>;
 @group(0) @binding(14) var<uniform> lens_source: LensInput;
 
 // @lens:reflect
@@ -219,7 +219,7 @@ fn lens_t_occluded(a: vec3f, b: vec3f, indices: vec4u, skip: u32) -> bool {
     return false;
 }
 
-// Both Raised kinds retain the same two-slab path at this nominal depth.
+// All Raised scopes retain the same two-slab path at this nominal depth.
 fn lens_raised(hit: ChatHit) -> bool {
     return hit.face.covered && chat_raised_kind(hit.surface) &&
         abs(hit.surface.center.z + hit.surface.half.z - 0.36) <= LENS_Z_EPS;
@@ -369,20 +369,31 @@ fn lens_bend(p: Primitive, shape: LensShape, xy: vec2f, front: LensFace, ior: f3
     return bend;
 }
 
-fn lens_replay_source() -> bool {
+fn lens_replay_atlas() -> bool {
     let crop = lens_source.crop;
-    let size = u.viewport.xy;
-    return all(crop.zw > vec2u(0u)) && lens_source.base.w != 0u &&
-        all(textureDimensions(raster_background) == size) &&
-        all(crop.xy <= size) && all(crop.zw <= size - crop.xy) &&
-        all(textureDimensions(composer_crop) == crop.zw);
+    let bar = lens_source.topbar_crop;
+    return lens_source.base.w != 0u && all(textureDimensions(raster_background) == u.viewport.xy) &&
+        all(textureDimensions(composer_crop) == vec2u(max(crop.z, bar.z), crop.w + bar.w));
 }
 
-fn lens_background_texel(p: vec2i, composer: bool) -> vec3f {
-    if (composer) {
-        let q = p - vec2i(lens_source.crop.xy);
-        if (all(q >= vec2i(0)) && all(q < vec2i(lens_source.crop.zw))) {
-            return textureLoad(composer_crop, q, 0).rgb;
+fn lens_replay_crop(crop: vec4u) -> bool {
+    let size = u.viewport.xy;
+    return all(crop.zw > vec2u(0u)) && all(crop.xy <= size) && all(crop.zw <= size - crop.xy);
+}
+
+alias LensSourceBand = u32;
+const SOURCE_WALL: LensSourceBand = 0u;
+const SOURCE_LOWER: LensSourceBand = 1u;
+const SOURCE_TOPBAR: LensSourceBand = 2u;
+
+fn lens_background_texel(p: vec2i, band: LensSourceBand) -> vec3f {
+    if (band != SOURCE_WALL) {
+        let topbar = band == SOURCE_TOPBAR;
+        let crop = select(lens_source.crop, lens_source.topbar_crop, topbar);
+        let q = p - vec2i(crop.xy);
+        if (all(q >= vec2i(0)) && all(q < vec2i(crop.zw))) {
+            let offset = select(0, i32(lens_source.crop.w), topbar);
+            return textureLoad(composer_crop, q + vec2i(0, offset), 0).rgb;
         }
     }
     return textureLoad(raster_background, p, 0).rgb;
@@ -390,15 +401,15 @@ fn lens_background_texel(p: vec2i, composer: bool) -> vec3f {
 
 // Raster positions use integer pixel centers. Clamp at the viewport, never at
 // the crop boundary: each texel chooses independently before interpolation.
-fn lens_raster_background(p: vec2f, composer: bool) -> vec3f {
+fn lens_raster_background(p: vec2f, band: LensSourceBand) -> vec3f {
     let hi = vec2i(textureDimensions(raster_background)) - vec2i(1);
     let base = vec2i(floor(p));
     let f = fract(p);
-    let a = lens_background_texel(base, composer);
+    let a = lens_background_texel(base, band);
     if (all(f == vec2f(0.0))) { return a; }
-    let b = lens_background_texel(min(base + vec2i(1, 0), hi), composer);
-    let c = lens_background_texel(min(base + vec2i(0, 1), hi), composer);
-    let d = lens_background_texel(min(base + vec2i(1, 1), hi), composer);
+    let b = lens_background_texel(min(base + vec2i(1, 0), hi), band);
+    let c = lens_background_texel(min(base + vec2i(0, 1), hi), band);
+    let d = lens_background_texel(min(base + vec2i(1, 1), hi), band);
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
@@ -406,11 +417,11 @@ fn lens_raster_background(p: vec2f, composer: bool) -> vec3f {
 fn lens_background(p: vec2f) -> vec3f {
     let lens_input = lens_source.base;
     if (lens_input.w != 0u) { return media_sample_position(p); }
-    return lens_raster_background(p, false);
+    return lens_raster_background(p, SOURCE_WALL);
 }
 
-fn lens_transmission_background(p: vec2f, size: vec2f, composer: bool) -> vec3f {
-    if (composer) { return lens_raster_background(clamp(p, vec2f(0.0), size - 1.0), true); }
+fn lens_transmission_background(p: vec2f, size: vec2f, band: LensSourceBand) -> vec3f {
+    if (band != SOURCE_WALL) { return lens_raster_background(clamp(p, vec2f(0.0), size - 1.0), band); }
     return lens_background(p);
 }
 
@@ -488,13 +499,13 @@ fn lens_rear_prefilter(p: vec2f, size: vec2f, lod: vec2f) -> vec3f {
         if (LENS_REFLECTION_QUALITY >= LENS_QUALITY_MINIMAL) { w = clamp(2.0 * w - 0.5, 0.0, 1.0); }
         if (w == 0.0) {
             if (lod.x == 0.0) { return lens_background(sharp_position); }
-            return textureSampleLevel(frost_scene, frost_linear, uv, lod.x - 1.0).rgb;
+            return textureSampleLevel(frost_scene, frost_linear, uv, 0, lod.x - 1.0).rgb;
         }
     }
-    let coarse = textureSampleLevel(frost_scene, frost_linear, uv, lod.x).rgb;
+    let coarse = textureSampleLevel(frost_scene, frost_linear, uv, 0, lod.x).rgb;
     if (w >= 1.0) { return coarse; }
     if (lod.x == 0.0) { return mix(lens_background(sharp_position), coarse, w); }
-    let fine = textureSampleLevel(frost_scene, frost_linear, uv, lod.x - 1.0).rgb;
+    let fine = textureSampleLevel(frost_scene, frost_linear, uv, 0, lod.x - 1.0).rgb;
     return mix(fine, coarse, w);
 }
 
@@ -810,7 +821,7 @@ fn lens_contact_clear(ctx: LensRearPixel, a: vec3f, b: vec3f, skip: u32, skip_ra
     // Transient solids still block each leg; use their actual profile/clip.
     for (var id = 0u; id < min(u.viewport.z, CHAT_CAPACITY); id++) {
         let pane = u.chat_patches[id];
-        if (pane.half.w == CHAT_SESSION_CARD || pane.half.w == CHAT_TRANSCRIPT_RAISED) {
+        if (pane.half.w == CHAT_SESSION_CARD || chat_scope_applies(pane, 0u) || chat_scope_applies(pane, 1u)) {
             if (chat_segment_hits(pane, a, b, 0.0)) { return false; }
             continue;
         }
@@ -1532,6 +1543,12 @@ fn lens_clipped_rear(ctx: LensRearPixel, softness: LensRearSoft, shape: LensShap
     return sum;
 }
 
+// Oneiron's topbar keeps its solid bevel, T and finite-light R. Its lower
+// straight rim alone omits the narrow rear-wall W band (screen down is -Y).
+fn lens_rear_straight_side_kept(id: u32, oneiron: bool, axis: u32, side: u32) -> bool {
+    return !all(vec4<bool>(id == 3003u, oneiron, axis == 1u, side == 0u));
+}
+
 fn lens_rear_footprint(p: Primitive, shape: LensShape, xy: vec2f, px: vec2f, size: vec2f,
         strength: f32, rough: f32, slot: u32, overlap: u32, indices: vec4u) -> vec3f {
     let half_size = shape.half_size.xy * size.y;
@@ -1571,6 +1588,7 @@ fn lens_rear_footprint(p: Primitive, shape: LensShape, xy: vec2f, px: vec2f, siz
         let b = min(core[tangent], ctx.local[tangent] + half_pixel[tangent]);
         if (a >= b) { continue; }
         for (var i = 0u; i < 2u; i++) {
+            if (!lens_rear_straight_side_kept(p.data.w, ui_style.appearances[0].extra.z == 1.0, axis, i)) { continue; }
             if (cut && axis == 0u && i == 0u) { continue; }
             let side = select(-1.0, 1.0, i == 1u);
             let d = half_size[axis] - side * ctx.local[axis];
@@ -1659,9 +1677,9 @@ fn lens_frost_axis(center: f32, texels: u32, sigma: f32) -> LensFrostAxis {
     return axis;
 }
 
-fn lens_frost_sample(backdrop: texture_2d<f32>, uv: vec2f, size: vec2f, dims: vec2u, level: u32,
+fn lens_frost_sample(backdrop: texture_2d_array<f32>, layer: i32, uv: vec2f, size: vec2f, dims: vec2u, level: u32,
         variance: f32, prefilter: vec2f) -> vec3f {
-    if (all(dims == vec2u(1u))) { return textureLoad(backdrop, vec2i(0), i32(level)).rgb; }
+    if (all(dims == vec2u(1u))) { return textureLoad(backdrop, vec2i(0), layer, i32(level)).rgb; }
     let spacing = size / vec2f(dims);
     // The grouped samples realize the discrete kernel itself: no extra
     // bilinear variance. A small width correction compensates the tapered tail.
@@ -1677,16 +1695,16 @@ fn lens_frost_sample(backdrop: texture_2d<f32>, uv: vec2f, size: vec2f, dims: ve
         var row = vec3f(0.0);
         for (var i = 0u; i < x.count; i++) {
             let a = x.taps[i];
-            row += a.y * textureSampleLevel(backdrop, frost_linear, vec2f(a.x, b.x), f32(level)).rgb;
+            row += a.y * textureSampleLevel(backdrop, frost_linear, vec2f(a.x, b.x), layer, f32(level)).rgb;
         }
         sum += b.y * row;
     }
     return sum / (x.mass * y.mass);
 }
 
-fn lens_blurred_background(backdrop: texture_2d<f32>, p: vec2f, size: vec2f, variance: f32,
-        composer: bool) -> vec3f {
-    if (variance <= 0.0) { return lens_transmission_background(p, size, composer); }
+fn lens_blurred_background(backdrop: texture_2d_array<f32>, layer: i32, p: vec2f, size: vec2f, variance: f32,
+        band: LensSourceBand) -> vec3f {
+    if (variance <= 0.0) { return lens_transmission_background(p, size, band); }
     let uv = (p + 0.5) / size;
     let base = textureDimensions(backdrop);
     var prefilter = lens_frost_step(size, vec2u(size), base);
@@ -1697,8 +1715,8 @@ fn lens_blurred_background(backdrop: texture_2d<f32>, p: vec2f, size: vec2f, var
     let onset = prefilter + (LENS_FROST_MIN_RESIDUAL * LENS_FROST_MIN_RESIDUAL) * spacing * spacing;
     let first_variance = max(onset.x, onset.y);
     if (variance < first_variance) {
-        let filtered = lens_frost_sample(backdrop, uv, size, base, 0u, first_variance, prefilter);
-        return mix(lens_transmission_background(p, size, composer), filtered, variance / first_variance);
+        let filtered = lens_frost_sample(backdrop, layer, uv, size, base, 0u, first_variance, prefilter);
+        return mix(lens_transmission_background(p, size, band), filtered, variance / first_variance);
     }
 
     // Choose by nominal spacing to keep cost bounded, but reconstruct with
@@ -1715,10 +1733,10 @@ fn lens_blurred_background(backdrop: texture_2d<f32>, p: vec2f, size: vec2f, var
             let lo = LENS_FROST_ENTER * h;
             let hi = LENS_FROST_EXIT * h;
             if (variance < hi * hi) {
-                let fine = lens_frost_sample(backdrop, uv, size, dims, i, variance, prefilter);
+                let fine = lens_frost_sample(backdrop, layer, uv, size, dims, i, variance, prefilter);
                 let t = smoothstep(lo * lo, hi * hi, variance);
                 if (t <= 0.0) { return fine; }
-                let coarse = lens_frost_sample(backdrop, uv, size, next, candidate, variance,
+                let coarse = lens_frost_sample(backdrop, layer, uv, size, next, candidate, variance,
                     prefilter + lens_frost_step(size, dims, next));
                 return mix(fine, coarse, t);
             }
@@ -1726,7 +1744,7 @@ fn lens_blurred_background(backdrop: texture_2d<f32>, p: vec2f, size: vec2f, var
         prefilter += lens_frost_step(size, dims, next);
         dims = next;
     }
-    return lens_frost_sample(backdrop, uv, size, dims, candidate, variance, prefilter);
+    return lens_frost_sample(backdrop, layer, uv, size, dims, candidate, variance, prefilter);
 }
 
 fn lens_hdr(c: vec3f) -> vec4f {
@@ -1748,8 +1766,8 @@ fn lens_t_power(node: LensThrough, m: LensThroughMaterial) -> vec3f {
     return (node.power * m.gain) * exp(-m.absorption * node.distance);
 }
 
-fn lens_t_sample(backdrop: texture_2d<f32>, bend: LensBend, m: LensThroughMaterial, size: vec2f,
-        variance: f32, composer: bool, base_material: LensThroughMaterial) -> vec3f {
+fn lens_t_sample(backdrop: texture_2d_array<f32>, layer: i32, bend: LensBend, m: LensThroughMaterial, size: vec2f,
+        variance: f32, band: LensSourceBand, base_material: LensThroughMaterial) -> vec3f {
     var color = vec3f(0.0);
     for (var i = 0u; i < bend.count; i++) {
         let node = bend.nodes[i];
@@ -1762,19 +1780,25 @@ fn lens_t_sample(backdrop: texture_2d<f32>, bend: LensBend, m: LensThroughMateri
         // The center passed the signed wall test. Reconstruct the existing
         // half-texel border correctly even for clear non-media sampling.
         let px = select(clamp(node.pixel, vec2f(0.0), size - 1.0), node.pixel, lens_source.base.w != 0u);
-        color += power * lens_blurred_background(backdrop, px, size, v, composer);
+        color += power * lens_blurred_background(backdrop, layer, px, size, v, band);
     }
     return color;
 }
 
-fn lens_t_backdrop(bend: LensBend, m: LensThroughMaterial, size: vec2f, variance: f32, composer: bool,
+fn lens_t_backdrop(bend: LensBend, m: LensThroughMaterial, size: vec2f, variance: f32, band: LensSourceBand,
         base_material: LensThroughMaterial) -> vec3f {
-    if (composer) { return lens_t_sample(composer_frost, bend, m, size, variance, true, base_material); }
-    return lens_t_sample(frost_scene, bend, m, size, variance, false, base_material);
+    let mask = u32(u.glass_optics.w);
+    if ((mask & band) != 0u) {
+        // Keep the same band for every exit and both mips of a transition.
+        // A lone Topbar uses layer 0; in the dual case it uses layer 1.
+        let layer = select(0, 1, band == SOURCE_TOPBAR && (mask & SOURCE_LOWER) != 0u);
+        return lens_t_sample(composer_frost, layer, bend, m, size, variance, band, base_material);
+    }
+    return lens_t_sample(frost_scene, 0, bend, m, size, variance, band, base_material);
 }
 
 fn lens_transmit(xy: vec2f, px: vec2f, size: vec2f, indices: vec4u,
-        faces: array<LensFace, 4>, depths: array<vec3f, 4>, chat: ChatHit, base: ChatHit, use_replay: bool) -> vec3f {
+        faces: array<LensFace, 4>, depths: array<vec3f, 4>, chat: ChatHit, base: ChatHit, band: LensSourceBand) -> vec3f {
     var throughput = vec3f(1.0);
     var blur_variance = 0.0;
     var primary_z = -1.0e20;
@@ -1830,7 +1854,7 @@ fn lens_transmit(xy: vec2f, px: vec2f, size: vec2f, indices: vec4u,
             p = chat_primitive(chat.surface, chat.shape, u.viewport.w, chat.id);
             front = chat.face;
             shape = chat.shape;
-            sigma = select(bitcast<f32>(u.reserved0[1].z), u.glass_optics.z, use_replay && u.glass_optics.y != 0.0);
+            sigma = select(bitcast<f32>(u.reserved0[1].z), u.glass_optics.z, band == SOURCE_LOWER && u.glass_optics.y != 0.0);
             gain = bitcast<f32>(u.reserved1.x);
             ior_delta = u.glass_optics.x;
         } else {
@@ -1863,7 +1887,7 @@ fn lens_transmit(xy: vec2f, px: vec2f, size: vec2f, indices: vec4u,
             // internal reflection branches and path-length Frost variance.
             let bend = lens_bend(p, shape, xy - p.a.xy, front, ior, px, size, indices, slot, base);
             if (primary) {
-                let sample_color = lens_t_backdrop(bend, optical, size, blur_variance, use_replay, base_material);
+                let sample_color = lens_t_backdrop(bend, optical, size, blur_variance, band, base_material);
                 if (path == 0u) { color = sample_color; }
                 if (path == 1u) { color.r = sample_color.r; }
                 if (path == 2u) { color.b = sample_color.b; }
@@ -1890,7 +1914,7 @@ fn lens_transmit(xy: vec2f, px: vec2f, size: vec2f, indices: vec4u,
     flat.nodes[0] = LensThrough(px, 0.0, 1.0, 0.0);
     flat.count = 1u;
     let air = LensThroughMaterial(vec3f(0.0), 1.0, 0.0);
-    return throughput * lens_t_backdrop(flat, air, size, blur_variance, use_replay, air);
+    return throughput * lens_t_backdrop(flat, air, size, blur_variance, band, air);
 }
 
 // Only two partial silhouettes can add cuts. Full surfaces and any further
@@ -2104,7 +2128,7 @@ fn lens_main(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) t
     // The host disables the lamp atlas on a damage dispatch; FILL reaches every selected lane.
 // @lens:end
     let lens_input = lens_source.base;
-    if (any(lens_source.crop.zw == vec2u(0u)) && lens_input.w != 0u && any(lens_input.yz != vec2u(0u)) &&
+    if (lens_source.crop.z == 0u && lens_source.topbar_crop.z == 0u && lens_input.w != 0u && any(lens_input.yz != vec2u(0u)) &&
             !lens_damage_contains(lens_input.yz, tile.xy) &&
             !lens_damage_contains(u.counts.yz, tile.xy) &&
             !lens_damage_contains(u.reserved1.zw, tile.xy) && !lens_damage_needs_chat(tile_lo, tile_hi)) { return; }
@@ -2260,14 +2284,18 @@ fn lens_main(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) t
     let mixed = mounted_partial || partial != 0u || any(chat.partial != vec2u(0u));
     let split = mixed || seam_pixel;
     let composer_mix = mixed && coverage_overlap == 1u && ui_style.appearances[0].extra.z == 1.0;
-    // One local source per frame. Only a selected foreground receiver inside
-    // the host's display crop can consume it; Frost donors can extend outside.
+    // Two measured crops of one current-frame source. Each receiver consumes
+    // the source only under its own guide; the wall samples still see native XY.
     let foreground_id = u32(u.glass_optics.y);
     let crop = lens_source.crop;
+    let bar = lens_source.topbar_crop;
     let inside_crop = all(gid.xy >= crop.xy) && all(gid.xy < crop.xy + crop.zw);
-    let foreground_source = foreground_id != 0u && has_mounted && inside_crop && lens_replay_source();
+    let lower_source = lens_replay_crop(crop) && lens_replay_atlas();
+    let foreground_source = foreground_id != 0u && has_mounted && inside_crop && lower_source;
     let composer_source = foreground_id == 0u && (coverage_overlap & 1u) != 0u &&
-        ui_style.appearances[0].extra.z == 1.0 && lens_replay_source();
+        ui_style.appearances[0].extra.z == 1.0 && lower_source;
+    let bar_source = (coverage_overlap & 8u) != 0u && all(gid.xy >= bar.xy) && all(gid.xy < bar.xy + bar.zw) &&
+        lens_replay_crop(bar) && lens_replay_atlas();
     // Only wholly covered footprints enter the through-path rule. A steep
     // L4 flank can turn the internal ray onto a different exit/bounce within
     // a pixel. At d = -0.20·edge the circular section reaches n.z ≈ 0.80;
@@ -2310,11 +2338,11 @@ fn lens_main(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) t
     var wall_count = 0u;
     var chat_partial = chat.partial;
     // Mount first, then structural walls, then ordinary chat paint order.
-    if (mounted_partial && (!mounted.scoped_partial || any(mounted.authored_partial != vec2u(0u)))) {
+    if (mounted_partial && (mounted.scoped_partial == 0u || any(mounted.authored_partial != vec2u(0u)))) {
         var p = mounted.surface;
         var shape = mounted.shape;
-        if (mounted.scoped_partial) {
-            // The difference uses the structural 3000 wall below. Don't
+        if (mounted.scoped_partial != 0u) {
+            // The difference uses the structural scope wall below. Don't
             // spend a second wall on an authored slab that covers the pixel.
             let group = select(0u, 1u, mounted.authored_partial.y != 0u);
             p = u.chat_patches[group * 32u + firstLeadingBit(mounted.authored_partial[group])];
@@ -2412,6 +2440,9 @@ fn lens_main(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) t
     var rows = 1u;
     var y = xy.y;
     var spans: array<vec2f, 2>;
+    var scope_spans: array<vec2f, CHAT_SCOPE_COUNT>;
+    var bar_replay_weight = 0.0;
+    var other_t = false;
     // Sweep sparse intervals without nesting/copying the optics body. Two
     // walls give at most five Y bands × six X cells (including the seam).
     // A lone curved wall instead uses two Gauss rows inside its projection.
@@ -2425,16 +2456,20 @@ fn lens_main(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) t
     for (var i = 0u; i < wall_count; i++) {
         if (walls[i].shape.clipped) { split_limit = 126u; }
     }
-    // With two walls, also split the Composer chord at the raised clip
-    // walls. These cuts keep small corner slivers in the positive area rule.
-    let scope_bands = mounted.scoped_partial && wall_count == 2u;
-    var composer_cut: ChatComposerClip;
-    if (scope_bands) {
-        composer_cut = chat_composer_clip();
-        // Two authored silhouettes (up to eight events each) plus the scope
-        // against the raised walls (up to eight) with two rows and six cells.
-        split_limit = 300u;
+    // Scope edges split both axes even if the authored walls already fill
+    // both slots. The topbar rectangle adds at most two cuts on either axis.
+    let topbar_cut = (mounted.scoped_partial & 2u) != 0u;
+    let scope_bits = select(0u, mounted.scoped_partial, topbar_cut || wall_count == 2u);
+    var scope_clips: array<ChatComposerClip, CHAT_SCOPE_COUNT>;
+    for (var scope = 0u; scope < CHAT_SCOPE_COUNT; scope++) {
+        if ((scope_bits & (1u << scope)) != 0u) { scope_clips[scope] = chat_scope(scope); }
     }
+    if ((scope_bits & 1u) != 0u) { split_limit = 300u; }
+    // A rectangular scope partial must visit both sides of the exact cut,
+    // including when the one-wall rule would choose a roll-oriented grid.
+    // An additional rectangle gives at most two Y events and two X cells;
+    // 800 bounds the original two-wall + Composer + rectangle subdivision.
+    if (topbar_cut) { split_limit = 800u; edge_rule.rows = 0u; }
     let limit = select(select(1u, split_limit, split), 2u + edge_rule.rows * (edge_rule.cols + 2u), edge_rule.rows != 0u);
     var edge_cursor = LensEdgeCursor(vec2f(0.0), vec2f(edge_rule.tangent.x), limit);
     // One cursor per pixel; call for every column in order, even on misses.
@@ -2458,11 +2493,17 @@ fn lens_main(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) t
                         y1 = lens_next_cut(y0, y1, w.y);
                         y1 = lens_clipped_next_cut(w.center, w.shape, w.lo, w.hi, y0, y1, 1u);
                     }
-                    if (scope_bands) {
-                        y1 = lens_silhouette_next_cut(composer_cut.center, composer_cut.shape, pixel_lo, pixel_hi, y0, y1);
-                        y1 = lens_silhouette_next_cut(composer_cut.center, composer_cut.shape, walls[0].lo, walls[0].hi, y0, y1);
+                    for (var scope = 0u; scope < CHAT_SCOPE_COUNT; scope++) {
+                        let clip = scope_clips[scope];
+                        if (!clip.live) { continue; }
+                        let band_y = lens_coverage_span(clip.center, clip.shape, pixel_lo, pixel_hi, 1u);
+                        y1 = lens_next_cut(y0, y1, band_y);
+                        y1 = lens_silhouette_next_cut(clip.center, clip.shape, pixel_lo, pixel_hi, y0, y1);
+                        if (wall_count != 0u) {
+                            y1 = lens_silhouette_next_cut(clip.center, clip.shape, walls[0].lo, walls[0].hi, y0, y1);
+                        }
                     }
-                    rows = select(1u, 2u, (scope_bands && !composer_cut.shape.clipped) ||
+                    rows = select(1u, 2u, (scope_clips[0].live && !scope_clips[0].shape.clipped) ||
                         (wall_count == 1u && walls[0].curved && y0 >= walls[0].y.x && y1 <= walls[0].y.y));
                     row = 0u;
                 }
@@ -2477,10 +2518,19 @@ fn lens_main(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) t
                         spans[i] = lens_coverage_span(w.center, w.shape, vec2f(w.lo.x, y), vec2f(w.hi.x, y), 0u);
                     }
                 }
+                for (var scope = 0u; scope < CHAT_SCOPE_COUNT; scope++) {
+                    let clip = scope_clips[scope];
+                    if (clip.live) {
+                        scope_spans[scope] = lens_coverage_span(clip.center, clip.shape, vec2f(pixel_lo.x, y), vec2f(pixel_hi.x, y), 0u);
+                    }
+                }
             }
             var x1 = pixel_hi.x;
             if (seam_pixel && x0 < joined.seam) { x1 = joined.seam; }
             for (var i = 0u; i < wall_count; i++) { x1 = lens_next_cut(x0, x1, spans[i]); }
+            for (var scope = 0u; scope < CHAT_SCOPE_COUNT; scope++) {
+                if (scope_clips[scope].live) { x1 = lens_next_cut(x0, x1, scope_spans[scope]); }
+            }
             weight = (x1 - x0) * (y1 - y0) * inv_area / f32(rows);
             point = vec2f(mix(x0, x1, 0.5), y);
             x0 = x1;
@@ -2534,16 +2584,18 @@ fn lens_main(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) t
         }
         // Select by this tap's front owner after reverse paint order and
         // structural depth resolution. Keep every existing T stack term.
-        var use_replay = false;
-        if (composer_mix || composer_source || foreground_source) {
+        var band = SOURCE_WALL;
+        if (composer_mix || composer_source || foreground_source || bar_source) {
             let chat_front = chat_in_front(sample_chat, z_max);
             let composer_front = owner == 0u && !chat_front;
             let use_foreground = foreground_source && chat_front && sample_chat.id == foreground_id &&
                 sample_chat.surface.half.w == CHAT_FOREGROUND;
             let use_stacked = composer_source && inside_crop && coverage_overlap == 1u && owner == 0u &&
-                chat_front && sample_chat.surface.half.w == CHAT_FOREGROUND && lens_raised(sample_chat);
-            use_replay = (composer_source && composer_front) || use_stacked || use_foreground;
-            if (use_foreground) { foreground_weight += weight; }
+                chat_front && !chat_scope_applies(sample_chat.surface, 0u) && lens_raised(sample_chat);
+            let use_bar = bar_source && owner == 3u && !chat_front;
+            if ((composer_source && composer_front) || use_stacked || use_foreground) { band = SOURCE_LOWER; }
+            if (use_bar) { band = SOURCE_TOPBAR; bar_replay_weight += weight; }
+            if (use_foreground || use_bar) { foreground_weight += weight; }
             if (use_stacked) { stacked_replay_weight += weight; }
             if (composer_mix) {
                 if (chat_front) { transient_weight += weight; }
@@ -2561,12 +2613,13 @@ fn lens_main(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) t
             if (hit.face.covered && hit.surface.half.w == 0.0 && hit.surface.center.z + hit.surface.half.z + LENS_Z_EPS <
                 sample_chat.surface.center.z - sample_chat.surface.half.z) { base = hit; }
         }
-        let t = lens_transmit(point, position, size, indices, faces, depths, sample_chat, base, use_replay);
+        other_t = other_t || (band != SOURCE_TOPBAR && weight > 0.0);
+        let t = lens_transmit(point, position, size, indices, faces, depths, sample_chat, base, band);
         transmitted += weight * t;
         if (composer_source && composer_mix) {
             var scene_t = t;
             if (owner == 4u && !sample_chat.face.covered) {
-                scene_t = lens_transmission_background(position, size, true);
+                scene_t = lens_transmission_background(position, size, SOURCE_LOWER);
             }
             transmitted_with_air += weight * scene_t;
         }
@@ -2683,6 +2736,12 @@ fn lens_main(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) t
             if (display_key < COMPOSER_MIX || stacked_replay_weight > 0.0) { transmitted = transmitted_with_air; }
         }
         reflection.a = clamp(transient_weight, 0.0, 1.0);
+    }
+    if (bar_replay_weight > 0.0) {
+        // Full replay gets a categorical flat key distinct from wallpaper.
+        // Protect partially covered or bevel pixels from all spatial donors.
+        let full_bar_key = select(-0.5, 128.0 + display_key, display_key > 0.0);
+        display_key = select(full_bar_key, -0.75, other_t);
     }
     textureStore(out_color, pixel, vec4f(lens_hdr(transmitted + reflected).rgb, display_key));
     textureStore(out_reflection, pixel, reflection);

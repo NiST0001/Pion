@@ -1,21 +1,24 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
-import { lstat, open, readdir, readlink, realpath, unlink } from 'node:fs/promises'
-import { isAbsolute, resolve, sep } from 'node:path'
+import { constants, lstatSync, realpathSync, statSync, type BigIntStats } from 'node:fs'
+import { lstat, open, readdir, readlink, realpath, rename, unlink } from 'node:fs/promises'
+import { dirname, isAbsolute, resolve, sep } from 'node:path'
 import type { CommandRunner } from '../../../main/command-runner'
-import type { GitService } from '../../../main/git-service'
+import { readGitConflictBytes, type ConflictPreview, type GitService } from '../../../main/git-service'
+import { MAX_CONFLICT_TEXT } from '../../../main/git/constants'
 import { parseGitWorktrees } from '../../../main/git'
+import { parsePorcelainV2 } from '../../../main/git/parsers'
 import { withReadonlyGitRunner, type ReadonlyGitRunner, type GitProcessOptions } from '../../../main/git/process'
-import type { NativeP4GitPorts } from './git'
-import type { NativeGitMutationArgs, NativeGitWorktreeArgs, NativeGitWorktreeOperation, NativeGitSelectionArgs } from '../../../shared/desktop-protocol/native-p4-git'
+import type { NativeGitConflictIntent, NativeGitConflictWrite, NativeP4GitPorts } from './git'
+import { NATIVE_GIT_CONFLICT_TEXT_BYTES, type NativeGitConflictArgs, type NativeGitSnapshot, type NativeGitMutationArgs, type NativeGitWorktreeArgs, type NativeGitWorktreeOperation, type NativeGitSelectionArgs } from '../../../shared/desktop-protocol/native-p4-git'
 import { GIT_COMMIT_TREE_PAGE_SIZE } from '../../../shared/git-commit-tree'
 import { GitMetadataCloseUnknown } from '../../../main/git/commit-tree'
-import { invokeNativeWorktreeLifecycle, type NativeWorktreeLifecyclePort } from './worktrees'
+import { invokeNativeWorktreeLifecycle, NativeWorktreeLifecycleCloseUnknown, type NativeWorktreeLifecyclePort } from './worktrees'
 import { NativeWorktreeHookCloseUnknown, takeNativeWorktreeClosedFailure } from './worktree-helper'
 
 const ENV = Object.freeze({ GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', GIT_LITERAL_PATHSPECS: '1' })
 const CONFIG = ['--no-lazy-fetch', '--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'diff.external=', '-c', 'core.hooksPath=/dev/null']
 const FILTER_QUERY = ['config', '--null', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process|required)$']
+const OPERATION_STATE = ['MERGE_HEAD', 'MERGE_MSG', 'MERGE_MODE', 'MERGE_AUTOSTASH', 'AUTO_MERGE', 'ORIG_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer']
 const READS = new Set(['rev-parse', 'status', 'ls-files', 'diff', 'for-each-ref', 'worktree', 'config'])
 const HASH = '(?:[0-9a-f]{40}|[0-9a-f]{64})'
 const HISTORY_READS = new Set(['symbolic-ref', 'show-ref', 'cat-file', 'log'])
@@ -46,16 +49,23 @@ function historyArgs(args: string[], input: string | Buffer | undefined): boolea
       `--format=${COMMIT_FORMAT}`, `--max-count=${GIT_COMMIT_TREE_PAGE_SIZE + 1}`, skip, '--stdin'])
 }
 const digest = (value: string | Buffer): string => createHash('sha256').update(value).digest('hex')
+const inode = (s: BigIntStats): string => `${s.dev}:${s.ino}`
+const fileVersion = (s: BigIntStats): string => `${inode(s)}:${s.mode}:${s.size}:${s.mtimeNs}`
+const entryStamp = (s?: BigIntStats): string => s ? `${fileVersion(s)}:${s.ctimeNs}` : 'missing'
+const entry = (path: string) => lstatSync(path, { bigint: true, throwIfNoEntry: false })
+const missing = (error: unknown): boolean => (error as NodeJS.ErrnoException)?.code === 'ENOENT'
+type ConflictSourceFacts = { recheckAdmin(): Promise<void>; files: ReadonlyMap<string, string> }
 const exact = (cwd: string): void => {
   if (!isAbsolute(cwd) || resolve(cwd) !== cwd || cwd.includes('\0')) throw new Error('Exact Git cwd required')
 }
 
 /** Central owns both injected services. This adapter drains only its own reads.
- * CommandRunner exposes UTF-8 chunks: non-UTF8 output is explicitly unsupported.
+ * Metadata uses UTF-8 chunks. Conflict stage objects use byte-preserving stdout.
  * History reuses main/git's original snapshot/ref/revision pagination through the
  * same scoped runner, with fixed read argv and bounded hash-only stdin. */
 export function createNativeP4GitSource(options: {
-  git: Pick<GitService, 'getStatus' | 'getDiff' | 'getCommitTree'> & Partial<Pick<GitService, 'stagePaths' | 'unstagePaths' | 'commit' | 'discardPaths'>> & {
+  git: Pick<GitService, 'getStatus' | 'getDiff' | 'getCommitTree'> & Partial<Pick<GitService,
+    'stagePaths' | 'unstagePaths' | 'commit' | 'discardPaths' | 'readConflict' | 'resolveConflict' | 'continueOperation' | 'abortOperation'>> & {
     applySelection?(request: Parameters<GitService['applySelection']>[0], nativeGuard?: () => Promise<void>): ReturnType<GitService['applySelection']>
   }
   /** Pure current-policy / actual backend and lifecycle checks. Missing gates close writes. */
@@ -94,35 +104,45 @@ export function createNativeP4GitSource(options: {
       || (args[0] === 'worktree' && !sameArgs(args.slice(1), ['list', '--porcelain', '-z'])) || processOptions.input !== undefined)) {
       throw new Error('Unsupported offline Git command')
     }
-    const filters: string[] = []
-    if (args[0] === 'status' || args[0] === 'diff') {
-      const keys = (await command(cwd, FILTER_QUERY, { allowExitCodes: [0, 1] })).toString('utf8').split('\0').filter(Boolean)
-      const names = new Set<string>()
-      for (const key of keys) {
-        const match = /^filter\.([A-Za-z0-9._-]+)\.(?:clean|smudge|process|required)$/i.exec(key)
-        if (!match) throw new Error('Unsupported Git filter configuration')
-        names.add(match[1])
-      }
-      for (const name of names) for (const [key, value] of [['clean', ''], ['smudge', ''], ['process', ''], ['required', 'false']]) filters.push('-c', `filter.${name}.${key}=${value}`)
-    }
+    const filters = args[0] === 'status' || args[0] === 'diff' ? await disabledFilters(cwd) : []
     const argv = [...CONFIG, ...filters, args[0], ...(args[0] === 'diff' ? ['--no-ext-diff', '--no-textconv', '--ignore-submodules=all'] : args[0] === 'status' ? ['--ignore-submodules=all'] : []), ...args.slice(1)]
     return executeCommand(cwd, argv, processOptions)
   }
+  async function disabledFilters(cwd: string): Promise<string[]> {
+    const keys = (await command(cwd, FILTER_QUERY, { allowExitCodes: [0, 1] })).toString('utf8').split('\0').filter(Boolean)
+    const names = new Set<string>()
+    for (const key of keys) {
+      const match = /^filter\.([A-Za-z0-9._-]+)\.(?:clean|smudge|process|required)$/i.exec(key)
+      if (!match) throw new Error('Unsupported Git filter configuration')
+      names.add(match[1])
+    }
+    return [...names].flatMap(name => [['clean', ''], ['smudge', ''], ['process', ''], ['required', 'false']]
+      .flatMap(([key, value]) => ['-c', `filter.${name}.${key}=${value}`]))
+  }
   // Reads and explicitly scoped writes share the exact actual-close/stdio pipeline.
-  async function executeCommand(cwd: string, argv: string[], processOptions: GitProcessOptions, closed?: (success: boolean) => void): Promise<Buffer> {
+  async function executeCommand(cwd: string, argv: string[], processOptions: GitProcessOptions, closed?: (success: boolean) => void,
+    output?: 'raw-stage' | 'literal-index'): Promise<Buffer> {
     let stdout = '', stderr = '', bytes = 0, overflow = false
+    const raw: Buffer[] = []
+    const count = (length: number) => {
+      bytes += length
+      // CommandRunner requests termination on callback failure and joins actual close.
+      if (bytes > 32 * 1024 * 1024) { overflow = true; throw new Error('Git output exceeds shared budget') }
+    }
     const result = await options.runner.run(`native-p4-git-${randomUUID()}`, {
-      executable: 'git', args: argv, cwd, timeoutMs: processOptions.timeoutMs ?? 30_000, env: { ...processOptions.env, ...ENV },
+      executable: 'git', args: argv, cwd, timeoutMs: processOptions.timeoutMs ?? 30_000,
+      env: { ...processOptions.env, ...ENV, ...(output === 'literal-index' ? { GIT_LITERAL_PATHSPECS: '0' } : {}) },
       ...(processOptions.input !== undefined ? { input: processOptions.input } : {})
     }, chunk => {
       if (overflow) return
-      bytes += Buffer.byteLength(chunk.text)
-      // CommandRunner catches callback failure, requests termination, then waits
-      // for original child/stdin/stdio close; never a logical-stop receipt.
-      if (bytes > 32 * 1024 * 1024) { overflow = true; throw new Error('Git output exceeds shared budget') }
+      count(Buffer.byteLength(chunk.text))
       if (chunk.stream === 'stdout') stdout += chunk.text
       else stderr += chunk.text
-    }).catch(error => {
+    }, output === 'raw-stage' ? chunk => {
+      if (overflow) return
+      count(chunk.byteLength)
+      raw.push(chunk)
+    } : undefined).catch(error => {
       quarantined = true
       pending.add(unknown)
       throw error
@@ -134,7 +154,7 @@ export function createNativeP4GitSource(options: {
     }
     closed?.(result.exitCode === 0 && !result.cancelled && !result.timedOut && !result.spawnError && !result.signal)
     live()
-    if (overflow || stdout.includes('\ufffd') || stderr.includes('\ufffd')) throw new Error('Unsupported Git output encoding or size')
+    if (overflow || stdout.includes('\ufffd') || stderr.includes('\ufffd') || (output === 'raw-stage' && stdout)) throw new Error('Unsupported Git output encoding or size')
     if (result.cancelled || result.timedOut || result.spawnError || result.signal || !(processOptions.allowExitCodes ?? [0]).includes(result.exitCode ?? -1)) {
       // Preserve the original commit-tree exitOne contract. Nonempty stderr,
       // timeout/cancel/stream failures always remain errors, including exit 1.
@@ -143,7 +163,7 @@ export function createNativeP4GitSource(options: {
         killed: result.cancelled || result.timedOut || Boolean(result.spawnError), signal: result.signal
       })
     }
-    return Buffer.from(stdout)
+    return output === 'raw-stage' ? Buffer.concat(raw) : Buffer.from(stdout)
   }
   const boundCommand = (cwd: string): ReadonlyGitRunner => (actual, args, processOptions) => {
     if (actual !== cwd) throw new Error('Git helper changed the requested root')
@@ -167,32 +187,32 @@ export function createNativeP4GitSource(options: {
     if (!records.length || !seen.has(cwd)) throw new Error('Git worktree registration missing')
     return { raw, records }
   }
-  async function fileStamp(path: string): Promise<string> {
+  async function readOrdinary<T>(path: string, before: BigIntStats, read: (fd: Awaited<ReturnType<typeof open>>) => Promise<T>): Promise<T> {
+    const fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    heldHandles.add(fd)
+    try {
+      if (!before.isFile() || entryStamp(await fd.stat({ bigint: true })) !== entryStamp(before)) throw new Error('Git file identity changed')
+      const value = await read(fd)
+      if (entryStamp(await fd.stat({ bigint: true })) !== entryStamp(before)) throw new Error('Git file changed')
+      return value
+    } finally { await closeOwned(fd) }
+  }
+  async function fileStamp(path: string, allowSpecial = false): Promise<string> {
     const before = await lstat(path, { bigint: true })
-    const stamp = (s: typeof before): string => `${s.dev}:${s.ino}:${s.mode}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`
     let content: string
     if (before.isSymbolicLink()) content = `link:${await readlink(path)}`
     else if (before.isFile()) {
-      const fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-      heldHandles.add(fd)
-      try {
-        if (stamp(await fd.stat({ bigint: true })) !== stamp(before)) throw new Error('Git file identity changed')
+      content = await readOrdinary(path, before, async fd => {
         const hash = createHash('sha256')
         for await (const chunk of fd.createReadStream({ autoClose: false })) hash.update(chunk)
-        content = hash.digest('hex')
-        if (stamp(await fd.stat({ bigint: true })) !== stamp(before)) throw new Error('Git file changed')
-      } finally {
-        try { await fd.close(); heldHandles.delete(fd) } catch (error) {
-          quarantined = true; pending.add(unknown)
-          throw error
-        }
-      }
+        return hash.digest('hex')
+      })
     } else if (before.isDirectory()) {
       if (process.platform !== 'linux') throw new Error('Native directory source requires Linux no-follow directory handles')
       const fd = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
       heldHandles.add(fd)
       try {
-        if (stamp(await fd.stat({ bigint: true })) !== stamp(before)) throw new Error('Git directory identity changed')
+        if (entryStamp(await fd.stat({ bigint: true })) !== entryStamp(before)) throw new Error('Git directory identity changed')
         const anchored = `/proc/self/fd/${fd.fd}`
         const entries = (await readdir(anchored)).sort()
         const hash = createHash('sha256')
@@ -203,9 +223,10 @@ export function createNativeP4GitSource(options: {
         if (JSON.stringify(entries) !== JSON.stringify((await readdir(anchored)).sort())) throw new Error('Git ignored directory changed')
         content = `directory:${hash.digest('hex')}`
       } finally { await closeOwned(fd) }
-    } else throw new Error('Git special source unsupported')
-    if (stamp(await lstat(path, { bigint: true })) !== stamp(before)) throw new Error('Git source changed')
-    return `${stamp(before)}:${content}`
+    } else if (allowSpecial) content = 'special' // Stamp identity/mode without opening devices, FIFOs or sockets.
+    else throw new Error('Git special source unsupported')
+    if (entryStamp(await lstat(path, { bigint: true })) !== entryStamp(before)) throw new Error('Git source changed')
+    return `${entryStamp(before)}:${content}`
   }
   async function closeOwned(fd: Awaited<ReturnType<typeof open>>): Promise<void> {
     try { await fd.close(); heldHandles.delete(fd) }
@@ -230,7 +251,48 @@ export function createNativeP4GitSource(options: {
       if (failed) throw failed.reason
     }
   }
-  const workingStamp = (cwd: string, path: string): Promise<string> => anchoredPath(cwd, path, fileStamp)
+  const workingStamp = (cwd: string, path: string, allowSpecial = false): Promise<string> => anchoredPath(cwd, path, anchored => fileStamp(anchored, allowSpecial))
+  function assertWorkingParent(parent: string, identity: string): void {
+    const current = entry(parent)
+    if (!current?.isDirectory() || inode(current) !== identity || realpathSync(parent) !== parent) {
+      throw new Error('Conflict parent identity changed')
+    }
+  }
+  function assertAnchoredParent(anchored: string, target: string): string {
+    const identity = inode(statSync(dirname(anchored), { bigint: true }))
+    assertWorkingParent(dirname(target), identity)
+    return identity
+  }
+  // Read or inspect only relative to held directory handles. Recheck the
+  // ordinary path after closing them, and again just before add if applicable.
+  async function inspectConflictWorking<T>(cwd: string, target: string, stamp: string,
+    inspect: (before: BigIntStats | undefined, anchored?: string) => Promise<T>) {
+    let entered = false, observed: BigIntStats | undefined, parentIdentity: string | undefined
+    let value: T
+    try {
+      value = await anchoredPath(cwd, target, async (anchored, identity) => {
+        entered = true
+        if (identity !== stamp) throw new Error('Conflict root identity changed')
+        parentIdentity = assertAnchoredParent(anchored, target)
+        observed = entry(anchored)
+        const result = await inspect(observed, anchored)
+        assertAnchoredParent(anchored, target)
+        if (entryStamp(entry(anchored)) !== entryStamp(observed)) throw new Error('Conflict working file changed; refresh review')
+        return result
+      })
+    } catch (error) {
+      if (entered || !missing(error)) throw error
+      // Only a missing ancestor (before inspecting the leaf) is an absent file.
+      value = await inspect(undefined)
+    }
+    const recheck = () => {
+      if (parentIdentity) assertWorkingParent(dirname(target), parentIdentity)
+      else if (entry(dirname(target))) throw new Error('Conflict missing parent changed; refresh review')
+      if (entryStamp(entry(target)) !== entryStamp(observed)) throw new Error('Conflict working file changed; refresh review')
+    }
+    recheck()
+    return { value, recheck }
+  }
   async function noFollowParents(cwd: string, path: string): Promise<void> {
     if (!path.startsWith(cwd + sep)) throw new Error('Git path outside root')
     let parent = cwd
@@ -240,7 +302,7 @@ export function createNativeP4GitSource(options: {
       if (!stat.isDirectory() || stat.isSymbolicLink() || await realpath(parent) !== parent) throw new Error('Git source symlink ancestor refused')
     }
   }
-  async function capture(cwd: string) {
+  async function capture(cwd: string, retainFacts?: (facts: ConflictSourceFacts) => void) {
     exact(cwd)
     if (await realpath(cwd) !== cwd || line(await text(cwd, ['rev-parse', '--show-toplevel'])) !== cwd) throw new Error('Canonical Git root required')
     const root = await lstat(cwd, { bigint: true })
@@ -257,13 +319,14 @@ export function createNativeP4GitSource(options: {
     // including empty directories; symlinks retain link text and stay untraversed.
     const ignoredDirectories = before[1].split('\0').filter(token => token.startsWith('! ') && token.endsWith('/')).map(token => token.slice(2, -1))
     const names = [...new Set([...((before[4] + before[5]).split('\0').filter(Boolean)), ...ignoredDirectories])].sort()
+    const conflicts = new Set(parsePorcelainV2(before[1]).files.filter(file => file.conflicted).map(file => resolve(cwd, file.path)))
     const fileReceipts = new Map<string, string>()
     for (const name of names) {
       const path = resolve(cwd, name)
       if (!path.startsWith(cwd + sep) || name.split('/').includes('..')) throw new Error('Unsafe Git source path')
       // Missing tracked parents remain missing; symlink ancestors are never read.
       let value: string
-      try { value = await workingStamp(cwd, path) } catch (error) {
+      try { value = await workingStamp(cwd, path, conflicts.has(path)) } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
         value = 'missing'
       }
@@ -272,27 +335,257 @@ export function createNativeP4GitSource(options: {
     }
     const indexPath = line(await text(cwd, ['rev-parse', '--path-format=absolute', '--git-path', 'index']))
     exact(indexPath)
-    async function indexReceipt(): Promise<string> {
-      try { return await fileStamp(indexPath) } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-        return 'unborn-index'
+    const gitDir = line(await text(cwd, ['rev-parse', '--absolute-git-dir']))
+    exact(gitDir)
+    if (await realpath(gitDir) !== gitDir) throw new Error('Canonical Git metadata directory required')
+    async function adminReceipt(): Promise<string> {
+      const dir = await lstat(gitDir, { bigint: true })
+      if (!dir.isDirectory() || dir.isSymbolicLink()) throw new Error('Git metadata directory unavailable')
+      const stamps = [`${gitDir}\0${dir.dev}:${dir.ino}`]
+      for (const path of [indexPath, ...OPERATION_STATE.map(marker => resolve(gitDir, marker))]) {
+        try {
+          if ((await lstat(path)).isSymbolicLink()) throw new Error('Git operation metadata symlink refused')
+          stamps.push(await fileStamp(path))
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+          stamps.push('missing')
+        }
       }
+      return JSON.stringify(stamps)
     }
-    const indexBefore = await indexReceipt()
-    hash.update(indexBefore)
+    const adminBefore = await adminReceipt()
+    hash.update(adminBefore)
     for (const [path, expected] of fileReceipts) {
       let actual: string
-      try { actual = await workingStamp(cwd, path) } catch (error) {
+      try { actual = await workingStamp(cwd, path, conflicts.has(path)) } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
         actual = 'missing'
       }
       if (actual !== expected) throw new Error('Git file changed during capture')
     }
     const after = await metadata()
-    if (indexBefore !== await indexReceipt()) throw new Error('Git index changed during capture')
+    if (adminBefore !== await adminReceipt()) throw new Error('Git index or operation changed during capture')
     const rootAfter = await lstat(cwd, { bigint: true })
     if (JSON.stringify(before) !== JSON.stringify(after) || root.dev !== rootAfter.dev || root.ino !== rootAfter.ino || await realpath(cwd) !== cwd) throw new Error('Git source changed during capture')
+    retainFacts?.({ files: fileReceipts, async recheckAdmin() {
+      if (adminBefore !== await adminReceipt()) throw new Error('Git index or operation changed before conflict publication')
+    } })
     return { root: cwd, stamp: digest(`${cwd}\0${root.dev}:${root.ino}`), revision: hash.digest('hex') }
+  }
+  const conflictPathGuard = (cwd: string, path: string, ordinaryWorkingFile: boolean): void => {
+    const selected = resolve(cwd, path)
+    if (!selected.startsWith(cwd + sep) || selected !== `${cwd}${sep}${path}`) throw new Error('Conflict path outside selected root')
+    try {
+      let parent = cwd
+      for (const part of path.split('/').slice(0, -1)) {
+        parent = resolve(parent, part)
+        const stat = lstatSync(parent)
+        if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Conflict symlink ancestor refused')
+      }
+      if (ordinaryWorkingFile) {
+        const stat = lstatSync(selected)
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > NATIVE_GIT_CONFLICT_TEXT_BYTES) throw new Error('Conflict preview requires a bounded ordinary working file')
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+  function conflictGuard(cwd: string, args: NativeGitSnapshot, assertCaptured: () => void): void {
+    live(); exact(cwd); assertCaptured()
+    const root = lstatSync(cwd, { bigint: true })
+    if (args.root !== cwd || realpathSync(cwd) !== cwd || !root.isDirectory() || digest(`${cwd}\0${root.dev}:${root.ino}`) !== args.stamp) {
+      throw new Error('Git conflict root identity changed')
+    }
+  }
+  async function verifyConflictSource(cwd: string, args: NativeGitSnapshot, retainFacts?: (facts: ConflictSourceFacts) => void): Promise<void> {
+    const source = await capture(cwd, retainFacts)
+    if (source.root !== args.root || source.stamp !== args.stamp || source.revision !== args.revision) throw new Error('Git conflict source stale')
+  }
+  const conflictCommand = (cwd: string, path: string | undefined, guard: () => void): ReadonlyGitRunner => async (actual, argv, processOptions) => {
+    if (actual !== cwd || processOptions.input !== undefined) throw new Error('Unsupported Git conflict read')
+    guard()
+    let result: Buffer
+    if (path && sameArgs(argv, ['ls-files', '--unmerged', '-z', '--', `:(literal)${path}`])) {
+      result = await executeCommand(cwd, [...CONFIG, ...argv], processOptions, undefined, 'literal-index')
+    } else if (path && [1, 2, 3].some(stage => sameArgs(argv, ['cat-file', '-s', `:${stage}:${path}`]))) {
+      result = await executeCommand(cwd, [...CONFIG, ...argv], processOptions)
+    } else if (path && [1, 2, 3].some(stage => sameArgs(argv, ['show', `:${stage}:${path}`]))) {
+      result = await executeCommand(cwd, [...CONFIG, 'show', '--no-ext-diff', '--no-textconv', argv[1]], processOptions, undefined, 'raw-stage')
+    } else {
+      const statusRead = sameArgs(argv, ['rev-parse', '--show-toplevel'])
+        || (argv.length === 3 && argv[0] === 'rev-parse' && argv[1] === '--git-path' && OPERATION_STATE.includes(argv[2]))
+        || sameArgs(argv, ['status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all'])
+        || sameArgs(argv, ['ls-files', '--stage', '-z'])
+        || sameArgs(argv, ['diff', '--numstat', '-z', '--no-ext-diff', '--no-textconv'])
+        || sameArgs(argv, ['diff', '--cached', '--numstat', '-z', '--no-ext-diff', '--no-textconv'])
+      if (!statusRead) throw new Error('Unsupported Git conflict read')
+      result = await command(cwd, argv, processOptions)
+    }
+    guard()
+    return result
+  }
+  async function readConflict(cwd: string, args: NativeGitConflictArgs, assertCaptured: () => void) {
+    if (!options.git.readConflict) throw new Error('Original Git conflict read unavailable')
+    const guard = () => { conflictGuard(cwd, args, assertCaptured); conflictPathGuard(cwd, args.path, false) }
+    guard()
+    const target = resolve(cwd, args.path)
+    let files: ConflictSourceFacts['files'] | undefined
+    let recheckWorking: (() => void) | undefined
+    await verifyConflictSource(cwd, args, facts => { files = facts.files })
+    guard()
+    const result = await withReadonlyGitRunner(conflictCommand(cwd, args.path, guard), () => options.git.readConflict!(cwd, args.path, async (root, path) => {
+      const expected = files?.get(target)
+      if (root !== cwd || path !== args.path || expected === undefined) throw new Error('Conflict working read lacks its captured source')
+      guard()
+      const { value, recheck } = await inspectConflictWorking<ConflictPreview>(cwd, target, args.stamp, async (before, anchored) => {
+        if (!before && expected === 'missing') return {}
+        if (!before || !anchored || !expected.startsWith(`${entryStamp(before)}:`)) throw new Error('Conflict working source stale')
+        if (!before.isFile()) return { binary: true }
+        if (before.size > BigInt(MAX_CONFLICT_TEXT)) return { truncated: true }
+        const bytes = await readOrdinary(anchored, before, fd => readGitConflictBytes(fd, Number(before.size)))
+        if (`${entryStamp(before)}:${digest(bytes)}` !== expected) throw new Error('Conflict working source stale')
+        return { bytes }
+      })
+      guard(); recheck()
+      recheckWorking = recheck
+      return value
+    }))
+    guard(); recheckWorking?.()
+    return result
+  }
+  async function mutateConflict(cwd: string, intent: NativeGitConflictIntent, assertCaptured: () => void): Promise<NativeGitConflictWrite> {
+    const { operation, args } = intent
+    const selection = intent.operation === 'resolveConflict' ? intent.args : undefined
+    const guard = () => {
+      conflictGuard(cwd, args, assertCaptured); mutationReady(cwd)
+      if (selection) conflictPathGuard(cwd, selection.path, selection.strategy === 'content')
+    }
+    guard()
+    if (!options.git[operation]) throw new Error('Original Git conflict mutation unavailable')
+    const filters = await disabledFilters(cwd)
+    await verifyConflictSource(cwd, args)
+    guard()
+    const read = conflictCommand(cwd, selection?.path, guard)
+    const checkout = selection && selection.strategy !== 'content'
+      ? ['checkout-index', '--force', selection.strategy === 'ours' ? '--stage=2' : '--stage=3', '--', selection.path] : undefined
+    const write = intent.operation === 'resolveConflict' ? ['add', '-A', '--', intent.args.path]
+      : [intent.active, operation === 'continueOperation' ? '--continue' : '--abort']
+    let checkoutUsed = false, fsUsed = false, writeUsed = false, completed = false, cleanupUnconfirmed = false
+    let effect: { kind: 'missing' } | { kind: 'content'; version: string; bytes: Buffer } | undefined
+    let recheckAdmin: (() => Promise<void>) | undefined
+    const verifyBeforeWorktree = () => verifyConflictSource(cwd, args, facts => { recheckAdmin = facts.recheckAdmin })
+    const writeWorking = async (root: string, path: string, content?: string): Promise<void> => {
+      if (root !== cwd || !selection || path !== selection.path || fsUsed || checkoutUsed || writeUsed
+        || (selection.strategy === 'content' ? content !== selection.content : content !== undefined)) throw new Error('Conflict filesystem intent changed')
+      fsUsed = true
+      const target = resolve(cwd, path)
+      if (content === undefined) {
+        // A missing parent has no leaf to unlink. Keep other lookup failures visible.
+        try { lstatSync(dirname(target)) } catch (error) {
+          if (!missing(error)) throw error
+          await verifyBeforeWorktree()
+          guard()
+          if (!entry(dirname(target))) { effect = { kind: 'missing' }; return }
+        }
+      }
+      await anchoredPath(cwd, target, async (anchored, identity) => {
+        if (identity !== args.stamp) throw new Error('Conflict root identity changed')
+        const assertParent = () => assertAnchoredParent(anchored, target)
+        const leaf = entry(anchored)
+        const assertLeaf = () => {
+          if (entryStamp(entry(anchored)) !== entryStamp(leaf)) throw new Error('Conflict working file changed')
+        }
+        await verifyBeforeWorktree()
+        guard(); assertParent(); assertLeaf()
+        if (content === undefined) {
+          // As with discard, unlink the entry itself through the retained parent.
+          await unlink(anchored).catch((error: unknown) => { if (!missing(error)) throw error })
+          effect = { kind: 'missing' }
+        } else {
+          if (!leaf?.isFile()) throw new Error('Conflict working file no longer ordinary')
+          const bytes = Buffer.from(content, 'utf8')
+          const mode = Number(leaf.mode & 0o777n)
+          const name = `.pion-merge-${randomUUID()}`
+          const temp = `${dirname(anchored)}/${name}`
+          const fd = await open(temp, 'wx', mode)
+          heldHandles.add(fd)
+          let staged: BigIntStats | undefined
+          try {
+            await fd.writeFile(bytes)
+            const written = await fd.stat({ bigint: true })
+            if (Number(written.mode & 0o777n) !== mode) await fd.chmod(mode)
+            staged = await fd.stat({ bigint: true })
+            // The temporary entry itself changes status. Recheck the index,
+            // operation, selected leaf and owner before the final rename.
+            await recheckAdmin!()
+            guard(); assertParent(); assertLeaf()
+            if (entryStamp(entry(temp)) !== entryStamp(staged)) throw new Error('Conflict temporary file changed')
+            await rename(temp, anchored)
+            // Rename can change ctime; the inode, mode, size, mtime and bytes
+            // must still be the ones we prepared (never learn bytes by name).
+            effect = { kind: 'content', version: fileVersion(staged), bytes }
+          } catch (error) {
+            try {
+              const created = await fd.stat({ bigint: true })
+              const named = entry(temp)
+              if (quarantined || !created.isFile() || created.nlink !== 1n || !named?.isFile()
+                || entryStamp(named) !== entryStamp(created) || (staged && entryStamp(staged) !== entryStamp(created))) {
+                throw new Error('Temporary entry identity unverified')
+              }
+              // Still a pathname unlink, but the positively identified inode
+              // remains held until the actual unlink settles.
+              await unlink(temp)
+            } catch { cleanupUnconfirmed = true }
+            throw error
+          } finally { await closeOwned(fd) }
+        }
+      })
+    }
+    const runner: ReadonlyGitRunner = async (actual, argv, processOptions) => {
+      if (actual !== cwd || processOptions.input !== undefined) throw new Error('Unsupported Git conflict mutation')
+      const stage = !!checkout && !checkoutUsed && sameArgs(argv, checkout)
+      if (!stage && !sameArgs(argv, write)) return read(actual, argv, processOptions)
+      if (writeUsed || (stage && fsUsed)) throw new Error('Repeated Git conflict mutation')
+      let recheckWorking: (() => void) | undefined
+      if (stage) await verifyBeforeWorktree()
+      else if (!selection) await verifyConflictSource(cwd, args)
+      else {
+        if ((!checkoutUsed && !effect) || !recheckAdmin) throw new Error('Conflict add lacks its preceding working file operation')
+        const known = effect
+        const verified = known && await inspectConflictWorking(cwd, resolve(cwd, selection.path), args.stamp, async (before, anchored) => {
+          const stale = () => new Error('Conflict working file changed after resolution; refresh review')
+          if (known.kind === 'missing') { if (before) throw stale(); return }
+          if (!before?.isFile() || !anchored || fileVersion(before) !== known.version || before.size !== BigInt(known.bytes.length)) throw stale()
+          const bytes = await readOrdinary(anchored, before, fd => readGitConflictBytes(fd, known.bytes.length))
+          if (!bytes.equals(known.bytes)) throw stale()
+        })
+        // Worktree content changed by design; index and operation still match
+        // the original source. The final name check precedes runner admission
+        // without an await, but Git reopens by name; this is no atomic CAS.
+        await recheckAdmin()
+        recheckWorking = verified ? verified.recheck : undefined
+      }
+      guard(); recheckWorking?.()
+      if (stage) checkoutUsed = true
+      else writeUsed = true
+      return executeCommand(cwd, [...CONFIG, ...filters, ...argv], { ...processOptions,
+        env: { ...processOptions.env, GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' }
+      }, success => { if (!stage) completed = success })
+    }
+    try {
+      const snapshot = await withReadonlyGitRunner(runner, () => intent.operation === 'resolveConflict'
+        ? options.git.resolveConflict!(cwd, args.snapshotId, intent.args.path, intent.args.strategy, intent.args.content ?? undefined, {
+          writeContent: (root, path, content) => writeWorking(root, path, content),
+          removeMissingSide: (root, path) => writeWorking(root, path)
+        })
+        : intent.operation === 'continueOperation' ? options.git.continueOperation!(cwd, args.snapshotId) : options.git.abortOperation!(cwd, args.snapshotId))
+      if (!completed) throw new Error('Git conflict mutation lacks successful actual-close receipt')
+      return { outcome: 'completed', snapshot }
+    } catch (error) {
+      if (completed) return { outcome: 'completed-review-unavailable' }
+      if (cleanupUnconfirmed && !writeUsed && !quarantined) return { outcome: 'temporary-cleanup-unconfirmed' }
+      throw error
+    }
   }
   const mutationReady = (cwd: string): void => {
     live(); exact(cwd)
@@ -491,8 +784,11 @@ export function createNativeP4GitSource(options: {
           worktree: closed.worktreeRemoved ? 'removed' as const : 'unknown' as const,
           branchState: 'unknown' as const, refreshRequired: true as const }
       }
-      // Unbranded/wrapper errors and sticky root-FS unknowns retain the original call.
-      quarantined = true; pending.add(unknown)
+      // A pre-helper guard can reject without any helper receipt. Actual pending
+      // helpers/FDs stay with their owners; lack of a failure receipt says nothing about effects.
+      if (error instanceof NativeWorktreeLifecycleCloseUnknown) {
+        quarantined = true; pending.add(unknown)
+      }
       throw error
     }
   }
@@ -503,6 +799,8 @@ export function createNativeP4GitSource(options: {
     },
     mutate: (operation, args, guard) => owned(() => mutate(operation, args, guard)),
     applySelection: (args, guard) => owned(() => applySelection(args, guard)),
+    readConflict: (cwd, args, guard) => owned(() => readConflict(cwd, args, guard)),
+    mutateConflict: (cwd, intent, guard) => owned(() => mutateConflict(cwd, intent, guard)),
     worktreesAvailable: cwd => { try { worktreeReady(cwd); return true } catch { return false } },
     mutateWorktree: (operation, args, ownerId, guard) => owned(() => mutateWorktree(operation, args, ownerId, guard)),
     captureSource: cwd => owned(() => capture(cwd)),

@@ -108,6 +108,9 @@ impl SidebarView {
         let (changed, layout_changed) = self.tree.project_organizer_update(projection);
         if layout_changed {
             self.project.retire_press();
+            // Consume a hidden target even if a newer layout reveals it
+            // before the next prepaint. Other rows keep their own press.
+            self.retire_invalid_row_press();
             self.session_scroll.cancel();
         }
         changed

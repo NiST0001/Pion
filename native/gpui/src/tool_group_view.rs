@@ -72,6 +72,7 @@ impl Scope {
 pub(crate) struct Group {
     scope: Scope,
     pub(super) key: u64,
+    user_key: Option<u64>,
     calls: Vec<Call>,
     summary: String,
     badges: String,
@@ -110,7 +111,18 @@ impl Group {
             if count != 0 { badges.push(format!("{} {count}", kind.label())); }
         }
         Self { scope, key: 0, summary: format!("{} 次工具调用 · {}", seen.len(), labels.join(" · ")),
-            badges: badges.join(" · "), calls, image_intents: None }
+            badges: badges.join(" · "), calls, image_intents: None, user_key: None }
+    }
+
+    pub(crate) fn with_user_key(mut self, user_key: Option<u64>) -> Self {
+        self.user_key = user_key;
+        self
+    }
+
+    pub(crate) fn user_key(&self) -> Option<u64> { self.user_key }
+
+    pub(super) fn belongs_to_turn(&self, turn: Option<u64>) -> bool {
+        turn.is_some() && self.user_key() == turn
     }
 
     pub(crate) fn with_image_intents(mut self, intents: ImageIntents) -> Self {
@@ -127,6 +139,11 @@ impl Group {
                 && state.details.remove(&key).is_some_and(|fold| fold.pose.open)
             { intents.queue(source.clone(), false); }
         }
+    }
+
+    pub(super) fn retire_turn(&self, states: &States) {
+        self.hide_previews(states);
+        if let Some(state) = states.borrow_mut().get_mut(&self.key) { state.suspend(); }
     }
 
     fn ids(&self) -> Vec<String> { self.calls.iter().filter_map(|call| call.id.clone()).collect() }
@@ -174,14 +191,28 @@ pub(super) type States = Rc<RefCell<HashMap<u64, State>>>;
 pub(super) fn reconcile(old: &[BackendRow], new: &mut [BackendRow], serial: &mut u64, states: &States) {
     let previous: Vec<_> = old.iter().filter_map(|row| row.tool_group.as_deref()).collect();
     let groups: Vec<_> = new.iter_mut().filter_map(|row| row.tool_group.as_mut()).collect();
-    if previous.len() == groups.len() && previous.iter().zip(&groups).all(|(a, b)| a.scope == b.scope && a.same_calls(b)) {
+    if previous.len() == groups.len() && previous.iter().zip(&groups).all(|(a, b)| a.scope == b.scope && a.user_key == b.user_key && a.same_calls(b)) {
         for (old, new) in previous.into_iter().zip(groups) { Rc::make_mut(new).key = old.key; }
         return;
     }
     let prior = previous.iter().map(|g| g.ids()).collect::<Vec<_>>();
     let following = groups.iter().map(|g| g.ids()).collect::<Vec<_>>();
     let same_scope = previous.first().zip(groups.first()).is_some_and(|(a, b)| a.scope.can_reconcile(&b.scope));
-    let matches = match_tool_groups(if same_scope { &prior } else { &[] }, &following);
+    let mut matches = vec![None; groups.len()];
+    if same_scope {
+        let mut prior_turns = HashMap::<_, Vec<usize>>::new();
+        let mut next_turns = HashMap::<_, Vec<usize>>::new();
+        for (i, group) in previous.iter().enumerate() { prior_turns.entry(group.user_key).or_default().push(i); }
+        for (i, group) in groups.iter().enumerate() { next_turns.entry(group.user_key).or_default().push(i); }
+        for (turn, next) in next_turns {
+            let old = prior_turns.get(&turn).map_or(&[][..], Vec::as_slice);
+            let before = old.iter().map(|&i| prior[i].clone()).collect::<Vec<_>>();
+            let after = next.iter().map(|&i| following[i].clone()).collect::<Vec<_>>();
+            for (i, matched) in next.into_iter().zip(match_tool_groups(&before, &after)) {
+                matches[i] = matched.map(|j| old[j]);
+            }
+        }
+    }
     let mut states = states.borrow_mut();
     let mut retained = HashSet::new();
     for (group, matched) in groups.into_iter().zip(matches) {
@@ -230,6 +261,10 @@ pub(super) struct State {
     pressed: Option<(u64, Option<CallKey>, gpui::Point<gpui::Pixels>)>,
 }
 impl State {
+    fn take_press(&mut self, generation: u64) -> Option<(u64, Option<CallKey>, gpui::Point<gpui::Pixels>)> {
+        if self.pressed.as_ref().is_some_and(|(current, _, _)| *current == generation) { self.pressed.take() } else { None }
+    }
+
     pub(super) fn advance(&mut self, dt: f64, immediate: bool) -> (bool, bool) {
         let (mut changed, mut moving) = self.group.advance(dt, immediate);
         if self.group.pose.open {
@@ -267,6 +302,7 @@ impl Controls {
         image_sources: Vec<(CallKey, ToolImageSource)>,
     ) -> Button {
         let group = model.key;
+        let user_key = model.user_key();
         let image_intents = model.image_intents.clone();
         let id = call.as_ref().map_or_else(|| format!("tool-group-{group}"), |key| key.element_id(group));
         let this = self.clone();
@@ -285,20 +321,23 @@ impl Controls {
                 window.prevent_default();
                 let armed = event.button == gpui::MouseButton::Left && window.is_window_active() && !cx.has_active_drag()
                     && gpui_base::active_focus_trap(window, cx).is_none()
-                    && owner.update(cx, |view, cx| view.activity_drawer_current(generation, window, cx)).unwrap_or(false);
-                press_states.borrow_mut().entry(group).or_default().pressed =
-                    armed.then(|| (generation, press_call.clone(), event.position));
+                    && owner.update(cx, |view, cx| view.tool_drawer_current(user_key, generation, window, cx)).unwrap_or(false);
+                if armed {
+                    press_states.borrow_mut().entry(group).or_default().pressed = Some((generation, press_call.clone(), event.position));
+                } else if let Some(state) = press_states.borrow_mut().get_mut(&group) {
+                    let _ = state.take_press(generation);
+                }
                 if !armed { cx.stop_propagation(); }
             }))
             .on_click(move |event, window: &mut Window, cx: &mut App| {
                 if let gpui::ClickEvent::Mouse(click) = event {
-                    let press = this.states.borrow_mut().get_mut(&group).and_then(|state| state.pressed.take());
+                    let press = this.states.borrow_mut().get_mut(&group).and_then(|state| state.take_press(this.generation));
                     if press != Some((this.generation, call.clone(), click.down.position)) { return; }
                 }
                 if !this.enabled || !primary_activation(event) || !window.is_visible() || !window.is_window_active()
                     || cx.has_active_drag() || gpui_base::active_focus_trap(window, cx).is_some() { return; }
                 let _ = this.owner.update(cx, |view, cx| {
-                    if !view.activity_drawer_current(this.generation, window, cx) { return; }
+                    if !view.tool_drawer_current(user_key, this.generation, window, cx) { return; }
                     let mut states = this.states.borrow_mut();
                     let state = states.entry(group).or_default();
                     match &call {
@@ -400,6 +439,36 @@ fn safe_text(text: &str) -> String {
 }
 
 #[test]
+fn same_call_ids_reconcile_within_their_real_user_turn() {
+    let row = |user_key| BackendRow {
+        user: false, text: String::new(), latest_page: true, sdk_id: None, render_key: None,
+        message_time: None, turn_time: None, turn_files: None, user_images: None, reasoning_summary: None,
+        tool_group: Some(Rc::new(Group::new(Scope { epoch: 1, selection: 1, source: None, leaf: None },
+            vec![Call { id: Some("shared-call".into()), name: "bash".into(), path: None,
+                status: Status::Success, detail: Detail::Unavailable, images: None, image_source: None }])
+            .with_user_key(Some(user_key)))),
+    };
+    let states = States::default();
+    let mut serial = 0;
+    let key = |row: &BackendRow| row.tool_group.as_ref().unwrap().key;
+    let mut first = [row(1), row(2)];
+    reconcile(&[], &mut first, &mut serial, &states);
+    let (a, b) = (key(&first[0]), key(&first[1]));
+    states.borrow_mut().entry(a).or_default().group.toggle(true);
+    let mut swapped = [row(2), row(1)];
+    reconcile(&first, &mut swapped, &mut serial, &states);
+    assert_eq!((key(&swapped[0]), key(&swapped[1])), (b, a));
+    assert!(states.borrow()[&a].group.pose.open);
+    let mut another = [row(3)];
+    reconcile(&swapped, &mut another, &mut serial, &states);
+    assert!(![a, b].contains(&key(&another[0])));
+    assert!(states.borrow().is_empty());
+    let mut fourth = [row(4)];
+    reconcile(&another, &mut fourth, &mut serial, &states);
+    assert_ne!(key(&another[0]), key(&fourth[0]));
+}
+
+#[test]
 fn occurrence_reuses_call_identity_only_within_the_admitted_source() {
     let row = |source, status| BackendRow {
         user: false, text: String::new(), latest_page: true, sdk_id: None, render_key: None,
@@ -413,9 +482,27 @@ fn occurrence_reuses_call_identity_only_within_the_admitted_source() {
     let states = States::default();
     let mut serial = 0;
     let mut first = [row(Some(Rc::from("first")), Status::Running)];
+    assert_eq!(first[0].tool_group.as_ref().unwrap().user_key(), None);
     reconcile(&[], &mut first, &mut serial, &states);
-    let key = first[0].tool_group.as_ref().unwrap().key;
-    states.borrow_mut().entry(key).or_default().group.toggle(true);
+    let group = first[0].tool_group.as_ref().unwrap();
+    let key = group.key;
+    let position = Default::default();
+    {
+        let mut states = states.borrow_mut();
+        let state = states.entry(key).or_default();
+        state.group.toggle(true);
+        state.pressed = Some((1, None, position));
+    }
+    group.retire_turn(&states);
+    {
+        let mut states = states.borrow_mut();
+        let state = states.get_mut(&key).unwrap();
+        assert!(state.group.pose.open);
+        assert!(state.take_press(1).is_none());
+        state.pressed = Some((3, None, position));
+        assert!(state.take_press(1).is_none());
+        assert_eq!(state.take_press(3), Some((3, None, position)));
+    }
     let mut preview = first.clone();
     let group = Rc::make_mut(preview[0].tool_group.as_mut().unwrap());
     group.calls[0].images = ToolStrip::new(std::iter::empty(), Some("图片预览不可用。".into()));

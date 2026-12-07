@@ -297,8 +297,15 @@ export interface GitSelectionRequest {
   lineIds?: string[]
 }
 
+export type GitConflictStageMode = '100644' | '100755' | '120000' | '160000' | 'unsupported'
+export type GitConflictStageModes = Record<'base' | 'ours' | 'theirs', GitConflictStageMode | null>
+
 export interface GitConflictContent {
   path: string
+  /** Presence comes from the unmerged index, independently of previewable text. */
+  stages: { base: boolean; ours: boolean; theirs: boolean }
+  stageModes: GitConflictStageModes
+  truncated: boolean
   base?: string
   ours?: string
   theirs?: string

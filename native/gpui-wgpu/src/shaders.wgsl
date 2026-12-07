@@ -1240,7 +1240,7 @@ struct MonoSpriteVarying {
     @location(3) clip_distances: vec4<f32>,
     @location(4) @interpolate(flat) tile_bounds: vec4<f32>,
     @location(5) @interpolate(flat) outline_radius: f32,
-    @location(6) @interpolate(flat) title_scope: vec3f, // base unit extension.xy, eligible.z
+    @location(6) @interpolate(flat) glow_scope: vec3f, // base unit extension.xy, scope bits.z
 }
 
 @vertex
@@ -1248,16 +1248,16 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     let vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
     let sprite = load_mono_sprite(instance_id);
     let radius = select(0.0, text_outline.radius, (sprite.tile.padding & MONO_GLYPH_TAG) != 0u);
-    let scoped = title_glyph(radius, sprite.bounds, sprite.transformation);
-    let extent = select(radius, title_outer_radius(radius), scoped);
+    let scopes = glyph_glow_scopes(radius, sprite.bounds, sprite.transformation, sprite.tile, sprite.content_mask);
+    let extent = select(radius, glow_outer_radius(radius), scopes != 0u);
     let unit_vertex = outline_unit_vertex(vertex, sprite.bounds, sprite.transformation, sprite.tile, extent);
 
     var out = MonoSpriteVarying();
     out.tile_bounds = outline_tile_bounds(sprite.tile);
     out.outline_radius = radius;
-    out.title_scope = vec3f(0.0);
-    if (scoped) {
-        out.title_scope = vec3f(outline_unit_extension(sprite.bounds, sprite.transformation, sprite.tile, radius), 1.0);
+    out.glow_scope = vec3f(0.0);
+    if (scopes != 0u) {
+        out.glow_scope = vec3f(outline_unit_extension(sprite.bounds, sprite.transformation, sprite.tile, radius), f32(scopes));
     }
     out.position = to_device_position_transformed(unit_vertex, sprite.bounds, sprite.transformation);
 
@@ -1273,10 +1273,10 @@ fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
     let dy = dpdy(input.tile_position);
     // Clip after taking derivatives, before any atlas fetch. Atlas textures use one mip.
     if (any(input.clip_distances < vec4f(0.0))) { return vec4f(0.0); }
-    let scoped = input.title_scope.z > 0.0;
-    let glow = scoped && title_contains(input.position.xy);
-    // Outside the title, retain only the original outline quad.
-    if (scoped && !glow && !within_base_outline(input.tile_position, input.tile_bounds, input.title_scope.xy)) {
+    let scopes = u32(input.glow_scope.z);
+    let glow = fragment_glow(scopes, input.position.xy);
+    // Outside the active scope, retain only the original outline quad.
+    if (scopes != 0u && glow == 0u && !within_base_outline(input.tile_position, input.tile_bounds, input.glow_scope.xy)) {
         return vec4f(0.0);
     }
     var sample: f32;
@@ -1290,14 +1290,15 @@ fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
     let fill = apply_contrast_and_gamma_correction(sample, color.rgb, gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios);
     var shape = fill;
     var raw_stroke = 0.0;
+    var stroke = 0.0;
     if (input.outline_radius > 0.0 && fill < 1.0) {
         raw_stroke = outline_neighborhood(input.tile_position, input.tile_bounds, dx, dy, input.outline_radius).r;
-        let stroke = apply_contrast_and_gamma_correction(raw_stroke, vec3f(0.0), gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios);
+        stroke = apply_contrast_and_gamma_correction(raw_stroke, vec3f(0.0), gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios);
         shape = fill + stroke * (1.0 - fill);
     }
-    if (glow) {
-        let layers = title_layers(saturate(fill), input.tile_position, input.tile_bounds, dx, dy, input.outline_radius, raw_stroke);
-        let combined = mix(vec4f(color.rgb * fill, shape), layers, text_outline.title_strength);
+    if (glow != 0u) {
+        let layers = glow_layers(glow, saturate(fill), input.tile_position, input.tile_bounds, dx, dy, input.outline_radius, raw_stroke, stroke);
+        let combined = mix(vec4f(color.rgb * fill, shape), layers, glow_strength(glow));
         return blend_color(vec4f(combined.rgb / max(combined.a, 0.000001), color.a), combined.a);
     }
 

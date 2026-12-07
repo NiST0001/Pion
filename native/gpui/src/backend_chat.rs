@@ -1,6 +1,7 @@
 //! G1 workspace coordination, with no GPUI or process startup. The parent owns
 //! the shared owner, its pump cadence, draft/IME and the final close barrier.
-use std::{cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet}, path::Path, rc::Rc};
+use std::{cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet}, future::Future, path::Path, pin::Pin, rc::Rc,
+    sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc}};
 
 use pion_native_dev::{
     agent_wire::{AgentMethod as Method, AgentMode, Incoming, Response},
@@ -25,10 +26,14 @@ pub use queue_edit::QueueEditRecovery;
 
 #[path = "backend_chat/history_live.rs"]
 mod history_live;
+#[path = "backend_chat/history_transport.rs"]
+mod history_transport;
 pub use history_live::{HistoryLive, HistoryUserImages};
 #[path = "backend_chat/tool_images.rs"]
 mod tool_images;
 mod status;
+#[path = "backend_chat/runtime_state.rs"]
+mod runtime_state;
 mod draft_start;
 mod catalog_navigation;
 pub(crate) use catalog_navigation::CatalogOpen;
@@ -37,6 +42,7 @@ pub use tool_images::ToolImageSource;
 use tool_images::ToolImages;
 
 const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+const STATE_READ_FAILED: &str = "session state read failed";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionRow {
@@ -69,7 +75,7 @@ impl PreDispatchRejection {
             // agent-pipe.ts emits this before invoking service.request and maps
             // service failures to operation-failed. All other RPC errors stay ambiguous.
             (Method::ConversationSend | Method::ConversationResume | Method::ConversationAbort
-                | Method::ConversationStart | Method::QueueRemove | Method::QueueSend, Some("operation-busy")) => Some(Self::Busy),
+                | Method::ConversationSelect | Method::ConversationStart | Method::QueueRemove | Method::QueueSend, Some("operation-busy")) => Some(Self::Busy),
             _ => None,
         }
     }
@@ -186,13 +192,43 @@ pub enum TrustStatus { Unavailable, Untrusted, Trusted }
 
 struct LiveSource { backend: String, revision: u64, lifecycle: Option<bool> }
 
-struct PlanMutation { scope: Selection, backend: String, retired: bool }
+struct PlanMutation { scope: Selection, backend: String, params: Value, retired: bool }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TurnHistoryRefresh { Current, Needed, Reading(u64), Failed }
 
+type HistoryJob = Box<dyn FnOnce() + Send>;
+type HistoryExecutor = Rc<dyn Fn(HistoryJob)>;
+type HistoryTask = Pin<Box<dyn Future<Output = ()> + Send>>;
+type HistoryAsyncExecutor = Rc<dyn Fn(HistoryTask)>;
+
+struct HistoryCancel(Arc<AtomicBool>);
+impl Drop for HistoryCancel {
+    fn drop(&mut self) { self.0.store(true, Ordering::Release); }
+}
+enum HistoryWorkMessage { Context(HistoryLive), Done(HistoryWorkDone) }
+struct HistoryWork {
+    root: u64,
+    pending: Pending,
+    result: mpsc::Receiver<HistoryWorkMessage>,
+    cancel: Option<HistoryCancel>,
+}
+struct HistoryWorkDone {
+    browser: HistoryLive,
+    accepted: bool,
+    commit: Option<history_live::HistoryPageCommit>,
+}
+struct LiveHistoryWork {
+    // A catalog reservation can roll back to the same revision. Retire its
+    // result explicitly even if that Selection becomes current again.
+    scope: Option<Selection>,
+    result: mpsc::Receiver<HistoryLive>,
+}
+
 pub struct BackendChat {
     owner: Rc<RefCell<ReadOnlyOwner>>,
+    #[cfg(test)]
+    history_test_wire: Option<history_load_tests::TestWire>,
     tickets: Rc<Cell<u64>>,
     epoch: u64,
     cwd: String,
@@ -221,6 +257,10 @@ pub struct BackendChat {
     draft_starts: BTreeMap<String, draft_start::DraftStart>,
     undiscovered: BTreeSet<String>,
     history: BTreeMap<String, HistoryLive>,
+    history_executor: Option<HistoryExecutor>,
+    history_async_executor: Option<HistoryAsyncExecutor>,
+    history_work: BTreeMap<u64, HistoryWork>,
+    live_history_work: Option<LiveHistoryWork>,
     tool_images: ToolImages,
     pending: BTreeMap<u64, Pending>,
     /// Actual wire slots map to the original logical page ticket.
@@ -229,8 +269,6 @@ pub struct BackendChat {
     history_continuations: BTreeMap<u64, Pending>,
     admission: Admission,
     sending_route: Option<String>,
-    stop_unknown: BTreeSet<String>,
-    stop_unknown_paths: BTreeSet<String>,
     trust: TrustStatus,
     live: Option<LiveSource>,
     queue: QueueProjection,
@@ -240,7 +278,6 @@ pub struct BackendChat {
     state_ticket: Option<u64>,
     runtime_absent: bool,
     expected_resume_backend: Option<String>,
-    resume_unknown_paths: BTreeSet<String>,
     mode_ticket: Option<(u64, String)>,
     runtime_mode: Option<ConversationMode>,
     runtime_status: Option<RuntimeStatus>,
@@ -263,19 +300,19 @@ impl BackendChat {
             (owner.connection_epoch(), owner.mode() == AgentMode::Interactive)
         };
         if epoch == 0 || (interactive && epoch > SAFE_INTEGER) { return Err("invalid workspace epoch"); }
-        Ok(Self { owner, tickets: Rc::new(Cell::new(0)), epoch, cwd, interactive,
+        Ok(Self { owner, #[cfg(test)] history_test_wire: None,
+            tickets: Rc::new(Cell::new(0)), epoch, cwd, interactive,
             active: true, startup_project: false, explicit_open: None, catalog_open: None, catalog_only: None,
             closing: false, visibility: 0, revision: 0, selected: None,
             hold_host_selection: false, deferred_host_selection: false, route_catalog_revision: 0,
             rows: Vec::new(), listed: false, list_failed: false, list_revision: None, list_push: None,
             running_paths: None, drafts: BTreeMap::new(),
-            draft_modes: BTreeMap::new(), draft_starts: BTreeMap::new(), undiscovered: BTreeSet::new(), history: BTreeMap::new(), tool_images: ToolImages::default(),
+            draft_modes: BTreeMap::new(), draft_starts: BTreeMap::new(), undiscovered: BTreeSet::new(), history: BTreeMap::new(), history_executor: None, history_async_executor: None, history_work: BTreeMap::new(), live_history_work: None, tool_images: ToolImages::default(),
             pending: BTreeMap::new(), history_roots: BTreeMap::new(),
             history_continuations: BTreeMap::new(), admission: Admission::default(), sending_route: None,
-            stop_unknown: BTreeSet::new(), stop_unknown_paths: BTreeSet::new(),
             trust: TrustStatus::Unavailable, live: None, queue: QueueProjection::default(), queue_remove: QueueMutation::default(), queue_edit: queue_edit::QueueEdits::default(),
             early_lifecycle: None, state_ticket: None, runtime_absent: false, expected_resume_backend: None,
-            resume_unknown_paths: BTreeSet::new(), mode_ticket: None, runtime_mode: None, runtime_status: None, runtime_yolo: None,
+            mode_ticket: None, runtime_mode: None, runtime_status: None, runtime_yolo: None,
             workbench_plan: BTreeMap::new(),
             idle_confirmed: false, turn_history_refresh: TurnHistoryRefresh::Current, streaming: None, error: None })
     }
@@ -345,11 +382,14 @@ impl BackendChat {
 
     pub(crate) fn unread_history_ticket(&mut self, after: u64) -> Result<u64, &'static str> {
         if let Some(root) = self.pending.iter().filter(|(_, p)| p.method == Method::HistoryPage
-            && p.scope.as_ref() == self.selection()).find_map(|(wire, _)| {
+            && self.history_current(p) && !p.history_retired).find_map(|(wire, _)| {
                 let root = self.history_roots.get(wire).copied().unwrap_or(*wire);
                 (root > after).then_some(root)
             }).or_else(|| self.history_continuations.iter().find_map(|(root, p)|
-                (*root > after && p.scope.as_ref() == self.selection()).then_some(*root))) {
+                (*root > after && self.history_current(p) && !p.history_retired).then_some(*root)))
+            .or_else(|| self.history_work.values().find_map(|work| (work.root > after
+                && self.history_current(&work.pending) && !work.pending.history_retired
+                && work.pending.method == Method::HistoryPage).then_some(work.root))) {
             return Ok(root);
         }
         self.request_history(HistoryAction::Latest, None, false)
@@ -406,8 +446,8 @@ impl BackendChat {
     }
     fn turn_runtime_settled(&self) -> bool {
         !self.interactive || ((self.idle_confirmed || self.runtime_absent)
-            && !self.busy() && !self.waiting_send() && !self.send_unknown()
-            && !self.resume_pending() && !self.resume_unknown() && !self.stop_unknown())
+            && !self.busy() && !self.waiting_send() && !self.resume_pending()
+            && !self.pending.values().any(|p| p.method == Method::ConversationAbort && p.scope == self.selected))
     }
     /// Current transcript groups, placed after the actual assistant render key.
     /// Reading this projection has no side effects or execution authority.
@@ -424,10 +464,9 @@ impl BackendChat {
     /// A positive scoped policy read, independent of trust and individual rules.
     pub fn policy_ready(&self) -> bool { self.admission.policy_ready }
     pub fn can_approve_trust(&self) -> bool {
-        self.selected_on_host() && self.trust == TrustStatus::Untrusted && !self.has(Method::TrustSet)
+        self.selected_on_host() && self.trust == TrustStatus::Untrusted && !self.trust_pending_for_project()
             && self.admission.attempt.is_none() && !self.busy() && !self.has(Method::ConversationAbort)
     }
-    pub fn send_unknown(&self) -> bool { self.admission.unknown }
     /// Exact current path/epoch/revision from the getters above, plus this gate,
     /// belong in InteractionPanel::set_scope before processing the next event.
     pub fn panel_active(&self) -> bool { self.selected_on_host() && self.session_path().is_some() }
@@ -460,41 +499,35 @@ impl BackendChat {
     pub fn can_send(&self) -> bool {
         self.selected_on_host() && self.admission.ready()
             && self.current_mode().is_some() && self.draft_start_allows_send()
-            && !self.has(Method::ConversationStart)
-            && !self.stop_unknown() && !self.resume_unknown() && !self.has(Method::ConversationResume)
-            && !self.has(Method::ConversationAbort) && !self.has(Method::TrustSet) && !self.current_queue_edit_pending()
+            && !self.runtime_rpc_in_flight() && !self.trust_pending_for_project() && !self.current_queue_edit_pending()
     }
     pub fn can_resume(&self) -> bool {
+        // Bridge verifies the exact saved session and its active branch. A
+        // settled State or history read failure does not pin an explicit open.
         self.selected_on_host() && self.admission.ready() && self.session_path().is_some()
-            && self.history().is_some_and(|history| history.cursor().is_some()
-                && (!history.is_complete_mode() || (history.completed_read_ticket().is_some()
-                    && !history.pending() && !history.needs_source_refresh() && history.error().is_none())))
-            && self.runtime_absent && self.state_ticket.is_none() && !self.mutation_pending()
-            && !self.resume_unknown() && !self.stop_unknown()
+            && self.live.is_none() && self.state_ticket.is_none()
+            && !self.runtime_rpc_in_flight() && !self.trust_pending_for_project()
     }
     pub fn resume_pending(&self) -> bool {
         self.pending.values().any(|p| p.method == Method::ConversationResume && p.scope == self.selected)
     }
-    pub fn resume_unknown(&self) -> bool {
-        self.session_path().is_some_and(|path| self.resume_unknown_paths.contains(path))
-    }
     /// Only an observed run or a still-waiting send for this selection is busy.
     pub fn busy(&self) -> bool {
-        self.selected_on_host() && (self.streaming == Some(true) || self.waiting_send())
+        self.selected_on_host() && self.running_for_selection()
     }
     pub fn can_stop(&self) -> bool {
-        self.busy() && !self.stop_unknown() && !self.has(Method::ConversationAbort)
+        self.selected_on_host() && self.stop_for_selection()
+    }
+    fn stop_for_selection(&self) -> bool {
+        self.running_for_selection() && !self.has(Method::ConversationAbort)
+    }
+    fn running_for_selection(&self) -> bool {
+        self.streaming == Some(true) || self.waiting_send()
     }
     fn waiting_send(&self) -> bool {
         self.selected.as_ref().is_some_and(|scope| self.sending_route.as_deref() == Some(scope.route.as_str())
-            && !self.admission.unknown && self.admission.attempt.as_ref().is_some_and(|r|
+            && self.admission.attempt.as_ref().is_some_and(|r|
                 r.epoch == self.epoch && r.selection == scope.revision && r.target == scope.target))
-    }
-    /// Latched until restart. An idle snapshot cannot identify or settle an
-    /// unknown abort: its wire receipt carries target intent, not backend ID.
-    pub fn stop_unknown(&self) -> bool {
-        self.route().is_some_and(|route| self.stop_unknown.contains(route))
-            || self.session_path().is_some_and(|path| self.stop_unknown_paths.contains(path))
     }
     /// Close gate for mapped mutations, independent of visibility. A response
     /// (including unknown delivery), pre-submit rejection, or confirmed owner
@@ -504,7 +537,35 @@ impl BackendChat {
             Method::ConversationStart | Method::ConversationSend | Method::ConversationResume | Method::ConversationAbort | Method::TrustSet))
     }
 
-    fn ready(&self) -> bool { !self.closing && self.owner.borrow().state() == OwnerState::Ready }
+    // Node's conversation port serializes actual Send/Abort and external
+    // Start/Resume across selections. Keep its real conflicts separate from
+    // project gates and display/read lifetimes.
+    fn runtime_rpc_in_flight(&self) -> bool {
+        self.pending.values().any(|p| matches!(p.method, Method::ConversationStart | Method::ConversationSend
+            | Method::ConversationResume | Method::ConversationAbort | Method::QueueSend)
+            || matches!(p.method, Method::QueueEdit | Method::QueueRemove) && p.scope.as_ref().is_some_and(|scope|
+                self.current(p) || self.same_runtime(&scope.target)))
+    }
+    fn trust_pending_for_project(&self) -> bool {
+        self.pending.values().any(|p| p.method == Method::TrustSet
+            && p.scope.as_ref().is_some_and(|scope| scope.target.cwd == self.cwd))
+    }
+    fn ready(&self) -> bool {
+        #[cfg(test)]
+        if self.history_test_wire.is_some() { return !self.closing; }
+        !self.closing && self.owner.borrow().state() == OwnerState::Ready
+    }
+    fn dispatch(owner: &RefCell<ReadOnlyOwner>, #[cfg(test)] wire: &Option<history_load_tests::TestWire>,
+        method: Method, params: Value, ticket: u64) -> Result<(), &'static str> {
+        #[cfg(test)]
+        if let Some(wire) = wire {
+            pion_native_dev::agent_wire::validate_request(owner.borrow().mode(), method, &params)
+                .map_err(|_| "invalid fixture request")?;
+            wire.borrow_mut().push_back((method, params, ticket));
+            return Ok(());
+        }
+        owner.borrow_mut().request(method, params, ticket)
+    }
     fn available(&self) -> bool { self.active && self.ready() && self.has_workspace() }
     fn selected_on_host(&self) -> bool {
         self.available() && self.interactive && self.admission.selected
@@ -522,7 +583,6 @@ impl BackendChat {
             && self.cwd == source.target.cwd && self.revision == revision && !self.hold_host_selection
             && self.catalog_open.is_none()
             && !self.mutation_pending() && !self.queue_edit.in_flight() && self.queue_edit_recovery().is_none()
-            && !self.send_unknown() && !self.stop_unknown() && !self.resume_unknown()
     }
 
     pub(crate) fn reserve_workbench_selection(&mut self, source: &Selection, revision: u64) -> bool {
@@ -567,7 +627,7 @@ impl BackendChat {
         }
         let switching = next.target.cwd != self.cwd;
         let visibility = if switching { self.visibility.checked_add(1).ok_or("visibility space exhausted")? } else { self.visibility };
-        Self::activate_history(&mut self.history, &next, self.epoch)?;
+        self.activate_history(&next)?;
         self.retire_display();
         self.error = None;
         if switching {
@@ -598,7 +658,7 @@ impl BackendChat {
     }
     fn request(&mut self, method: Method, params: Value, scope: Option<Selection>) -> Result<u64, &'static str> {
         let ticket = self.next_ticket()?;
-        self.owner.borrow_mut().request(method, params, ticket)?;
+        Self::dispatch(&self.owner, #[cfg(test)] &self.history_test_wire, method, params, ticket)?;
         self.pending.insert(ticket, Pending { method, scope, visibility: self.visibility, anchor: None,
             explicit_history: false, history_retired: false, runtime_changed: false });
         Ok(ticket)
@@ -644,32 +704,33 @@ impl BackendChat {
         if (result.is_ok() || self.revision != revision) && self.interactive
             && self.selection().is_some_and(|s| s.route == route
             && s.target.cwd == self.cwd && s.target.session_path.is_some()) {
-            self.explicit_open = Some(self.revision);
+            self.arm_row_open();
         }
         result
+    }
+
+    fn arm_row_open(&mut self) {
+        if self.resume_pending() || self.live.is_some() { return; }
+        self.explicit_open = Some(self.revision);
+        self.error = None;
     }
 
     /// Model/thinking clicks share the existing start/resume lane and leave the
     /// selected draft, editor and transcript untouched.
     pub(crate) fn prepare_model_runtime(&mut self, scope: &Selection) -> Result<(), &'static str> {
         if !self.available() || !self.interactive || !self.selected_on_host()
-            || self.selection() != Some(scope) || self.busy() || self.send_unknown()
-            || self.stop_unknown() || self.resume_unknown()
+            || self.selection() != Some(scope) || self.busy()
             || (self.mutation_pending() && !self.draft_start_pending() && !self.resume_pending()) {
             return Err("当前暂不可准备模型运行时，草稿已保留。");
         }
         if scope.target.session_path.is_some() {
-            if self.live.is_none() && !self.resume_pending() && self.expected_resume_backend.is_none() {
-                self.explicit_open = Some(scope.revision);
-                self.error = None;
-            }
+            self.arm_row_open();
             return Ok(());
         }
         match self.draft_starts.get(&scope.route) {
             Some(draft_start::DraftStart::Prepared(_) | draft_start::DraftStart::Armed(_)
                 | draft_start::DraftStart::Pending(_)) => Ok(()),
-            Some(draft_start::DraftStart::Unknown) => Err("Agent 运行时启动结果未知，草稿已保留。"),
-            Some(draft_start::DraftStart::Retry) => self.retry_draft_start(),
+            Some(draft_start::DraftStart::Retry | draft_start::DraftStart::Unknown) => self.retry_draft_start(),
             None => self.select_new_draft(&scope.route),
         }
     }
@@ -677,7 +738,7 @@ impl BackendChat {
     pub(crate) fn model_runtime_pending(&self) -> bool {
         if self.session_path().is_some() {
             return self.live.is_none() && (self.explicit_open == Some(self.revision)
-                || self.resume_pending() || self.expected_resume_backend.is_some() || self.state_ticket.is_some());
+                || self.resume_pending() || self.state_ticket.is_some());
         }
         matches!(self.route().and_then(|route| self.draft_starts.get(route)),
             Some(draft_start::DraftStart::Armed(_) | draft_start::DraftStart::Pending(_)))
@@ -697,16 +758,25 @@ impl BackendChat {
     /// One activation attempt for this explicit row click. Cold startup, drafts,
     /// navigation restore and background list replacement leave this intent unset.
     pub fn advance_row_open(&mut self) -> bool {
-        if self.explicit_open != Some(self.revision) || !self.can_resume() { return false; }
+        if self.explicit_open != Some(self.revision) { return false; }
+        if self.live.is_some() {
+            self.explicit_open = None;
+            return true;
+        }
+        if !self.can_resume() { return false; }
         self.explicit_open = None;
         if let Err(error) = self.resume() { self.error = Some(error); }
         true
     }
 
+    pub(crate) fn sidebar_route_target(&self, route: &str) -> Option<&ConversationTarget> {
+        self.rows.iter().find(|row| row.route == route
+            && (row.target.cwd == self.cwd || self.route() == Some(route))).map(|row| &row.target)
+            .or_else(|| self.drafts.get(route).filter(|t| t.cwd == self.cwd && t.session_path.is_none()))
+    }
+
     pub fn select(&mut self, route: &str) -> Result<(), &'static str> {
-        let target = self.rows.iter().find(|row| row.route == route
-            && (row.target.cwd == self.cwd || self.route() == Some(route))).map(|row| row.target.clone())
-            .or_else(|| self.drafts.get(route).filter(|t| t.cwd == self.cwd && t.session_path.is_none()).cloned()).ok_or("unknown session route")?;
+        let target = self.sidebar_route_target(route).cloned().ok_or("unknown session route")?;
         if !self.local_selection_available() { return Err("workspace inactive"); }
         if let Some(scope) = self.selected.as_ref().filter(|s| s.route == route && s.target == target && s.revision == self.revision) {
             if !self.interactive || self.admission.selected || self.pending.values().any(|p|
@@ -737,7 +807,7 @@ impl BackendChat {
         self.active && !self.closing && self.interactive && self.cwd == cwd && self.is_unallocated_route(route)
             && self.drafts.get(route).is_none_or(|target| target.cwd == cwd)
             && self.sending_route.as_deref() != Some(route)
-            && !matches!(self.draft_starts.get(route), Some(draft_start::DraftStart::Pending(_) | draft_start::DraftStart::Unknown))
+            && !matches!(self.draft_starts.get(route), Some(draft_start::DraftStart::Pending(_)))
             && (self.route() != Some(route) || self.revision < SAFE_INTEGER && self.catalog_open.is_none())
     }
 
@@ -791,7 +861,38 @@ impl BackendChat {
         self.revision = self.revision.checked_add(1).filter(|v| *v <= SAFE_INTEGER).ok_or("selection space exhausted")?;
         Ok(self.revision)
     }
+    /// Inject once before consuming owner events. Tests may enqueue the same
+    /// jobs manually. The callback must dispatch, not block the UI pump.
+    pub(crate) fn set_history_executor(&mut self, executor: impl Fn(HistoryJob) + 'static) {
+        if self.history_executor.is_none() { self.history_executor = Some(Rc::new(executor)); }
+    }
+    pub(crate) fn set_history_async_executor(&mut self, executor: impl Fn(HistoryTask) + 'static) {
+        if self.history_async_executor.is_none() { self.history_async_executor = Some(Rc::new(executor)); }
+    }
+    fn drop_history(&self, stale: impl Send + 'static) {
+        if let Some(run) = &self.history_executor { run(Box::new(move || drop(stale))); }
+    }
+    fn retire_selected_history(&mut self) {
+        let Some(scope) = &self.selected else { return; };
+        for pending in self.pending.values_mut().chain(self.history_continuations.values_mut())
+            .chain(self.history_work.values_mut().map(|work| &mut work.pending)) {
+            if matches!(pending.method, Method::HistoryPage | Method::HistoryIndex) && pending.scope.as_ref() == Some(scope) {
+                pending.history_retired = true;
+            }
+        }
+        for work in self.history_work.values() {
+            if work.pending.scope.as_ref() == Some(scope) && let Some(cancel) = &work.cancel {
+                cancel.0.store(true, Ordering::Release);
+            }
+        }
+        if let Some(work) = self.live_history_work.as_mut() { work.scope = None; }
+        if let Some(browser) = self.history.get_mut(&scope.route) {
+            let retired = browser.interrupt_read();
+            self.drop_history(retired);
+        }
+    }
     fn retire_display(&mut self) {
+        self.retire_selected_history();
         self.retire_catalog_open(false);
         self.retire_draft_start();
         self.explicit_open = None;
@@ -824,8 +925,8 @@ impl BackendChat {
         }
         self.selected = selection.map(|(route, target)| Selection { route, target, revision });
         self.error = None;
-        if let Some(scope) = &self.selected {
-            Self::activate_history(&mut self.history, scope, self.epoch)?;
+        if let Some(scope) = self.selected.clone() {
+            self.activate_history(&scope)?;
             // Queue the new intent before any independent disk read.
             let registration = if self.interactive { self.register_selection() } else { Ok(()) };
             self.start_initial_history();
@@ -835,23 +936,29 @@ impl BackendChat {
         }
         Ok(())
     }
-    fn activate_history(history: &mut BTreeMap<String, HistoryLive>, scope: &Selection, epoch: u64) -> Result<(), &'static str> {
-        if let Some(target) = scope.target.history_target() {
-            if let Some(browser) = history.get_mut(&scope.route).filter(|b| b.target() == &target) {
-                browser.activate(epoch, scope.revision)?;
+    fn activate_history(&mut self, scope: &Selection) -> Result<(), &'static str> {
+        let retired = if let Some(target) = scope.target.history_target() {
+            if let Some(browser) = self.history.get_mut(&scope.route).filter(|b| b.target() == &target) {
+                browser.activate(self.epoch, scope.revision)?;
+                None
             } else {
-                history.insert(scope.route.clone(), HistoryLive::new(target, epoch, scope.revision)?);
+                self.history.insert(scope.route.clone(), HistoryLive::new(target, self.epoch, scope.revision)?)
             }
         } else {
-            history.remove(&scope.route);
-        }
+            self.history.remove(&scope.route)
+        };
+        if let Some(retired) = retired { self.drop_history(retired); }
         Ok(())
     }
     /// Own the existing host incarnation until its accepted draft clear drains.
     /// Local selection and visibility still retire immediately.
     pub fn set_draft_transaction_hold(&mut self, hold: bool) {
+        let released = self.hold_host_selection && !hold;
         self.hold_host_selection = hold;
-        if !hold && self.deferred_host_selection && self.ready() {
+        if released { self.advance_deferred_selection(); }
+    }
+    fn advance_deferred_selection(&mut self) {
+        if !self.hold_host_selection && self.deferred_host_selection && self.ready() {
             // Keep an undispatched selection intent until the owner accepts it.
             // A full request lane or a not-yet-ready owner leaves the latest
             // local selection intact; no conversation mutation is replayed.
@@ -862,12 +969,15 @@ impl BackendChat {
         }
     }
     pub fn renew_allocated_draft_authority(&mut self, route: &str, target: &ConversationTarget) -> Result<(), &'static str> {
-        if !self.available() || target.session_path.is_none() || self.drafts.get(route) != Some(target)
+        if target.session_path.is_none() || self.drafts.get(route) != Some(target)
             || !self.selected.as_ref().is_some_and(|s| s.route == route && s.target == *target) {
             return Err("allocated draft no longer selected");
         }
-        // Send binds the conversation at the old null intent. The draft journal
-        // instead needs an exact persisted-key selection with a fresh revision.
+        // The host already matches Send's bound target at the source revision.
+        // An extra registration here would supersede the reserved catalog click.
+        if self.preserves_catalog_draft() { return Ok(()); }
+        if !self.available() { return Err("allocated draft no longer selected"); }
+        // Outside the reservation, keep the existing persisted-key journal handoff.
         self.activate(Some((route.to_owned(), target.clone())))
     }
     fn finish_selection_registration(&mut self, result: Result<u64, &'static str>) -> Result<(), &'static str> {
@@ -956,54 +1066,81 @@ impl BackendChat {
         }
         self.refresh_settled_history();
     }
-    /// Called once by the existing owner pump, independently of scrolling.
-    /// Returns a terminal logical receipt only on local continuation failure or
-    /// retirement. Every dispatched chunk keeps its own actual pending slot.
+    fn finish_retired_history(&mut self, root: u64, current: bool) {
+        // A reserved revision can hide a root without replacing this exact
+        // refresh state. Settle it before a reservation can restore the view.
+        if current || self.turn_history_refresh == TurnHistoryRefresh::Reading(root) {
+            self.finish_settled_history(root, false);
+        }
+    }
+    pub(crate) fn history_root_ticket(&self, wire: u64) -> u64 {
+        self.history_roots.get(&wire).copied()
+            .or_else(|| self.history_work.get(&wire).map(|work| work.root)).unwrap_or(wire)
+    }
+    pub(crate) fn history_read_roots(&self) -> Vec<(u64, bool)> {
+        self.pending.iter().filter(|(_, pending)| matches!(pending.method, Method::HistoryPage | Method::HistoryIndex))
+            .map(|(wire, pending)| (self.history_root_ticket(*wire), pending.method == Method::HistoryIndex))
+            .chain(self.history_continuations.iter().map(|(root, pending)| (*root, pending.method == Method::HistoryIndex)))
+            .chain(self.history_work.values().map(|work| (work.root, work.pending.method == Method::HistoryIndex)))
+            .collect::<BTreeSet<_>>().into_iter().collect()
+    }
+
+    /// Pump after the owner's events and the view's current gesture guards.
+    /// Completed local work adopts once or retires its logical root. Every
+    /// dispatched continuation keeps its own actual pending slot.
     pub fn advance_history_load(&mut self) -> Option<BackendEvent> {
-        let root = *self.history_continuations.keys().next()?;
-        let pending = self.history_continuations.remove(&root)?;
-        let current = self.current(&pending);
-        let fresh_owner = {
-            let owner = self.owner.borrow();
-            owner.connection_epoch() == self.epoch && owner.state() == OwnerState::Ready
+        if let Some(output) = self.advance_history_work() { return Some(output); }
+        let live_changed = self.advance_live_history_work();
+        let Some((&root, _)) = self.history_continuations.first_key_value() else {
+            return live_changed.then_some(BackendEvent::Changed);
         };
-        if !current || pending.history_retired || !fresh_owner {
-            // No wire request exists between chunks. Retire only this idle
-            // transfer, without touching another selection's pending browser.
-            if let Some(scope) = pending.scope.as_ref().filter(|_| current) {
-                if self.history.get(&scope.route).is_some_and(|browser| browser.has_continuation()) {
-                    if let Ok(ticket) = self.next_ticket() {
-                        if let Some(browser) = self.history.get_mut(&scope.route) {
-                            if browser.load_continuation(ticket).is_ok() {
-                                browser.reject(ticket);
-                                browser.admission_failed(ticket);
-                            }
-                        }
-                    }
+        let pending = self.history_continuations.remove(&root)?;
+        let current = self.history_current(&pending);
+        let fresh_owner = self.ready() && self.owner.borrow().connection_epoch() == self.epoch;
+        let browser = pending.scope.as_ref().and_then(|scope| self.history.get_mut(&scope.route))
+            .filter(|browser| browser.continuation_root() == Some(root));
+        let owned = browser.is_some();
+        let current = current && !pending.history_retired;
+        if !current || !fresh_owner || !owned || browser.as_ref().is_some_and(|b| b.continuation_source_retired()) {
+            // Even a stale selection can still own this local staging slot
+            // (for example, a reserved revision before its final selection).
+            if let Some(browser) = browser {
+                if current && !fresh_owner {
+                    let retired = browser.fail_continuation(root, "history continuation unavailable");
+                    self.drop_history(retired);
+                } else {
+                    let retired = browser.interrupt_read();
+                    self.drop_history(retired);
                 }
             }
-            if current { self.finish_settled_history(root, false); }
-            return pending.history_finished(root, false, current && !pending.history_retired)
-                .or(Some(BackendEvent::Changed));
+            self.finish_retired_history(root, current);
+            return pending.history_finished(root, false, current).or(Some(BackendEvent::Changed));
         }
+        let mut rejected = None;
         let result = self.next_ticket().and_then(|ticket| {
             let scope = pending.scope.as_ref().ok_or("no history selection")?;
             let browser = self.history.get_mut(&scope.route).ok_or("no history target")?;
             let request = browser.load_continuation(ticket)?;
-            if let Err(error) = self.owner.borrow_mut().read(request.method, request.params, ticket) {
-                browser.admission_failed(ticket);
+            if let Err(error) = Self::dispatch(&self.owner, #[cfg(test)] &self.history_test_wire, request.method, request.params, ticket) {
+                rejected = Some(browser.take_admission_failure(ticket));
                 return Err(error);
             }
             Ok((ticket, request.method))
         });
+        if let Some(rejected) = rejected { self.drop_history(rejected); }
         match result {
             Ok((ticket, method)) => {
                 self.history_roots.insert(ticket, root);
                 self.pending.insert(ticket, Pending { method, ..pending });
-                None
+                live_changed.then_some(BackendEvent::Changed)
             }
             Err(error) => {
                 self.error = Some(error);
+                if let Some(browser) = self.history.get_mut(&pending.scope.as_ref()?.route)
+                    .filter(|browser| browser.continuation_root() == Some(root)) {
+                    let retired = browser.fail_continuation(root, error);
+                    self.drop_history(retired);
+                }
                 self.finish_settled_history(root, false);
                 pending.history_finished(root, false, true).or(Some(BackendEvent::Changed))
             }
@@ -1020,16 +1157,24 @@ impl BackendChat {
     /// Retire publication of an explicit Index or Page. The matched response
     /// or rejection still emits a negative receipt; Closed drains all slots.
     pub fn retire_history(&mut self, ticket: u64) {
+        for work in self.history_work.values().filter(|work| work.root == ticket && work.pending.explicit_history) {
+            if let Some(cancel) = &work.cancel { cancel.0.store(true, Ordering::Release); }
+        }
         let wire = self.history_roots.iter().find_map(|(wire, root)| (*root == ticket).then_some(*wire)).unwrap_or(ticket);
         let Some(pending) = self.pending.get_mut(&wire).or_else(|| self.history_continuations.get_mut(&ticket))
-            .filter(|p| p.explicit_history) else { return; };
+            .or_else(|| self.history_work.values_mut().find(|work| work.root == ticket).map(|work| &mut work.pending))
+            .filter(|p| p.explicit_history && !p.history_retired) else { return; };
         pending.history_retired = true;
-        let Some(scope) = &pending.scope else { return; };
-        if let Some(browser) = self.history.get_mut(&scope.route) { browser.reject(wire); }
+        let Some(scope) = pending.scope.as_ref().filter(|scope| Some(*scope) == self.selected.as_ref()
+            && scope.revision == self.revision) else { return; };
+        if let Some(browser) = self.history.get_mut(&scope.route) {
+            let retired = browser.abandon_read();
+            self.drop_history(retired);
+        }
     }
     pub fn retire_history_page(&mut self, ticket: u64) {
         if self.history_roots.values().any(|root| *root == ticket)
-            || self.history_continuations.contains_key(&ticket)
+            || self.history_continuations.contains_key(&ticket) || self.history_work.values().any(|work| work.root == ticket)
             || self.pending.get(&ticket).is_some_and(|p| p.method == Method::HistoryPage) {
             self.retire_history(ticket);
         }
@@ -1037,18 +1182,21 @@ impl BackendChat {
 
     fn request_history(&mut self, action: HistoryAction, anchor: Option<&str>, explicit: bool) -> Result<u64, &'static str> {
         if !self.available() { return Err("workspace inactive"); }
+        if matches!(&action, HistoryAction::Continue) { return Err("history continuation owned by current read"); }
         if matches!(&action, HistoryAction::ScrollOlder | HistoryAction::ScrollNewer)
             && anchor.is_none_or(|id| id.is_empty() || id.contains('\0') || id.encode_utf16().count() > 512) {
             return Err("history anchor unavailable");
         }
-        let scope = self.selected.clone().ok_or("no selected session")?;
+        let scope = self.selected.clone().filter(|scope| scope.revision == self.revision).ok_or("no selected session")?;
         let ticket = self.next_ticket()?;
         let target = scope.target.history_target().ok_or("no history target")?;
         let browser = self.history.get_mut(&scope.route).filter(|b| b.target() == &target).ok_or("no history target")?;
         let latest = matches!(&action, HistoryAction::Latest);
         let request = browser.begin(action, ticket)?;
-        if let Err(error) = self.owner.borrow_mut().read(request.method, request.params, ticket) {
-            browser.admission_failed(ticket);
+        let result = Self::dispatch(&self.owner, #[cfg(test)] &self.history_test_wire, request.method, request.params, ticket);
+        if let Err(error) = result {
+            let retired = browser.take_admission_failure(ticket);
+            self.drop_history(retired);
             return Err(error);
         }
         self.pending.insert(ticket, Pending { method: request.method, scope: Some(scope), visibility: self.visibility,
@@ -1067,7 +1215,7 @@ impl BackendChat {
         self.selected_on_host() && self.gates_retryable()
     }
     fn gates_retryable(&self) -> bool {
-        !self.mutation_pending() && !self.hold_host_selection
+        !self.trust_pending_for_project() && !self.hold_host_selection
             && !self.gate_read_pending(Method::TrustGet) && !self.gate_read_pending(Method::PolicyGet)
             && (self.trust == TrustStatus::Unavailable || !self.policy_ready())
     }
@@ -1081,7 +1229,7 @@ impl BackendChat {
         self.read_missing_gates()
     }
     fn read_missing_gates(&mut self) -> Result<(), &'static str> {
-        let trust = if self.trust == TrustStatus::Unavailable && !self.has(Method::TrustSet)
+        let trust = if self.trust == TrustStatus::Unavailable && !self.trust_pending_for_project()
             && !self.gate_read_pending(Method::TrustGet) {
             self.query(Method::TrustGet, json!({"cwd": self.cwd})).map(|_| ())
         } else { Ok(()) };
@@ -1097,7 +1245,7 @@ impl BackendChat {
     /// Invoke only from an explicit approval click for this workspace.
     pub fn approve_trust(&mut self) -> Result<u64, &'static str> {
         if !self.can_approve_trust() { return Err("trust approval unavailable"); }
-        let ticket = self.request(Method::TrustSet, json!({"cwd": self.cwd, "trusted": true}), None)?;
+        let ticket = self.query(Method::TrustSet, json!({"cwd": self.cwd, "trusted": true}))?;
         self.set_trust(TrustStatus::Unavailable);
         Ok(ticket)
     }
@@ -1105,8 +1253,7 @@ impl BackendChat {
     pub fn resume(&mut self) -> Result<u64, &'static str> {
         if !self.can_resume() { return Err("resume unavailable"); }
         let scope = self.selection().ok_or("no selected session")?;
-        let expected = self.history().and_then(|history| history.cursor()).ok_or("history branch unavailable")?;
-        let params = json!({"target": scope.target.wire(scope.revision), "expectedLeafId": expected.leaf_id});
+        let params = json!({"target": scope.target.wire(scope.revision)});
         let ticket = self.query(Method::ConversationResume, params)?;
         self.explicit_open = None;
         self.runtime_absent = false;
@@ -1148,7 +1295,7 @@ impl BackendChat {
         let Some(scope) = self.selected.as_ref().filter(|s| s.target.session_path.is_some()
             && params["target"] == s.target.wire(s.revision)) else { return false; };
         let Some(backend) = params["args"]["expectedBackendId"].as_str().filter(|id| !id.is_empty()) else { return false; };
-        self.workbench_plan.insert(request.ticket, PlanMutation { scope: scope.clone(), backend: backend.into(), retired: false });
+        self.workbench_plan.insert(request.ticket, PlanMutation { scope: scope.clone(), backend: backend.into(), params: params.clone(), retired: false });
         true
     }
     fn owns_plan_mutation(&self, flight: &PlanMutation) -> bool {
@@ -1159,19 +1306,12 @@ impl BackendChat {
         if self.workbench_plan.values().any(|flight| self.owns_plan_mutation(flight)) { return None; }
         self.runtime_mode
     }
-    fn finish_workbench_plan(&mut self, ticket: u64) -> Option<BackendEvent> {
-        let flight = self.workbench_plan.remove(&ticket)?;
+    fn finish_workbench_plan(&mut self, response: &Response) -> Option<BackendEvent> {
+        let flight = self.workbench_plan.remove(&response.ticket)?;
         if !self.admission.selected || !self.owns_plan_mutation(&flight) { return None; }
-        // The reply drains the admitted setter even if its panel is hidden.
-        // An error may follow a write; no setter payload supplies chat mode.
-        // Fence old samples even if admission of a fresh State read fails.
-        self.runtime_status = None;
-        self.invalidate_idle();
-        self.state_ticket = None;
-        self.runtime_absent = false;
-        if self.active && !self.closing && self.revision == flight.scope.revision {
-            self.state_ticket = self.request(Method::State, Value::Null, Some(flight.scope)).ok();
-        }
+        // Keep the confirmed display through the setter. Its correlated receipt
+        // already carries the resulting mode, so no empty State round trip.
+        self.adopt_workbench_mode(response, &flight.params);
         Some(BackendEvent::Changed)
     }
     fn read_runtime_mode(&mut self) -> Result<(), &'static str> {
@@ -1226,21 +1366,26 @@ impl BackendChat {
     /// Feed each event from the parent's single `owner.borrow_mut().poll()` in
     /// FIFO order, after releasing the owner borrow. Consume each result before
     /// feeding the next event (particularly scope changes and panel pushes).
-    pub fn handle_event(&mut self, event: OwnerEvent) -> Option<BackendEvent> {
+    pub(crate) fn handle_event_with_sidebar_open(&mut self, event: OwnerEvent, sidebar_open_waiting: bool) -> Option<BackendEvent> {
+        let retry_select = matches!(&event, OwnerEvent::Ready { .. } | OwnerEvent::Rejected { .. })
+            || matches!(&event, OwnerEvent::Response(reply) if reply.result.as_ref().err().is_none_or(|error| error != "operation-busy"));
         let output = match self.tool_image_owner_event(&event) {
             Some(output) => output,
-            None => self.handle_owner_event(event),
+            None => self.handle_owner_event(event, sidebar_open_waiting),
         };
         // Ready and drained request events may free admission for the latest
         // local selection. This lane never replays a conversation mutation.
-        if self.deferred_host_selection && !self.hold_host_selection && self.ready() {
-            self.set_draft_transaction_hold(false);
-        }
+        if retry_select { self.advance_deferred_selection(); }
         let images_changed = self.sync_tool_images();
         output.or_else(|| images_changed.then_some(BackendEvent::Changed))
     }
 
-    fn handle_owner_event(&mut self, event: OwnerEvent) -> Option<BackendEvent> {
+    #[cfg(test)]
+    pub(crate) fn handle_event(&mut self, event: OwnerEvent) -> Option<BackendEvent> {
+        self.handle_event_with_sidebar_open(event, false)
+    }
+
+    fn handle_owner_event(&mut self, event: OwnerEvent, sidebar_open_waiting: bool) -> Option<BackendEvent> {
         match event {
             OwnerEvent::Ready { epoch } if epoch == self.epoch => {
                 self.start_initial_history();
@@ -1253,18 +1398,15 @@ impl BackendChat {
                 self.closing = true;
                 self.retire_display();
                 self.error = Some(code);
-                if self.admission.attempt.is_some() { self.admission.unknown = true; }
-                self.retain_unknown_runtime_mutations();
                 Some(BackendEvent::Owner(OwnerEvent::Fault { epoch, code }))
             }
             OwnerEvent::Closed { epoch } if epoch == self.epoch => {
                 self.closing = true;
                 self.retire_display();
                 self.tool_images.closed();
-                for browser in self.history.values_mut() { browser.closed(epoch); }
+                let retired = self.history.values_mut().map(|browser| browser.take_closed(epoch)).collect::<Vec<_>>();
                 self.admission.owner_closed(epoch);
                 self.sending_route = None;
-                self.retain_unknown_runtime_mutations();
                 // A joined owner settles transport ownership, not whether the
                 // original startup took effect. Do not leave drafts Pending.
                 let starts: Vec<_> = self.pending.values().filter(|p| p.method == Method::ConversationStart)
@@ -1274,6 +1416,9 @@ impl BackendChat {
                 self.catalog_open = None;
                 self.history_roots.clear();
                 self.history_continuations.clear();
+                let discarded = std::mem::take(&mut self.history_work);
+                let live_work = self.live_history_work.take();
+                self.drop_history((retired, discarded, live_work));
                 self.workbench_plan.clear();
                 self.queue_remove = QueueMutation::default();
                 self.queue_edit = queue_edit::QueueEdits::default();
@@ -1282,13 +1427,13 @@ impl BackendChat {
             OwnerEvent::Response(response) => {
                 if response.connection_epoch != self.epoch { return None; }
                 if response.method == Method::BusinessRequest && self.workbench_plan.contains_key(&response.ticket) {
-                    return self.finish_workbench_plan(response.ticket);
+                    return self.finish_workbench_plan(&response);
                 }
                 if !self.pending.get(&response.ticket).is_some_and(|p| p.method == response.method) {
                     return Some(BackendEvent::Owner(OwnerEvent::Response(response)));
                 }
                 let pending = self.pending.remove(&response.ticket).unwrap();
-                self.receive(pending, response)
+                self.receive(pending, response, sidebar_open_waiting)
             }
             OwnerEvent::Rejected { ticket } => {
                 // A local rejection proves the setter was never dispatched.
@@ -1376,7 +1521,7 @@ impl BackendChat {
                             return None;
                         }
                         if value.as_array().is_some_and(Vec::is_empty) { return None; }
-                        self.accept_list(&value).ok().map(|_| BackendEvent::Changed)
+                        self.accept_list_inner(&value, sidebar_open_waiting).ok().map(|_| BackendEvent::Changed)
                     }
                     // Pending card pushes are owner-wide arrays. Panel filters their
                     // exact cwd/path and fences each resolution/refresh itself.
@@ -1387,26 +1532,163 @@ impl BackendChat {
         }
     }
 
-    fn retain_unknown_runtime_mutations(&mut self) {
-        for pending in self.pending.values() {
-            let Some(scope) = &pending.scope else { continue; };
-            match pending.method {
-                Method::ConversationAbort => {
-                    self.stop_unknown.insert(scope.route.clone());
-                    if let Some(path) = &scope.target.session_path { self.stop_unknown_paths.insert(path.clone()); }
-                }
-                Method::ConversationResume => {
-                    if let Some(path) = &scope.target.session_path { self.resume_unknown_paths.insert(path.clone()); }
-                }
-                _ => {}
-            }
+    fn history_response(&mut self, pending: Pending, response: Response) -> Option<BackendEvent> {
+        let ticket = response.ticket;
+        let root = self.history_roots.remove(&ticket).unwrap_or(ticket);
+        let scope = pending.scope.as_ref()?;
+        let current = self.history_current(&pending) && !pending.history_retired;
+        if !current || !self.history.get(&scope.route)
+            .is_some_and(|browser| browser.owns_response(&response) && browser.accepts_work(ticket)) {
+            self.discard_history_work(&pending, ticket);
+            self.drop_history(response);
+            self.finish_retired_history(root, current);
+            return pending.history_finished(root, false, current).or(Some(BackendEvent::Changed));
+        }
+        let browser = self.history.get_mut(&scope.route).unwrap();
+        if let Some(executor) = self.history_executor.clone() {
+            let mut browser = browser.take_response_work();
+            let anchor = pending.anchor.clone();
+            let (send, result) = mpsc::channel();
+            let port = (pending.method == Method::HistoryPage && browser.is_complete_mode())
+                .then(|| self.owner.borrow().history_read_port()).flatten();
+            let cancel = if let Some((run, port)) = self.history_async_executor.clone().zip(port) {
+                let cancel = Arc::new(AtomicBool::new(false));
+                let retired = cancel.clone();
+                let wake = self.owner.borrow().history_wake_notifier();
+                run(Box::pin(history_transport::drive(browser, response, anchor, root, port, retired, wake, send)));
+                Some(HistoryCancel(cancel))
+            } else {
+                executor(Box::new(move || {
+                    let (accepted, commit) = browser.receive_work(response, anchor.as_deref());
+                    let _ = send.send(HistoryWorkMessage::Done(HistoryWorkDone { browser, accepted, commit }));
+                }));
+                None
+            };
+            self.history_work.insert(ticket, HistoryWork { root, pending, result, cancel });
+            Some(BackendEvent::Changed)
+        } else {
+            let accepted = browser.receive_preserving(response, pending.anchor.as_deref());
+            self.finish_history_work(root, pending, accepted)
         }
     }
-
+    fn discard_history_work(&mut self, pending: &Pending, ticket: u64) {
+        if let Some(browser) = pending.scope.as_ref().and_then(|scope| self.history.get_mut(&scope.route))
+            .filter(|browser| browser.holds_work(ticket)) {
+            let retired = browser.interrupt_read();
+            self.drop_history(retired);
+        }
+    }
+    /// Coalesce structural changes from this pump. Disk projection/continuation
+    /// keeps its own wire ownership and may publish the same latest live inputs.
+    fn advance_live_history_work(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(work) = &self.live_history_work {
+            let mut result = match work.result.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Disconnected) => None,
+            };
+            let work = self.live_history_work.take().unwrap();
+            if let Some(scope) = work.scope.filter(|scope| self.live_history_current(scope))
+                && let Some(front) = self.history.get_mut(&scope.route) {
+                changed = front.finish_publication_work(result.as_mut());
+            }
+            if result.is_some() { self.drop_history(result); }
+            if changed { self.sync_tool_images(); }
+        }
+        let Some(scope) = self.selection().filter(|scope| self.live_history_current(scope)).cloned() else { return changed; };
+        let Some(executor) = self.history_executor.as_ref() else { return changed; };
+        let Some(mut work) = self.history.get_mut(&scope.route).and_then(HistoryLive::take_publication_work) else { return changed; };
+        let (send, result) = mpsc::channel();
+        executor(Box::new(move || {
+            work.prepare_live_publication();
+            let _ = send.send(work);
+        }));
+        self.live_history_work = Some(LiveHistoryWork { scope: Some(scope), result });
+        changed
+    }
+    fn live_history_current(&self, scope: &Selection) -> bool {
+        self.active && !self.closing && scope.revision == self.revision && self.selection() == Some(scope)
+    }
+    fn advance_history_work(&mut self) -> Option<BackendEvent> {
+        // Runtime source invalidation retires this pending display ticket only
+        // when the front already has a full body. Share that adoption gate
+        // with the driver/guardian before waiting for any worker publication.
+        for (&ticket, work) in &self.history_work {
+            if let Some(cancel) = &work.cancel
+                && !cancel.0.load(Ordering::Relaxed)
+                && (!self.history_current(&work.pending) || work.pending.history_retired
+                    || !work.pending.scope.as_ref().and_then(|scope| self.history.get(&scope.route))
+                        .is_some_and(|front| front.accepts_work(ticket))) {
+                cancel.0.store(true, Ordering::Release);
+            }
+        }
+        let (ticket, result) = self.history_work.iter().find_map(|(ticket, work)| match work.result.try_recv() {
+            Ok(done) => Some((*ticket, Some(done))),
+            Err(mpsc::TryRecvError::Disconnected) => Some((*ticket, None)),
+            Err(mpsc::TryRecvError::Empty) => None,
+        })?;
+        if let Some(HistoryWorkMessage::Context(mut preview)) = result {
+            let work = self.history_work.get(&ticket)?;
+            let current = self.history_current(&work.pending) && !work.pending.history_retired;
+            let accepted = current && work.pending.scope.as_ref().and_then(|scope| self.history.get_mut(&scope.route))
+                .is_some_and(|front| front.adopt_context_work(ticket, &mut preview));
+            self.drop_history(preview);
+            return accepted.then_some(BackendEvent::Changed);
+        }
+        let result = result.and_then(|message| match message { HistoryWorkMessage::Done(done) => Some(done), _ => None });
+        let HistoryWork { root, pending, .. } = self.history_work.remove(&ticket)?;
+        let scoped = self.history_current(&pending) && !pending.history_retired;
+        let front = pending.scope.as_ref().and_then(|scope| self.history.get_mut(&scope.route))
+            .filter(|front| scoped && front.accepts_work(ticket));
+        let Some(front) = front else {
+            self.discard_history_work(&pending, ticket);
+            self.drop_history(result);
+            self.finish_retired_history(root, scoped);
+            return pending.history_finished(root, false, scoped).or(Some(BackendEvent::Changed));
+        };
+        let Some(mut done) = result else {
+            front.fail_work(ticket);
+            return self.finish_history_work(root, pending, false);
+        };
+        done.browser.carry_source_refresh(front);
+        if done.browser.live_changed_since(front) && done.commit.is_some() {
+            // New accepted live data holds authority. Reconcile the already
+            // projected disk result against it, with no further wire read.
+            let rebase = front.take_rebase_work();
+            let (send, result) = mpsc::channel();
+            self.history_executor.as_ref().unwrap()(Box::new(move || {
+                rebase(&mut done.browser, done.commit.as_ref().unwrap());
+                let _ = send.send(HistoryWorkMessage::Done(done));
+            }));
+            self.history_work.insert(ticket, HistoryWork { root, pending, result, cancel: None });
+            return Some(BackendEvent::Changed);
+        }
+        // Worker-local continuation ordering uses the existing browser ticket
+        // space; reserve those values before another UI read on this browser.
+        self.tickets.set(self.tickets.get().max(done.browser.transport_ticket()));
+        let retired = done.browser.keep_latest_live(front);
+        let replaced = std::mem::replace(front, done.browser);
+        self.drop_history((replaced, done.commit, retired));
+        let output = self.finish_history_work(root, pending, done.accepted);
+        let images_changed = self.sync_tool_images();
+        output.or_else(|| images_changed.then_some(BackendEvent::Changed))
+    }
+    fn finish_history_work(&mut self, root: u64, pending: Pending, accepted: bool) -> Option<BackendEvent> {
+        if !accepted && self.history().is_some_and(|browser| browser.continuation_root() == Some(root)) {
+            self.history_continuations.insert(root, pending);
+            return Some(BackendEvent::Changed);
+        }
+        self.finish_settled_history(root, accepted);
+        pending.history_finished(root, accepted, true).or(Some(BackendEvent::Changed))
+    }
+    fn history_current(&self, pending: &Pending) -> bool {
+        self.current(pending) && pending.scope.as_ref().is_some_and(|scope| scope.revision == self.revision)
+    }
     fn current(&self, pending: &Pending) -> bool {
         self.active && !self.closing && pending.visibility == self.visibility && pending.scope == self.selected
     }
-    fn receive(&mut self, pending: Pending, response: Response) -> Option<BackendEvent> {
+    fn receive(&mut self, pending: Pending, response: Response, sidebar_open_waiting: bool) -> Option<BackendEvent> {
         let current = self.current(&pending);
         // receive is reached only for this owner's matched method and ticket.
         let pre_dispatch = PreDispatchRejection::from_correlated_response(&response);
@@ -1419,34 +1701,7 @@ impl BackendChat {
                 let failure = pre_dispatch.map(|PreDispatchRejection::Busy| SendFailure::OperationPending);
                 return self.finish_send(response.ticket, response.result.ok(), current, failure);
             }
-            Method::ConversationResume => {
-                let scope = pending.scope?;
-                let receipt = response.result.ok();
-                let value = receipt.as_ref().filter(|v| v["target"] == scope.target.wire(scope.revision));
-                if let Some((value, backend)) = value.and_then(|v| Some((v, resume_backend(&scope, v)?))) {
-                    if current {
-                        let _ = self.queue.observe_info(&scope.target, &backend, &value["info"]);
-                        self.expected_resume_backend = Some(backend);
-                        self.refresh_state_now();
-                    }
-                } else if pre_dispatch == Some(PreDispatchRejection::Busy) {
-                    if current {
-                        self.error = Some("resume not submitted: backend busy");
-                        // A state sample while activation was pending cannot
-                        // license another Resume. Request only fresh metadata.
-                        self.refresh_state_now();
-                    }
-                } else if value.is_some_and(|v| v["phase"] == "not-sent") {
-                    if current {
-                        self.error = Some("resume rejected before activation");
-                        let _ = self.refresh_state();
-                    }
-                } else if let Some(path) = scope.target.session_path {
-                    // Preserve uncertain activation through hide or A→B→A.
-                    self.resume_unknown_paths.insert(path);
-                }
-                return Some(BackendEvent::Changed);
-            }
+            Method::ConversationResume => return self.receive_runtime_resume(&pending, &response, pre_dispatch),
             Method::ConversationAbort => {
                 let scope = pending.scope?;
                 let value = response.result.ok();
@@ -1460,15 +1715,10 @@ impl BackendChat {
                             _ => StopOutcome::Unknown,
                         })
                 };
-                if outcome == StopOutcome::Unknown {
-                    self.stop_unknown.insert(scope.route.clone());
-                    let bound = value.as_ref().map(|v| &v["target"]).filter(|target| stop_target_matches(&scope, target));
-                    if let Some(path) = scope.target.session_path.as_deref().or_else(|| bound.and_then(|t| t["sessionPath"].as_str())) {
-                        self.stop_unknown_paths.insert(path.to_owned());
-                    }
-                }
-                let current = current || (self.active && !self.closing && self.selection().is_some_and(|s|
-                    s.route == scope.route && s.revision == scope.revision));
+                // First Send can bind the same visible UUID while Abort is in flight.
+                let current = current || (self.active && !self.closing && pending.visibility == self.visibility
+                    && self.revision == scope.revision && self.selection().is_some_and(|s|
+                        s.route == scope.route && s.revision == scope.revision));
                 if outcome == StopOutcome::Accepted && (current || self.same_runtime(&scope.target)) {
                     self.refresh_state_now();
                 }
@@ -1480,27 +1730,7 @@ impl BackendChat {
                     pre_dispatch == Some(PreDispatchRejection::Busy));
             }
             Method::HistoryPage | Method::HistoryIndex => {
-                let scope = pending.scope.as_ref()?;
-                let ticket = response.ticket;
-                let root = self.history_roots.remove(&ticket).unwrap_or(ticket);
-                let Some(browser) = self.history.get_mut(&scope.route).filter(|b| b.owns_response(&response)) else {
-                    // The cache can discard a retired browser before its owner drains.
-                    return pending.history_finished(root, false, false);
-                };
-                if !current || pending.history_retired { browser.reject(ticket); }
-                let accepted = browser.receive_preserving(response, pending.anchor.as_deref());
-                if !accepted && current && !pending.history_retired && browser.has_continuation() {
-                    // Intermediate false means staged, not failed. The original
-                    // anchor, visibility and read receipt survive every chunk.
-                    self.history_continuations.insert(root, pending);
-                    return Some(BackendEvent::Changed);
-                }
-                if current { self.finish_settled_history(root, accepted); }
-                // A reactivation of this exact browser may have waited for the actual reply.
-                if !current && self.available() && self.selection().is_some_and(|s|
-                    s.route == scope.route && s.target == scope.target) { self.start_initial_history(); }
-                return pending.history_finished(root, accepted, current && !pending.history_retired)
-                    .or(Some(BackendEvent::Changed));
+                return self.history_response(pending, response);
             }
             Method::Status if !self.closing && self.startup_project => {
                 let cwd = response.result.ok().and_then(|value| {
@@ -1521,10 +1751,17 @@ impl BackendChat {
             }
             // List belongs to visibility/cwd, independent of session selection.
             Method::Sessions if self.active && !self.closing && pending.visibility == self.visibility => {
-                if let Err(error) = response.result.map_err(|_| "session list failed").and_then(|v| self.accept_list(&v)) {
+                if let Err(error) = response.result.map_err(|_| "session list failed")
+                    .and_then(|v| self.accept_list_inner(&v, sidebar_open_waiting)) {
                     self.list_failed = true;
                     self.error = Some(error);
                 }
+            }
+            Method::ConversationSelect if pre_dispatch == Some(PreDispatchRejection::Busy) && (current
+                || (!self.active && !self.closing && pending.visibility == self.visibility && pending.scope.is_none())) => {
+                // G1 refused admission before service.request. The deferred
+                // boolean refers to the latest local intent, never this frame.
+                self.deferred_host_selection = true;
             }
             Method::ConversationSelect if current && pending.scope.is_some() => {
                 let scope = pending.scope.unwrap();
@@ -1537,12 +1774,12 @@ impl BackendChat {
                     self.error = Some("selection receipt did not confirm target");
                 }
             }
-            Method::TrustGet if current && !self.has(Method::TrustSet) => {
+            Method::TrustGet if current && !self.trust_pending_for_project() => {
                 let trust = response.result.map_or(TrustStatus::Unavailable, |v| trust_status(&v, &self.cwd));
                 self.set_trust(trust);
             }
             // Trust is workspace-wide, even if a different row was selected while saving.
-            Method::TrustSet => {
+            Method::TrustSet if pending.scope.as_ref().is_some_and(|scope| scope.target.cwd == self.cwd) => {
                 let trust = response.result.map_or(TrustStatus::Unavailable, |v| trust_status(&v, &self.cwd));
                 if self.selected_on_host() {
                     self.set_trust(trust);
@@ -1553,40 +1790,7 @@ impl BackendChat {
                 self.admission.policy_ready = response.result.is_ok_and(|v| policy_ready(&v, &self.cwd));
             }
             Method::State if current && self.state_ticket == Some(response.ticket) => {
-                self.state_ticket = None;
-                let valid = response.result.ok().filter(|value| {
-                    let backend = value["liveState"]["backendId"].as_str();
-                    self.expected_resume_backend.as_deref().is_none_or(|expected| backend == Some(expected)
-                        && self.selected.as_ref().is_some_and(|scope| value["sessionId"].as_str() == scope.target.session_id.as_deref()))
-                        && (!pending.runtime_changed || self.live.as_ref().is_some_and(|old| backend == Some(old.backend.as_str())))
-                });
-                self.runtime_absent = self.expected_resume_backend.is_none() && !pending.runtime_changed
-                    && !self.resume_pending() && valid.as_ref().is_some_and(Value::is_null);
-                if let Some(value) = valid.filter(|v| self.hydrate(v, true)) {
-                    // hydrate rejects an older producer/replay sample. Ordinary
-                    // streaming activity may fence Send without changing settings.
-                    self.runtime_status = RuntimeStatus::parse(&value);
-                    if let Some(revision) = self.project_queue_info(&value) {
-                        self.reconcile_queue_mutation(response.ticket, revision);
-                    }
-                    self.expected_resume_backend = None;
-                    // Idle remains a settled-turn fact. Send admission uses the
-                    // exact backend/mode receipt and lets Bridge route active input.
-                    if !pending.runtime_changed && self.streaming == Some(false) && positive_idle(&value) {
-                        self.idle_confirmed = true;
-                    }
-                    if self.runtime_mode.is_none() && self.mode_ticket.is_none() {
-                        if let Err(error) = self.read_runtime_mode() { self.error = Some(error); }
-                    }
-                } else if !pending.runtime_changed {
-                    // null, empty, errors and wrong-scope state all stay unknown.
-                    self.streaming = None;
-                    self.live = None;
-                    self.runtime_status = None;
-                    self.invalidate_idle();
-                    self.queue.unavailable();
-                }
-                self.refresh_settled_history();
+                self.receive_runtime_state(pending.runtime_changed, response.ticket, response.result);
             }
             Method::BusinessRequest if current && self.mode_ticket.as_ref().is_some_and(|(ticket, _)| *ticket == response.ticket) => {
                 let (ticket, backend) = self.mode_ticket.take().unwrap();
@@ -1617,26 +1821,33 @@ impl BackendChat {
             Method::ConversationSend => return self.finish_send(ticket, None, current, Some(SendFailure::ClientRejected)),
             Method::ConversationResume if current => {
                 self.error = Some("resume not submitted");
-                self.runtime_absent = true;
             }
             Method::ConversationAbort => return Some(BackendEvent::StopFinished { outcome: StopOutcome::NotSent, current }),
             Method::QueueEdit => return Some(self.finish_queue_edit(ticket, None, current, true)),
             Method::QueueRemove | Method::QueueSend => self.finish_queue_mutation(ticket, pending.method, None, current, true),
-            Method::TrustSet => self.error = Some("trust approval was not sent"),
-            Method::State if current && self.state_ticket == Some(ticket) => { self.state_ticket = None; }
+            Method::TrustSet if pending.scope.as_ref().is_some_and(|scope| scope.target.cwd == self.cwd) => {
+                self.error = Some("trust approval was not sent");
+            }
+            Method::State => {
+                if current && self.state_ticket == Some(ticket) { self.state_ticket = None; }
+            }
             Method::BusinessRequest if current && self.mode_ticket.as_ref().is_some_and(|(t, _)| *t == ticket) => {
                 self.mode_ticket = None;
             }
             Method::HistoryPage | Method::HistoryIndex => {
                 let root = self.history_roots.remove(&ticket).unwrap_or(ticket);
-                if let Some(scope) = &pending.scope {
-                    if let Some(browser) = self.history.get_mut(&scope.route) { browser.admission_failed(ticket); }
-                    if !current && self.available() && self.selection().is_some_and(|s|
-                        s.route == scope.route && s.target == scope.target) { self.start_initial_history(); }
+                let current = self.history_current(&pending) && !pending.history_retired;
+                if current {
+                    if let Some(browser) = pending.scope.as_ref().and_then(|s| self.history.get_mut(&s.route))
+                        .filter(|b| b.holds_work(ticket)) {
+                        let discarded = browser.take_admission_failure(ticket);
+                        self.drop_history(discarded);
+                    }
+                } else {
+                    self.discard_history_work(&pending, ticket);
                 }
-                if current { self.finish_settled_history(root, false); }
-                return pending.history_finished(root, false, current && !pending.history_retired)
-                    .or(Some(BackendEvent::Changed));
+                self.finish_retired_history(root, current);
+                return pending.history_finished(root, false, current).or(Some(BackendEvent::Changed));
             }
             Method::Status if self.startup_project => {
                 self.list_failed = true;
@@ -1747,7 +1958,7 @@ impl BackendChat {
         }
         if self.live.as_ref().is_some_and(|old| source.revision <= old.revision) { return false; }
         let projected = self.history.get_mut(&scope.route).is_some_and(|b|
-            b.domain_event(self.epoch, scope.revision, value).is_ok());
+            b.project_event(self.epoch, scope.revision, value, self.history_executor.is_some()).is_ok());
         if projected || lifecycle.is_some() {
             self.live = Some(source);
             if let Some(running) = lifecycle {
@@ -1760,44 +1971,6 @@ impl BackendChat {
             return true;
         }
         false
-    }
-
-    fn hydrate(&mut self, value: &Value, observe_streaming: bool) -> bool {
-        if !self.selected_on_host() { return false; }
-        let scope = self.selected.as_ref().unwrap();
-        if !scope.target.matches_snapshot(value) || value["sessionId"].as_str() != scope.target.session_id.as_deref() { return false; }
-        let Some(mut source) = live_source(&value["liveState"]) else { return false; };
-        let Some(running) = value["isStreaming"].as_bool() else { return false; };
-        if self.live.as_ref().is_some_and(|old| (old.backend == source.backend && old.revision > source.revision)
-            || (old.backend != source.backend && !observe_streaming)) { return false; }
-        let Some(browser) = self.history.get_mut(&scope.route) else { return false; };
-        let projected = browser.domain_state(self.epoch, scope.revision, value).is_ok();
-        if !projected && (!observe_streaming || !value["liveState"]["events"].is_array()) { return false; }
-        // For a replacement runtime the scoped state can still report lifecycle;
-        // an older cached transcript keeps its own HistoryLive producer fence.
-        if let Some(old) = self.live.as_ref().filter(|old| old.backend == source.backend && old.revision == source.revision) {
-            source.lifecycle = old.lifecycle;
-        }
-        if observe_streaming {
-            self.streaming = Some(source.lifecycle.unwrap_or(running));
-            if running || value["isCompacting"].as_bool() == Some(true) {
-                self.turn_history_refresh = TurnHistoryRefresh::Needed;
-            }
-        }
-        if self.early_lifecycle.as_ref().is_some_and(|(path, early, _)|
-            Some(path.as_str()) == scope.target.session_path.as_deref() && early.backend == source.backend) {
-            let (_, early, running) = self.early_lifecycle.take().unwrap();
-            if early.revision >= source.revision {
-                source = early;
-                self.streaming = Some(running);
-            }
-        }
-        let replaced = self.live.as_ref().is_none_or(|old| old.backend != source.backend);
-        let changed = replaced || self.live.as_ref().is_some_and(|old| old.revision != source.revision);
-        if replaced { self.runtime_status = None; self.invalidate_idle(); }
-        self.live = Some(source);
-        if changed { self.mark_runtime_changed(); }
-        true
     }
 
     fn same_runtime(&self, target: &ConversationTarget) -> bool {
@@ -1814,23 +1987,21 @@ impl BackendChat {
         };
         // The parent owns the current draft comparison, not this transport slot.
         self.admission.finish(&receipt, self.epoch, &outcome, &receipt.draft);
-        if !self.admission.unknown { self.sending_route = None; }
+        self.sending_route = None;
         let mut allocation = AllocationFact::default();
         if let Some(target) = self.drafts.get_mut(&route) {
             if allocation.bind(target, &receipt, self.epoch, &outcome) {
                 let target = target.clone();
                 self.draft_modes.remove(&route);
                 self.draft_starts.remove(&route);
-                if self.stop_unknown.contains(&route) {
-                    if let Some(path) = &target.session_path { self.stop_unknown_paths.insert(path.clone()); }
-                }
                 self.adopt_row(&route, target.clone());
                 if self.route() == Some(route.as_str()) {
                     if current {
                         // G1 accepts the bound target at this same revision. Keep
                         // route, panel intent and sender identity; no reselect here.
+                        self.bind_catalog_source_allocation(&route, &receipt, &target);
                         self.selected.as_mut().unwrap().target = target.clone();
-                        if let Err(error) = Self::activate_history(&mut self.history, self.selected.as_ref().unwrap(), self.epoch) {
+                        if let Err(error) = self.activate_history(&self.selected.clone().unwrap()) {
                             self.error = Some(error);
                         }
                         self.start_initial_history();
@@ -1856,7 +2027,7 @@ impl BackendChat {
             self.early_lifecycle = None;
             self.queue.discard_staged();
         }
-        if !self.admission.unknown && (current || self.same_runtime(affected)) {
+        if current || self.same_runtime(affected) {
             // Includes A→B→A: a fresh selection may have sampled before the old
             // send finished. Re-read without reviving the old display lease.
             self.refresh_state_now();
@@ -1870,14 +2041,19 @@ impl BackendChat {
             // Discovery won the race. Use its label and retire the superseded route.
             let previous = std::mem::replace(&mut row.route, route.to_owned());
             if previous != route && self.selected.as_ref().is_none_or(|s| s.route != previous) {
-                self.history.remove(&previous);
+                if let Some(retired) = self.history.remove(&previous) { self.drop_history(retired); }
             }
         } else {
             self.undiscovered.insert(route.to_owned());
             self.rows.insert(0, SessionRow { route: route.to_owned(), target, label: "新会话".into(), registered: false, mtime: None, total_tokens: None });
         }
     }
+    #[cfg(test)]
     fn accept_list(&mut self, value: &Value) -> Result<(), &'static str> {
+        self.accept_list_inner(value, false)
+    }
+
+    fn accept_list_inner(&mut self, value: &Value, sidebar_open_waiting: bool) -> Result<(), &'static str> {
         let mut rows = session_rows(value, &self.cwd).ok_or("invalid session list")?;
         let buffered = self.list_push.take();
         if let Some(revision) = sidebar_revision(value) {
@@ -1918,8 +2094,9 @@ impl BackendChat {
         self.drafts.retain(|route, target| target.session_path.is_none()
             || identities.get(route.as_str()).copied() == Some(&*target));
         self.undiscovered.retain(|route| identities.contains_key(route.as_str()));
-        self.history.retain(|route, browser| identities.get(route.as_str())
-            .and_then(|target| target.history_target()).as_ref() == Some(browser.target()));
+        let retired: Vec<_> = self.history.extract_if(.., |route, browser| identities.get(route.as_str())
+            .and_then(|target| target.history_target()).as_ref() != Some(browser.target())).collect();
+        if !retired.is_empty() { self.drop_history(retired); }
         let routes_changed = !self.listed || self.rows.iter().map(|r| (&r.route, &r.target, r.registered))
             .ne(rows.iter().map(|r| (&r.route, &r.target, r.registered)));
         if self.rows != rows { self.rows = rows; }
@@ -1933,6 +2110,11 @@ impl BackendChat {
             // List discovery may update rows but must not silently take the
             // source lease while an explicit selection is being verified.
             if self.selected.is_some() { self.retire_catalog_open(true); }
+            return Ok(());
+        }
+        if sidebar_open_waiting && self.selected.is_none() {
+            // A blank source can be restored while an explicit click waits
+            // for its select receipt. Do not replace it with a passive default.
             return Ok(());
         }
         if selected_catalog_row_replaced {
@@ -2057,6 +2239,9 @@ fn policy_ready(value: &Value, cwd: &str) -> bool {
 #[cfg(test)]
 #[path = "backend_chat/history_load_tests.rs"]
 mod history_load_tests;
+#[cfg(test)]
+#[path = "backend_chat/history_transport_tests.rs"]
+mod history_transport_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2104,6 +2289,22 @@ mod tests {
         assert!(!chat.deferred_host_selection);
         assert_eq!(chat.finish_selection_registration(Err("invalid selection")), Err("invalid selection"));
         assert!(!chat.deferred_host_selection);
+    }
+
+    #[test]
+    fn ordinary_select_retains_only_exact_predispatch_busy() {
+        for (reason, retired, expected) in [("operation-busy", false, true),
+            ("operation-busy", true, false), ("operation-failed", false, false)] {
+            let (mut chat, scope) = p4_plan_chat();
+            chat.admission.selected = false;
+            chat.pending.insert(10, Pending { method: Method::ConversationSelect, scope: Some(scope),
+                visibility: chat.visibility, anchor: None, explicit_history: false, history_retired: false, runtime_changed: false });
+            if retired { chat.activate(None).unwrap(); chat.deferred_host_selection = false; }
+            chat.handle_event(OwnerEvent::Response(Response { connection_epoch: chat.epoch, ticket: 10,
+                id: 10, method: Method::ConversationSelect, result: Err(reason.into()) }));
+            assert_eq!(chat.deferred_host_selection, expected);
+            assert!(chat.pending.is_empty());
+        }
     }
 
     #[test]
@@ -2172,6 +2373,79 @@ mod tests {
     }
 
     #[test]
+    fn failed_state_read_keeps_the_selected_run_and_never_dispatches_the_queue() {
+        let (mut chat, scope) = p4_plan_chat();
+        chat.streaming = Some(true);
+        chat.idle_confirmed = false;
+        chat.turn_history_refresh = TurnHistoryRefresh::Needed;
+        let status = json!({"nativeControls":{"active":true,"mode":"build"}});
+        chat.runtime_status = RuntimeStatus::parse(&status);
+        let queue = json!({"queuedMessages":{"queueScope":{"backendId":"backend-1","revision":4,
+            "cwd":"/work","sessionPath":"/sdk/a.jsonl"}, "steering":[], "followUp":["queued"],
+            "nativeFollowUpCount":0, "followUpRunIds":["run-1"]}});
+        assert_eq!(chat.project_queue_info(&queue), Some(4));
+        let pending = |visibility| Pending { method: Method::State, scope: Some(scope.clone()), visibility,
+            anchor: None, explicit_history: false, history_retired: false, runtime_changed: false };
+        let reply = |ticket, result| OwnerEvent::Response(Response { connection_epoch: 1, ticket,
+            id: ticket, method: Method::State, result });
+
+        let retired = chat.next_ticket().unwrap();
+        let current = chat.next_ticket().unwrap();
+        chat.state_ticket = Some(current);
+        for ticket in [retired, current] { chat.pending.insert(ticket, pending(chat.visibility)); }
+        assert!(chat.handle_event(reply(retired, Err("operation-failed".into()))).is_none());
+        assert_eq!(chat.state_ticket, Some(current));
+        assert!(chat.error().is_none());
+        assert!(matches!(chat.handle_event(reply(current, Err("operation-failed".into()))), Some(BackendEvent::Changed)));
+        assert_eq!(chat.error(), Some("session state read failed"));
+        assert!(chat.state_ticket.is_none() && chat.pending.is_empty());
+        // The dormant fixture exercises the same stop rule used after the host-selection gate.
+        assert!(chat.stop_for_selection());
+        assert_eq!(chat.live.as_ref().map(|source| (source.backend.as_str(), source.revision)), Some(("backend-1", 1)));
+        assert_eq!(chat.runtime_status, RuntimeStatus::parse(&status));
+        assert!(!chat.idle_confirmed && !chat.runtime_absent && !chat.turn_runtime_settled());
+        assert!(matches!(chat.turn_history_refresh, TurnHistoryRefresh::Needed));
+        assert_eq!(chat.queue.run_status("/sdk/a.jsonl", "backend-1", "run-1"), Some((4, true)));
+        assert_eq!(chat.tickets.get(), current); // No retry, Send or QueueSend admission.
+        assert!(!chat.mutation_pending());
+
+        let next = chat.next_ticket().unwrap();
+        chat.state_ticket = Some(next);
+        chat.pending.insert(next, pending(chat.visibility));
+        assert!(matches!(chat.handle_event(reply(next, Ok(Value::Null))), Some(BackendEvent::Changed)));
+        assert!(chat.runtime_absent);
+        assert!(chat.live.is_none() && chat.runtime_status.is_none());
+        assert!(!chat.stop_for_selection());
+        assert!(chat.error().is_none());
+        assert_eq!(chat.tickets.get(), next);
+    }
+
+    #[test]
+    fn failed_state_read_does_not_keep_running_flags_from_a_retired_backend() {
+        for replacement in [None, Some("backend-2")] {
+            let (mut chat, scope) = p4_plan_chat();
+            chat.streaming = Some(true);
+            chat.idle_confirmed = false;
+            if let Some(backend) = replacement {
+                chat.expected_resume_backend = Some(backend.into());
+            } else {
+                chat.live = None; // Runtime retirement can precede the scoped read.
+            }
+            let ticket = chat.next_ticket().unwrap();
+            chat.state_ticket = Some(ticket);
+            chat.pending.insert(ticket, Pending { method: Method::State, scope: Some(scope), visibility: chat.visibility,
+                anchor: None, explicit_history: false, history_retired: false, runtime_changed: false });
+            assert!(matches!(chat.handle_event(OwnerEvent::Response(Response { connection_epoch: 1, ticket,
+                id: ticket, method: Method::State, result: Err("operation-failed".into()) })), Some(BackendEvent::Changed)));
+            assert_eq!(chat.error(), Some(STATE_READ_FAILED));
+            assert!(chat.state_ticket.is_none() && chat.pending.is_empty());
+            assert_eq!(chat.expected_resume_backend.as_deref(), replacement);
+            assert!(!chat.stop_for_selection() && !chat.runtime_absent && !chat.idle_confirmed);
+            assert_eq!(chat.tickets.get(), ticket);
+        }
+    }
+
+    #[test]
     fn model_runtime_waits_for_the_current_start_and_reports_its_failure() {
         let (mut chat, mut scope) = p4_plan_chat();
         scope.route = "local-draft:12345678-1234-4abc-8def-1234567890ab".into();
@@ -2200,8 +2474,9 @@ mod tests {
         assert!(chat.model_runtime_pending());
         chat.explicit_open = None;
         chat.expected_resume_backend = Some("backend-1".into());
+        chat.state_ticket = Some(1);
         assert!(chat.model_runtime_pending());
-        chat.expected_resume_backend = None;
+        chat.state_ticket = None;
         chat.error = Some("resume rejected before activation");
         assert!(!chat.model_runtime_pending());
         assert_eq!(chat.model_runtime_failure(), chat.error());
@@ -2218,7 +2493,7 @@ mod tests {
             explicit_history: false, history_retired: false, runtime_changed: false };
         let response = Response { connection_epoch: 1, ticket: 1, id: 1, method: Method::Status,
             result: Ok(json!({"startupCwd": "/fixture/real-worktree"})) };
-        assert!(matches!(chat.receive(pending, response), Some(BackendEvent::Changed)));
+        assert!(matches!(chat.receive(pending, response, false), Some(BackendEvent::Changed)));
         assert!(chat.has_workspace());
         assert_eq!(chat.cwd(), "/fixture/real-worktree");
         assert!(!chat.advance_row_open());
@@ -2226,7 +2501,7 @@ mod tests {
     }
 
     #[test]
-    fn p4_hidden_plan_receipt_fences_old_samples_and_attempts_fresh_state() {
+    fn p4_hidden_plan_receipt_adopts_mode_and_fences_old_samples_without_extra_state() {
         use pion_native_dev::business_wire::{BusinessPanelState, BusinessScope};
         let (mut chat, scope) = p4_plan_chat();
         let mut panel = BusinessPanelState::new("capabilities", chat.tickets());
@@ -2252,9 +2527,11 @@ mod tests {
         assert!(!display.current && !display.error);
         let issued = chat.tickets.get();
         assert!(matches!(chat.handle_event(OwnerEvent::Response(reply)), Some(BackendEvent::Changed)));
-        assert_eq!(chat.tickets.get(), issued + 1); // Fresh State attempt; the dormant test owner rejects it.
+        assert_eq!(chat.tickets.get(), issued);
         assert!(chat.workbench_plan.is_empty());
-        assert!(!chat.idle_confirmed && chat.state_ticket.is_none() && chat.mode_ticket.is_none());
+        assert!(chat.idle_confirmed && chat.state_ticket.is_none() && chat.mode_ticket.is_none());
+        assert_eq!(chat.runtime_mode, Some(ConversationMode::Plan));
+        assert_eq!(chat.runtime_yolo, Some(false));
         for ticket in [issued - 1, issued] {
             let method = chat.pending[&ticket].method;
             let response = Response { connection_epoch: 1, ticket, id: ticket, method, result: Ok(json!({
@@ -2263,7 +2540,7 @@ mod tests {
             })) };
             assert!(chat.handle_event(OwnerEvent::Response(response)).is_none());
         }
-        assert_eq!(chat.verified_runtime_mode(), None);
+        assert_eq!(chat.verified_runtime_mode(), Some(ConversationMode::Plan));
         assert!(chat.pending.is_empty());
     }
 
@@ -2386,8 +2663,9 @@ mod tests {
             let BackendEvent::SendFinished { outcome, failure, .. } = event else { panic!("expected send settlement"); };
             assert_eq!(failure, expected);
             assert_eq!(outcome, if expected.is_some() { SendOutcome::NotSent } else { SendOutcome::Unknown });
-            assert_eq!(chat.send_unknown(), expected.is_none());
-            assert_eq!(chat.admission.attempt.is_some(), expected.is_none());
+            assert!(chat.admission.attempt.is_none());
+            assert!(chat.sending_route.is_none());
+            assert!(!chat.mutation_pending());
         }
         arm(&mut chat);
         let busy = |connection_epoch, ticket, method| OwnerEvent::Response(Response { connection_epoch, ticket,
@@ -2403,7 +2681,7 @@ mod tests {
     }
 
     #[test]
-    fn busy_releases_stop_and_resume_without_latching_unknown() {
+    fn settled_stop_and_resume_failures_release_their_slots() {
         let scope = Selection { route: "a".into(), revision: 3, target: ConversationTarget {
             cwd: "/work".into(), session_path: Some("/sdk/a.jsonl".into()), session_id: Some("a".into()),
         } };
@@ -2411,22 +2689,32 @@ mod tests {
             let owner = Rc::new(RefCell::new(ReadOnlyOwner::new_interactive(1)));
             let mut chat = BackendChat::new(owner, "/work".into()).unwrap();
             chat.selected = Some(scope.clone());
+            chat.revision = scope.revision;
+            chat.streaming = Some(true);
             for (ticket, method) in [(1, Method::ConversationAbort), (2, Method::ConversationResume)] {
                 chat.pending.insert(ticket, Pending { method, scope: Some(scope.clone()), visibility: 0,
                     anchor: None, explicit_history: false, history_retired: false, runtime_changed: false });
+                assert!(chat.mutation_pending());
+                if method == Method::ConversationResume {
+                    chat.arm_row_open();
+                    assert!(chat.explicit_open.is_none(), "a repeat click while pending does not queue another Resume");
+                }
                 let event = chat.handle_event(OwnerEvent::Response(Response { connection_epoch: 1, ticket,
                     id: ticket, method, result: Err(code.into()) }));
                 match method {
                     Method::ConversationAbort => {
                         let Some(BackendEvent::StopFinished { outcome, current: true }) = event else { panic!("expected stop settlement"); };
                         assert_eq!(outcome, if unknown { StopOutcome::Unknown } else { StopOutcome::NotSent });
-                        assert_eq!(chat.stop_unknown(), unknown);
+                        assert_eq!(chat.streaming, Some(true)); // The reply makes no idle claim.
                     }
                     Method::ConversationResume => {
                         assert!(matches!(event, Some(BackendEvent::Changed)));
-                        assert_eq!(chat.resume_unknown(), unknown);
+                        assert_eq!(chat.error(), Some(if unknown { "resume outcome unconfirmed" } else { "resume not submitted: backend busy" }));
                         assert!(!chat.runtime_absent);
                         assert!(chat.expected_resume_backend.is_none());
+                        assert!(chat.explicit_open.is_none());
+                        chat.arm_row_open();
+                        assert_eq!(chat.explicit_open, Some(scope.revision));
                     }
                     _ => unreachable!(),
                 }
@@ -2458,9 +2746,15 @@ mod tests {
         assert_eq!(chat.read_missing_gates(), Ok(())); // Neither confirmed Trust nor pending Policy is reread.
         assert_eq!(chat.tickets.get(), 0);
         chat.pending.remove(&3);
-        chat.pending.insert(4, pending(Method::TrustSet, None, 0));
+        // Approval always captures a Selection. The write still owns its cwd
+        // after that row/visibility retires, but an unrelated cwd has its own gates.
+        let old_row = Selection { route: "previous".into(), revision: 1, ..scope.clone() };
+        chat.pending.insert(4, pending(Method::TrustSet, Some(old_row), 1));
         assert!(!chat.gates_retryable());
-        chat.pending.remove(&4);
+        let other_project = Selection { target: ConversationTarget::new_session("/other".into()), ..scope };
+        chat.pending.insert(4, pending(Method::TrustSet, Some(other_project), 0));
+        assert!(chat.mutation_pending()); // The original writer still holds its lifecycle slot.
+        assert!(chat.gates_retryable());
         assert!(chat.read_missing_gates().is_err()); // Only the missing Policy read reaches dormant admission.
         assert_eq!(chat.tickets.get(), 1);
         assert_eq!(chat.trust_status(), TrustStatus::Untrusted);
@@ -2525,19 +2819,28 @@ mod tests {
     }
 
     #[test]
-    fn close_gate_tracks_mutation_tickets_not_unknown_latches() {
+    fn transport_fault_retains_send_ticket_and_draft_until_actual_close() {
         let owner = Rc::new(RefCell::new(ReadOnlyOwner::new_interactive(1)));
         let mut chat = BackendChat::new(owner, "/work".into()).unwrap();
         let pending = |method| Pending { method, scope: None, visibility: 0, anchor: None,
             explicit_history: false, history_retired: false, runtime_changed: false };
         chat.pending.insert(1, pending(Method::State));
-        chat.admission.unknown = true;
         assert!(!chat.mutation_pending());
-        chat.pending.insert(2, pending(Method::TrustSet));
+        let receipt = SendReceipt { ticket: 2, epoch: 1, selection: 1,
+            target: ConversationTarget::new_session("/work".into()), draft: DraftReceipt {
+                revision: 5, text: "unsent or delivered".into(), attachment_ids: vec![], reference_ids: vec![],
+            } };
+        chat.admission.attempt = Some(receipt.clone());
+        chat.sending_route = Some("draft".into());
+        chat.pending.insert(receipt.ticket, pending(Method::ConversationSend));
         chat.handle_event(OwnerEvent::Fault { epoch: 1, code: "fault" });
+        chat.handle_event(OwnerEvent::Closed { epoch: 2 });
         assert!(chat.mutation_pending());
+        assert_eq!(chat.admission.attempt.as_ref(), Some(&receipt));
+        assert_eq!(chat.sending_route.as_deref(), Some("draft"));
         chat.handle_event(OwnerEvent::Closed { epoch: 1 });
         assert!(!chat.mutation_pending());
+        assert!(chat.admission.attempt.is_none() && chat.sending_route.is_none());
     }
 
     #[test]

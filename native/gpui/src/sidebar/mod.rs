@@ -15,6 +15,7 @@ use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use gpui::{canvas, div, prelude::*, px, rgb, Context, FocusHandle, KeyDownEvent, Render, ScrollHandle, Window};
 use gpui_base::Button;
+use pion_native_dev::conversation_state::ConversationTarget;
 use pion_raytrace_lab::ui_material::UiLight;
 use pion_ui::{effects::motion::MotionClock, sidebar::{SidebarMode, SidebarMotion}};
 use crate::controls::SmoothScrollHandle;
@@ -31,8 +32,8 @@ pub struct SidebarShared {
     pub lights: Vec<UiLight>,
     /// Take once in Root; only an accepted request can change destinations.
     pub settings_request: Option<bool>,
-    /// Take once in Root for ordinary row activation or local preview navigation.
-    pub request_chat: bool,
+    /// Latest explicit activation. The highlight is a separate projection.
+    pub(crate) request_chat: Option<SidebarChatRequest>,
     pub(crate) pending_jump: Option<pending_navigation::PendingJump>,
     /// Explicit shell/picker gate; the Dialog's own focus trap is allowed.
     pub project_dialog_blocked: bool,
@@ -49,6 +50,21 @@ pub(crate) struct NewDraftIntent {
     pub(crate) route: String,
 }
 impl gpui::EventEmitter<NewDraftIntent> for SidebarView {}
+
+#[derive(Clone)]
+pub(crate) struct SidebarChatRequest {
+    key: SessionKey,
+    pub(crate) catalog: Option<(ConversationTarget, String)>,
+    /// Present only when the clicked identity also has a local route.
+    pub(crate) route: Option<String>,
+}
+
+fn legacy_chat_route(tree: &Tree, key: &SessionKey) -> bool {
+    match key {
+        SessionKey::Backend { project, route } => tree.has_legacy_route(project, route),
+        SessionKey::Local { .. } => true,
+    }
+}
 
 fn session_route(key: &SessionKey) -> String {
     match key {
@@ -121,6 +137,7 @@ pub struct SidebarView {
     bot_chat: bool,
     session_scroll: SmoothScrollHandle,
     row_menu: Option<session_menu::RowMenu>,
+    row_press: Option<(tree::Row, gpui::Point<gpui::Pixels>)>,
     settings_scroll: SmoothScrollHandle,
     motion: SidebarMotion,
     pending: pending_view::PendingView,
@@ -147,7 +164,7 @@ impl SidebarView {
             session_marks_blocked: false, top_inset: 0., oneiron: false,
             mounted: true, focus: cx.focus_handle(), bot_chat: true,
             session_scroll: SmoothScrollHandle::new(ScrollHandle::new()),
-            row_menu: None,
+            row_menu: None, row_press: None,
             settings_scroll: SmoothScrollHandle::new(ScrollHandle::new()),
             motion: SidebarMotion::new(SidebarMode::Sessions),
             pending: pending_view::PendingView::new(cx), unread: None,
@@ -164,14 +181,12 @@ impl SidebarView {
     /// Call with an empty list before results arrive. Same-scope refreshes preserve
     /// folds, drafts, and surviving selection. Empty and `local-draft:*` routes are
     /// reserved; the first occurrence of each valid route wins.
-    /// The host schedules repaint and publishes list readiness separately.
+    /// The host publishes list readiness and replacement session facts in the
+    /// same turn and schedules repaint.
     pub fn set_backend_sessions(&mut self, project: &str, sessions: Vec<(String, String)>) {
         let scope_changed = self.tree.backend_project() != Some(project);
-        let had_selection = self.tree.selected().is_some();
         self.tree.set_backend_sessions(project, sessions);
-        if scope_changed || (had_selection && self.tree.selected().is_none()) {
-            self.shared.borrow_mut().request_chat = false;
-        }
+        self.retire_missing_chat_request(scope_changed, None);
         if scope_changed {
             self.backend_favorites = Default::default();
             self.project.retire_press();
@@ -180,6 +195,7 @@ impl SidebarView {
             self.hover_last = None;
             self.fold_last = None;
         }
+        self.retire_invalid_row_press();
     }
 
     /// Publish active list readiness, including an authoritative empty result.
@@ -187,10 +203,10 @@ impl SidebarView {
     /// independent catalog fallback; an ordinary refresh failure should preserve
     /// the host's last known successful snapshot and readiness.
     pub(crate) fn set_backend_sessions_listed(&mut self, cwd: &str, listed: bool) -> bool {
-        let had_selection = self.tree.selected().is_some();
         let changed = self.tree.set_backend_sessions_listed(cwd, listed);
-        if had_selection && self.tree.selected().is_none() {
-            self.shared.borrow_mut().request_chat = false;
+        if changed {
+            self.retire_missing_chat_request(false, None);
+            self.retire_invalid_row_press();
         }
         changed
     }
@@ -200,18 +216,45 @@ impl SidebarView {
     pub(crate) fn set_project_catalog(&mut self, catalog: &crate::project_catalog::ProjectCatalog,
         organizations: &std::collections::BTreeMap<String, organizer::SidebarOrganizerProjection>,
     ) -> bool {
-        let had_selection = self.tree.selected().is_some();
         if !self.tree.set_project_catalog(catalog, organizations) { return false; }
-        if had_selection && self.tree.selected().is_none() {
-            self.shared.borrow_mut().request_chat = false;
-        }
+        self.retire_missing_chat_request(false, Some(catalog));
         self.project.retire_press();
+        self.retire_invalid_row_press();
         true
     }
 
-    /// Exact saved target and displayed title for Root's ordinary row activation.
-    pub(crate) fn selected_catalog_target(&self) -> Option<(pion_native_dev::conversation_state::ConversationTarget, String)> {
-        self.tree.selected_catalog_target(&self.project.query)
+    fn retire_missing_chat_request(&self, scope_changed: bool, catalog: Option<&crate::project_catalog::ProjectCatalog>) {
+        let mut shared = self.shared.borrow_mut();
+        let Some(request) = &mut shared.request_chat else { return; };
+        let key = &request.key;
+        let legacy = legacy_chat_route(&self.tree, key);
+        let retired = match &request.catalog {
+            None => !legacy || self.tree.session(key).is_none() || scope_changed,
+            Some((target, _)) => {
+                let active_row_removed = request.route.is_some() && self.tree.backend_project() == Some(target.cwd.as_str())
+                    && !legacy && self.tree.session(key).is_none();
+                // A partial directory can omit this row without disproving it.
+                // A positive replacement at the same path still retires it.
+                active_row_removed || catalog.is_some_and(|catalog| self.tree.catalog_target(key) != Some(target)
+                    && (!catalog.projects.iter().any(|p| p.topology_unavailable || p.branches.iter().any(|b| b.unavailable))
+                        || catalog.projects.iter().flat_map(|p| &p.branches).flat_map(|b| &b.sessions)
+                            .any(|row| row.target.session_path == target.session_path && row.target != *target)))
+            }
+        };
+        if retired { shared.request_chat = None; }
+        else if !legacy { request.route = None; }
+    }
+
+    /// Capture identity at activation, after the caller's actual hit/focus checks.
+    /// Refresh may update labels or the current highlight before Root runs.
+    fn request_session_chat(&mut self, key: &SessionKey) -> bool {
+        let Some(row) = self.tree.session(key) else { return false; };
+        let catalog = self.tree.catalog_target(key).map(|target| (target.clone(), row.name.to_string()));
+        let route = legacy_chat_route(&self.tree, key).then(|| session_route(key));
+        if catalog.is_none() && route.is_none() { return false; }
+        self.select_session_row(key);
+        self.shared.borrow_mut().request_chat = Some(SidebarChatRequest { key: key.clone(), catalog, route });
+        true
     }
 
     /// Append recovered `local-draft:<uuid>` routes to the current backend project.
@@ -223,7 +266,9 @@ impl SidebarView {
 
     pub(crate) fn remove_backend_local_drafts(&mut self, cwd: &str, routes: &std::collections::BTreeSet<String>) -> bool {
         if !self.tree.remove_backend_local_drafts(cwd, routes) { return false; }
+        self.retire_missing_chat_request(false, None);
         self.project.retire_press();
+        self.retire_invalid_row_press();
         true
     }
 
@@ -253,13 +298,10 @@ impl SidebarView {
         }
     }
 
-    /// Selected legacy route in the active worktree (or preview), independent of Settings or Bot.
-    /// Foreign rows navigate via `selected_catalog_target` rather than an unscoped route.
+    /// Highlighted legacy route in the active worktree (or preview).
+    /// Backend chat has its own selection; the highlight does not bind it.
     pub fn active_session(&self) -> Option<String> {
-        self.tree.selected().filter(|key| match key {
-            SessionKey::Backend { project, route } => self.tree.has_legacy_route(project, route),
-            SessionKey::Local { .. } => true,
-        }).map(session_route)
+        self.tree.selected().filter(|key| legacy_chat_route(&self.tree, key)).map(session_route)
     }
 
     pub(super) fn set_shell_style(&mut self, oneiron: bool, top_inset: f32, cx: &mut Context<Self>) {
@@ -296,6 +338,7 @@ impl SidebarView {
             self.session_fades.clear();
             self.project.retire_feedback();
             self.project.retire_press();
+            self.row_press = None;
             self.suspend_scroll();
             self.retire_pending(window, cx);
             if self.focus.contains_focused(window, cx) { window.blur(cx); }
@@ -304,7 +347,7 @@ impl SidebarView {
             shared.session_hover_tick = false;
             shared.lights.clear();
             shared.pending_jump = None;
-            shared.request_chat = false;
+            shared.request_chat = None;
         }
         cx.notify();
     }
@@ -318,16 +361,14 @@ impl SidebarView {
     pub(super) fn open_home_recent(&mut self, key: &SessionKey, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.tree.recent().iter().any(|row| &row.key == key) { return false; }
         if self.bot_target() && !self.toggle_chat_mode(window, cx) { return false; }
-        self.select_session_row(key);
-        self.shared.borrow_mut().request_chat = true;
+        if !self.request_session_chat(key) { return false; }
         cx.notify();
         true
     }
 
-    /// Latest chat target, independent of the visible flight or Settings.
-    /// Preview drafts use numeric IDs; backend drafts use UUIDs and keep their
-    /// original route when the host allocates a session.
-    pub fn chat_route(&self) -> (bool, String) {
+    /// Local preview route, independent of the visible flight or Settings.
+    /// Root reads the backend's actual route directly for workspace sessions.
+    pub fn preview_chat_route(&self) -> (bool, String) {
         if self.bot_target() {
             (true, bots::PREVIEW_ROUTE.to_owned())
         } else {
@@ -403,11 +444,18 @@ impl SidebarView {
 
     pub(crate) fn set_bot_target(&mut self, bot: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.bot_chat == bot { return true; }
-        if self.panel_open || !window.is_visible() || !window.is_window_active()
-            || self.shared.borrow().settings_request == Some(true)
+        if self.shared.borrow().settings_request == Some(true)
             || [self.motion.mode(), self.motion.destination(), self.motion.target()].contains(&SidebarMode::Settings) {
             return false;
         }
+        self.set_navigation_bot_target(bot, window, cx)
+    }
+
+    /// Explicit topbar navigation only, after Root admits the action. Root owns
+    /// the Settings exit; its sidebar flight may still be in progress here.
+    pub(crate) fn set_navigation_bot_target(&mut self, bot: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.bot_chat == bot { return true; }
+        if self.panel_open || !window.is_visible() || !window.is_window_active() { return false; }
         self.bot_chat = bot;
         cx.notify();
         window.refresh();
@@ -434,6 +482,77 @@ impl SidebarView {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn latest_click_survives_reprojection_until_the_exact_row_is_replaced() {
+        use crate::project_catalog::{CatalogBranch, CatalogProject, CatalogSession, ProjectCatalog};
+        use gpui::WindowOptions;
+
+        const CWD: &str = "/fixture";
+        const OTHER: &str = "/fixture/linked";
+        const A: &str = "session:/fixture/a.jsonl\0a";
+        const B_PATH: &str = "/fixture/b.jsonl";
+        const C_PATH: &str = "/fixture/c.jsonl";
+        let mut catalog = ProjectCatalog { projects: vec![CatalogProject { cwd: CWD.into(), name: "Project".into(),
+            topology_unavailable: false, branches: vec![CatalogBranch { cwd: OTHER.into(), name: "linked".into(),
+                unavailable: false, sessions: [(B_PATH, "b"), (C_PATH, "c")].into_iter().map(|(path, id)| CatalogSession {
+                    target: ConversationTarget { cwd: OTHER.into(), session_path: Some(path.into()), session_id: Some(id.into()) },
+                    label: "Shared title".into(), mtime: None, tokens: None,
+                }).collect() }] }] };
+        let key = |path, id| SessionKey::Backend { project: Rc::from(OTHER), route: Rc::from(format!("session:{path}\0{id}")) };
+        gpui_platform::headless().run(move |cx| {
+            gpui_base::init(cx);
+            let win = cx.open_window(WindowOptions::default(), |window, cx|
+                cx.new(|cx| SidebarView::new(window, cx, Default::default(), false))).unwrap();
+            win.update(cx, |view, _, _| {
+                view.set_backend_sessions(CWD, vec![(A.into(), "Source".into())]);
+                view.set_project_catalog(&catalog, &Default::default());
+                // Exercise the post-input capture in a Sidebar-only fixture.
+                assert!(view.request_session_chat(&key(B_PATH, "b")));
+                let old_c = key(C_PATH, "c");
+                assert!(view.request_session_chat(&old_c));
+                assert!(view.active_session().is_none()); // Foreign click has no legacy route.
+                let target = catalog.projects[0].branches[0].sessions[1].target.clone();
+                view.select_backend_route(Some(A));
+                catalog.projects[0].branches[0].sessions[1].label = "Renamed".into();
+                view.set_project_catalog(&catalog, &Default::default());
+                let captured = view.shared.borrow().request_chat.clone().unwrap();
+                assert!(captured.route.is_none());
+                assert_eq!(captured.catalog, Some((target, "Shared title".into())));
+                // A partial result gives no negative evidence. A new SDK ID at
+                // the same path does, even with the same label.
+                let branch = &mut catalog.projects[0].branches[0];
+                let mut c = branch.sessions.pop().unwrap();
+                branch.unavailable = true;
+                view.set_project_catalog(&catalog, &Default::default());
+                assert!(view.shared.borrow().request_chat.is_some());
+                c.target.session_id = Some("replacement".into());
+                let replacement = c.target.clone();
+                catalog.projects[0].branches[0].sessions.push(c);
+                view.set_project_catalog(&catalog, &Default::default());
+                assert!(view.shared.borrow().request_chat.is_none());
+                assert!(!view.request_session_chat(&old_c));
+
+                let replacement_key = key(C_PATH, "replacement");
+                let row = view.tree.rows().into_iter().find(|row|
+                    matches!(row, tree::Row::Session { key, .. } if key == &replacement_key)).unwrap();
+                assert!(view.row_is_action_target(&row));
+                assert!(view.request_session_chat(&replacement_key));
+                assert_eq!(view.shared.borrow().request_chat.as_ref().unwrap().catalog,
+                    Some((replacement, "Renamed".into())));
+                let branch = &mut catalog.projects[0].branches[0];
+                branch.sessions.pop();
+                branch.unavailable = false;
+                view.set_project_catalog(&catalog, &Default::default());
+                assert!(view.shared.borrow().request_chat.is_none());
+                assert!(!view.row_is_action_target(&row));
+                assert!(!view.request_session_chat(&replacement_key));
+            }).unwrap();
+            cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
     #[test]
     fn footer_layout_preserves_scroll_clearance_and_separates_pending() {
         for height in [0., 100., 240., 800.] {
@@ -538,6 +657,7 @@ impl Render for SidebarView {
         let show_session = self.motion.mode() == SidebarMode::Sessions || self.motion.destination() == SidebarMode::Sessions;
         let session_content = (show_session && layout.content_bottom > layout.content_top)
             .then(|| self.render_session_list(width, extent, window, cx));
+        if session_content.is_none() { self.row_press = None; }
         let region = || div().absolute().left(px(0.0)).right(px(0.0)).top(px(layout.content_top))
             .h(px(layout.content_bottom - layout.content_top));
         let flight = self.motion.is_animating();

@@ -88,7 +88,8 @@ impl Workspace {
             followup.catalog_generation = Some(generation);
         }
         self.session_menu = Some(followup);
-        self.workbench_notice("正在核验目标会话与操作权限…");
+        self.notice = None;
+        self.dirty = true;
     }
 
     pub(super) fn session_menu_catalog_result(&mut self, result: Result<&Selection, &'static str>) {
@@ -141,7 +142,6 @@ impl Workspace {
                 let intent = OrganizerIntent { epoch, cwd: selected.target.cwd.clone(),
                     page: OrganizerPage::SelectedSession, path: Some(path.clone()), row: Some(row) };
                 self.session_menu = None;
-                self.notice = None;
                 Some(intent)
             }
             SessionMenuOperation::Favorite(desired) => {
@@ -157,7 +157,6 @@ impl Workspace {
                     session_id: selected.target.session_id.as_ref().unwrap().clone(), snapshot, favorite,
                 });
                 self.session_menu = None;
-                self.notice = None;
                 if let Some(intent) = intent {
                     self.favorites.sync(&mut self.owner.borrow_mut(), &self.chat.tickets(), self.chat.cwd(), Some(intent));
                     if self.favorites.project().status != FavoriteStatus::Saving { self.workbench_notice(FAVORITE_NOT_SENT); }

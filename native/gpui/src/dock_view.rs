@@ -124,6 +124,9 @@ pub(crate) struct WorkspaceStyle {
     pub visible: bool,
     pub enabled: bool,
     pub reduced: bool,
+    /// Extra viewport at the top for single Chat or Settings. Dock targets
+    /// and split-fit calculations still use only the area below the bar.
+    pub topbar_inset: Pixels,
     /// Seconds since `GraphicsState.started`.
     pub now: f64,
 }
@@ -135,12 +138,12 @@ pub(crate) struct PaneSurfaces {
 }
 
 impl PaneSurfaces {
-    fn render(&self, tab: TabId, cx: &mut Context<RootView>) -> Option<AnyElement> {
+    fn render(&self, tab: TabId, style: WorkspaceStyle, cx: &mut Context<RootView>) -> Option<AnyElement> {
         // Both Git pages use the workbench's retained GitPanel, regardless
         // of which leaf is currently showing them.
         match tab {
             TabId::Review => Some(self.git.as_ref()?.clone().into_any_element()),
-            TabId::GitTree => Some(self.git.as_ref()?.update(cx, |view, cx| view.dock_history(cx)).into_any_element()),
+            TabId::GitTree => Some(self.git.as_ref()?.update(cx, |view, cx| view.dock_history_with_frame(style.now, style.visible && style.enabled, style.reduced || style.forced, cx)).into_any_element()),
             TabId::Terminal => Some(self.terminal.as_ref()?.clone().into_any_element()),
             _ => None,
         }
@@ -158,10 +161,10 @@ pub(crate) fn workspace(
     divider_focus: &mut BTreeMap<u8, FocusHandle>,
     cx: &mut Context<RootView>,
 ) -> Div {
-    let WorkspaceStyle { settings, forced, visible, enabled, .. } = style;
+    let WorkspaceStyle { settings, forced, visible, enabled, topbar_inset, .. } = style;
     let mut area = div()
         .relative().flex_1().w_full().min_w(px(0.)).min_h(px(0.)).overflow_hidden()
-        .child(measure_workspace(dock, glass, close_lights, cx.entity_id()));
+        .child(measure_workspace(dock, glass, close_lights, cx.entity_id(), topbar_inset));
 
     if settings {
         return area.child(place(FULL).child(pane(FULL, TabId::Chat).child(body().child(content))));
@@ -193,7 +196,7 @@ pub(crate) fn workspace(
             TabId::Chat => Some(content.clone().into_any_element()),
             TabId::Memory | TabId::Status => Some(empty_page(tab, split, fg, forced, style.oneiron).into_any_element()),
             TabId::Projects => unreachable!("projects are shell chrome"),
-            TabId::Review | TabId::Terminal | TabId::GitTree => surfaces.render(tab, cx),
+            TabId::Review | TabId::Terminal | TabId::GitTree => surfaces.render(tab, style, cx),
         };
         panel = panel.child(body().child(element.unwrap_or_else(|| {
             div().p_4().text_color(fg).child("当前窗格不可用。").into_any_element()
@@ -212,19 +215,29 @@ pub(crate) fn workspace(
         area = area.child(place(divider.rect).overflow_hidden().child(strip));
     }
     if let Some((rect, edge)) = dock.hint() {
-        area = area.child(preview(rect, edge, forced));
+        // The hint is normalized to the reserved dock area, not the
+        // extended conversation viewport.
+        area = area.child(div().absolute().inset_0().top(topbar_inset)
+            .child(preview(rect, edge, forced)));
     }
     area
 }
 
-fn measure_workspace(dock: &DockHandle, glass: &DividerGlass, close_lights: &DockCloseLights, owner: gpui::EntityId) -> impl IntoElement + use<> {
+fn measure_workspace(dock: &DockHandle, glass: &DividerGlass, close_lights: &DockCloseLights,
+    owner: gpui::EntityId, topbar_inset: Pixels,
+) -> impl IntoElement + use<> {
     let dock = dock.clone();
     let glass = glass.clone();
     let close_lights = close_lights.clone();
-    canvas(move |bounds: Bounds<Pixels>, _, cx| {
+    canvas(move |mut bounds: Bounds<Pixels>, _, cx| {
         // First child prepaints before either the panes or the strip canvases.
         glass.set([None; 4]);
         close_lights.begin_frame();
+        // Keeping the same measured target when the viewport expands also
+        // avoids a relayout loop near the compact/split fit threshold.
+        let inset = topbar_inset.min(bounds.size.height);
+        bounds.origin.y += inset;
+        bounds.size.height -= inset;
         if dock.measure(bounds) {
             cx.defer(move |cx| cx.notify(owner));
         }
@@ -630,7 +643,7 @@ mod tests {
             // measuring these prepaint bounds, with no input or GPU owner.
             let mut area = div().absolute().left(px(100.)).top(px(91.))
                 .w(px(AREA[0])).h(px(AREA[1])).overflow_hidden()
-                .child(measure_workspace(&self.dock, &self.glass, &self.close_lights, cx.entity_id()));
+                .child(measure_workspace(&self.dock, &self.glass, &self.close_lights, cx.entity_id(), px(0.)));
             for (i, (tab, rect)) in layout.panels().into_iter().enumerate() {
                 let panes = self.panes.clone();
                 area = area.child(place(rect).child(pane(rect, tab).child(canvas(move |b, _, _| {

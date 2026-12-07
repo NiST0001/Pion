@@ -247,7 +247,7 @@ describe('GitService conflict stage safety', () => {
 
   it.each([
     ['ls-files', 'Git 命令超时'], ['ls-files', 'index unreadable'],
-    ['show', 'Git 命令超时'], ['show', 'object unavailable']
+    ['cat-file', 'Git 命令超时'], ['cat-file', 'object unavailable']
   ])('preserves the original file when %s fails with %s', async (command, message) => {
     const { root, path, original, service, snapshot } = await conflictFixture()
     const failure = new Error(message)
@@ -258,7 +258,7 @@ describe('GitService conflict stage safety', () => {
 
     await expect(service.resolveConflict(root, snapshot.snapshotId, path, 'ours')).rejects.toBe(failure)
     expect(await readFile(join(root, path))).toEqual(original)
-    expect(run.mock.calls.map(([, args]) => args[0])).toEqual(command === 'ls-files' ? ['ls-files'] : ['ls-files', 'show'])
+    expect(run.mock.calls.map(([, args]) => args[0])).toEqual(command === 'ls-files' ? ['ls-files'] : ['ls-files', 'cat-file'])
   })
 
   it.each(['ours', 'theirs'] as const)('deletes only a registered missing %s stage', async (strategy) => {
@@ -277,15 +277,37 @@ describe('GitService conflict stage safety', () => {
   it.each(['100644', '100755', '120000'])('keeps checkout-index responsible for %s mode and binary bytes', async (mode) => {
     const { root, path, original, service, snapshot } = await conflictFixture()
     const run = vi.spyOn(gitProcess, 'runGitBuffer').mockImplementation(async (_cwd, args) => (
-      args[0] === 'ls-files' ? stageRecords(path, [1, 2, 3], mode) : original
+      args[0] === 'ls-files' ? stageRecords(path, [1, 2, 3], mode) : Buffer.from('4\n')
     ))
 
     await service.resolveConflict(root, snapshot.snapshotId, path, 'theirs')
     expect(await readFile(join(root, path))).toEqual(original)
     expect(run.mock.calls.map(([, args]) => args)).toEqual([
-      ['ls-files', '--unmerged', '-z', '--', `:(literal)${path}`], ['show', `:3:${path}`],
+      ['ls-files', '--unmerged', '-z', '--', `:(literal)${path}`], ['cat-file', '-s', `:3:${path}`],
       ['checkout-index', '--force', '--stage=3', '--', path], ['add', '-A', '--', path]
     ])
+  })
+
+  it.each(['160000', '120000', '100600'])('projects %s as unsupported for native conflict writes', async (mode) => {
+    const { root, path, original, service, snapshot } = await conflictFixture()
+    const run = vi.spyOn(gitProcess, 'runGitBuffer').mockImplementation(async (_cwd, args) => {
+      if (args[0] === 'ls-files') return stageRecords(path, [2], mode)
+      if (mode === '120000' && args[0] === 'cat-file') return Buffer.from('4\n')
+      throw new Error('Unexpected Git command')
+    })
+    const readWorking = vi.fn(async () => ({ bytes: Buffer.from('anchored\n') }))
+    await expect(service.readConflict(root, path, readWorking)).resolves.toMatchObject({ binary: true,
+      stageModes: { base: null, ours: mode === '100600' ? 'unsupported' : mode, theirs: null } })
+    expect(readWorking).toHaveBeenCalledWith(root, path)
+    const fs = { writeContent: vi.fn(), removeMissingSide: vi.fn() }
+    run.mockClear()
+    for (const strategy of ['ours', 'theirs', 'content'] as const) {
+      await expect(service.resolveConflict(root, snapshot.snapshotId, path, strategy, '', fs)).rejects.toThrow('类型不支持')
+    }
+    expect(run.mock.calls.map(([, args]) => args[0])).toEqual(['ls-files', 'ls-files', 'ls-files'])
+    expect(fs.writeContent).not.toHaveBeenCalled()
+    expect(fs.removeMissingSide).not.toHaveBeenCalled()
+    await expect(readFile(join(root, path))).resolves.toEqual(original)
   })
 
   it.each(['', 'malformed\0'])('preserves the file when the unmerged registration is empty or invalid (%j)', async (records) => {
@@ -300,16 +322,19 @@ describe('GitService conflict stage safety', () => {
   it('reads only registered conflict stages and propagates blob failures', async () => {
     const { root, path, original, service } = await conflictFixture()
     const run = vi.spyOn(gitProcess, 'runGitBuffer').mockImplementation(async (_cwd, args) => (
-      args[0] === 'ls-files' ? stageRecords(path, [1, 3]) : Buffer.from('text\n')
+      args[0] === 'ls-files' ? stageRecords(path, [1, 3]) : args[0] === 'cat-file' ? Buffer.from('5\n') : Buffer.from('text\n')
     ))
-    expect(await service.readConflict(root, path)).toMatchObject({ binary: true })
-    expect(run.mock.calls.map(([, args]) => args)).toEqual([
-      ['ls-files', '--unmerged', '-z', '--', `:(literal)${path}`], ['show', `:1:${path}`], ['show', `:3:${path}`]
+    expect(await service.readConflict(root, path)).toMatchObject({ binary: true, stages: { base: true, ours: false, theirs: true } })
+    expect(run.mock.calls.map(([, args]) => args.slice(0, -1))).toEqual([
+      ['ls-files', '--unmerged', '-z', '--'], ['cat-file', '-s'], ['cat-file', '-s'], ['show'], ['show']
     ])
+    await writeFile(join(root, path), Buffer.alloc(2 * 1024 * 1024 + 1))
+    expect(await service.readConflict(root, path)).toMatchObject({ binary: false, truncated: true, stages: { ours: false, theirs: true }, theirs: 'text\n' })
+    await writeFile(join(root, path), original)
     const failure = new Error('object unavailable')
     run.mockImplementation(async (_cwd, args) => {
       if (args[0] === 'show') throw failure
-      return stageRecords(path, [1, 3])
+      return args[0] === 'cat-file' ? Buffer.from('5\n') : stageRecords(path, [1, 3])
     })
     await expect(service.readConflict(root, path)).rejects.toBe(failure)
     expect(await readFile(join(root, path))).toEqual(original)

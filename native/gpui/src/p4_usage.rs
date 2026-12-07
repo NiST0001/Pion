@@ -1,7 +1,7 @@
 //! P4 global SDK-estimate aggregates. The host owns full-history collection and
 //! lineage deduplication; this panel never sums the 30-day chart into a total.
 use std::{cell::Cell, rc::Rc};
-use gpui::{div, prelude::*, px, rgb, Context, EventEmitter, FocusHandle, Role, ScrollHandle, Window};
+use gpui::{div, prelude::*, px, rgb, Context, EventEmitter, FocusHandle, Pixels, Role, ScrollHandle, Window};
 use gpui_base::{actions::{Cancel, SelectDown, SelectUp}, Popup, Select};
 use serde_json::{json, Value};
 use crate::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRequest, BusinessScope},
@@ -34,6 +34,7 @@ pub struct UsagePanel {
     queued_refresh: bool, flight: Option<(u64, Option<Value>, bool)>, pages: [usize; 3], scrolls: [ScrollHandle; 3],
     provider: Option<Value>, model: Option<Value>,
     menu: Option<Picker>, highlighted: usize, focus: [FocusHandle; 6], menu_scroll: ScrollHandle,
+    topbar_inset: Pixels,
 }
 impl EventEmitter<BusinessRequest> for UsagePanel {}
 impl UsagePanel {
@@ -42,7 +43,8 @@ impl UsagePanel {
         Self { state: BusinessPanelState::new("usage", tickets), palette: NativePalette::default(),
             snapshot: None, query: json!({}), background: None, error: None, preference_available: false,
             queued_refresh: false, flight: None, pages: [0; 3], scrolls: Default::default(), provider: None, model: None,
-            menu: None, highlighted: 0, focus: std::array::from_fn(|_| cx.focus_handle()), menu_scroll: ScrollHandle::default() }
+            menu: None, highlighted: 0, focus: std::array::from_fn(|_| cx.focus_handle()), menu_scroll: ScrollHandle::default(),
+            topbar_inset: px(0.) }
     }
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
         let scope = global_scope(scope);
@@ -62,6 +64,11 @@ impl UsagePanel {
     }
     pub fn set_palette(&mut self, palette: NativePalette, cx: &mut Context<Self>) { self.palette = palette; cx.notify(); }
     pub fn palette(&mut self, palette: NativePalette, cx: &mut Context<Self>) { self.set_palette(palette, cx); }
+    pub fn set_topbar_inset(&mut self, inset: Pixels, cx: &mut Context<Self>) {
+        if self.topbar_inset == inset { return; }
+        self.topbar_inset = inset;
+        cx.notify();
+    }
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.state.scope().active { self.queued_refresh = true; self.flush_refresh(cx); cx.notify(); }
     }
@@ -274,13 +281,14 @@ impl Render for UsagePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.palette.colors(); let busy = self.state.busy();
         let disabled = busy || !self.state.scope().active;
-        let mut root = div().id("p4-usage").size_full().overflow_y_scroll().flex().flex_col().gap(px(8.)).p(px(12.))
+        let scroller = div().id("p4-usage").size_full().flex().flex_col().overflow_y_scroll()
             .rounded(px(CARD_RADIUS)).when(self.palette == NativePalette::Contrast, |d| d.bg(rgb(c.panel)))
-            .text_color(rgb(c.text))
+            .text_color(rgb(c.text));
+        let mut root = div().flex().flex_col().gap(px(8.)).p(px(12.))
             .child("使用总览 · 全局本地账本 · SDK美元估算")
             .child("覆盖已可靠去重的落盘用量，可能包含共用 SDK 目录的历史。提供商账单、生图额度及未报告的外部用量另计。")
             .child(div().flex().flex_wrap().gap(px(6.))
-                .child(panel_button("usage-refresh", if busy { "读取中…" } else { "采集并刷新" }, self.palette).disabled(disabled)
+                .child(panel_button("usage-refresh", "采集并刷新", self.palette).disabled(disabled)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))))
                 .child(panel_button("usage-all", "全部时间", self.palette).disabled(!self.state.scope().active)
                     .on_click(cx.listener(|this, _, _, cx| { this.query = query_for(&this.query, None); this.refresh(cx); })))
@@ -297,7 +305,9 @@ impl Render for UsagePanel {
             root = root.child(self.picker(kind, id, label.into(), choices, enabled, window, cx));
         }
         let starts = (1..=31).map(|n| Choice { label: n.to_string(), value: json!(n) }).collect();
-        root = root.child(self.picker(Picker::StartDay, "usage-start", format!("月起始日 {} · 短月截月末", count(&self.query["startDay"])), starts,
+        let start_title = self.query["startDay"].as_u64().map_or_else(
+            || "月起始日 · 短月截月末".into(), |day| format!("月起始日 {day} · 短月截月末"));
+        root = root.child(self.picker(Picker::StartDay, "usage-start", start_title, starts,
             !disabled && self.preference_available, window, cx));
         if !self.preference_available && self.background.is_some() { root = root.child("持久起始日偏好 unavailable；保留宿主设置来源。"); }
         if let Some(error) = self.error { root = root.child(error); }
@@ -331,8 +341,8 @@ impl Render for UsagePanel {
                 .child(self.picker(Picker::Model, "usage-model", format!("模型：{model}"), models, active, window, cx))
                 .child(self.distribution(1, "byModel", "模型分布（来源/提供商/模型）", &v, cx))
                 .child(self.distribution(2, "daily", "每日明细（UTC日期排序）", &v, cx));
-        } else { root = root.child("尚未读取账本，费用与覆盖待更新。点击采集并刷新后读取完整历史聚合。"); }
-        root
+        }
+        scroller.child(panel_style::scroll_body(self.topbar_inset, root))
     }
 }
 

@@ -235,8 +235,10 @@ impl Tree {
         if !scope_changed && backend.sessions == next { return; }
         backend.sessions = next;
         backend.routes = routes;
-        // Changed rows get their companion facts from the host publication.
-        backend.facts.clear();
+        // Labels/order do not retire a surviving route's facts. The host
+        // replaces the full facts snapshot after publishing these rows, in
+        // the same turn. Retire missing identities now, including changed IDs.
+        backend.facts.retain(|route, _| backend.routes.contains_key(route) || route.starts_with(DRAFT_PREFIX));
         self.retire_missing_selection();
         self.invalidate_rows();
     }

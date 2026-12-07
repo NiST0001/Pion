@@ -1,11 +1,19 @@
 import { GIT_COMMIT_TREE_PAGE_SIZE, type GitCommitTreeCursor, type GitCommitTreePage } from '../git-commit-tree'
 import type { BranchInfo, GitDiffScope, GitFileStatus, GitOperation } from '../types'
+import type { GitConflictStageModes } from '../operations'
 
-export const NATIVE_P4_GIT_OPERATIONS = ['status', 'diff', 'history', 'worktrees', 'stage', 'unstage', 'commit', 'discard', 'createWorktree', 'deleteWorktree', 'renameBranch', 'applySelection'] as const
+export const NATIVE_GIT_CONFLICT_MUTATIONS = ['resolveConflict', 'continueOperation', 'abortOperation'] as const
+export type NativeGitConflictMutation = typeof NATIVE_GIT_CONFLICT_MUTATIONS[number]
+export const NATIVE_P4_GIT_OPERATIONS = ['status', 'diff', 'history', 'worktrees', 'stage', 'unstage', 'commit', 'discard', 'createWorktree', 'deleteWorktree', 'renameBranch', 'applySelection', 'readConflict', ...NATIVE_GIT_CONFLICT_MUTATIONS] as const
+export function isNativeGitConflictMutation(operation: string): operation is NativeGitConflictMutation {
+  return (NATIVE_GIT_CONFLICT_MUTATIONS as readonly string[]).includes(operation)
+}
 export type NativeP4GitOperation = typeof NATIVE_P4_GIT_OPERATIONS[number]
 export const NATIVE_GIT_FILE_LIMIT = 512
 export const NATIVE_GIT_DIFF_LINES = 120
 export const NATIVE_GIT_DIFF_BYTES = 64 * 1024
+export const NATIVE_GIT_CONFLICT_TEXT_BYTES = 32 * 1024
+export const NATIVE_GIT_CONFLICT_JSON_BYTES = 192 * 1024
 /** Host-captured repository identity; revision includes refs/HEAD, index, dirty file
  * stamps and worktree registration. Never accept these fields from the UI. */
 export interface NativeGitSource { root: string; stamp: string; revision: string }
@@ -21,6 +29,21 @@ export interface NativeGitDiff extends NativeGitSnapshot {
   totalLines: number; truncated: boolean; selectable: boolean
   reviewReceipt: string | null; patchDigest: string; patchBytes: number
 }
+export interface NativeGitConflictArgs extends NativeGitSnapshot { path: string }
+export interface NativeGitOperationArgs extends NativeGitSnapshot { confirmed: true; sideEffectsConfirmed: true }
+export type NativeGitResolveConflictArgs = NativeGitConflictArgs & NativeGitOperationArgs & (
+  { strategy: 'ours' | 'theirs'; content: null } | { strategy: 'content'; content: string; reviewReceipt: string }
+)
+export interface NativeGitConflict extends NativeGitSnapshot {
+  path: string; binary: boolean; truncated: boolean
+  stages: { base: boolean; ours: boolean; theirs: boolean }
+  stageModes: GitConflictStageModes
+  base: string | null; ours: string | null; theirs: string | null; working: string | null
+  reviewReceipt: string | null
+}
+export type NativeGitConflictMutationResult = { refreshRequired: true } & (
+  { outcome: 'completed'; changed: boolean } | { outcome: 'completed-review-unavailable' | 'temporary-cleanup-unconfirmed'; changed: null }
+)
 export interface NativeGitHistory extends NativeGitSnapshot { page: GitCommitTreePage }
 export interface NativeGitWorktrees extends NativeGitSnapshot { worktrees: BranchInfo[]; truncated: boolean; worktreeMutationsEnabled: boolean }
 export type NativeGitWorktreeOperation = 'createWorktree' | 'deleteWorktree' | 'renameBranch'
@@ -44,7 +67,7 @@ export interface NativeGitSelectionArgs extends NativeGitSnapshot {
   reviewReceipt: string; patchDigest: string; patchBytes: number; hunkId: string | null; lineIds: string[]
 }
 export type NativeGitArgs = NativeGitSelectionArgs | NativeGitMutationArgs | NativeGitWorktreeArgs | {} | { snapshotId: string; stamp: string; revision: string; path: string; scope: GitDiffScope }
-  | { cursor: GitCommitTreeCursor | null }
+  | { cursor: GitCommitTreeCursor | null } | NativeGitConflictArgs | NativeGitResolveConflictArgs | NativeGitOperationArgs
 
 function record(v: unknown): v is Record<string, unknown> { return !!v && typeof v === 'object' && !Array.isArray(v) }
 function text(v: unknown, max = 4096): v is string { return typeof v === 'string' && v.length > 0 && v.length <= max && !v.includes('\0') }
@@ -56,6 +79,28 @@ function branchName(v: unknown): v is string {
 export function parseNativeP4GitArgs(operation: string, args: unknown): NativeGitArgs {
   if (!record(args)) throw new Error('Invalid Git arguments')
   const keys = Object.keys(args)
+  if (operation === 'readConflict' || isNativeGitConflictMutation(operation)) {
+    const allowed = ['root', 'stamp', 'revision', 'snapshotId']
+    const write = operation !== 'readConflict'
+    const file = operation === 'readConflict' || operation === 'resolveConflict'
+    if (file) allowed.push('path')
+    if (write) allowed.push('confirmed', 'sideEffectsConfirmed')
+    if (operation === 'resolveConflict') {
+      allowed.push('strategy', 'content')
+      if (args.strategy === 'content') allowed.push('reviewReceipt')
+    }
+    const encoder = new TextEncoder()
+    if (keys.length !== allowed.length || !allowed.every(k => Object.hasOwn(args, k)) || !text(args.root)
+      || !text(args.stamp, 512) || !text(args.revision, 512) || !text(args.snapshotId, 256)
+      || (write && (args.confirmed !== true || args.sideEffectsConfirmed !== true))
+      || (file && (!text(args.path) || encoder.encode(args.path).byteLength > 4096 || args.path[1] === ':'
+        || args.path.includes('\\') || args.path.split('/').some(p => !p || p === '.' || p === '..')))) throw new Error('Invalid Git conflict intent')
+    if (operation === 'resolveConflict' && (args.strategy === 'content'
+      ? (!text(args.reviewReceipt, 128) || typeof args.content !== 'string' || args.content.length > NATIVE_GIT_CONFLICT_TEXT_BYTES
+        || /\0|[\uD800-\uDFFF]/u.test(args.content) || encoder.encode(args.content).byteLength > NATIVE_GIT_CONFLICT_TEXT_BYTES)
+      : ((args.strategy !== 'ours' && args.strategy !== 'theirs') || args.content !== null))) throw new Error('Invalid Git conflict strategy or content')
+    return args as unknown as NativeGitConflictArgs | NativeGitResolveConflictArgs | NativeGitOperationArgs
+  }
   if (operation === 'applySelection') {
     const allowed = ['root', 'stamp', 'revision', 'snapshotId', 'confirmed', 'sideEffectsConfirmed', 'path', 'action', 'reviewReceipt', 'patchDigest', 'patchBytes', 'hunkId', 'lineIds']
     if (keys.length !== allowed.length || !keys.every(k => allowed.includes(k)) || !text(args.root)

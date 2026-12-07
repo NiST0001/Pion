@@ -11,7 +11,7 @@ import type {
   NativeHistoryIndexResponse, NativeHistoryPageResponse, NativeHistoryResponses
 } from '../../../../src/shared/desktop-protocol/native-history'
 import { encodeNativePreviewPng } from '../../../../src/host/native/media/attachment-preview-codec'
-import * as turnProjection from '../../../../src/main/agent/wire'
+import * as turnProjection from '../../../../src/host/native/conversation/history-branch'
 import * as toolProjection from '../../../../src/host/native/conversation/history-file-changes'
 
 // No SDK client/factory/runtime is loaded by this focused reader suite. Capture
@@ -97,7 +97,7 @@ describe('NativeHistoryReader ordinary Node source', () => {
     const opens = vi.mocked(fs.open).mock.calls.length
     const stats = vi.mocked(fs.lstat).mock.calls.length
     const response = requireHistoryPage(await reader.page({ target, before: null, limit: 20, sourceRevision: null }, () => {}))
-    expect(source).toHaveBeenCalledWith(target.sessionPath)
+    expect(source).toHaveBeenCalledWith(target.sessionPath, expect.any(Function))
     expect(response.page.entries.map(row => row.id)).toEqual(['sdk-assigned-v1-user'])
     expect(response.sourceRevision).toBe('cached-manager-signature')
     expect(JSON.stringify(response)).not.toContain('private')
@@ -202,8 +202,8 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
   })
 
   it('reuses branch-wide timing and tool indexes across pages until the source changes', async () => {
-    const timings = vi.spyOn(turnProjection, 'sessionTurnTimings')
-    const tools = vi.spyOn(toolProjection, 'resolveHistoryTools')
+    const timings = vi.spyOn(turnProjection, 'scanHistoryBranch')
+    const tools = vi.spyOn(toolProjection, 'scanHistoryTools')
     try {
       const f = await fixture([header, entry('u1', null), entry('u2', 'u1')])
       const latest = requireHistoryPage(await f.reader.page({ ...f.params, limit: 1 }, () => {}))

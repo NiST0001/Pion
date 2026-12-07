@@ -3,9 +3,44 @@
 #[test]
 fn gpui_transcript_dedup_shader_keeps_its_existing_bindings() {
     let module = validate_shader("gpui-transcript-dedup", include_str!("../../gpui-wgpu/src/transcript_glass.wgsl"));
-    assert_struct_span(&module, "Params", 16);
+    assert_struct_span(&module, "Params", 32);
     assert_eq!(module.global_variables.iter().filter(|(_, var)| var.binding.is_some()).count(), 6);
     assert_eq!(module.entry_points.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["vs_glass", "fs_glass"]);
+}
+
+#[test]
+fn gpui_text_outline_keeps_one_uniform_for_both_glyph_scopes() {
+    use naga::{AddressSpace, ResourceBinding, Scalar, TypeInner, valid::Capabilities};
+    let outline = include_str!("../../gpui-wgpu/src/text_outline.wgsl");
+    let shaders = include_str!("../../gpui-wgpu/src/shaders.wgsl");
+    let storage = include_str!("../../gpui-wgpu/src/shaders_storage.wgsl");
+    let webgl = include_str!("../../gpui-wgpu/src/shaders_webgl.wgsl");
+    let lcd = include_str!("../../gpui-wgpu/src/shaders_subpixel.wgsl");
+    for (prefix, transport, extra, caps) in [
+        ("", storage, "", Capabilities::empty()),
+        ("", webgl, "", Capabilities::empty()),
+        ("enable dual_source_blending;", storage, lcd, Capabilities::DUAL_SOURCE_BLENDING),
+    ] {
+        let source = format!("{prefix}\n{outline}\n{shaders}\n{transport}\n{extra}");
+        let module = validate_shader_with_caps("gpui-text-outline", &source, caps);
+        let name = "TextOutlineParams";
+        assert_struct_span(&module, name, 64);
+        assert_float_lane(&module, name, "title_bounds", 16);
+        assert_float_lane(&module, name, "sender_bounds", 48);
+        let uniform = module.global_variables.iter().find(|(_, v)| v.name.as_deref() == Some("text_outline")).unwrap().1;
+        assert_eq!(uniform.binding, Some(ResourceBinding { group: 0, binding: 2 }));
+        assert_eq!(uniform.space, AddressSpace::Uniform);
+        assert_eq!(module.types[uniform.ty].name.as_deref(), Some(name));
+        let TypeInner::Struct { members, .. } = &module.types[uniform.ty].inner else { unreachable!() };
+        for (lane, offset) in [("radius", 0), ("title_strength", 4), ("sender_strength", 8)] {
+            let member = members.iter().find(|m| m.name.as_deref() == Some(lane)).unwrap();
+            assert_eq!(member.offset, offset, "{lane}");
+            assert_eq!(module.types[member.ty].inner, TypeInner::Scalar(Scalar::F32));
+        }
+        let color = members.iter().find(|m| m.name.as_deref() == Some("title_color")).unwrap();
+        assert_eq!(color.offset, 32);
+        assert_eq!(module.types[color.ty].inner, TypeInner::Vector { size: naga::VectorSize::Tri, scalar: Scalar::F32 });
+    }
 }
 
 #[test]
@@ -81,12 +116,13 @@ fn media_display_transform_preserves_sdr_grays() {
 }
 
 fn validate_shader(name: &str, source: &str) -> naga::Module {
+    validate_shader_with_caps(name, source, naga::valid::Capabilities::empty())
+}
+
+fn validate_shader_with_caps(name: &str, source: &str, caps: naga::valid::Capabilities) -> naga::Module {
     let module = naga::front::wgsl::parse_str(source)
         .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(source)));
-    naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::empty(),
-    )
+    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), caps)
     .validate(&module)
     .unwrap_or_else(|error| panic!("{name}: {error:?}"));
     module
@@ -166,6 +202,16 @@ fn active_shaders_parse_and_validate() {
     assert_struct_span(&frost, "FrostUniforms", size_of::<GpuUniforms>());
     assert_float_lane(&frost, "FrostUniforms", "glass_optics", offset_of!(GpuUniforms, glass_optics));
     assert_lens_input(&frost, 1);
+    use naga::{ImageClass, ImageDimension, ScalarKind, StorageAccess, StorageFormat, TypeInner};
+    let sampled = ImageClass::Sampled { kind: ScalarKind::Float, multi: false };
+    let storage = ImageClass::Storage { format: StorageFormat::Rgba16Float, access: StorageAccess::STORE };
+    for (shader, binding, arrayed, class) in [(&module, 7, true, sampled), (&module, 8, false, sampled),
+        (&module, 10, true, sampled), (&frost, 3, true, storage), (&frost, 4, false, sampled), (&frost, 5, true, sampled)] {
+        let var = shader.global_variables.iter().find_map(|(_, var)| {
+            var.binding.as_ref().filter(|b| b.group == 0 && b.binding == binding).map(|_| var)
+        }).unwrap();
+        assert_eq!(shader.types[var.ty].inner, TypeInner::Image { dim: ImageDimension::D2, arrayed, class }, "binding {binding}");
+    }
 }
 
 fn assert_lens_input(module: &naga::Module, binding: u32) {
@@ -177,9 +223,9 @@ fn assert_lens_input(module: &naga::Module, binding: u32) {
     let TypeInner::Struct { members, span } = &module.types[input.ty].inner else {
         panic!("lens input must be a struct");
     };
-    assert_eq!(*span, 32);
-    assert_eq!(members.len(), 2);
-    for (member, (name, offset)) in members.iter().zip([("base", 0), ("crop", 16)]) {
+    assert_eq!(*span, 48);
+    assert_eq!(members.len(), 3);
+    for (member, (name, offset)) in members.iter().zip([("base", 0), ("crop", 16), ("topbar_crop", 32)]) {
         assert_eq!(member.name.as_deref(), Some(name));
         assert_eq!(member.offset, offset);
         assert_eq!(module.types[member.ty].inner, TypeInner::Vector {
@@ -305,15 +351,21 @@ fn composer_crop_follows_only_visible_transmission_taps() {
     let optics = include_str!("shaders/lens_optics.wgsl");
     let sharp = optics.split_once("fn lens_background_texel(").unwrap().1
         .split_once("fn lens_background(p:").unwrap().0;
-    assert!(sharp.contains("all(q >= vec2i(0)) && all(q < vec2i(lens_source.crop.zw))"));
+    assert!(sharp.contains("select(lens_source.crop, lens_source.topbar_crop, topbar)"));
+    assert!(sharp.contains("all(q >= vec2i(0)) && all(q < vec2i(crop.zw))"));
+    assert!(sharp.contains("return textureLoad(raster_background, p, 0).rgb;"));
     assert_eq!(sharp.matches("lens_background_texel(").count(), 4);
     assert!(sharp.contains("return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);"));
 
-    let tap = optics.split_once("var use_replay = false;").unwrap().1;
+    let tap = optics.split_once("var band = SOURCE_WALL;").unwrap().1;
     assert!(tap.contains("let chat_front = chat_in_front(sample_chat, z_max);"));
     assert!(tap.contains("let composer_front = owner == 0u && !chat_front;"));
-    assert!(tap.contains("use_replay = (composer_source && composer_front) || use_stacked || use_foreground;"));
-    assert!(tap.contains("size, indices, faces, depths, sample_chat, base, use_replay);"));
+    assert!(tap.contains("if ((composer_source && composer_front) || use_stacked || use_foreground) { band = SOURCE_LOWER; }"));
+    assert!(tap.contains("let use_bar = bar_source && owner == 3u && !chat_front;"));
+    assert!(tap.contains("size, indices, faces, depths, sample_chat, base, band);"));
+    assert!(tap.contains("128.0 + display_key, display_key > 0.0"));
+    assert!(tap.contains("select(full_bar_key, -0.75, other_t)"));
+    assert!(tap.contains("guide.w += 0.5 * clamp(foreground_weight, 0.0, 1.0);"));
     assert!(tap.contains("display_key = COMPOSER_MIX - clamp(composer_weight, 0.0, 1.0);"));
     assert!(tap.contains("reflection.a = clamp(transient_weight, 0.0, 1.0);"));
     let rear = optics.split_once("fn lens_rear_prefilter(").unwrap().1.split_once("\n}").unwrap().0;
@@ -329,12 +381,70 @@ fn transcript_scope_precedes_paint_ownership_and_clips_finite_light_paths() {
         composer.contains("lens_shape(p)"));
     let chat = include_str!("shaders/chat_glass.wgsl");
     let hit = chat.split_once("fn chat_lens_hit(").unwrap().1.split_once("fn chat_sample_hit(").unwrap().0;
-    assert!(hit.find("if (cut == 2u) { continue; }").unwrap() < hit.find("hit.mask[group]").unwrap());
-    assert!(hit.contains("let full = authored_full && cut == 0u;") && hit.contains("chat_face(slab, shape, xy)"));
+    assert!(hit.find("if (hidden) { continue; }").unwrap() < hit.find("hit.mask[group]").unwrap());
+    assert!(hit.contains("let full = authored_full && scope_bits == 0u;") && hit.contains("chat_face(slab, shape, xy)"));
+    assert!(shared.contains("lens_registered(p, 3u)") && shared.contains("CHAT_BODY_TRANSCRIPT_RAISED"));
     assert!(chat.contains("chat_visible_spans(pane, span, a.xy, delta.xy)"));
     let direct = include_str!("shaders/lens_direct_visibility.wgsl");
-    assert!(direct.contains("composer = chat_composer_clip();") && direct.contains("if (cut == 0u && kind == 2u"));
-    assert!(direct.contains("direct_clear_width(lamp,gap,spill)"));
+    assert!(direct.contains("var clip = chat_scope(scope);") && direct.contains("if (!partial && kind == 2u"));
+    assert!(direct.contains("direct_clear_scopes(lamp,gap,spill)"));
+}
+
+#[test]
+fn replay_frost_seeds_and_samples_each_band_in_its_own_layer() {
+    let frost = include_str!("shaders/lens_frost.wgsl");
+    assert!(frost.contains("texture_storage_2d_array<rgba16float, write>"));
+    assert!(frost.contains("let topbar = mask == 2u || group.z == 1u"));
+    assert!(frost.contains("let crop = select(lower, bar, topbar)"));
+    assert!(frost.contains("textureStore(out_scene, gid.xy, gid.z"));
+    assert!(frost.contains("frost_input(low, gid.z)"));
+    let shader = include_str!("shaders/lens_optics.wgsl");
+    assert!(shader.contains("band == SOURCE_TOPBAR && (mask & SOURCE_LOWER) != 0u"));
+    assert!(shader.contains("lens_t_sample(composer_frost, layer"));
+    let host = include_str!("renderer_transcript.rs");
+    assert!(host.contains("(true, true) => Self::Both"));
+    assert!(host.contains("checked_mul(u64::from(self.layers()))"));
+}
+
+#[test]
+fn oneiron_topbar_omits_only_the_lower_straight_rear_wall_band() {
+    use naga::{BinaryOperator as B, Expression as E, Literal as L, Statement, UnaryOperator as U};
+    let source = include_str!("shaders/lens_optics.wgsl");
+    let helper = source.split_once("fn lens_rear_straight_side_kept(").unwrap().1.split_once("\n}").unwrap().0;
+    let module = validate_shader("topbar-rear-side", &format!("fn kept({helper}\n}}"));
+    let function = &module.functions.iter().next().unwrap().1;
+    let result = function.body.iter().find_map(|s| match s {
+        Statement::Return { value } => *value, _ => None,
+    }).unwrap();
+    fn eval(h: naga::Handle<E>, expressions: &naga::Arena<E>, args: &[u32; 4]) -> u32 {
+        match expressions[h] {
+            E::FunctionArgument(i) => args[i as usize],
+            E::Literal(L::U32(v)) => v,
+            E::Literal(L::Bool(v)) => u32::from(v),
+            E::Unary { op: U::LogicalNot, expr } => u32::from(eval(expr, expressions, args) == 0),
+            E::Binary { op: B::Equal, left, right } => u32::from(eval(left, expressions, args) == eval(right, expressions, args)),
+            E::Relational { fun: naga::RelationalFunction::All, argument } => {
+                let E::Compose { ref components, .. } = expressions[argument] else { panic!("expected side predicate vector") };
+                u32::from(components.iter().all(|h| eval(*h, expressions, args) != 0))
+            },
+            ref other => panic!("unexpected topbar rear-side expression: {other:?}"),
+        }
+    }
+    for id in 3000..=3004 {
+        for oneiron in 0..=1 {
+            for axis in 0..=1 {
+                for side in 0..=1 {
+                    let args = [id, oneiron, axis, side];
+                    let keep = !(id == 3003 && oneiron == 1 && axis == 1 && side == 0);
+                    assert_eq!(eval(result, &function.expressions, &args) != 0, keep, "{args:?}");
+                }
+            }
+        }
+    }
+    let rear = source.split_once("fn lens_rear_footprint(").unwrap().1.split_once("// @lens:end").unwrap().0;
+    assert!(rear.contains("lens_rear_straight_side_kept(p.data.w, ui_style.appearances[0].extra.z == 1.0, axis, i)"));
+    let transmission = include_str!(concat!(env!("OUT_DIR"), "/lens_transmission.wgsl"));
+    assert!(!transmission.contains("lens_rear_straight_side_kept"));
 }
 
 #[test]

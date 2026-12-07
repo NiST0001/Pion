@@ -17,6 +17,7 @@ pub struct ChatFrameSnapshot {
     pub history_marks: Vec<ChatGlassSurface>,
     pub history_mark_lights: Vec<UiLight>,
     pub status_lights: Vec<UiLight>,
+    pub(crate) sender_glow: Option<gpui_wgpu::SenderGlow>,
 }
 
 impl ChatFrameSnapshot {
@@ -25,6 +26,7 @@ impl ChatFrameSnapshot {
         self.history_marks.clear();
         self.history_mark_lights.clear();
         self.status_lights.clear();
+        self.sender_glow = None;
     }
 }
 

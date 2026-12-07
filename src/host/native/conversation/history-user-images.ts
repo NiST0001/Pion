@@ -11,6 +11,8 @@ import { encodeNativePreviewPng } from '../media/attachment-preview-codec'
 import { NATIVE_TOOL_IMAGES, type NativeToolImages } from '../../../shared/desktop-protocol/native-tool-images'
 import type { HistoryToolLink } from './history-file-changes'
 import { historyToolImageCandidates, type HistoryAssistantImagePrivacy } from './history-tool-images'
+import { historyRedacted } from './history-branch'
+import { finishHistory, type HistoryCheckpoint } from './history-work'
 
 export type HistoryJpegEncoder = Parameters<typeof deriveNativeAttachmentThumbnail>[3]
 type Thumbnail = Awaited<ReturnType<typeof deriveNativeAttachmentThumbnail>>
@@ -57,27 +59,33 @@ export interface HistoryImageSource {
 
 /** Source facts only; they do not grant permission to display pixels. */
 export function historyImageSource(source: readonly FileEntry[], branch: readonly SessionEntry[]): HistoryImageSource {
+  const edited = new Set<string>()
+  for (const entry of branch) if (entry.type === 'context_edit') edited.add(entry.targetId)
+  return { blocked: finishHistory(scanHistoryImageBlock(source)), edited }
+}
+
+export function* scanHistoryImageBlock(source: readonly FileEntry[]): Generator<void, boolean> {
   // Known ComputerUse provenance is sticky across the full tree. A fork can
   // omit the marker; do not follow its parent path or assume media is public.
   const header: unknown = source[0]
-  const blocked = !record(header) || header.parentSession != null || source.some(entry => {
+  if (!record(header) || header.parentSession != null) return true
+  for (const entry of source) {
+    yield
     if (Object.hasOwn(entry, COMPUTER_USE_AGENT_SOURCE_FIELD)) return true
     switch (entry.type) {
-      case 'custom': return entry.customType === 'pion.computer-use.retained.v1'
-      case 'custom_message': return computerUseContent(entry.content)
-      case 'context_edit': return computerUseContent(entry.replacement?.content)
+      case 'custom': if (entry.customType === 'pion.computer-use.retained.v1') return true; break
+      case 'custom_message': if (computerUseContent(entry.content)) return true; break
+      case 'context_edit': if (computerUseContent(entry.replacement?.content)) return true; break
       case 'message': {
         const message = entry.message
-        return Object.hasOwn(message, COMPUTER_USE_AGENT_SOURCE_FIELD)
+        if (Object.hasOwn(message, COMPUTER_USE_AGENT_SOURCE_FIELD)
           || ('toolName' in message && computerUseTool(message.toolName))
-          || ('content' in message && computerUseContent(message.content))
+          || ('content' in message && computerUseContent(message.content))) return true
+        break
       }
-      default: return false
     }
-  })
-  const edited = new Set<string>()
-  for (const entry of branch) if (entry.type === 'context_edit') edited.add(entry.targetId)
-  return { blocked, edited }
+  }
+  return false
 }
 
 /** Only exact image scalars from a real SDK window ever reach the codec. The
@@ -85,7 +93,8 @@ export function historyImageSource(source: readonly FileEntry[], branch: readonl
 export async function attachHistoryUserImages(response: NativeHistoryPageResponse, source: readonly FileEntry[],
   branch: readonly SessionEntry[], window: readonly SessionEntry[], timings: ReadonlyMap<string, TurnTiming | null>,
   check: () => void, jpeg?: HistoryJpegEncoder, links?: ReadonlyMap<string, HistoryToolLink>,
-  imageSource?: HistoryImageSource, assistantImagePrivacy?: HistoryAssistantImagePrivacy, previews?: FrozenHistoryPreviews): Promise<void> {
+  imageSource?: HistoryImageSource, assistantImagePrivacy?: HistoryAssistantImagePrivacy, previews?: FrozenHistoryPreviews,
+  checkpoint?: HistoryCheckpoint, checkWork = check): Promise<void> {
   check()
   const { blocked, edited } = imageSource ?? historyImageSource(source, branch)
   if (blocked) return
@@ -94,15 +103,17 @@ export async function attachHistoryUserImages(response: NativeHistoryPageRespons
   const candidates: Array<{ entry: SessionEntry; item: NativeUserImages['items'][number]; image: ImageContent }> = []
   let remaining = L.wireBytes
   for (const [position, entry] of window.entries()) {
+    const pause = checkpoint?.(); if (pause) await pause
     if (entry.type !== 'message' || entry.message.role !== 'user' || edited.has(entry.id)) continue
     const original: unknown = entry.message
-    if (!record(original) || privateSource(original) || !Array.isArray(original.content)
+    if (!record(original) || historyRedacted(original) || privateSource(original) || !Array.isArray(original.content)
       || original.content.some(part => record(part) && privateSource(part))) continue
     const slot = response.page.entries[position]!
     const receipt: NativeUserImages = { version: 1, items: [], omitted: 0 }
     const images: typeof candidates = []
     for (const [partIndex, part] of original.content.entries()) {
-      if (!record(part) || part.type !== 'image' || Object.keys(part).length !== 3 || typeof part.mimeType !== 'string'
+      const pause = checkpoint?.(); if (pause) await pause
+      if (!record(part) || historyRedacted(part) || part.type !== 'image' || Object.keys(part).length !== 3 || typeof part.mimeType !== 'string'
         || !isNativeAttachmentMimeType(part.mimeType) || typeof part.data !== 'string' || !part.data.length
         || part.data.length % 4 !== 0 || !inlineBytes.test(part.data)) continue
       if (receipt.items.length >= L.perMessage) { receipt.omitted++; continue }
@@ -125,6 +136,7 @@ export async function attachHistoryUserImages(response: NativeHistoryPageRespons
   }
   // User previews keep precedence; tool receipts spend the same page quota.
   for (const [position, entry] of window.entries()) {
+    const pause = checkpoint?.(); if (pause) await pause
     const row = response.page.entries[position]?.message
     const link = links?.get(entry.id)
     if (row?.role !== 'toolResult' || !link || entry.type !== 'message' || !Object.is(entry.message, link.result)
@@ -149,19 +161,19 @@ export async function attachHistoryUserImages(response: NativeHistoryPageRespons
     inputCharacters -= image.data.length
     attempts--
     if (image.mimeType !== 'image/png') helperAttempts--
-    check()
+    checkWork()
     const parts = previews?.get(entry)
     const cached = usablePreview(parts?.get(item.partIndex), !!jpeg)
     let thumbnail = cached?.thumbnail
     if (!thumbnail) {
       try {
-        thumbnail = await deriveNativeAttachmentThumbnail(image, check, async raster => {
+        thumbnail = await deriveNativeAttachmentThumbnail(image, checkWork, async raster => {
           const ordinary = await encodeNativePreviewPng(raster)
           // Re-encode an already canonical source with a distinct zlib level.
           return Buffer.from(ordinary).toString('base64') === image.data ? encodeNativePreviewPng(raster, 1) : ordinary
         }, jpeg)
-      } catch { check(); continue }
-      check()
+      } catch { checkWork(); continue }
+      checkWork()
       if (sameBytesPng(image, thumbnail)) continue
       // Save the validated derivative even if this trial has too little wire
       // space. A later range must reserve its own slots and charge the pixels.

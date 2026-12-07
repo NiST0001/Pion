@@ -48,14 +48,16 @@ impl LightGains {
     }
 }
 
-// Only the composer and its global readout start from this preset. Chat and
-// the other panes inherit ordinary globals; explicit globals apply everywhere.
+// Only the Composer has the complete preset. Oneiron 3003 shares the
+// Frost default, keeping its other material fields and explicit overrides.
 fn resolve_element_values(oneiron_ui: bool, id: u64, global: &PanelValues, overrides: &UiOverrides) -> PanelValues {
     let mut values = if id == 0 { *global } else { overrides.resolve(id, global) };
-    if oneiron_ui && matches!(id, 0 | 3000) {
+    if oneiron_ui && matches!(id, 0 | 3000 | 3003) {
         let authored = global.override_mask | values.override_mask;
         for (c, fallback) in Control::THEMED_GLASS {
-            if authored & c.bit() == 0 { values.set_appearance(c, fallback); }
+            if (id != 3003 || c == Control::BackgroundBlur) && authored & c.bit() == 0 {
+                values.set_appearance(c, fallback);
+            }
         }
     }
     values
@@ -361,7 +363,9 @@ mod tests {
             for &control in appearance::persistent_controls() {
                 let inherited = overrides.resolve(id, &global).get(control);
                 assert_eq!(resolve_element_values(false, id, &global, &overrides).get(control), inherited);
-                let expected = if matches!(id, 0 | 3000) { preset.get(control) } else { inherited };
+                let expected = if matches!(id, 0 | 3000) || (id == 3003 && control == Control::BackgroundBlur) {
+                    preset.get(control)
+                } else { inherited };
                 assert_eq!(resolve(id, &overrides).get(control), expected);
             }
         }
@@ -401,6 +405,26 @@ mod tests {
         }
         assert_eq!(global.glass_color, [0.7, 0.6, 0.5]);
         assert!(overrides.entries().is_empty());
+    }
+
+    #[test]
+    fn oneiron_topbar_blur_preserves_explicit_zero_and_inheritance() {
+        let blur = Control::BackgroundBlur;
+        let mut global = PanelValues::default();
+        let mut overrides = UiOverrides::default();
+        let resolve = |global: &PanelValues, overrides: &UiOverrides| {
+            resolve_element_values(true, 3003, global, overrides).background_blur
+        };
+        assert_eq!(resolve(&global, &overrides), 0.40);
+        apply_global_appearance_edit(&mut global, PanelEdit::scalar(blur, 0.0)).unwrap();
+        assert_eq!(resolve(&global, &overrides), 0.0);
+        overrides.set(3003, blur, 0.23).unwrap();
+        assert_eq!(resolve(&global, &overrides), 0.23);
+        apply_global_appearance_edit(&mut global, PanelEdit::inherit(blur)).unwrap();
+        overrides.set(3003, blur, 0.0).unwrap();
+        assert_eq!(resolve(&global, &overrides), 0.0);
+        assert!(overrides.clear(3003, blur));
+        assert_eq!(resolve(&global, &overrides), 0.40);
     }
 
     #[test]

@@ -1,11 +1,17 @@
 //! Shared settings styling; the window host supplies the optical layer to the library panes.
 use std::time::Duration;
 use crate::theme::NativePalette;
-use gpui::{AnyElement, App, Div, ElementId, Global, Hsla, Stateful, Window, div, prelude::*, px, rgb};
+use gpui::{AnyElement, App, Div, ElementId, Global, Hsla, Pixels, Stateful, Window, div, prelude::*, px, rgb};
 use gpui_base::{input::{Input, InputState}, motion::{Transition, transition}};
 
 pub struct PanelGlass(pub fn(f32) -> AnyElement);
 impl Global for PanelGlass {}
+
+/// Mount inside the existing scroller. The leading space is part of the
+/// measured content and moves with it; the viewport and wheel owner stay put.
+pub fn scroll_body(topbar_inset: Pixels, body: Div) -> Div {
+    div().w_full().flex().flex_col().flex_shrink_0().pt(topbar_inset).child(body.flex_shrink_0())
+}
 
 pub fn raised<E: Styled + ParentElement>(base: E, palette: NativePalette, solid: u32, radius: f32, cx: &App) -> E {
     raised_with(base, palette, solid, radius, cx.try_global::<PanelGlass>().map(|factory| factory.0))
@@ -68,6 +74,58 @@ pub(crate) fn picker_row(row: Stateful<Div>, id: ElementId, selected: bool, pale
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn scroll_body_leads_at_rest_and_can_pass_under_the_bar() {
+        use gpui::{AnyWindowHandle, Context, Render, ScrollHandle, WindowBounds, WindowOptions, bounds, canvas, point, size};
+        use std::{cell::Cell, rc::Rc};
+
+        struct Layout {
+            inset: Pixels,
+            scroll: ScrollHandle,
+            header_y: Rc<Cell<Pixels>>,
+        }
+        impl Render for Layout {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let measured = self.header_y.clone();
+                let body = div().flex().flex_col().p(px(12.))
+                    .child(canvas(move |b, _, _| measured.set(b.top()), |_, _, _, _| {}).h(px(20.)).flex_shrink_0())
+                    .child(div().h(px(260.)).flex_shrink_0());
+                div().relative().size_full().child(div().absolute().top(px(91.) - self.inset).left_0().w(px(320.))
+                    .h(px(89.) + self.inset).flex().flex_col().id("settings-scroll")
+                    .overflow_y_scroll().track_scroll(&self.scroll).child(scroll_body(self.inset, body)))
+            }
+        }
+        gpui_platform::headless().run(|cx| {
+            let win = cx.open_window(WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds(point(px(0.), px(0.)), size(px(400.), px(240.))))),
+                ..Default::default()
+            }, |_, cx| cx.new(|_| Layout { inset: px(91.), scroll: ScrollHandle::default(), header_y: Rc::new(Cell::new(px(0.))) })).unwrap();
+            AnyWindowHandle::from(win).update(cx, |view, window, cx| {
+                let view = view.downcast::<Layout>().ok().unwrap();
+                let draw = |window: &mut Window, cx: &mut App| { window.refresh(); window.draw(cx).clear(cx); };
+                let (scroll, header) = { let layout = view.read(cx); (layout.scroll.clone(), layout.header_y.clone()) };
+                draw(window, cx);
+                let range = scroll.max_offset().y;
+                assert_eq!(scroll.bounds().top(), px(0.));
+                assert_eq!(header.get(), px(103.));
+                assert!(range > px(91.));
+                scroll.set_offset(point(px(0.), px(-91.)));
+                draw(window, cx);
+                assert_eq!(header.get(), px(12.));
+                view.update(cx, |view, cx| { view.inset = px(0.); cx.notify(); });
+                draw(window, cx);
+                assert_eq!(scroll.bounds().top(), px(91.));
+                assert_eq!(scroll.max_offset().y, range);
+                assert_eq!(scroll.offset().y, px(-91.));
+                scroll.set_offset(point(px(0.), px(0.)));
+                draw(window, cx);
+                assert_eq!(header.get(), px(103.));
+            }).unwrap();
+            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+        });
+    }
 
     #[test]
     fn only_contrast_sets_a_solid_surface() {

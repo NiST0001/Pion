@@ -21,7 +21,6 @@ const OCCUPIED: &str = "destination draft journal already exists; both drafts pr
 const UNKNOWN: &str = "draft journal outcome unknown; original preserved";
 const NOT_DISPATCHED: &str = "draft request not dispatched";
 const READ_FAILED: &str = "draft journal read rejected";
-const SEND_UNKNOWN: &str = "draft Send outcome unknown; original source locked";
 const REWIND_UNKNOWN: &str = "session rewind outcome unknown; original source locked";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,7 +118,7 @@ pub enum DraftEvent {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SendAck { NotOurs, NotSent, ClearPending, Locked }
+pub enum SendAck { NotOurs, NotSent, ClearPending, Unknown }
 
 struct AcceptedClear {
     sent: SendReceipt,
@@ -201,6 +200,7 @@ struct Source {
     read_retry: bool,
     editor_update: Option<EditorUpdate>,
     sending: Option<SendReceipt>,
+    send_unconfirmed: bool,
     accepted_clear: Option<AcceptedClear>,
     error: Option<&'static str>,
     lock_generation: Option<u64>,
@@ -208,7 +208,8 @@ struct Source {
 impl Source {
     fn new(selection: &Selection, key: DraftKey) -> Self {
         Self { rewind: None, staged: None, selection: selection.clone(), journal: Persistence { key: Some(key), ..Persistence::default() },
-            present: false, read_retry: false, editor_update: None, sending: None, accepted_clear: None, error: None,
+            present: false, read_retry: false, editor_update: None, sending: None, send_unconfirmed: false,
+            accepted_clear: None, error: None,
             lock_generation: Some(0) }
     }
 
@@ -223,8 +224,7 @@ impl Source {
             self.rewind = None;
         }
         // A later admission failure must never replace an unknown outcome.
-        if matches!(reason, REWIND_UNKNOWN | SEND_UNKNOWN)
-            || !matches!(self.error, Some(REWIND_UNKNOWN | SEND_UNKNOWN | UNKNOWN | CONFLICT | OCCUPIED)) {
+        if reason == REWIND_UNKNOWN || !matches!(self.error, Some(REWIND_UNKNOWN | UNKNOWN | CONFLICT | OCCUPIED)) {
             self.error = Some(reason);
         }
         self.lock_generation = self.lock_generation.and_then(|n| n.checked_add(1));
@@ -480,7 +480,7 @@ impl BackendDrafts {
         let key = DraftKey { cwd: cwd.to_owned(), session_path: None, session_id: None, local_draft_id: Some(id.to_owned()) };
         let source = self.sources.get(&SourceId::Local(id.to_owned()));
         if source.is_some_and(|s| s.journal.key.as_ref() != Some(&key) || s.sending.is_some()
-            || s.accepted_clear.is_some() || s.journal.uncertain.is_some() || s.error == Some(SEND_UNKNOWN)) {
+            || s.accepted_clear.is_some() || s.journal.uncertain.is_some()) {
             return Err(NOT_DISPATCHED);
         }
         // Prefer live load/save facts, even if editor adoption was retired.
@@ -523,24 +523,18 @@ impl BackendDrafts {
         Some(DraftEvent::DiscardLocal { cwd: f.key.cwd, route: f.route, result })
     }
 
-    /// A plain journal read owns its request slot, but may not hold sidebar
-    /// navigation. A restore still needs the original editor and selection.
-    /// Bind/save/clear and an unclassified flight keep their write barrier.
-    pub(crate) fn navigation_write_pending(&self) -> bool {
-        self.pending.as_ref().is_some_and(|pending| self.sources.get(&pending.source)
-            .and_then(|source| source.journal.flight.as_ref())
-            .is_none_or(|flight| flight.method != Method::DraftsLoad))
-    }
-
     pub fn error(&self, s: &Selection) -> Option<&'static str> {
         self.source(s).or_else(|| self.original_local(s))?.error
+    }
+    /// Send settlement is an editor advisory, independent of journal failures.
+    pub(crate) fn send_unconfirmed(&self, s: &Selection) -> bool {
+        self.source(s).or_else(|| self.original_local(s)).is_some_and(|a| a.send_unconfirmed)
     }
     pub fn issue_notice(&self, s: &Selection) -> Option<&'static str> {
         Some(match self.error(s)? {
             NOT_DISPATCHED => "草稿操作未提交 · 原稿已保留",
             READ_FAILED => "草稿读取未成功 · 原稿已保留",
             UNKNOWN => "草稿写入结果待确认 · 原稿已保留",
-            SEND_UNKNOWN => "发送结果待确认 · 原稿已保留",
             REWIND_UNKNOWN => "撤销结果待核验 · 原稿已保留",
             CONFLICT => "编辑器已变化 · 草稿未覆盖",
             OCCUPIED => "目标已有草稿记录 · 原稿已保留",
@@ -595,13 +589,16 @@ impl BackendDrafts {
     pub fn transaction_pending(&self) -> bool {
         self.sources.values().any(|a| a.rewind.is_some() || a.staged.is_some())
     }
+    pub(crate) fn transaction_pending_for(&self, selection: &Selection) -> bool {
+        self.source(selection).is_some_and(|source| source.rewind.is_some() || source.staged.is_some())
+    }
 
-    /// Parent can hold editing on a first selection until adopt_editor succeeds.
-    /// Subsequent bind/save flights need no editor freeze.
+    /// Recovery readiness for sending/persistence; reading a first draft leaves
+    /// ordinary input available. Actual staged transactions are scoped separately.
     pub fn editor_ready(&self, s: &Selection) -> bool {
         !self.stopped && !self.discarding(&s.target.cwd, &s.route)
             && self.source(s).is_some_and(|a| a.rewind.is_none() && a.staged.is_none()
-            && a.editor_update.is_none() && a.error != Some(SEND_UNKNOWN))
+            && a.editor_update.is_none())
     }
 
     /// Latest confirmed authority for each queued clear, including hidden routes.
@@ -745,7 +742,6 @@ impl BackendDrafts {
         !self.stopped && !self.discarding(&s.target.cwd, &s.route) && self.visible.as_ref() == Some(s)
             && text_ok(&draft.text) && (!draft.text.trim().is_empty() || !media_empty(draft)) && self.source(s).is_some_and(|a| {
                 a.rewind.is_none() && a.staged.is_none() && a.editor_update.is_none() && a.sending.is_none()
-                    && a.error != Some(SEND_UNKNOWN)
             })
     }
 
@@ -768,8 +764,8 @@ impl BackendDrafts {
     /// is the *original* cached entity's live, IME-free draft, even when hidden.
     /// Acceptance may clear only that unchanged original. A local first Send
     /// also requires the validated allocation from that exact Send receipt.
-    /// Edits made during Send stay usable. Only a real unknown Send result
-    /// fences another dispatch; journal failures preserve the editor.
+    /// Edits made during Send stay usable. An unconfirmed outcome leaves the
+    /// draft and journal untouched; the matched response still drains the slot.
     pub fn acknowledge_send(&mut self, route: &str, sent: &SendReceipt, outcome: &SendOutcome,
         editor: Option<&DraftReceipt>) -> SendAck
     {
@@ -787,9 +783,10 @@ impl BackendDrafts {
                         && key_for(&Selection { target: t.clone(), ..original.clone() }).is_some())
                 } else { actual.as_ref().is_none_or(|t| t == &sent.target) };
                 if !target_matches {
-                    a.lock(SEND_UNKNOWN);
-                    return SendAck::Locked;
+                    a.send_unconfirmed = true;
+                    return SendAck::Unknown;
                 }
+                a.send_unconfirmed = false;
                 // The editor is reconciled immediately by Workspace using the
                 // sent revision. New text and media retain their own revision.
                 let _ = editor;
@@ -801,8 +798,8 @@ impl BackendDrafts {
                 SendAck::ClearPending
             }
             SendOutcome::Unknown => {
-                a.lock(SEND_UNKNOWN);
-                SendAck::Locked
+                a.send_unconfirmed = true;
+                SendAck::Unknown
             }
         }
     }
@@ -919,7 +916,7 @@ impl BackendDrafts {
                 if matches!(event, OwnerEvent::Closed { .. }) {
                     for a in self.sources.values_mut() {
                         a.journal.owner_closed(owner_epoch);
-                        if a.sending.take().is_some() { a.lock(SEND_UNKNOWN); }
+                        if a.sending.take().is_some() { a.send_unconfirmed = true; }
                         if a.journal.uncertain.is_some() || a.journal.clear.is_some() { a.lock(UNKNOWN); }
                     }
                     self.pending = None;
@@ -1117,6 +1114,23 @@ mod tests {
             assert_eq!(ticket, 21);
             Ok(())
         }).unwrap().unwrap()
+    }
+
+    #[test]
+    fn staged_draft_transaction_freezes_only_its_original_selection() {
+        let source = selection();
+        let other = Selection { route: "other".into(), revision: source.revision + 1,
+            target: ConversationTarget { cwd: "/other".into(), session_path: Some("/other/b.jsonl".into()),
+                session_id: Some("b".into()) } };
+        let mut drafts = BackendDrafts::new(1);
+        let editor = DraftReceipt { revision: 18, text: "prefill".into(),
+            attachment_ids: vec![], reference_ids: vec![] };
+        let _ack = stage_effect(&mut drafts, &source, &editor);
+        assert!(drafts.transaction_pending());
+        assert!(drafts.transaction_pending_for(&source));
+        assert!(!drafts.transaction_pending_for(&other));
+        assert!(!drafts.editor_ready(&other));
+        assert!(!drafts.transaction_pending_for(&other), "first-read readiness alone never freezes input");
     }
 
     #[test]
@@ -1387,22 +1401,41 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_navigation_does_not_release_or_wait_for_a_pure_draft_read() {
-        let s = selection();
-        let id = source_id(&s).unwrap();
-        let mut drafts = BackendDrafts::new(1);
-        drafts.set_selection(Some(&s)).unwrap();
-        drafts.pending = Some(Pending { source: source_id(&s).unwrap(), selection: s.clone(), view: drafts.view });
-        assert!(drafts.navigation_write_pending()); // Missing evidence keeps the barrier.
-        let source = drafts.sources.get_mut(&id).unwrap();
-        source.journal.flight = Some(Flight { ticket: 11, epoch: 1, selection: s.revision,
-            method: Method::DraftsLoad, key: key_for(&s).unwrap(), target: s.target.wire(s.revision),
-            expected_revision: 0, captured: content(&DraftReceipt { revision: 0, text: String::new(),
-                attachment_ids: vec![], reference_ids: vec![] }) });
-        assert!(!drafts.navigation_write_pending());
+    fn cross_project_selection_keeps_pending_save_on_the_original_journal() {
+        let source = selection();
+        let other = Selection { route: "b".into(), revision: 2, target: ConversationTarget {
+            cwd: "/other".into(), session_path: Some("/sdk/b.jsonl".into()), session_id: Some("b".into()),
+        } };
+        let empty = DraftReceipt { revision: 1, text: String::new(), attachment_ids: vec![], reference_ids: vec![] };
+        let edited = DraftReceipt { revision: 2, text: "keep this".into(), attachment_ids: vec![IMAGE.into()],
+            reference_ids: vec![REFERENCE.into()] };
+        let mut drafts = loaded_journal(&source, &empty);
+        let tickets = Cell::new(0);
+        let save = drafts.flush_via(&tickets, &source, &edited, true, |method, params, _| {
+            assert_eq!(method, Method::DraftsSave);
+            assert_eq!(params["key"], key_for(&source).unwrap().wire());
+            Ok(())
+        }).unwrap().unwrap();
+
+        drafts.set_selection(Some(&other)).unwrap();
         assert!(drafts.is_pending());
-        drafts.sources.get_mut(&id).unwrap().journal.flight.as_mut().unwrap().method = Method::DraftsClear;
-        assert!(drafts.navigation_write_pending());
+        assert_eq!(drafts.request_source_via(&tickets, &other, Some(&empty), |_, _, _| unreachable!()), Ok(None));
+        let reply = |ticket| OwnerEvent::Response(Response { ticket, connection_epoch: 1, id: ticket,
+            method: Method::DraftsSave, result: Err("write outcome unknown".into()) });
+        assert!(drafts.handle_event(1, &reply(save + 1)).is_none());
+        assert!(drafts.is_pending());
+        assert!(drafts.handle_event(1, &reply(save)).is_none());
+        assert!(!drafts.is_pending());
+        assert_eq!(drafts.error(&other), None);
+
+        let source = Selection { revision: 3, ..source };
+        drafts.set_selection(Some(&source)).unwrap();
+        assert_eq!(drafts.error(&source), Some(UNKNOWN));
+        assert!(drafts.editor_ready(&source));
+        assert_eq!(drafts.source(&source).unwrap().journal.uncertain.as_ref().unwrap().captured, content(&edited));
+        assert_eq!(drafts.request_source_via(&tickets, &source, Some(&edited), |_, _, _| unreachable!()), Ok(None));
+        assert_eq!(drafts.flush_via(&tickets, &source, &edited, true, |_, _, _| unreachable!()), Ok(None));
+        assert_eq!(tickets.get(), save);
     }
 
     #[test]
@@ -1416,7 +1449,7 @@ mod tests {
         let load = drafts.request_source_via(&tickets, &s, Some(&empty), |method, _, _| {
             assert_eq!(method, Method::DraftsLoad); Ok(())
         }).unwrap().unwrap();
-        assert!(drafts.is_pending() && !drafts.navigation_write_pending());
+        assert!(drafts.is_pending());
         drafts.handle_event(1, &OwnerEvent::Response(Response { ticket: load, connection_epoch: 1, id: load,
             method: Method::DraftsLoad, result: Err("settled read failure".into()) }));
         assert_eq!(drafts.error(&s), Some(READ_FAILED));
@@ -1429,7 +1462,7 @@ mod tests {
         let bind = drafts.request_source_via(&tickets, &s, Some(&edited), |method, _, _| {
             assert_eq!(method, Method::DraftsBind); Ok(())
         }).unwrap().unwrap();
-        assert!(drafts.is_pending() && drafts.navigation_write_pending());
+        assert!(drafts.is_pending());
         assert!(drafts.handle_event(1, &journal_reply(&s, Method::DraftsBind, bind, 4, true)).is_none());
         assert!(drafts.editor_ready(&s) && drafts.needs_save(&s, &edited));
 
@@ -1441,7 +1474,7 @@ mod tests {
         drafts.retry(&s, &edited).unwrap();
         let save = drafts.flush_via(&tickets, &s, &edited, true, |_, _, _| Ok(())).unwrap().unwrap();
         drafts.handle_event(1, &OwnerEvent::Rejected { ticket: save - 1 });
-        assert!(drafts.is_pending() && drafts.navigation_write_pending());
+        assert!(drafts.is_pending());
         assert!(drafts.retry(&s, &edited).is_err());
         drafts.handle_event(1, &OwnerEvent::Response(Response { ticket: save, connection_epoch: 1, id: save,
             method: Method::DraftsSave, result: Err("write outcome unknown".into()) }));
@@ -1556,7 +1589,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_send_keeps_durable_draft_locked_against_resend() {
+    fn matched_unknown_send_keeps_the_full_draft_and_releases_the_slot() {
         let s = selection();
         let editor = DraftReceipt { revision: 3, text: "saved".into(), attachment_ids: vec![IMAGE.into()],
             reference_ids: vec![REFERENCE.into()] };
@@ -1564,9 +1597,13 @@ mod tests {
         let ticket = drafts.send(&s, &editor, || Ok(8)).unwrap();
         let sent = drafts.source(&s).unwrap().sending.clone().unwrap();
         assert_eq!(sent.ticket, ticket);
-        assert!(matches!(drafts.acknowledge_send(&s.route, &sent, &SendOutcome::Unknown, Some(&editor)), SendAck::Locked));
-        assert_eq!(drafts.error(&s), Some(SEND_UNKNOWN));
+        let stale = SendReceipt { epoch: sent.epoch + 1, ..sent.clone() };
+        assert_eq!(drafts.acknowledge_send(&s.route, &stale, &SendOutcome::Unknown, Some(&editor)), SendAck::NotOurs);
         assert!(!drafts.can_send(&s, &editor));
+        assert_eq!(drafts.acknowledge_send(&s.route, &sent, &SendOutcome::Unknown, Some(&editor)), SendAck::Unknown);
+        assert!(drafts.send_unconfirmed(&s));
+        assert!(drafts.can_send(&s, &editor) && drafts.editor_ready(&s));
+        assert!(!drafts.source(&s).unwrap().journal.failed);
         assert!(drafts.pending_clears().is_empty());
         assert_eq!(drafts.source(&s).unwrap().journal.revision, 4);
         assert_eq!(drafts.source(&s).unwrap().journal.saved.as_ref(), Some(&content(&editor)));
@@ -1596,16 +1633,17 @@ mod tests {
     }
 
     #[test]
-    fn journal_failure_does_not_mask_a_later_unknown_send() {
+    fn unknown_send_preserves_an_independent_journal_failure() {
         let s = selection();
         let editor = DraftReceipt { revision: 1, text: "message".into(), attachment_ids: vec![], reference_ids: vec![] };
         let mut drafts = loaded_journal(&s, &editor);
         drafts.lock_source(&s, UNKNOWN);
         drafts.send(&s, &editor, || Ok(9)).unwrap();
         let sent = drafts.source(&s).unwrap().sending.clone().unwrap();
-        assert_eq!(drafts.acknowledge_send(&s.route, &sent, &SendOutcome::Unknown, Some(&editor)), SendAck::Locked);
-        assert_eq!(drafts.error(&s), Some(SEND_UNKNOWN));
-        assert!(!drafts.can_send(&s, &editor));
+        assert_eq!(drafts.acknowledge_send(&s.route, &sent, &SendOutcome::Unknown, Some(&editor)), SendAck::Unknown);
+        assert!(drafts.send_unconfirmed(&s));
+        assert_eq!(drafts.error(&s), Some(UNKNOWN));
+        assert!(drafts.can_send(&s, &editor));
     }
 
     #[test]

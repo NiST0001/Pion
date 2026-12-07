@@ -87,7 +87,9 @@ export class CommandRunner {
   async run(
     id: string,
     spec: CommandSpec,
-    onChunk: (chunk: CommandChunk) => void
+    onChunk: (chunk: CommandChunk) => void,
+    /** Opt in for byte-preserving stdout; stderr and close handling stay shared. */
+    onStdoutBytes?: (chunk: Buffer) => void
   ): Promise<CommandResult> {
     if (this.active.has(id)) throw new Error(`命令 ${id} 已在运行`)
     if (spec.input !== undefined && (!(typeof spec.input === 'string' || Buffer.isBuffer(spec.input))
@@ -138,7 +140,10 @@ export class CommandRunner {
     child.stderr?.on('error', outputError)
     child.stdout?.on('data', (data: Buffer) => {
       output ||= data.length > 0
-      try { emit('stdout', stdout.write(data)) } catch (error) { outputError(error) }
+      try {
+        if (onStdoutBytes) onStdoutBytes(data)
+        else emit('stdout', stdout.write(data))
+      } catch (error) { outputError(error) }
     })
     child.stderr?.on('data', (data: Buffer) => {
       output ||= data.length > 0

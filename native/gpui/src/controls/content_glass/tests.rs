@@ -71,13 +71,14 @@ fn real_history_code_is_scoped_but_model_and_thinking_keep_ordinary_raised() {
                 panel.update(cx, |panel, cx| {
                     panel.set_controls(Some(WorkspaceControls { revision: 1, auth_revision: 0, history_pending: false,
                         model_label: Some(if thinking { "Thinking" } else { "Model" }.into()),
+                        model_actions_enabled: true, model_choices_enabled: true,
                         resume_label: None, auth_label: None, auth_text: None, queue_detail: None,
                         actions: vec![(WorkspaceAction::Model(1, ModelAction::Close), "".into()),
                             (WorkspaceAction::Model(1, ModelAction::Choose(0)), "Option".into())],
                     }), cx);
                     if thinking {
                         panel.set_thinking_scale(Some(ThinkingScale { token: 1, snapshot: "fixture".into(),
-                            levels: vec![(0, "Low".into()), (1, "High".into())], current: Some(0),
+                            levels: vec![(0, "Low".into()), (1, "High".into())], current: Some(0), desired: None,
                         }), cx);
                     }
                 });

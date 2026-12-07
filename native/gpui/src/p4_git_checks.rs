@@ -111,7 +111,7 @@ pub(super) fn mutation_receipt(operation: &str, args: &Value, value: &Value) -> 
         }
         return match (outcome, value["worktree"].as_str()?, value["branchState"].as_str()?) {
             ("completed", "unchanged", "renamed") => Some(format!("分支 {old} 已重命名为 {new}。")),
-            ("completed-review-unavailable", "unchanged", "renamed") => Some(format!("分支 {old} → {new} 写入成功；正在重新读取状态和登记。")),
+            ("completed-review-unavailable", "unchanged", "renamed") => Some(format!("分支 {old} → {new} 写入成功；审查暂不可用。")),
             ("unknown", "unknown", "unknown") => Some("重命名效果未知；请显式刷新，勿重复操作。".into()),
             _ => None,
         };
@@ -210,10 +210,12 @@ mod tests {
         let args = json!({"root":"/repo","cwd":"/repo","branch":"old","newBranch":"new"});
         let mut value = json!({"operation":"renameBranch","outcome":"completed","refreshRequired":true,
             "cwd":"/repo","branch":"old","newBranch":"new","worktree":"unchanged","branchState":"renamed"});
-        assert!(mutation_receipt("renameBranch", &args, &value).is_some());
+        assert_eq!(mutation_receipt("renameBranch", &args, &value).as_deref(), Some("分支 old 已重命名为 new。"));
         value["newBranch"] = json!("other");
         assert!(mutation_receipt("renameBranch", &args, &value).is_none());
         value["newBranch"] = json!("new");
+        value["outcome"] = json!("completed-review-unavailable");
+        assert_eq!(mutation_receipt("renameBranch", &args, &value).as_deref(), Some("分支 old → new 写入成功；审查暂不可用。"));
         value["outcome"] = json!("unknown");
         assert!(mutation_receipt("renameBranch", &args, &value).is_none());
         value["worktree"] = json!("unknown");

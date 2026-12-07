@@ -60,6 +60,10 @@ export function retireNativeSessionFileResult(payload: unknown): boolean {
   receipt.displayCurrent = false
   return true
 }
+function preMutationRejected(operation: NativeP4SessionMutation, intent: NativeP4SessionMutationArgs, warning: string): NativeP4SessionMutationReceipt {
+  return { operation, phase: 'pre-mutation-rejected', selectionEpoch: intent.selectionEpoch,
+    selectionIntent: intent.selectionIntent, displayCurrent: true, warning }
+}
 function exactPath(value: unknown): value is string {
   return typeof value === 'string' && !value.includes('\0') && isAbsolute(value) && resolve(value) === value
 }
@@ -132,7 +136,14 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
         assertCurrent()
         const sessions = rowsFor(cwd, await ports.listSessions(cwd))
         assertCurrent()
-        if (target.sessionPath !== null && !sessions.some(row => row.path === target.sessionPath)) throw new Error('Selected session is absent from exact-cwd discovery')
+        if (target.sessionPath !== null && !sessions.some(row => row.path === target.sessionPath)) {
+          const warning = 'Selected session is absent from exact-cwd discovery'
+          if (isNativeP4SessionMutation(operation)) {
+            const intent = args as NativeP4SessionMutationArgs
+            if (intent.selectionIntent === target.selectionRevision) return preMutationRejected(operation, intent, warning)
+          }
+          throw new Error(warning)
+        }
         const selected = sessions.find(row => row.path === target.sessionPath && !row.temporary && !row.deleting
           && (row.sessionId === undefined || row.sessionId === target.sessionId))
         const sourceAvailable = selected ? (ports.source?.availableMutations?.(context, assertCurrent) ?? mutations) : []
@@ -169,7 +180,15 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
           if (!ports.source || !available.includes(operation) || unknownMutation || target.sessionPath === null) throw new Error('Session mutation disabled or unknown')
           const intent = args as NativeP4SessionMutationArgs
           if (intent.selectionIntent !== target.selectionRevision) throw new Error('Stale selection generation')
-          if (operation === 'delete' || operation === 'migrate') await ports.rewind?.assertNoRecovery(target, assertCurrent)
+          if ((operation === 'delete' || operation === 'migrate') && ports.rewind) {
+            try { await ports.rewind.assertNoRecovery(target, assertCurrent) } catch (error) {
+              // The pipe masks thrown business errors. Project only the known
+              // recovery refusal here, before capture; other errors still reject.
+              if (!(error instanceof Error) || error.message !== 'Resolve the retained rewind recovery before moving or deleting its session') throw error
+              assertCurrent()
+              return preMutationRejected(operation, intent, error.message)
+            }
+          }
           assertCurrent()
           const lease = ports.source.capture(operation, Object.freeze({ ...intent }), context, assertCurrent)
           assertCurrent()

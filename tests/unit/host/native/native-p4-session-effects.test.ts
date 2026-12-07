@@ -81,13 +81,19 @@ describe('native session effect owner transaction', () => {
     expect(bad.order).toEqual([])
     expect(() => parseSessionEffectArgs('effect.take', { ...take, target, allowNewDraft: true })).toThrow()
   })
-  it('rejects oversized UTF16 or NUL before private image staging and adopt without clipping', () => {
-    for (const text of ['a'.repeat(12_001), '😀'.repeat(6_001), 'a\0b']) {
+  it('preserves complete long text for the existing segmented lane', () => {
+    for (const text of ['a'.repeat(12_001), '😀'.repeat(6_001), 'a'.repeat(256 * 1024)]) {
       const f = fixture({ text })
-      expect(() => f.service.execute('effect.take', take, f.context)).toThrow('composer budget')
-      expect(f.order).toEqual([]); expect(f.retained()).toBe(true)
-      expect(() => f.service.execute('effect.take', take, f.context)).toThrow('one use')
+      expect(f.service.execute('effect.take', take, f.context).payload).toMatchObject({ text })
+      expect(f.order).toEqual(['stage', 'adopt'])
+      expect(f.retained()).toBe(true)
     }
+  })
+  it('rejects NUL before private image staging and adoption', () => {
+    const f = fixture({ text: 'a\0b' })
+    expect(() => f.service.execute('effect.take', take, f.context)).toThrow('Invalid effect text')
+    expect(f.order).toEqual([]); expect(f.retained()).toBe(true)
+    expect(() => f.service.execute('effect.take', take, f.context)).toThrow('one use')
   })
   it('accepts only the actual source migration destination', () => {
     const target = { ...fresh, cwd: '/registered' }, f = fixture({ target })

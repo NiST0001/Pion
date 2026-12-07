@@ -6,7 +6,7 @@ use gpui::FocusHandle;
 use pion_native_dev::{
     business_wire::{BusinessPanelState, BusinessRequest, BusinessScope},
     conversation_state::ConversationMode,
-    p4_capabilities::{ModeSnapshot, confirms_mode},
+    p4_capabilities::{ModeSnapshot, confirms_mode, yolo_set_args},
 };
 use serde_json::json;
 
@@ -18,7 +18,8 @@ impl Command {
     fn parse(verb: &str, arg: &str) -> Option<Self> {
         let kind = match verb { "plan" => Kind::Plan, "yolo" => Kind::Yolo, _ => return None };
         let enabled = match (kind, arg.to_ascii_lowercase().as_str()) {
-            (_, "") => None,
+            (Kind::Yolo, "") => Some(true),
+            (Kind::Plan, "") => None,
             (_, "start" | "on") => Some(true),
             (_, "exit" | "off") => Some(false),
             _ => return None,
@@ -26,10 +27,16 @@ impl Command {
         Some(Self { kind, enabled })
     }
     fn operation(self) -> &'static str { match self.kind { Kind::Plan => "plan.set", Kind::Yolo => "yolo.set" } }
-    fn current(self, snapshot: &ModeSnapshot) -> Option<bool> {
-        Some(match self.kind { Kind::Plan => snapshot.conversation_mode()? == ConversationMode::Plan, Kind::Yolo => snapshot.yolo })
+    fn direct_yolo_target(self) -> Option<bool> {
+        if self.kind == Kind::Yolo { self.enabled } else { None }
     }
-    fn protected(self, enabled: bool) -> bool { matches!((self.kind, enabled), (Kind::Plan, false) | (Kind::Yolo, true)) }
+    fn confirms_plan_exit(self, enabled: bool) -> bool { self.kind == Kind::Plan && !enabled }
+    fn args(self, backend_id: &str, enabled: bool) -> serde_json::Value {
+        match self.kind {
+            Kind::Plan => json!({"expectedBackendId":backend_id,"enabled":enabled}),
+            Kind::Yolo => yolo_set_args(backend_id, enabled),
+        }
+    }
 }
 
 enum Origin {
@@ -47,12 +54,15 @@ struct Intent {
 enum Phase {
     Read(Option<ModeSnapshot>), // Some: revalidate the exact state shown at confirmation.
     ReadReady { confirmed: Option<ModeSnapshot>, snapshot: ModeSnapshot, ticket: u64 },
-    Confirm(u64, ModeSnapshot),
+    ConfirmPlanExit(u64, ModeSnapshot),
     Set(BusinessRequest),
-    SetReady(ModeSnapshot),
+    SetReady,
 }
 impl Phase {
-    fn setter_admitted(&self) -> bool { matches!(self, Self::Set(_) | Self::SetReady(_)) }
+    fn setter_admitted(&self) -> bool { matches!(self, Self::Set(_) | Self::SetReady) }
+    fn confirmation_token(&self) -> Option<u64> {
+        match self { Self::ConfirmPlanExit(token, _) => Some(*token), _ => None }
+    }
 }
 
 fn mode_backend_current(captured: (&str, u64), current: Option<(&str, u64)>, setter_admitted: bool) -> bool {
@@ -65,10 +75,17 @@ pub(super) struct SlashModes {
     state: BusinessPanelState,
     operation: Option<Operation>,
     flight: Option<u64>,
+    last_failure: Option<(Selection, &'static str)>,
 }
 impl SlashModes {
     pub(super) fn new(tickets: std::rc::Rc<std::cell::Cell<u64>>) -> Self {
-        Self { state: BusinessPanelState::new("capabilities", tickets), operation: None, flight: None }
+        Self { state: BusinessPanelState::new("capabilities", tickets), operation: None, flight: None, last_failure: None }
+    }
+    pub(super) fn failure(&self, selection: &Selection) -> Option<&'static str> {
+        self.last_failure.as_ref().filter(|(source, _)| source == selection).map(|(_, reason)| *reason)
+    }
+    fn fail(&mut self, intent: Intent, reason: &'static str) {
+        self.last_failure = Some((intent.selection, reason));
     }
     pub(super) fn busy(&self) -> bool { self.state.busy() }
     pub(super) fn retire(&mut self) -> bool {
@@ -78,13 +95,9 @@ impl SlashModes {
         had_intent
     }
     pub(super) fn actions(&self, actions: &mut Vec<(WorkspaceAction, String)>) {
-        let Some(Operation { intent, phase: Phase::Confirm(token, _) }) = &self.operation else { return; };
-        let label = match intent.command.kind {
-            Kind::Plan => "确认退出计划模式",
-            Kind::Yolo => "确认开启 YOLO（跳过常规工具确认）",
-        };
-        actions.push((WorkspaceAction::ConfirmSlashMode(*token), label.into()));
-        actions.push((WorkspaceAction::CancelSlashMode(*token), "取消模式切换".into()));
+        let Some(token) = self.operation.as_ref().and_then(|op| op.phase.confirmation_token()) else { return; };
+        actions.push((WorkspaceAction::ConfirmSlashMode(token), "确认退出计划模式".into()));
+        actions.push((WorkspaceAction::CancelSlashMode(token), "取消模式切换".into()));
     }
 }
 
@@ -104,15 +117,17 @@ impl Workspace {
     ) {
         let notice = if draft.text.contains(['\r', '\n', '\u{2028}', '\u{2029}'])
             || !draft.attachment_ids.is_empty() || !draft.reference_ids.is_empty() {
-            "模式命令仅接受单行文字，无附件或引用；草稿已保留。"
+            "模式命令仅接受单行文字，无附件或引用。"
         } else if let Some(command) = Command::parse(verb, argument) {
             if selection.target.session_path.is_none() && command.kind == Kind::Plan {
                 let enabled = command.enabled.unwrap_or(self.chat.current_mode() != Some(ConversationMode::Plan));
                 let mode = if enabled { ConversationMode::Plan } else { ConversationMode::Build };
                 if self.chat.choose_draft_mode(&selection, mode).is_ok() {
                     content.update(cx, |view, cx| view.clear_backend_command(&selection.route, draft, window, cx));
-                    if enabled { "新会话已选计划模式。" } else { "新会话已选构建模式。" }
-                } else { "新会话模式暂不可选择，草稿已保留。" }
+                    self.command_notice = None;
+                    self.dirty = true;
+                    return;
+                } else { "新会话模式暂不可选择。" }
             } else {
                 let origin = Origin::Draft { receipt: draft.clone(), focus: window.focused(cx) };
                 self.start_live_mode(command, selection, origin, content, window, cx);
@@ -130,6 +145,13 @@ impl Workspace {
         self.start_live_mode(command, selection, Origin::Status { mode: current }, content, window, cx);
     }
 
+    pub(super) fn status_yolo_target(&mut self, selection: Selection, mode: ConversationMode, enabled: bool,
+        content: &Entity<MainView>, window: &mut Window, cx: &mut App,
+    ) {
+        let command = Command { kind: Kind::Yolo, enabled: Some(enabled) };
+        self.start_live_mode(command, selection, Origin::Status { mode }, content, window, cx);
+    }
+
     fn start_live_mode(&mut self, command: Command, selection: Selection, origin: Origin,
         content: &Entity<MainView>, window: &mut Window, cx: &mut App,
     ) {
@@ -139,19 +161,33 @@ impl Workspace {
             let intent = Intent { command, selection, origin, view: CommandView::capture(content, window),
                 scope: self.workbench_scope(true), backend: (backend.to_owned(), revision) };
             if self.mode_source_current(&intent, false, content, window, cx) {
-                self.mode_read(intent, None);
+                if let Some(enabled) = command.direct_yolo_target() {
+                    // The existing setter rechecks the exact active backend at dispatch.
+                    self.mode_set(intent, enabled);
+                } else if command.kind == Kind::Plan { self.mode_read(intent, None); }
                 return;
             }
         }
-        self.command_notice = Some("需要已核验的空闲活动会话；请等待准备完成，或从侧栏重新点选会话，草稿已保留。".into());
+        self.command_notice = None;
         self.dirty = true;
     }
 
     fn mode_read(&mut self, intent: Intent, confirmed: Option<ModeSnapshot>) {
         self.slash_modes.state.set_scope(intent.scope.clone());
-        let sent = self.mode_request("mode.get", json!({})).is_some();
-        if sent { self.slash_modes.operation = Some(Operation { intent, phase: Phase::Read(confirmed) }); }
-        self.command_notice = Some(if sent { "正在核对当前会话模式…" } else { "模式读取未提交，草稿已保留。" }.into());
+        self.command_notice = None;
+        if self.mode_request("mode.get", json!({})).is_some() {
+            self.slash_modes.operation = Some(Operation { intent, phase: Phase::Read(confirmed) });
+        } else { self.slash_modes.fail(intent, "模式读取未提交"); }
+        self.dirty = true;
+    }
+
+    fn mode_set(&mut self, intent: Intent, enabled: bool) {
+        self.slash_modes.state.set_scope(intent.scope.clone());
+        self.command_notice = None;
+        let command = intent.command;
+        if let Some(request) = self.mode_request(command.operation(), command.args(&intent.backend.0, enabled)) {
+            self.slash_modes.operation = Some(Operation { intent, phase: Phase::Set(request) });
+        } else { self.slash_modes.fail(intent, "模式变更未提交"); }
         self.dirty = true;
     }
 
@@ -185,8 +221,8 @@ impl Workspace {
             || content.update(cx, |view, cx| view.navigation_blocked(window, cx, false))
         { return false; }
         match &intent.origin {
-            Origin::Draft { receipt, .. } => self.media_context(content, window, cx)
-                .is_some_and(|source| source.selection == intent.selection && source.draft == *receipt),
+            Origin::Draft { receipt, .. } => content.read(cx)
+                .backend_draft_receipt(&intent.selection.route, cx).as_ref() == Some(receipt),
             // A status action has no draft or editor-focus receipt to consume.
             Origin::Status { .. } => true,
         }
@@ -206,9 +242,9 @@ impl Workspace {
         let ready_to_set = || self.slash_mode_ready(&op.intent.selection, &op.intent.origin, cx);
         let phase_current = match &op.phase {
             Phase::Read(_) | Phase::ReadReady { .. } => focus_current && ready_to_set(),
-            Phase::Confirm(..) => ready_to_set(),
-            // Our setter itself invalidates the cached idle/mode admission.
-            Phase::Set(_) | Phase::SetReady(_) => focus_current && !self.chat.busy() && !self.chat.mutation_pending(),
+            Phase::ConfirmPlanExit(..) => ready_to_set(),
+            // The dispatched setter keeps its actual flight independent of the display.
+            Phase::Set(_) | Phase::SetReady => focus_current && !self.chat.busy() && !self.chat.mutation_pending(),
         };
         let current = allowed && phase_current
             && self.mode_source_current(&op.intent, op.phase.setter_admitted(), content, window, cx);
@@ -222,14 +258,14 @@ impl Workspace {
             _ => return,
         };
         self.recheck_slash_mode(true, content, window, cx);
-        if !matches!(&self.slash_modes.operation, Some(Operation { phase: Phase::Confirm(t, _), .. }) if *t == token) { return; }
-        let Some(Operation { mut intent, phase: Phase::Confirm(_, snapshot) }) = self.slash_modes.operation.take() else { return; };
+        if !matches!(&self.slash_modes.operation, Some(Operation { phase: Phase::ConfirmPlanExit(t, _), .. }) if *t == token) { return; }
+        let Some(Operation { mut intent, phase: Phase::ConfirmPlanExit(_, snapshot) }) = self.slash_modes.operation.take() else { return; };
         if confirm {
             if let Origin::Draft { focus, .. } = &mut intent.origin {
                 // The one-shot button will unmount. Only the draft command
                 // hands focus back to its original editor for the reread.
                 if !content.update(cx, |view, cx| view.focus_slash_mode_editor(&intent.selection.route, window, cx)) {
-                    self.command_notice = Some("输入焦点已变化，草稿已保留。".into());
+                    self.command_notice = None;
                     self.dirty = true;
                     return;
                 }
@@ -237,7 +273,7 @@ impl Workspace {
             }
             self.mode_read(intent, Some(snapshot));
         } else {
-            self.command_notice = Some("已取消模式切换，草稿已保留。".into());
+            self.command_notice = None;
             self.dirty = true;
         }
     }
@@ -254,7 +290,9 @@ impl Workspace {
                 self.slash_modes.state.rejected(*ticket);
                 self.slash_modes.flight = None;
                 self.sync_selection_hold();
-                if self.slash_modes.operation.take().is_some() { self.command_notice = Some("模式请求未提交，草稿已保留。".into()); }
+                if let Some(Operation { intent, .. }) = self.slash_modes.operation.take() {
+                    self.slash_modes.fail(intent, "模式请求未提交");
+                }
                 return;
             }
             OwnerEvent::Closed { epoch } => {
@@ -272,7 +310,7 @@ impl Workspace {
         let snapshot = (!reply.error).then(|| ModeSnapshot::parse(&reply.payload)).flatten()
             .filter(|mode| mode.active && mode.backend_id == intent.backend.0 && mode.conversation_mode().is_some());
         let Some(snapshot) = snapshot else {
-            self.command_notice = Some("模式结果未获核验；草稿已保留，请核对运行状态。".into());
+            self.slash_modes.fail(intent, "模式请求失败或响应无效");
             return;
         };
         match phase {
@@ -280,22 +318,22 @@ impl Workspace {
                 self.slash_modes.operation = Some(Operation { intent, phase: Phase::ReadReady { confirmed, snapshot, ticket } });
             }
             Phase::Set(request) if confirms_mode(&reply.operation, &request.params["args"], &snapshot) => {
-                self.slash_modes.operation = Some(Operation { intent, phase: Phase::SetReady(snapshot) });
+                self.slash_modes.operation = Some(Operation { intent, phase: Phase::SetReady });
             }
-            _ => self.command_notice = Some("模式变更未获核验，草稿已保留。".into()),
+            _ => self.slash_modes.fail(intent, "模式响应与请求不符"),
         }
     }
 
     pub(super) fn advance_slash_mode(&mut self, allowed: bool, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
         self.recheck_slash_mode(allowed, content, window, cx);
-        // Adopt only after processing the owner's entire event batch. A later
-        // lifecycle event may retire the source even when the receipt was valid.
-        if !matches!(&self.slash_modes.operation, Some(Operation { phase: Phase::ReadReady { .. } | Phase::SetReady(_), .. })) { return; }
+        // Consume the command draft only after processing the owner's batch:
+        // a later lifecycle event may retire the editor source.
+        if !matches!(&self.slash_modes.operation, Some(Operation { phase: Phase::ReadReady { .. } | Phase::SetReady, .. })) { return; }
         let Some(Operation { intent, phase }) = self.slash_modes.operation.take() else { return; };
         let (confirmed, snapshot, ticket) = match phase {
             Phase::ReadReady { confirmed, snapshot, ticket } => (confirmed, snapshot, ticket),
-            Phase::SetReady(snapshot) => {
-                self.finish_slash_mode(intent, snapshot, content, window, cx);
+            Phase::SetReady => {
+                self.finish_slash_mode(intent, content, window, cx);
                 return;
             }
             _ => return,
@@ -303,50 +341,52 @@ impl Workspace {
         let command = intent.command;
         if confirmed.as_ref().is_some_and(|before| *before != snapshot)
             || snapshot.conversation_mode() != self.chat.current_mode() {
-            // This consumed, receipt-bound command is one causal refresh hint.
-            // A failed State read remains a notice until another explicit intent.
-            self.chat.refresh_state_now();
-            self.command_notice = Some("当前模式已变化；已请求更新运行状态，草稿已保留。确认状态后可重新执行命令。".into());
+            // A changed source retires the intent; it cannot authorize a write.
+            self.chat.adopt_mode_snapshot(&snapshot);
+            self.slash_modes.fail(intent, "模式来源已变化");
             return;
         }
-        let Some(current) = command.current(&snapshot) else { return; };
+        let current = snapshot.conversation_mode() == Some(ConversationMode::Plan);
         let enabled = command.enabled.unwrap_or(!current);
-        if enabled == current { self.finish_slash_mode(intent, snapshot, content, window, cx); return; }
-        if command.protected(enabled) && confirmed.is_none() {
-            self.command_notice = Some(match command.kind {
-                Kind::Plan if snapshot.yolo => "退出计划模式将恢复可用构建工具；当前 YOLO 已开启。请在操作区确认。",
-                Kind::Plan => "退出计划模式将恢复可用构建工具；请在操作区确认。",
-                Kind::Yolo => "YOLO 将跳过常规工具确认；deny 与其他安全门继续生效。请在操作区确认。",
-            }.into());
+        if enabled == current {
+            self.chat.adopt_mode_snapshot(&snapshot);
+            self.finish_slash_mode(intent, content, window, cx);
+            return;
+        }
+        if command.confirms_plan_exit(enabled) && confirmed.is_none() {
+            self.command_notice = Some(if snapshot.yolo {
+                "退出计划模式将恢复可用构建工具；当前 YOLO 已开启。请在操作区确认。"
+            } else { "退出计划模式将恢复可用构建工具；请在操作区确认。" }.into());
             // Open only on entry to the receipt-bound confirmation, so the user can fold it.
             content.update(cx, |view, cx| { view.open_command_drawer(&intent.selection.route, cx); });
-            self.slash_modes.operation = Some(Operation { intent, phase: Phase::Confirm(ticket, snapshot) });
+            self.slash_modes.operation = Some(Operation { intent, phase: Phase::ConfirmPlanExit(ticket, snapshot) });
             self.dirty = true;
             return;
         }
-        let mut args = json!({"expectedBackendId":snapshot.backend_id,"enabled":enabled});
-        if command.kind == Kind::Yolo && enabled { args["confirmed"] = json!(true); }
-        if let Some(request) = self.mode_request(command.operation(), args) {
-            self.slash_modes.operation = Some(Operation { intent, phase: Phase::Set(request) });
-            self.command_notice = Some("正在应用模式…".into());
-        } else { self.command_notice = Some("模式变更未提交，草稿已保留。".into()); }
+        self.mode_set(intent, enabled);
     }
 
-    fn finish_slash_mode(&mut self, intent: Intent, snapshot: ModeSnapshot, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
-        let cleared = match intent.origin {
-            Origin::Draft { receipt, .. } => content.update(cx, |view, cx| view.clear_backend_command(&intent.selection.route, &receipt, window, cx)),
-            Origin::Status { .. } => false,
-        };
-        let mode = if snapshot.conversation_mode() == Some(ConversationMode::Plan) { "计划模式" } else { "构建模式" };
-        let yolo = if snapshot.yolo { "开启" } else { "关闭" };
-        let draft = if cleared { "" } else { " · 草稿已保留" };
-        self.command_notice = Some(format!("模式回执：{mode} · YOLO {yolo}{draft}"));
+    fn finish_slash_mode(&mut self, intent: Intent, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
+        if let Origin::Draft { receipt, .. } = intent.origin {
+            content.update(cx, |view, cx| view.clear_backend_command(&intent.selection.route, &receipt, window, cx));
+        }
+        self.slash_modes.last_failure = None;
+        self.dirty = true;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draft_source_checks_the_parked_receipt_without_reentering_its_own_lane() {
+        let source = include_str!("slash_modes.rs");
+        let source = source.split_once("fn mode_source_current(").unwrap().1
+            .split_once("pub(crate) fn retire_slash_mode_display").unwrap().0;
+        assert!(source.contains("backend_draft_receipt(&intent.selection.route, cx)"));
+        assert!(!source.contains("self.media_context("));
+    }
 
     #[test]
     fn setter_receipt_tolerates_forward_revision_only_on_its_backend() {
@@ -360,16 +400,40 @@ mod tests {
     }
 
     #[test]
-    fn mode_aliases_and_protection() {
+    fn yolo_enables_directly_without_a_confirmation_action() {
+        for arg in ["", "on"] {
+            let command = Command::parse("yolo", arg).unwrap();
+            let enabled = command.direct_yolo_target().unwrap();
+            assert!(enabled);
+            assert!(!command.confirms_plan_exit(enabled));
+            assert_eq!(command.operation(), "yolo.set");
+            assert_eq!(command.args("live", enabled), json!({"expectedBackendId":"live","enabled":true,"confirmed":true}));
+        }
+    }
+
+    #[test]
+    fn confirmation_row_is_only_available_for_plan_exit() {
+        use pion_native_dev::agent_wire::AgentMethod;
+        let command = Command::parse("yolo", "on").unwrap();
+        let phase = Phase::Set(BusinessRequest { ticket: 1, method: AgentMethod::BusinessRequest,
+            params: json!({"operation":command.operation(),"args":command.args("live", true)}) });
+        assert_eq!(phase.confirmation_token(), None);
+        assert_eq!(Phase::SetReady.confirmation_token(), None);
+        let snapshot = ModeSnapshot::parse(&json!({"backendId":"live","mode":"plan","yolo":true,"active":true})).unwrap();
+        assert_eq!(Phase::ConfirmPlanExit(2, snapshot).confirmation_token(), Some(2));
+    }
+
+    #[test]
+    fn mode_aliases_and_plan_exit_protection() {
+        assert_eq!(Command::parse("plan", "").unwrap().enabled, None);
         for verb in ["plan", "yolo"] {
-            assert_eq!(Command::parse(verb, "").unwrap().enabled, None);
             for arg in ["ON", "start"] { assert_eq!(Command::parse(verb, arg).unwrap().enabled, Some(true)); }
             for arg in ["off", "EXIT"] { assert_eq!(Command::parse(verb, arg).unwrap().enabled, Some(false)); }
             for arg in ["start\n", "on off", "confirm"] { assert!(Command::parse(verb, arg).is_none()); }
         }
-        assert!(Command::parse("plan", "").unwrap().protected(false));
-        assert!(Command::parse("yolo", "").unwrap().protected(true));
-        assert!(!Command::parse("plan", "").unwrap().protected(true));
-        assert!(!Command::parse("yolo", "").unwrap().protected(false));
+        assert_eq!(Command::parse("plan", "off").unwrap().direct_yolo_target(), None);
+        assert!(Command::parse("plan", "").unwrap().confirms_plan_exit(false));
+        assert!(!Command::parse("plan", "").unwrap().confirms_plan_exit(true));
+        assert!(!Command::parse("yolo", "off").unwrap().confirms_plan_exit(false));
     }
 }

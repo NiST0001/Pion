@@ -42,6 +42,7 @@ import { createNativeP4CapabilitiesDomain } from './native/business/capabilities
 import { createNativeP4TasksDomain } from './native/business/tasks'
 import { createNativeP4GitDomain } from './native/business/git'
 import { createNativeP4GitSource } from './native/business/git-source'
+import { isNativeGitConflictMutation, NATIVE_GIT_CONFLICT_JSON_BYTES } from '../shared/desktop-protocol/native-p4-git'
 import { CommandRunner } from '../main/command-runner'
 import { createNativeP4VerificationDomain } from './native/business/verification'
 import { createNativeP4SessionsDomain } from './native/business/sessions'
@@ -64,7 +65,7 @@ import { NativeHistoryReader } from './native/conversation/history-reader'
 import { scopedHistoryGuards } from './native/conversation/history-transfer'
 import { createLiveToolSummaries } from './native/conversation/tool-summary'
 import { captureCatalogRegistration, captureCatalogWorktree, createNativeWorkspaceService, readCatalogWorktrees } from './native/conversation/workspace'
-import { createNativeProjectCatalog, isExactPath as isExactCatalogPath, type CatalogPublication } from './native/conversation/project-catalog'
+import { createNativeProjectCatalog, type CatalogPublication } from './native/conversation/project-catalog'
 import { captureSessionDiscoveryProof } from '../main/agent/session-discovery'
 import { createNativeProjectPicker } from './native/conversation/project-picker'
 import { parseProjectSelection } from '../shared/desktop-protocol/native-project-picker'
@@ -86,7 +87,7 @@ import { createNativeDraftService } from './native/conversation/draft-service'
 import type { NativeDraftMethod } from '../shared/desktop-protocol/native-drafts'
 import { NativeSystemUrlOpener } from './native/system/system-url'
 import { createNativeQueueService } from './native/conversation/queue'
-import { parseNativeConversationParams, type NativeConversationResponse, type NativeConversationTarget } from '../shared/desktop-protocol/native-conversation'
+import { parseNativeConversationParams, type NativeConversationTarget } from '../shared/desktop-protocol/native-conversation'
 import type { ImageContent, QueuedMessageEditResult } from '../shared/types'
 import { describeAgentSdkPaths } from './agent-sdk-paths'
 import { createNodeAgentRuntime } from './agent-runtime'
@@ -154,10 +155,6 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
   let nativeAuth: NativeP4AuthController | undefined
   let nativeSelectionReceipt: NativeP4SessionSelectionReceipt | null = null
   let nativeViewEpoch: number | undefined
-  let catalogStartup: { cwd: string } | undefined
-  let catalogInitialList: { cwd: string; accepted: boolean } | undefined
-  let catalogProjectMutations = 0, catalogRegistrationIncarnation = 0
-  const initialCatalogSource = () => catalogStartup ?? (catalogInitialList?.accepted ? catalogInitialList : undefined)
   const nativeDocument = Object.freeze({})
   let nativeDocumentClosed = false
   const historyImageGuard = scopedHistoryGuards(() => {
@@ -177,8 +174,16 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
   }
   // Fixed connection root; no reader or SDK session is opened by status/initialization.
   let historyReader: NativeHistoryReader | undefined
-  const getHistoryReader = (): NativeHistoryReader => historyReader ??= new NativeHistoryReader(sdk.agentDir,
-    readOnly ? undefined : sessionPath => bridge.getSessionHistorySnapshot(sessionPath))
+  const getHistoryReader = (): NativeHistoryReader => {
+    if (!historyReader) {
+      historyReader = new NativeHistoryReader(sdk.agentDir,
+        readOnly ? undefined : (sessionPath, guard) => bridge.getSessionHistorySnapshot(sessionPath, guard))
+      if (!readOnly && (nativeConversationUsed || nativeDocumentClosed)) {
+        historyReader.selectSdkSource(nativeDocumentClosed ? null : conversation.selectedTarget())
+      }
+    }
+    return historyReader
+  }
   const runStore = new RunStore(join(userData, 'pion-runs.json'))
   const settings = new AppSettings(join(userData, 'pion-settings.json'))
   const visibility = new ProviderVisibilityStore(join(userData, 'pion-provider-visibility.json'))
@@ -227,6 +232,9 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
     openExternal: async () => { throw new Error('External URL unavailable') }
   }, runtimeFactory)
   const git = new GitService()
+  // The original service synchronously emits its own write readback. Conflict
+  // routes publish only after the domain independently checks that snapshot.
+  const nativeConflictReadback = new AsyncLocalStorage<true>()
   const verification = new VerificationService(join(userData, 'pion-verification.json'))
   terminal?.setMutationGuard(() => bridge.assertWorktreeMutationAvailable())
   const notificationListeners = notifications ? [
@@ -296,7 +304,10 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
   const events: HostEventSink = {
     isAlive: () => owner.isCurrent && !surface.isDestroyed() && !surface.webContents.isDestroyed()
       && surface.webContents.mainFrame === frame && !frame.detached,
-    send: (channel, payload) => { if (events.isAlive() && eventChannels.has(channel)) publish(channel, payload) }
+    send: (channel, payload) => {
+      if (channel === IPC_EVENTS.GitSnapshot && nativeConflictReadback.getStore()) return
+      if (events.isAlive() && eventChannels.has(channel)) publish(channel, payload)
+    }
   }
   // The surface is private to this connection. Requests carry no sender or
   // frame identity; the same connection owner guards admission and publication.
@@ -400,8 +411,16 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
   const conversation = createNativeConversationService({ invoke: invokeConversation,
     assertCurrent: () => owner.assertCurrent(),
     tracksSendInvocation: true,
+    selectionAccepted: (intent, logicalSelectionChanged, viewEpoch) => {
+      nativeConversationUsed = true
+      drafts.selected(intent)
+      textTransport.retireStale()
+      if (logicalSelectionChanged || nativeViewEpoch !== viewEpoch) businessSelectionIncarnation++
+      nativeViewEpoch = viewEpoch
+      refreshNativeSelectionReceipt()
+    },
     prepare: (target, guard, expectedBackendId) => bridge.withSessionOperation(() =>
-      bridge.prepareNativeConversation(target, guard, undefined, expectedBackendId)),
+      bridge.prepareNativeConversation(target, () => assertConversationInput(guard), { expectedBackendId })),
     captureSend: async (target, guard) => {
       const check = () => {
         guard()
@@ -416,8 +435,8 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
       guard()
       if (readOnly || nativeDocumentClosed) throw new Error('Draft startup unavailable')
     })),
-    prepareResume: (target, guard, markInvoked, expectedLeafId) => bridge.withSessionOperation(() =>
-      bridge.prepareNativeConversation(target, () => assertConversationInput(guard), { markInvoked, expectedLeafId })),
+    prepareResume: (target, guard) => bridge.withSessionOperation(() =>
+      bridge.prepareNativeConversation(target, () => assertConversationInput(guard), { resume: true })),
     executeCommand: async (target, raw, guard, intent) => {
       const context: NativeBusinessContext = { target, ownerId: 1, intentRevision: target.selectionRevision,
         assertCurrent: () => { owner.assertCurrent(); guard() } }
@@ -454,8 +473,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
       const message = request?.method === 'conversation.send' ? (request.params as { message: string }).message : undefined
       const mediaTextBytes = typeof message === 'string' ? Math.max(0, length - Buffer.byteLength(message, 'utf8')) : length
       return attachments.resolve(owner, ids, [logical, actual], guard, mediaTextBytes)
-    },
-    validateTarget: (target, guard) => bridge.validateNativeConversationSource(target, () => assertConversationInput(guard))
+    }
   })
   const assertSelection = (target: NativeConversationTarget) => { owner.assertCurrent(); conversation.assertSelected(target) }
   const queue = createNativeQueueService({
@@ -465,7 +483,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
       if (method === 'queue.send') {
         if (!sendGuard) throw new Error('Native queue send selection required')
         assertCurrent()
-        return conversation.dispatchQueuedSend(request.backendId, sendGuard.assertCurrent, guard =>
+        return conversation.dispatchQueuedSend(sendGuard.assertCurrent, guard =>
           bridge.withSessionOperation(() => {
             const assertSendCurrent = () => { assertCurrent(); guard() }
             assertSendCurrent()
@@ -523,7 +541,13 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
   const nativeGitSource = createNativeP4GitSource({ git, runner: new CommandRunner(), assertCurrent: () => owner.assertCurrent(),
     assertTrusted: cwd => { if (bridge.getProjectTrust(cwd).decision !== 'trusted') throw new Error('Git project trust required') },
     assertMutationReady: cwd => { bridge.assertNativeGitMutationReady(cwd); assertExternalGitIdle(cwd) }, worktreeLifecycle })
-  const gitDomain = createNativeP4GitDomain(nativeGitSource)
+  const gitDomain = createNativeP4GitDomain({ ...nativeGitSource, publishConflictSnapshot: snapshot => {
+    const event = { snapshot }
+    // Large readbacks still require an explicit, bounded status refresh.
+    if (!nativeDocumentClosed && events.isAlive() && Buffer.byteLength(JSON.stringify(event)) <= NATIVE_GIT_CONFLICT_JSON_BYTES / 8) {
+      publish(IPC_EVENTS.GitSnapshot, event)
+    }
+  } })
   const destinations = createNativeP4Destinations({ projects, listWorktrees: cwd => nativeGitSource.listWorktrees(cwd) })
   const sessionEffectContexts = new Map<string, NativeBusinessContext>()
   const nativeSessionSource = createNativeP4SessionSource({ connection: owner, bridge, conversation,
@@ -555,9 +579,12 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
     assertSelected: target => conversation.assertSelected(target), publish: (channel, value) => publish(channel, value) })
   if (!readOnly) bridge.configureNativeGeneratedImageObserver((receipt, scope) => generatedImages.retain(receipt, scope))
   const refreshNativeSelectionReceipt = () => {
-    if (!nativeViewEpoch) { nativeSelectionReceipt = null; return }
+    if (nativeDocumentClosed) { nativeSelectionReceipt = null; return }
     const target = conversation.selectedTarget()
-    if (!target) { nativeSelectionReceipt = null; return }
+    // Ordinary selection, effect adoption and a verified draft binding all
+    // arrive here, even when the peer has no business view epoch.
+    historyReader?.selectSdkSource(target)
+    if (!nativeViewEpoch || !target) { nativeSelectionReceipt = null; return }
     const previous = nativeSelectionReceipt
     if (previous?.selectionEpoch === nativeViewEpoch && JSON.stringify(previous.target) === JSON.stringify(target)) {
       try { previous.assertCurrent(); return } catch { /* a real generation change retires only its own receipt */ }
@@ -654,8 +681,8 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
               guard()
             }, lease.backendId)
           }
-          return { ...lease, setModel: model => mutate(() => lease.setModel(model)),
-            setThinking: level => mutate(() => lease.setThinking(level)) }
+          return { backendId: lease.backendId, assertCurrent: () => lease.assertCurrent(), read: () => lease.read(),
+            setModel: model => mutate(() => lease.setModel(model)), setThinking: level => mutate(() => lease.setThinking(level)) }
         },
         readCatalog,
         readProviders: readNativeProviders,
@@ -706,10 +733,35 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
         getSubagentSessions: id => bridge.getSubagentSessions(id),
         getSubagentSession: (id, backendId, ownerId) => bridge.getSubagentSession(id, backendId, ownerId)
       }),
-      { ...gitDomain, execute: (operation, args, context) =>
-        ['stage', 'unstage', 'discard', 'commit', 'applySelection', 'createWorktree', 'deleteWorktree', 'renameBranch'].includes(operation)
+      { ...gitDomain, execute: async (operation, args, context) => {
+        if (operation === 'readConflict' || isNativeGitConflictMutation(operation)) {
+          const cwd = context.target?.cwd
+          const guard = () => {
+            context.assertCurrent()
+            if (readOnly || nativeDocumentClosed || !cwd || (args as { root?: string }).root !== cwd) throw new Error('Git conflict target unavailable')
+          }
+          guard()
+          const registered = await projects.list(); guard()
+          let project = cwd!
+          if (!registered.some(row => row.cwd === project)) {
+            const worktrees = await nativeGitSource.listWorktrees(project); guard()
+            const main = worktrees.find(row => row.isMain)
+            if (!main || !registered.some(row => row.cwd === main.cwd)) throw new Error('Git conflict project registration required')
+            const ownerWorktrees = await nativeGitSource.listWorktrees(main.cwd); guard()
+            if (JSON.stringify(ownerWorktrees) !== JSON.stringify(worktrees)) throw new Error('Git conflict worktree registration changed')
+            project = main.cwd
+          }
+          const membership = await projects.captureNativeMembership(project, guard)
+          const captured = { ...context, assertCurrent: membership }
+          membership()
+          if (operation === 'readConflict') return gitDomain.execute(operation, args, captured)
+          return bridge.withNativeGitMutation(cwd!, () => nativeConflictReadback.run(true, async () =>
+            gitDomain.execute(operation, args, captured)))
+        }
+        return ['stage', 'unstage', 'discard', 'commit', 'applySelection', 'createWorktree', 'deleteWorktree', 'renameBranch'].includes(operation)
           ? bridge.withNativeGitMutation(context.target!.cwd, () => Promise.resolve(gitDomain.execute(operation, args, context)))
-          : gitDomain.execute(operation, args, context) },
+          : gitDomain.execute(operation, args, context)
+      } },
       { ...verificationDomain, execute: (operation, args, context) => {
         const invoke = () => { context.assertCurrent(); return verificationDomain.execute(operation, args, context) }
         if (operation === 'verification.repair' && context.target) {
@@ -817,6 +869,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
       projectCatalog?.retire()
       textTransport.retire()
       conversation.retire()
+      historyReader?.selectSdkSource(null)
       toolSummaries.clear()
       clipboard?.ownerClosed(owner, nativeDocument)
     },
@@ -832,7 +885,6 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
         } catch (error) { return Promise.reject(error) }
       }
       if (nativeConversationUsed && legacyMutations.has(request.method)) return Promise.reject(new Error('Native conversation owns session mutations'))
-      if (request.method === 'conversation.select' || request.method === 'project.select') nativeConversationUsed = true
       let preparedText: ReturnType<NativeTextTransport['resolve']>
       const operation = owner.run(async () => {
         if (NATIVE_TEXT_METHODS.includes(request.method as NativeTextMethod)) {
@@ -956,7 +1008,6 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
           parseAgentRequest(JSON.stringify(request))
           const cwd = await projects.lastAvailableCwd() ?? homedir()
           assertCurrent()
-          if (catalogStartup?.cwd !== cwd) catalogStartup = { cwd }
           return { startupCwd: cwd }
         }
         if (request.method === 'control.status') return { agentEnabled: !readOnly,
@@ -977,25 +1028,33 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
             // The historical read-only and non-selected projections stay text-only.
             // A peer's revision by itself is display correlation, never media authority.
             let assertSelected: (() => void) | undefined
-            if (!readOnly && !nativeDocumentClosed) {
+            if (!readOnly && params.transfer) {
+              // The display-only context and all complete chunks belong to the
+              // same captured selection. Cancel stale requests before SDK open.
+              assertSelected = historyImageGuard(conversation.assertSelected(params.target))
+              assertSelected()
+            } else if (!readOnly && !nativeDocumentClosed) {
               try {
                 assertSelected = historyImageGuard(conversation.assertSelected(params.target))
-              } catch { /* no image authority */ }
+              } catch { /* legacy non-selected text projection */ }
             }
-            return getHistoryReader().page(params, assertCurrent, assertSelected && {
+            // The selected guard covers the connection and document. Reuse
+            // its identity for context and continuation publication witnesses.
+            const readGuard = !readOnly && params.transfer && assertSelected ? assertSelected : assertCurrent
+            const reader = getHistoryReader()
+            // A verified draft binding can be visible while the original Send
+            // still settles. An admitted root can already use that same source.
+            if (assertSelected && params.transfer?.snapshotId === null) reader.selectSdkSource(params.target)
+            return reader.page(params, readGuard, assertSelected && {
               assertSelected, jpeg: jpegPreview && ((bytes, guard) => jpegPreview.encode(owner, bytes, guard))
             })
           })()
           return value
         }
         if (request.method === 'project.add' || request.method === 'project.remove') {
-          catalogProjectMutations++
-          catalogRegistrationIncarnation++
-          try {
-            const value = await projectPicker.mutate(request.method, JSON.stringify(request.params), assertProjectPicker)
-            assertProjectPicker()
-            return value
-          } finally { catalogProjectMutations-- }
+          const value = await projectPicker.mutate(request.method, JSON.stringify(request.params), assertProjectPicker)
+          assertProjectPicker()
+          return value
         }
         if (request.method === 'project.list' || request.method === 'project.worktrees') {
           return workspace.request(request.method, JSON.stringify(request.params), assertCurrent)
@@ -1123,55 +1182,10 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
         if (request.method === 'project.select' || request.method === 'conversation.select' || request.method === 'conversation.start' || request.method === 'conversation.resume' || request.method === 'conversation.send' || request.method === 'conversation.abort') {
           const raw = JSON.stringify(request.params)
           const method = request.method === 'project.select' ? 'conversation.select' : request.method
-          const selection = request.method === 'project.select' ? parseProjectSelection(raw)
-            : method === 'conversation.select' ? parseNativeConversationParams(method, raw) : null
-          const previousTarget = conversation.selectedTarget()
-          if (request.method === 'conversation.select' && selection && 'catalogSource' in selection && selection.catalogSource) {
-            const { catalogSource: source, target, viewEpoch } = selection
-            const denied: NativeConversationResponse = { target, phase: 'not-sent', errorCode: 'scope-unverified' }
-            const startup = initialCatalogSource(), epoch = nativeViewEpoch, incarnation = businessSelectionIncarnation
-            const registration = catalogRegistrationIncarnation
-            const blank = source.target === null && source.selectionRevision === 0
-            // Rust registers a null/null target when it retires its selection;
-            // there is no UUID or editor route on that wire shape. Positive
-            // revisions may claim only this exact current placeholder.
-            const expected = source.target ?? (blank ? null : { cwd: source.cwd, sessionPath: null,
-              sessionId: null, selectionRevision: source.selectionRevision })
-            const guardSelection = conversation.captureSelection()
-            const guard = () => {
-              assertProjectCatalog()
-              guardSelection()
-              if (catalogProjectMutations || registration !== catalogRegistrationIncarnation
-                || epoch !== nativeViewEpoch || incarnation !== businessSelectionIncarnation) {
-                throw new Error('Catalog selection source retired')
-              }
-              if (blank && (epoch !== undefined || startup !== initialCatalogSource())) throw new Error('Catalog startup source retired')
-            }
-            const matches = expected === null ? previousTarget === null : previousTarget !== null
-              && expected.cwd === previousTarget.cwd && expected.sessionPath === previousTarget.sessionPath
-              && expected.sessionId === previousTarget.sessionId && expected.selectionRevision === previousTarget.selectionRevision
-            if (!projectCatalog || !viewEpoch || !isExactCatalogPath(source.cwd) || !matches
-              || (blank ? epoch !== undefined || startup?.cwd !== source.cwd : epoch !== viewEpoch)) return denied
-            let committed = false
-            const selected = await projectCatalog.verifySelection(source.generation, target, guard, check => {
-              // Retain the normal native parser and select implementation. The
-              // source lease and synchronous host bookkeeping share its commit.
-              const value = originalRequest.run(request, () => conversation.selectVerifiedCatalog(JSON.stringify({ target, viewEpoch }), check))
-              if (value.phase === 'accepted') {
-                committed = true
-                businessSelectionIncarnation++
-                nativeViewEpoch = viewEpoch
-                drafts.selected(value.target)
-                textTransport.retireStale()
-                refreshNativeSelectionReceipt()
-              }
-              return value
-            }).catch(error => { if (committed) throw error; return denied })
-            owner.assertCurrent()
-            return selected
-          }
-          if (request.method === 'project.select' && selection) {
+          if (request.method === 'project.select') {
+            const selection = parseProjectSelection(raw)
             assertProjectPicker()
+            const previousTarget = conversation.selectedTarget()
             if (!previousTarget || previousTarget.cwd === selection.target.cwd || nativeViewEpoch !== selection.viewEpoch
               || previousTarget.selectionRevision >= selection.target.selectionRevision) throw new Error('Project picker source unavailable')
             const assertSource = conversation.assertSelected(previousTarget)
@@ -1188,11 +1202,9 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
           if (method === 'conversation.abort') businessSelectionIncarnation++
           const value = await originalRequest.run(request, () => conversation.request(method, raw))
           owner.assertCurrent()
-          if (selection && value.phase === 'accepted') {
-            drafts.selected(selection.target)
-            textTransport.retireStale()
-            if (nativeViewEpoch !== selection.viewEpoch || JSON.stringify(previousTarget) !== JSON.stringify(value.target)) businessSelectionIncarnation++
-            nativeViewEpoch = selection.viewEpoch
+          if (method === 'conversation.select') {
+            if (nativeDocumentClosed) throw new Error('Conversation input retired')
+            return value
           }
           if (request.method === 'conversation.send' && value.phase === 'accepted') {
             const sent = parseNativeConversationParams('conversation.send', JSON.stringify(request.params))
@@ -1219,20 +1231,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
           case 'agent.yolo.set': operation = agentOperations.setYolo(p!.enabled === true); break
           case 'agent.abort': operation = invokeSessionOperation(() => bridge.abort()); break
           case 'session.state': operation = invokeOwned(() => bridge.getSessionInfo()); break
-          case 'session.list': {
-            // An explicitly configured GPUI cwd skips the startup lookup.
-            // Keep that owner's first successfully listed scope for blank clicks.
-            const cwd = p?.cwd
-            const list = !readOnly && !catalogStartup && !nativeViewEpoch && !conversation.selectedTarget()
-              && typeof cwd === 'string' && isExactCatalogPath(cwd) ? { cwd, accepted: false } : undefined
-            if (list) catalogInitialList = list
-            operation = invokeOwned(async () => {
-              const sessions = await bridge.listSessions(cwd)
-              if (list) list.accepted = true
-              return sessions
-            })
-            break
-          }
+          case 'session.list': operation = invokeOwned(() => bridge.listSessions(p?.cwd)); break
           case 'session.switch': operation = agentOperations.switchSession(p!.sessionPath); break
           case 'session.new': operation = agentOperations.newSession(); break
           case 'session.entries': operation = invokeOwned(() => bridge.getEntries()); break

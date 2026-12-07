@@ -180,9 +180,7 @@ impl SidebarView {
         if !background_discard && self.chat_pointer_blocked(window, cx, true) { return; }
         match action {
             Action::Open => {
-                self.select_session_row(&key);
-                self.shared.borrow_mut().request_chat = true;
-                cx.notify(); window.refresh();
+                if self.request_session_chat(&key) { cx.notify(); window.refresh(); }
             }
             Action::History => {
                 if history.is_some() && RootView::row_task_history(&cx.entity(), window, cx, &source.target.cwd, &source.route) == history {

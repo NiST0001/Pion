@@ -3,9 +3,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { expect, it, vi } from 'vitest'
-import { AGENT_FRAME_BYTES, serveAgentPipe } from '../../../../src/host/agent-pipe'
+import { AGENT_FRAME_BYTES, AGENT_OUTPUT_DATA_BYTES, serveAgentPipe } from '../../../../src/host/agent-pipe'
 import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
 import { NativeHistoryReader, type NativeHistoryPageParams, type NativeHistoryPageResponse, type NativeHistorySourceSnapshot } from '../../../../src/host/native/conversation/history-reader'
+import { HistoryPublication, historyPublications } from '../../../../src/host/native/conversation/history-transfer'
 import { encodeNativePreviewPng } from '../../../../src/host/native/media/attachment-preview-codec'
 import { NATIVE_USER_IMAGES } from '../../../../src/shared/desktop-protocol/native-user-images'
 import { openAgentService } from '../../../../src/host/agent-service'
@@ -247,7 +248,7 @@ it.each(['event', 'other-response', 'malformed-preview'])(
     if (mode !== 'malformed-preview') {
       expect(await peer.next()).toMatchObject({ kind: 'response', id: 1, ok: true })
       if (mode === 'event') publish('attachments.preview', value)
-      else await peer.send({ kind: 'request', id: 2, method: 'session.state', params: null })
+      else await peer.send({ kind: 'request', id: 2, method: 'control.status', params: null })
     }
     await shutdownEntered
     expect(service.retire).toHaveBeenCalled()
@@ -256,6 +257,42 @@ it.each(['event', 'other-response', 'malformed-preview'])(
     await expect(server).rejects.toThrow()
     expect(output.destroyed).toBe(true)
   })
+
+it('marks omitted State replay without retrying the read or retiring the pipe', async () => {
+  const input = new PassThrough(), output = new PassThrough(), peer = new ProfilePipePeer(output, input, AGENT_FRAME_BYTES)
+  const snapshot = { backendId: 'owned', revision: 80, cwd: '/project', sessionPath: '/sdk/a.jsonl', truncated: false }
+  const events = Array.from({ length: 80 }, (_, i) => ({ type: 'tool_execution_start', toolCallId: `${i}-${'x'.repeat(500)}`, toolName: 'shell' }))
+  const info = { sessionId: 'a', sessionFile: snapshot.sessionPath, modelId: 'model', thinkingLevel: 'high', isStreaming: true,
+    nativeControls: { active: true, selected: { provider: 'test', id: 'model', transport: 'api' }, thinking: 'high' } }
+  const largeReplay = { ...info, liveState: { ...snapshot, events } }
+  const full = { ...info, liveState: { ...snapshot, events: events.slice(0, 1) } }
+  const service = { request: vi.fn()
+    .mockResolvedValueOnce(largeReplay)
+    .mockResolvedValueOnce({ ...largeReplay, nativeControls: { ...info.nativeControls, oversized: 'x'.repeat(40 * 1024) } })
+    .mockResolvedValueOnce(full), retire: vi.fn(), shutdown: vi.fn(async () => {}) }
+  const server = serveAgentPipe(input, output, { ...paths, readOnly: false }, async () => service as never)
+  void server.catch(() => {})
+  try {
+    await handshake(peer)
+    const requests = [1, 2, 3].map(id => ({ kind: 'request', id, method: 'session.state', params: null }))
+    await peer.send(requests[0])
+    expect(await peer.next()).toEqual({ kind: 'response', id: 1, ok: true, value: {
+      ...info, liveState: { ...snapshot, events: [], truncated: true, _pionReplayOmitted: true }
+    } })
+    await peer.send(requests[1])
+    expect(await peer.next()).toEqual({ kind: 'response', id: 2, ok: false, error: 'operation-failed' })
+    await peer.send(requests[2])
+    expect(await peer.next()).toEqual({ kind: 'response', id: 3, ok: true, value: full })
+    expect(service.request.mock.calls).toEqual(requests.map(request => [request]))
+    expect(largeReplay.liveState).toEqual({ ...snapshot, events })
+    expect(service.retire).not.toHaveBeenCalled()
+    await peer.send({ kind: 'shutdown' })
+    expect(await peer.next()).toEqual({ kind: 'stopped' })
+    await server
+  } finally {
+    input.destroy(); output.destroy(); await server.catch(() => {})
+  }
+})
 
 it('keeps original attachment bytes off G1 without mutating the SDK payload', async () => {
   const input = new PassThrough(), output = new PassThrough(), peer = new ProfilePipePeer(output, input)
@@ -399,26 +436,35 @@ it('accepts a reply while a send is pending and drains actual operations on shut
   await server
 })
 
-it('reserves request capacity for permission replies without queueing behind ordinary calls', async () => {
+it('reports an undispatched Select at 28 ordinary slots and reserves four more for approvals', async () => {
   const input = new PassThrough(), output = new PassThrough(), peer = new ProfilePipePeer(output, input)
-  let finish!: () => void, markRetired!: () => void
+  let finish!: () => void, approve!: (value: string) => void, markRetired!: () => void
   const pending = new Promise<void>(resolve => { finish = resolve })
+  const approvals = new Promise<string>(resolve => { approve = resolve })
   const retired = new Promise<void>(resolve => { markRetired = resolve })
-  const service = { request: vi.fn((req: { method: string }) => req.method === 'permission.resolve' ? Promise.resolve('denied') : pending),
+  const service = { request: vi.fn((req: AgentRequest) => req.method === 'permission.resolve' ? approvals : pending),
     retire: vi.fn(() => markRetired()), shutdown: vi.fn(async () => { await pending }) }
-  const open = vi.fn<typeof openAgentService>().mockResolvedValue(service as never)
-  const server = serveAgentPipe(input, output, paths, open)
+  const server = serveAgentPipe(input, output, paths, async () => service as never)
   void server.catch(() => {})
-  await handshake(peer)
-  for (let id = 1; id <= 29; id++) await peer.send({ kind: 'request', id, method: 'agent.send', params: { message: 'x' } })
-  await peer.send({ kind: 'request', id: 30, method: 'permission.resolve', params: { requestId: 'req', resolution: 'deny' } })
-  expect(await peer.next()).toMatchObject({ kind: 'response', id: 29, ok: false, error: 'operation-busy' })
-  expect(await peer.next()).toMatchObject({ kind: 'response', id: 30, ok: true, value: 'denied' })
-  await peer.send({ kind: 'shutdown' })
-  await retired
-  finish()
-  expect(await peer.next()).toEqual({ kind: 'stopped' })
-  await server
+  try {
+    await handshake(peer)
+    for (let id = 1; id <= 28; id++) await peer.send({ kind: 'request', id, method: 'agent.send', params: { message: 'x' } })
+    await peer.send({ kind: 'request', id: 29, method: 'conversation.select', params: { target: startTarget } })
+    for (let id = 30; id <= 34; id++) {
+      await peer.send({ kind: 'request', id, method: 'permission.resolve', params: { requestId: `req-${id}`, resolution: 'deny' } })
+    }
+    for (const id of [29, 34]) expect(await peer.next()).toEqual({ kind: 'response', id, ok: false, error: 'operation-busy' })
+    expect(service.request.mock.calls.map(([request]) => request.id)).toEqual([...Array.from({ length: 28 }, (_, i) => i + 1), 30, 31, 32, 33])
+    approve('denied')
+    for (const id of [30, 31, 32, 33]) expect(await peer.next()).toEqual({ kind: 'response', id, ok: true, value: 'denied' })
+    await peer.send({ kind: 'shutdown' })
+    await retired
+    finish()
+    expect(await peer.next()).toEqual({ kind: 'stopped' })
+    await server
+  } finally {
+    finish(); approve('denied'); input.destroy(); output.destroy(); await server.catch(() => {})
+  }
 })
 
 it('rejects a wrong acknowledgement before opening a service', async () => {
@@ -464,6 +510,142 @@ it('accepts only the complete shared question settings schema', () => {
   }
 })
 
+const framedBytes = (frame: unknown) => Buffer.byteLength(JSON.stringify(frame)) + 4
+const lastBytes = (samples: number[]) => samples[samples.length - 1]
+
+// Eight projected events with exact total framed bytes, including their four-byte headers.
+function fillOutput(publish: (channel: string, value: unknown) => void, bytes: number, firstSequence = 1) {
+  for (let index = 0; index < 8; index++) {
+    const sequence = firstSequence + index
+    const size = Math.floor(bytes / (8 - index))
+    const value = { text: '', body: '' }
+    const n = size - framedBytes({ kind: 'event', sequence, channel: IPC_EVENTS.AgentEvent, value })
+    value.text = '\0'.repeat(Math.floor(n / 12))
+    value.body = '\0'.repeat(Math.floor(n / 6) - value.text.length) + 'x'.repeat(n % 6)
+    publish(IPC_EVENTS.AgentEvent, value); bytes -= size
+  }
+}
+
+it('fits 28 ordinary failures, four approval failures, one refusal and stopped within 4 MiB', async () => {
+  const input = new PassThrough(), output = new PassThrough(), peer = new ProfilePipePeer(output, input, AGENT_FRAME_BYTES)
+  const service = { request: vi.fn(async (_request: AgentRequest) => {
+    throw Object.assign(new Error('Fixture clipboard close unknown'), { closeUnknown: true })
+  }), retire: vi.fn(), shutdown: vi.fn(async () => {}) }
+  let publish!: (channel: string, value: unknown) => void
+  const held: number[] = []
+  const server = serveAgentPipe(input, output, paths, async (_paths, sink) => { publish = sink; return service as never }, bytes => held.push(bytes))
+  void server.catch(() => {})
+  try {
+    await handshake(peer)
+    await new Promise(resolve => setImmediate(resolve))
+    output.cork()
+    fillOutput(publish, AGENT_OUTPUT_DATA_BYTES)
+    const replies = []
+    for (let index = 0; index < 33; index++) {
+      const id = Number.MAX_SAFE_INTEGER - 32 + index
+      const request = index < 28 ? { method: 'attachments.importClipboard', params: { target: startTarget,
+        transfer: { nonce: 'a'.repeat(32), sequence: 1, mimeType: 'image/png', byteLength: 1, identity: '1:1' } } }
+        : index === 28 ? { method: 'conversation.select', params: { target: startTarget } }
+          : { method: 'permission.resolve', params: { requestId: 'req', resolution: 'deny' } }
+      await peer.send({ kind: 'request', id, ...request })
+      replies.push({ kind: 'response', id, ok: false,
+        error: index < 28 ? 'operation-close-unknown' : index === 28 ? 'operation-busy' : 'operation-failed' })
+    }
+    await new Promise(resolve => setImmediate(resolve))
+    expect(service.request).toHaveBeenCalledTimes(32)
+    expect(service.retire).not.toHaveBeenCalled()
+    expect(lastBytes(held)).toBe(AGENT_OUTPUT_DATA_BYTES + replies.reduce((bytes, reply) => bytes + framedBytes(reply), 0))
+    await peer.send({ kind: 'shutdown' })
+    await new Promise(resolve => setImmediate(resolve))
+    const stopped = { kind: 'stopped' }
+    expect(lastBytes(held)).toBe(AGENT_OUTPUT_DATA_BYTES + [...replies, stopped].reduce((bytes, reply) => bytes + framedBytes(reply), 0))
+    expect(Math.max(...held)).toBeLessThanOrEqual(4 * AGENT_FRAME_BYTES)
+    output.uncork()
+    for (let sequence = 1; sequence <= 8; sequence++) expect(await peer.next()).toMatchObject({ kind: 'event', sequence })
+    for (const reply of [...replies, stopped]) expect(await peer.next()).toEqual(reply)
+    await server
+    expect(lastBytes(held)).toBe(0)
+  } finally {
+    output.uncork(); input.destroy(); output.destroy(); await server.catch(() => {})
+  }
+})
+
+it.each(['stop', 'eof'] as const)('seals shutdown around a parsed refusal still waiting for its slot (%s)', async mode => {
+  const input = new PassThrough()
+  let holdWrites = false
+  let writeDone: (() => void) | undefined
+  const output = new PassThrough({ transform(chunk, _encoding, callback) {
+    this.push(chunk) // The peer sees the bytes while the Writable callback is still pending.
+    if (holdWrites) writeDone = callback
+    else callback()
+  } })
+  const finishWrite = () => {
+    const done = writeDone
+    if (!done) throw new Error('Expected a pending write')
+    writeDone = undefined; done()
+  }
+  const peer = new ProfilePipePeer(output, input, AGENT_FRAME_BYTES)
+  const tick = () => new Promise(resolve => setImmediate(resolve))
+  let finishService!: () => void
+  const pending = new Promise<void>(resolve => { finishService = resolve })
+  const service = { request: vi.fn(() => pending), retire: vi.fn(), notifyNativeDocumentClosed: vi.fn(), shutdown: vi.fn(() => pending) }
+  let publish!: (channel: string, value: unknown) => void
+  const held: number[] = []
+  const server = serveAgentPipe(input, output, { ...paths, readOnly: false }, async (_paths, sink) => { publish = sink; return service as never }, bytes => held.push(bytes))
+  void server.catch(() => {})
+  const send = (id: number) => peer.send({ kind: 'request', id, method: 'agent.send', params: { message: 'x' } })
+  try {
+    await handshake(peer); await tick()
+    holdWrites = true
+    const value = { text: '\0'.repeat(50 * 1024), body: '\0'.repeat(50 * 1024) }
+    publish(IPC_EVENTS.AgentEvent, value)
+    expect(await peer.next()).toMatchObject({ kind: 'event', sequence: 1 })
+    const largeFrameBytes = output.writableLength
+    expect(largeFrameBytes).toBeGreaterThan(AGENT_FRAME_BYTES / 2)
+    for (let id = 1; id <= 29; id++) await send(id)
+    await tick()
+    const busy = { kind: 'response', id: 29, ok: false, error: 'operation-busy' }
+    expect(lastBytes(held)).toBe(largeFrameBytes + framedBytes(busy))
+    await peer.send({ kind: 'shutdown' })
+    await send(30); await tick()
+    expect(service.shutdown).toHaveBeenCalledTimes(1)
+    expect(input.readableLength).toBe(0) // 30 reached the parser but has no receipt slot yet.
+    expect(lastBytes(held)).toBe(largeFrameBytes + framedBytes(busy))
+    await send(31)
+    expect(input.readableLength).toBeGreaterThan(0) // 31 is behind the suspended parser.
+    if (mode === 'eof') input.end()
+    finishService(); await tick()
+    expect(service.request).toHaveBeenCalledTimes(28)
+
+    if (mode === 'eof') {
+      // Buffered bytes must not hide a real EOF while the write is blocked.
+      expect(input.readableEnded).toBe(true)
+      expect(service.notifyNativeDocumentClosed).toHaveBeenCalled()
+      finishWrite()
+      await expect(server).rejects.toThrow()
+    } else {
+      await send(32)
+      finishWrite()
+      expect(await peer.next()).toEqual(busy)
+      finishWrite()
+      expect(await peer.next()).toEqual({ kind: 'response', id: 30, ok: false, error: 'operation-stopping' })
+      expect(output.writableEnded).toBe(false)
+      finishWrite()
+      expect(await peer.next()).toEqual({ kind: 'stopped' })
+      // Even terminal bytes do not end the writer before their callback.
+      await send(33)
+      expect(output.writableEnded).toBe(false)
+      finishWrite()
+      await server
+      await expect(peer.next()).rejects.toThrow('Fixture peer closed')
+    }
+    expect(Math.max(...held)).toBeLessThanOrEqual(4 * AGENT_FRAME_BYTES)
+    expect(lastBytes(held)).toBe(0)
+  } finally {
+    finishService(); input.destroy(); writeDone?.(); output.destroy(); await server.catch(() => {})
+  }
+})
+
 it('separates fixed-history output pressure from selection loss at the actual queued write', async () => {
   const target = { cwd: '/project', sessionPath: '/sdk/s.jsonl', sessionId: 's', selectionRevision: 1 }
   const timestamp = '2026-01-01T00:00:00.000Z'
@@ -477,79 +659,320 @@ it('separates fixed-history output pressure from selection loss at the actual qu
   const input = new PassThrough(), output = new PassThrough(), peer = new ProfilePipePeer(output, input, AGENT_FRAME_BYTES)
   let publish!: (channel: string, value: unknown) => void
   let selection = { live: true }
-  let beforeReply: ((value: NativeHistoryPageResponse) => void) | undefined
+  let beforeReply: { projected: (page: NativeHistoryPageResponse) => void; failed: (error: unknown) => void } | undefined
+  const publications = new Map<number, HistoryPublication>()
   const service = { request: async (request: AgentRequest) => {
-    const original = selection
-    const value = await reader.page(request.params as NativeHistoryPageParams, () => {}, {
-      assertSelected: () => { if (!original.live) throw new Error('closed') }
-    }) as NativeHistoryPageResponse
-    beforeReply?.(value)
-    return value
+    const original = selection, hook = beforeReply
+    try {
+      const value = await reader.page(request.params as NativeHistoryPageParams, () => {}, {
+        assertSelected: () => { if (!original.live) throw new Error('closed') }
+      }) as NativeHistoryPageResponse
+      const publication = historyPublications.get(value)
+      if (publication) publications.set(request.id, publication)
+      hook?.projected(value)
+      return value
+    } catch (error) { hook?.failed(error); throw error }
   }, retire: () => reader.retire(), shutdown: () => reader.shutdown() }
-  const server = serveAgentPipe(input, output, paths, async (_paths, sink) => { publish = sink; return service as never })
+  const held: number[] = []
+  const server = serveAgentPipe(input, output, paths, async (_paths, sink) => { publish = sink; return service as never }, bytes => held.push(bytes))
   void server.catch(() => {})
-  let id = 0
+  // The readable side can see bytes before the writer's callback runs. Observe
+  // the original Writable callback for the exact ready/response frame, after
+  // the pipe itself has processed it.
+  type WriteCallback = (error?: Error | null) => void
+  const callbacks = new Map<'ready' | number, WriteCallback>()
+  const written = (key: 'ready' | number) => new Promise<Error | null | undefined>(resolve => { callbacks.set(key, resolve) })
+  const write = output.write.bind(output)
+  vi.spyOn(output, 'write').mockImplementation((bytes: Uint8Array, callback: BufferEncoding | WriteCallback) => {
+    if (typeof callback !== 'function') throw new Error('Expected a framed write callback')
+    const { kind, id } = JSON.parse(Buffer.from(bytes.subarray(4)).toString('utf8')) as { kind: string; id: number }
+    const key = kind === 'ready' ? 'ready' : id
+    const done = callbacks.get(key)
+    return write(bytes, error => { callback(error); callbacks.delete(key); done?.(error) })
+  })
+  const publishedLast = vi.spyOn(HistoryPublication.prototype, 'publishedLast')
+  let id = 0, sequence = 1
   const params = { target, limit: 2, before: null, sourceRevision: null }
   const root = (baseRevision: string | null) => ({ ...params, transfer: { snapshotId: null, offset: 0, baseRevision } })
-  const send = (params: NativeHistoryPageParams) => peer.send({ kind: 'request', id: ++id, method: 'session.history.page', params })
-  const queued = async (params: NativeHistoryPageParams, fill: (page: NativeHistoryPageResponse) => void, waiting?: () => void) => {
-    output.cork()
-    const enqueued = new Promise<void>((resolve, reject) => { beforeReply = page => {
-      try { fill(page); setImmediate(resolve) } catch (error) { reject(error) }
-    } })
-    await send(params); await enqueued // reply/enqueue microtasks ran behind the corked first write
-    beforeReply = undefined
-    waiting?.(); output.uncork()
-    let frame = await peer.next()
-    while (frame.kind === 'event') frame = await peer.next()
-    expect(frame.id).toBe(id)
+  const send = (params: NativeHistoryPageParams) => {
+    const callback = written(++id)
+    return { id, callback, sent: peer.send({ kind: 'request', id, method: 'session.history.page', params }) }
+  }
+  const receive = async (request: ReturnType<typeof send>, events = 0, channel: string = IPC_EVENTS.AgentEvent) => {
+    await request.sent
+    for (let n = 0; n < events; n++) expect(await peer.next()).toMatchObject({ kind: 'event', sequence: sequence++, channel })
+    const frame = await peer.next()
+    expect(frame).toMatchObject({ kind: 'response', id: request.id })
+    expect(await request.callback).toBeFalsy()
     return frame
   }
+  const queued = async (params: NativeHistoryPageParams, fill: (page: NativeHistoryPageResponse) => void,
+    waiting: () => void, events = 1, channel = 'hold') => {
+    output.cork()
+    const enqueued = new Promise<void>((resolve, reject) => { beforeReply = {
+      projected: page => { fill(page); setImmediate(resolve) },
+      failed: reject
+    } })
+    const request = send(params)
+    await Promise.all([request.sent, enqueued]) // reply/enqueue microtasks ran behind the corked first write
+    beforeReply = undefined
+    expect(output.writableLength).toBeGreaterThan(0)
+    waiting(); output.uncork()
+    return receive(request, events, channel)
+  }
   try {
-    await handshake(peer)
+    const ready = written('ready')
+    await handshake(peer); expect(await ready).toBeFalsy()
     const stripped = await queued({ ...root(null), limit: 1 }, page => {
       // Leave exactly the stripped frame's reservation. Eight bounded events
       // fill the rest, using six encoded bytes per NUL in ordinary text slots.
       const reply = { kind: 'response', id, ok: true, value: page }
-      let remaining = 4 * AGENT_FRAME_BYTES - 4 - Buffer.byteLength(JSON.stringify(nativeDisplayPayload(reply, 'session.history.page', false)))
-      for (let sequence = 1; sequence <= 8; sequence++) {
-        const size = Math.floor(remaining / (9 - sequence))
-        const value = { text: '', body: '' }
-        const n = size - 4 - Buffer.byteLength(JSON.stringify({ kind: 'event', sequence, channel: 'fill', value }))
-        value.text = '\0'.repeat(60 * 1024)
-        value.body = '\0'.repeat(Math.floor(n / 6) - value.text.length) + 'x'.repeat(n % 6)
-        publish('fill', value); remaining -= size
-      }
-    })
-    expect(stripped).toMatchObject({ ok: true, value: { page: { entries: [{ message: { content: [{ type: 'text', text: 'u1' }] } }] } } })
+      fillOutput(publish, AGENT_OUTPUT_DATA_BYTES - framedBytes(nativeDisplayPayload(reply, 'session.history.page', false)), sequence)
+    }, () => expect(lastBytes(held)).toBe(AGENT_OUTPUT_DATA_BYTES), 8, IPC_EVENTS.AgentEvent)
+    expect(stripped).toMatchObject({ ok: true, value: { page: { entries: [{ message: { content: [{ type: 'text', text: 'u1' }] } }] },
+      transfer: { done: false, next: 1 } } })
     expect(JSON.stringify(stripped)).not.toContain(NATIVE_USER_IMAGES)
+    const degraded = publications.get(id)!
+    expect(degraded.canReuse).toBe(false)
+    expect(publishedLast).not.toHaveBeenCalled()
     const first = stripped.value as NativeHistoryPageResponse
-    await send({ ...params, sourceRevision: 'same', transfer: { snapshotId: first.transfer!.snapshotId, offset: 1, baseRevision: null } })
-    expect(await peer.next()).toMatchObject({ ok: true, value: { transfer: { done: true } } })
-    await send(root('same'))
-    const full = await peer.next()
+    const last = await receive(send({ ...params, sourceRevision: first.sourceRevision,
+      transfer: { snapshotId: first.transfer!.snapshotId, offset: 1, baseRevision: null } }))
+    expect(last).toMatchObject({ ok: true, value: { transfer: { done: true, offset: 1, next: 2 } } })
+    expect(publications.get(id)).toBe(degraded)
+    expect(publishedLast).toHaveBeenCalledTimes(1)
+    expect(publishedLast.mock.contexts[0]).toBe(degraded)
+    expect(degraded.reusable()).toBe(false)
+
+    const full = await queued(root(first.sourceRevision), () => publish('hold', null), () => {
+      expect(publications.get(id)!.reusable()).toBe(false)
+      expect(publishedLast).toHaveBeenCalledTimes(1)
+    })
     expect(full).toMatchObject({ ok: true, value: { transfer: { prefix: 0, next: 2, done: true } } })
     expect(full).toMatchObject({ value: { page: { entries: ['u1', 'u2'].map(id => ({ id, message: {
       [NATIVE_USER_IMAGES]: { items: [{ thumbnail: { mimeType: 'image/png', width: 1, height: 1 } }] }
     } })) } } })
 
+    const base = publications.get(id)!
+    expect(publishedLast).toHaveBeenCalledTimes(2)
+    expect(publishedLast.mock.contexts[1]).toBe(base)
+    expect(base.reusable()).toBe(true)
+    const revision = (full.value as NativeHistoryPageResponse).sourceRevision
+
     const old = selection
     selection = { live: true }
-    const revoked = await queued(root('same'), page => {
+    const revoked = await queued(root(revision), page => {
       expect(page.page.entries).toEqual([])
-      expect(page.transfer!.prefix).toBe(2)
+      expect(page.transfer).toMatchObject({ prefix: 2, baseRevision: revision, done: true })
       publish('hold', null)
-    }, () => { old.live = false })
+    }, () => {
+      expect(publications.get(id)!.canReuse).toBe(true)
+      expect(publishedLast).toHaveBeenCalledTimes(2)
+      old.live = false
+    })
     expect(revoked).toEqual({ kind: 'response', id, ok: false, error: 'operation-failed' })
-    await send(root('same'))
-    expect(await peer.next()).toMatchObject({ ok: true, value: { transfer: { prefix: 0, baseRevision: null } } })
-    // The same retirement on a legacy selected page still publishes its text.
-    const legacy = await queued(params, () => publish('hold', null), () => { selection.live = false })
+    expect(publications.get(id)!.canReuse).toBe(false)
+    expect(publishedLast).toHaveBeenCalledTimes(2)
+    expect(await receive(send(root(revision)))).toMatchObject({ ok: true, value: { transfer: { prefix: 0, baseRevision: null } } })
+    // A legacy page keeps two charged projections while queued. If the guard
+    // fails at write time, send the already encoded text without reading the page again.
+    let strippedBytes = 0, legacyBytes = 0, sealed = false
+    const legacy = await queued(params, page => {
+      const reply = { kind: 'response', id, ok: true, value: page }
+      strippedBytes = framedBytes(nativeDisplayPayload(reply, 'session.history.page', false))
+      const imageBytes = framedBytes(nativeDisplayPayload(reply, 'session.history.page', true))
+      expect(imageBytes).toBeGreaterThan(strippedBytes)
+      const window = page.page
+      Object.defineProperty(page, 'page', { get() {
+        if (sealed) throw new Error('Projection owner released the original page')
+        return window
+      } })
+      publish('hold', null)
+      legacyBytes = lastBytes(held) + imageBytes + strippedBytes
+    }, () => {
+      expect(lastBytes(held)).toBe(legacyBytes)
+      sealed = true
+      selection.live = false
+    })
     expect(legacy).toMatchObject({ ok: true, value: { page: { start: 0, end: 2 } } })
     expect(JSON.stringify(legacy)).not.toContain(NATIVE_USER_IMAGES)
+    expect(held).toContain(strippedBytes)
+
+    selection = { live: true }
+    let singleBytes = 0
+    const single = await queued(params, page => {
+      const reply = { kind: 'response', id, ok: true, value: page }
+      const text = framedBytes(nativeDisplayPayload(reply, 'session.history.page', false))
+      const images = framedBytes(nativeDisplayPayload(reply, 'session.history.page', true))
+      // The image frame alone fits, but its mandatory fallback would not.
+      fillOutput(publish, AGENT_OUTPUT_DATA_BYTES - images, sequence)
+      singleBytes = AGENT_OUTPUT_DATA_BYTES - images + text
+    }, () => { expect(lastBytes(held)).toBe(singleBytes) }, 8, IPC_EVENTS.AgentEvent)
+    expect(single).toMatchObject({ ok: true, value: { page: { start: 0, end: 2 } } })
+    expect(JSON.stringify(single)).not.toContain(NATIVE_USER_IMAGES)
     await peer.send({ kind: 'shutdown' }); expect(await peer.next()).toEqual({ kind: 'stopped' }); await server
+    expect(Math.max(...held)).toBe(AGENT_OUTPUT_DATA_BYTES)
+    expect(lastBytes(held)).toBe(0)
   } finally {
     output.uncork(); input.destroy(); output.destroy(); await server.catch(() => {})
+    publishedLast.mockRestore()
+  }
+})
+
+it.each(['first-callback', 'stale', 'queued-stale', 'following-select', 'broken-output'] as const)('settles a late large history under output pressure (%s)', async mode => {
+  const input = new PassThrough(), output = new PassThrough(), peer = new ProfilePipePeer(output, input, AGENT_FRAME_BYTES)
+  const a = { cwd: '/project', sessionPath: '/sdk/a.jsonl', sessionId: 'a', selectionRevision: 1 }
+  const b = { ...a, sessionPath: '/sdk/b.jsonl', sessionId: 'b', selectionRevision: 2 }
+  let selected = a
+  const publication = new HistoryPublication()
+  publication.accept(() => { if (selected !== a) throw new Error('Old selection') })
+  const publishedLast = vi.spyOn(publication, 'publishedLast')
+  const entries = ['a1', 'a2'].map((id, i) => ({ type: 'message', id, parentId: i ? 'a1' : null, timestamp: '2026-01-01T00:00:00.000Z',
+    message: { role: 'user', timestamp: 1767225600000, content: [{ type: 'text', text: '\0'.repeat(45 * 1024) }] } }))
+  const projected = vi.fn(() => ({ start: 0, end: 2, total: 2, entries }))
+  const value = { target: a, sourceRevision: 'a', get page() { return projected() },
+    transfer: { snapshotId: 'history-00000000-0000-4000-8000-000000000001', baseRevision: null, prefix: 0, offset: 0, next: 2, total: 2, done: true } }
+  historyPublications.set(value, publication)
+  const aBytes = framedBytes(nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value }, 'session.history.page'))
+  expect(aBytes).toBeGreaterThan(AGENT_FRAME_BYTES / 2)
+  expect(aBytes).toBeLessThan(AGENT_FRAME_BYTES)
+  projected.mockClear()
+  const selectB = { kind: 'request', id: 2, method: 'conversation.select', params: { target: b } }
+  const selection = { kind: 'response', id: 2, ok: true, value: { phase: 'selected', target: b } }
+  const approve = { kind: 'request', id: 3, method: 'permission.resolve', params: { requestId: 'req', resolution: 'deny' } }
+  const approval = { kind: 'response', id: 3, ok: true, value: 'denied' }
+  const event = { kind: 'event', sequence: 9, channel: IPC_EVENTS.ToolPermissionRequests, value: [] }
+  const readB = { kind: 'request', id: 4, method: 'reading.get', params: { target: { cwd: b.cwd, sessionPath: b.sessionPath, selectionRevision: b.selectionRevision } } }
+  let release!: (result: typeof value) => void, finishSelect!: () => void
+  const pending = new Promise<typeof value>(resolve => { release = resolve })
+  const selecting = new Promise<void>(resolve => { finishSelect = resolve })
+  const service = { request: vi.fn(async (request: AgentRequest) => {
+    if (request.method === 'session.history.page') return pending
+    if (request.method === 'conversation.select') {
+      selected = b
+      if (mode === 'first-callback') await selecting
+      return selection.value
+    }
+    if (request.method === 'permission.resolve') return approval.value
+    return { target: readB.params.target, position: { entryId: 'b1', offset: 12, follow: false } }
+  }), retire: vi.fn(), notifyNativeDocumentClosed: vi.fn(), shutdown: vi.fn(async () => {}) }
+  const held: number[] = []
+  let publish!: (channel: string, value: unknown) => void
+  const server = serveAgentPipe(input, output, paths, async (_paths, sink) => { publish = sink; return service as never }, bytes => held.push(bytes))
+  void server.catch(() => {})
+  try {
+    await handshake(peer)
+    await new Promise(resolve => setImmediate(resolve))
+    const writes = vi.spyOn(output, 'write')
+    output.cork()
+    await peer.send({ kind: 'request', id: 1, method: 'session.history.page', params: { target: a, before: null, limit: 2, sourceRevision: null,
+      transfer: { snapshotId: null, offset: 0, baseRevision: null } } })
+    const failure = { kind: 'response', id: 1, ok: false, error: 'operation-failed' }
+    const controlBytes = framedBytes(selection) + framedBytes(event) + framedBytes(approval)
+    const spare = mode === 'queued-stale' ? aBytes : mode === 'stale' || mode === 'following-select' ? controlBytes : 0
+    const backlog = AGENT_OUTPUT_DATA_BYTES - spare
+    fillOutput(publish, backlog)
+    if (mode === 'stale') {
+      await peer.send(selectB)
+      await new Promise(resolve => setImmediate(resolve))
+      expect(selected).toBe(b)
+    }
+    release(value)
+    await new Promise(resolve => setImmediate(resolve))
+    expect(service.retire).not.toHaveBeenCalled()
+    expect(writes).toHaveBeenCalledTimes(1)
+    const firstBytes = output.writableLength
+    expect(firstBytes).toBeGreaterThan(0)
+    expect(publication.canReuse).toBe(mode === 'queued-stale')
+    if (mode === 'stale') expect(projected).not.toHaveBeenCalled()
+    else expect(projected).toHaveBeenCalled()
+    expect(lastBytes(held)).toBe(backlog + (mode === 'stale' ? framedBytes(selection) : 0)
+      + (mode === 'queued-stale' ? aBytes : framedBytes(failure)))
+
+    if (mode === 'broken-output') {
+      output.destroy(new Error('synthetic write failure'))
+      await expect(server).rejects.toThrow()
+      expect(service.retire).toHaveBeenCalled()
+      expect(service.notifyNativeDocumentClosed).toHaveBeenCalled()
+      expect(writes).toHaveBeenCalledTimes(1)
+    } else {
+      if (mode === 'first-callback') {
+        await peer.send(selectB)
+        await new Promise(resolve => setImmediate(resolve))
+        expect(selected).toBe(b) // Dispatch doesn't await the old tail.
+        // Let exactly the first frame settle, then hold the next write. Its
+        // remaining tail still contains the failure and seven large events.
+        output.once('data', () => output.cork())
+        output.uncork()
+        expect(await peer.next()).toMatchObject({ kind: 'event', sequence: 1 })
+        await new Promise(resolve => setImmediate(resolve))
+        expect(lastBytes(held)).toBe(backlog + framedBytes(failure) - firstBytes)
+        finishSelect()
+      } else if (mode !== 'stale') await peer.send(selectB)
+      await new Promise(resolve => setImmediate(resolve))
+      expect(selected).toBe(b)
+      expect(publication.canReuse).toBe(false)
+      if (mode === 'queued-stale') expect(writes).toHaveBeenCalledTimes(1)
+      publish(event.channel, event.value)
+      await peer.send(approve)
+      await new Promise(resolve => setImmediate(resolve))
+      expect(service.request.mock.calls.map(([request]) => request.id)).toEqual([1, 2, 3])
+      expect(service.retire).not.toHaveBeenCalled()
+      expect(lastBytes(held)).toBe(backlog + controlBytes + framedBytes(failure) - (mode === 'first-callback' ? firstBytes : 0))
+      expect(writes).toHaveBeenCalledTimes(mode === 'first-callback' ? 2 : 1)
+
+      output.uncork()
+      for (let sequence = mode === 'first-callback' ? 2 : 1; sequence <= 8; sequence++) {
+        expect(await peer.next()).toMatchObject({ kind: 'event', channel: IPC_EVENTS.AgentEvent, sequence })
+      }
+      if (mode === 'stale') expect(await peer.next()).toEqual(selection)
+      expect(await peer.next()).toEqual(failure)
+      if (mode !== 'stale') expect(await peer.next()).toEqual(selection)
+      expect(await peer.next()).toEqual(event)
+      expect(await peer.next()).toEqual(approval)
+      await peer.send(readB)
+      expect(await peer.next()).toMatchObject({ kind: 'response', id: 4, ok: true, value: { target: readB.params.target, position: { entryId: 'b1' } } })
+      expect(service.retire).not.toHaveBeenCalled()
+      await peer.send({ kind: 'shutdown' })
+      expect(await peer.next()).toEqual({ kind: 'stopped' })
+      await server
+    }
+    expect(publishedLast).not.toHaveBeenCalled()
+    expect(Math.max(...held)).toBeLessThanOrEqual(4 * AGENT_FRAME_BYTES)
+    expect(lastBytes(held)).toBe(0)
+  } finally {
+    release(value); finishSelect(); output.uncork(); input.destroy(); output.destroy(); await server.catch(() => {})
+  }
+})
+
+it.each(['session.history.page', 'session.history.index', 'reading.get'] as const)('reports a local projection failure for %s', async method => {
+  const input = new PassThrough(), output = new PassThrough(), peer = new ProfilePipePeer(output, input, AGENT_FRAME_BYTES)
+  const target = { cwd: '/project', sessionPath: '/sdk/a.jsonl', sessionId: 'a', selectionRevision: 1 }
+  const params = method === 'session.history.page' ? { target, before: null, limit: 1, sourceRevision: null }
+    : method === 'session.history.index' ? { target, sourceRevision: null }
+      : { target: { cwd: target.cwd, sessionPath: target.sessionPath, selectionRevision: target.selectionRevision } }
+  let deep: unknown = null
+  for (let i = 0; i < 65; i++) deep = [deep]
+  const value = { transfer: { done: true }, data: method === 'session.history.page' ? Array(16_001).fill(null) : deep }
+  const publication = new HistoryPublication()
+  historyPublications.set(value, publication)
+  const service = { request: vi.fn(async (request: AgentRequest) => request.id === 1 ? value : 'still-ready'), retire: vi.fn(), shutdown: vi.fn(async () => {}) }
+  const server = serveAgentPipe(input, output, { ...paths, readOnly: method === 'session.history.index' }, async () => service as never)
+  void server.catch(() => {})
+  try {
+    await handshake(peer)
+    await peer.send({ kind: 'request', id: 1, method, params })
+    expect(await peer.next()).toEqual({ kind: 'response', id: 1, ok: false, error: 'operation-failed' })
+    if (method === 'session.history.page') expect(publication.canReuse).toBe(false)
+    await peer.send({ kind: 'request', id: 2, method: 'control.status', params: null })
+    expect(await peer.next()).toEqual({ kind: 'response', id: 2, ok: true, value: 'still-ready' })
+    expect(service.request).toHaveBeenCalledTimes(2)
+    expect(service.retire).not.toHaveBeenCalled()
+    await peer.send({ kind: 'shutdown' })
+    expect(await peer.next()).toEqual({ kind: 'stopped' })
+    await server
+  } finally {
+    input.destroy(); output.destroy(); await server.catch(() => {})
   }
 })
 

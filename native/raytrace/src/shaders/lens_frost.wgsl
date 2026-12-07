@@ -6,13 +6,13 @@ struct FrostUniforms {
     reserved0: array<vec4u,2>, quality: vec4f, reserved1: vec4u,
     post: vec4f, glass_optics: vec4f, reserved2: vec4f,
 }
-struct LensInput { base: vec4u, crop: vec4u }
+struct LensInput { base: vec4u, crop: vec4u, topbar_crop: vec4u }
 @group(0) @binding(0) var<uniform> u: FrostUniforms;
 @group(0) @binding(1) var<uniform> lens_source: LensInput;
 @group(0) @binding(2) var raster_background: texture_2d<f32>;
-@group(0) @binding(3) var out_scene: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(3) var out_scene: texture_storage_2d_array<rgba16float, write>;
 @group(0) @binding(4) var composer_crop: texture_2d<f32>;
-@group(0) @binding(5) var in_scene: texture_2d<f32>;
+@group(0) @binding(5) var in_scene: texture_2d_array<f32>;
 @group(0) @binding(7) var frost_linear: sampler;
 
 fn frost_media_texel(p: vec2i) -> vec3f {
@@ -158,21 +158,31 @@ fn frost_seed(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) 
     let hi = min(vec2i(src) - 1, vec2i(floor((vec2f(last) + 0.5) * ratio - 0.5)) + 2 * halo);
     let extent = vec2u(hi - lo + 1);
     // Host admission supplies a viewport-matched opaque Oneiron backdrop.
-    // The wallpaper-only group binds the wallpaper itself at composer_crop;
-    // a viewport-sized crop aliases only the identical opaque source there.
-    let crop = lens_source.crop;
-    let use_composer = all(crop.zw > vec2u(0u)) && lens_source.base.w != 0u &&
-        all(dimensions == src) && all(crop.xy <= src) && all(crop.zw <= src - crop.xy) &&
-        all(vec2u(hi) >= crop.xy) && all(vec2u(lo) < crop.xy + crop.zw) &&
-        all(textureDimensions(composer_crop) == crop.zw);
+    // The wall group binds the raster itself as the dummy atlas; a real atlas
+    // never has the viewport size. The wall layer always seeds from wallpaper.
+    let lower = lens_source.crop;
+    let bar = lens_source.topbar_crop;
+    let atlas_size = vec2u(max(lower.z, bar.z), lower.w + bar.w);
+    let use_atlas = lens_source.base.w != 0u && all(dimensions == src) &&
+        any(atlas_size != src) && all(textureDimensions(composer_crop) == atlas_size);
+    // ReplayFrost band bits: Lower=1, Topbar=2. A single band uses layer 0;
+    // in the dual case Lower stays at 0 and Topbar is layer 1 (see lens_t_backdrop).
+    let mask = u32(u.glass_optics.w);
+    let topbar = mask == 2u || group.z == 1u;
+    let band = select(1u, 2u, topbar);
+    let crop = select(lower, bar, topbar);
+    let offset = vec2i(0, select(0, i32(lower.w), topbar));
+    let use_crop = use_atlas && (mask & band) != 0u && all(crop.zw > vec2u(0u)) &&
+        all(crop.xy <= src) && all(crop.zw <= src - crop.xy) &&
+        all(vec2u(hi) >= crop.xy) && all(vec2u(lo) < crop.xy + crop.zw);
     for (var n = lane; n < extent.x * extent.y; n += 32u) {
         let xy = vec2u(n % extent.x, n / extent.x);
         let p = lo + vec2i(xy);
         let site = xy.y * 18u + xy.x;
-        if (use_composer) {
+        if (use_crop) {
             let q = p - vec2i(crop.xy);
             if (all(q >= vec2i(0)) && all(q < vec2i(crop.zw))) {
-                frost_tile[site] = textureLoad(composer_crop, q, 0).rgb;
+                frost_tile[site] = textureLoad(composer_crop, q + offset, 0).rgb;
                 continue;
             }
         }
@@ -186,11 +196,11 @@ fn frost_seed(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) 
     let b = frost_tile_sample(vec2f(taps.high.x, taps.low.y), lo, hi);
     let c = frost_tile_sample(vec2f(taps.low.x, taps.high.y), lo, hi);
     let d = frost_tile_sample(taps.high, lo, hi);
-    textureStore(out_scene, gid.xy, vec4f(frost_filter(a, b, c, d, p, reduced), 1.0));
+    textureStore(out_scene, gid.xy, gid.z, vec4f(frost_filter(a, b, c, d, p, reduced), 1.0));
 }
 
-fn frost_input(uv: vec2f) -> vec3f {
-    return textureSampleLevel(in_scene, frost_linear, uv, 0.0).rgb;
+fn frost_input(uv: vec2f, layer: u32) -> vec3f {
+    return textureSampleLevel(in_scene, frost_linear, uv, layer, 0.0).rgb;
 }
 
 @compute @workgroup_size(8, 8)
@@ -203,9 +213,9 @@ fn frost_reduce(@builtin(global_invocation_id) gid: vec3u) {
     let taps = frost_binomial(p, src, dst);
     let low = uv + (taps.low - p) / vec2f(src);
     let high = uv + (taps.high - p) / vec2f(src);
-    let a = frost_input(low);
-    let b = frost_input(vec2f(high.x, low.y));
-    let c = frost_input(vec2f(low.x, high.y));
-    let d = frost_input(high);
-    textureStore(out_scene, gid.xy, vec4f(frost_filter(a, b, c, d, p, src > dst), 1.0));
+    let a = frost_input(low, gid.z);
+    let b = frost_input(vec2f(high.x, low.y), gid.z);
+    let c = frost_input(vec2f(low.x, high.y), gid.z);
+    let d = frost_input(high, gid.z);
+    textureStore(out_scene, gid.xy, gid.z, vec4f(frost_filter(a, b, c, d, p, src > dst), 1.0));
 }

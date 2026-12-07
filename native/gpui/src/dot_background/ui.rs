@@ -1,6 +1,6 @@
 //! Appearance editor: drafts and explicit intents only; Root owns preparation and persistence.
 use std::time::Instant;
-use gpui::{prelude::*, div, px, rgb, App, Context, ElementId, Entity, EntityInputHandler, EventEmitter, Render, Window};
+use gpui::{prelude::*, div, px, rgb, App, Context, ElementId, Entity, EntityInputHandler, EventEmitter, Focusable, Pixels, Render, Window};
 use gpui_base::{Button, input::InputState};
 use pion_native_dev::p4_models::panel_style;
 use pion_ui::animation::ScalarTransition;
@@ -24,6 +24,7 @@ pub(crate) struct WallpaperEditor {
     choice: Choice,
     active: bool,
     status: Option<String>,
+    topbar_inset: Pixels,
     palette: NativePalette,
     started: Instant,
     hover: [ScalarTransition; RESET_BUTTON + 1],
@@ -34,7 +35,7 @@ impl WallpaperEditor {
         Self {
             svg: cx.new(|cx| InputState::new(window, cx).placeholder("/完整/本机风景.svg")),
             dawn_seed: cx.new(|cx| InputState::new(window, cx).default_value(DEFAULT_DAWN_SEED.to_string())),
-            choice: Choice::Dawn, active: false, status: None,
+            choice: Choice::Dawn, active: false, status: None, topbar_inset: px(0.),
             palette: if forced_colors { NativePalette::Contrast } else { NativePalette::Tidal },
             started: Instant::now(), hover: std::array::from_fn(|_| ScalarTransition::new(0.)),
         }
@@ -42,6 +43,11 @@ impl WallpaperEditor {
     pub(crate) fn set_active(&mut self, active: bool) {
         self.active = active;
         if !active { self.hover = std::array::from_fn(|_| ScalarTransition::new(0.)); }
+    }
+    pub(crate) fn set_topbar_inset(&mut self, inset: Pixels, cx: &mut Context<Self>) {
+        if self.topbar_inset == inset { return; }
+        self.topbar_inset = inset;
+        cx.notify();
     }
     fn button(&mut self, id: impl Into<ElementId>, label: impl Into<gpui::SharedString>,
         index: usize, window: &Window, cx: &mut Context<Self>,
@@ -81,10 +87,20 @@ impl WallpaperEditor {
         self.status = status;
         cx.notify();
     }
+    fn visible_input(&self) -> &Entity<InputState> {
+        match self.choice { Choice::Dawn => &self.dawn_seed, Choice::Svg => &self.svg }
+    }
+    pub(crate) fn navigation_composing(&self, window: &mut Window, cx: &mut App) -> bool {
+        let input = self.visible_input();
+        self.active && input.focus_handle(cx).is_focused(window)
+            && input.update(cx, |input, cx| input.marked_text_range(window, cx).is_some())
+    }
     fn is_composing(&self, window: &mut Window, cx: &mut App) -> bool {
         [&self.svg, &self.dawn_seed].into_iter()
             .any(|input| input.update(cx, |input, cx| input.marked_text_range(window, cx).is_some()))
     }
+    #[cfg(test)]
+    pub(crate) fn test_visible_input(&self) -> Entity<InputState> { self.visible_input().clone() }
     fn settings(&self, cx: &App) -> Result<WallpaperSettings, String> {
         let settings = match self.choice {
             Choice::Dawn => WallpaperSettings {
@@ -115,8 +131,8 @@ impl Render for WallpaperEditor {
         }
         let field = |state: &Entity<InputState>| panel_style::input_with(state, self.palette,
             Some(|radius| surface(SurfaceLevel::Raised, radius).into_any_element()));
-        let input = field(if self.choice == Choice::Dawn { &self.dawn_seed } else { &self.svg });
-        div().id("wallpaper-editor").w_full().h_full().overflow_y_scroll().flex().flex_col().gap_3().pr(px(24.))
+        let input = field(self.visible_input());
+        let form = div().flex().flex_col().gap_3().pr(px(24.))
             .child("主题（暂未开放）")
             .child(div().mt(px(12.)).text_size(px(20.)).child("背景"))
             .child(choices)
@@ -146,7 +162,15 @@ impl Render for WallpaperEditor {
                         this.set_settings(&settings, window, cx);
                         cx.emit(settings);
                     }))))
-            .when_some(self.status.clone(), |body, status| body.child(status))
+            .when_some(self.status.clone(), |body, status| body.child(status));
+        // Keep the original title/form spacing within the scrollable body.
+        let body = div().flex().flex_col().pt(px(24.))
+            .child(div().min_h(px(48.)).text_size(px(24.))
+                .text_color(rgb(if self.palette == NativePalette::Contrast { 0xffffff } else { 0xe8f4f5 }))
+                .child("外观"))
+            .child(form);
+        div().id("wallpaper-editor").size_full().flex().flex_col().overflow_y_scroll()
+            .child(panel_style::scroll_body(self.topbar_inset, body))
     }
 }
 

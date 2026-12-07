@@ -12,6 +12,8 @@ struct WheelProbe {
     tool: ScrollHandle,
     menu_glass: OverlayGlass,
     show_editor: bool,
+    show_status: bool,
+    status_scroll: ScrollHandle,
     show_menu: bool,
 }
 
@@ -26,7 +28,18 @@ impl Render for WheelProbe {
         let history = scroll_region_with_reading("wheel-probe-history", &self.history.handle, false,
             div().w_full().h(px(1200.)).flex_none().flex().flex_col().child(lower),
             Some(self.history.clone()));
+        let handoff = self.history.clone();
+        let (listener, witness) = crate::controls::wheel_boundary(move || {
+            retire_history_wheel(&handoff.viewport, &handoff.smooth, handoff.scope);
+        });
+        let status = div().relative().w(px(200.)).h(px(60.)).flex().flex_col()
+            .child(listener).child(div().h(px(25.)).flex_none())
+            .child(div().id("wheel-probe-drawer").w_full().flex_1().min_h_0().occlude()
+                .overflow_y_scroll().track_scroll(&self.status_scroll).child(div().h(px(180.)).flex_none()))
+            .child(witness);
         div().relative().size_full().flex().flex_col().child(history)
+            .when(self.show_status, |d| d.child(div().absolute().top(px(100.)).left(px(64.))
+                .w(px(120.)).overflow_hidden().child(status)))
             .when(self.show_editor, |d| d.child(div().absolute().top(px(100.)).left(px(64.))
                 .w(px(120.)).overflow_hidden().block_mouse_except_scroll()
                 .child(div().relative().w(px(200.)).text_size(px(18.)).line_height(px(22.))
@@ -74,10 +87,11 @@ fn mounted_textarea_owns_wheel_and_retires_only_its_chat_wheel_target() {
                     input_enabled: true, ..Default::default()
                 })),
                 editor_wheel: Some(editor.clone()), scope: 0, focus: None,
-                focus_color: rgb(0xffffff), selection: None,
+                focus_color: rgb(0xffffff), selection: None, top_inset: px(0.),
             };
             let view = cx.new(|_| WheelProbe { history, draft, editor, lower: ScrollHandle::new(),
-                tool: ScrollHandle::new(), menu_glass: OverlayGlass::default(), show_editor: true, show_menu: false });
+                tool: ScrollHandle::new(), menu_glass: OverlayGlass::default(), show_editor: true, show_menu: false,
+                show_status: false, status_scroll: ScrollHandle::new() });
             fixture = Some(view.clone());
             cx.new(|cx| gpui_base::Root::new(view, window, cx))
         }).unwrap();
@@ -170,6 +184,35 @@ fn mounted_textarea_owns_wheel_and_retires_only_its_chat_wheel_target() {
             send(lines(inside, -1.), window, cx);
             assert!(history.viewport.borrow().wheel_to_bottom, "parked editor's old bounds cannot claim input");
             assert!(tool.offset().y < tool_y);
+            fixture.update(cx, |view, cx| { view.show_status = true; cx.notify(); });
+            redraw(window, cx);
+            let status = fixture.read(cx).status_scroll.clone();
+            let header = point(px(88.), px(110.));
+            let drawer = point(px(88.), px(139.));
+            let status_clipped = point(px(205.), drawer.y);
+            let tool_before = tool.offset();
+            for (position, source, dy) in [
+                (header, ScrollSource::Pointer, -12.),
+                (drawer, ScrollSource::Pointer, -12.),
+                (drawer, ScrollSource::Touch, -12.),
+                (drawer, ScrollSource::Touch, 500.),
+                (drawer, ScrollSource::Pointer, 12.),
+            ] {
+                seed(window);
+                let packet = ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                    touch_phase: TouchPhase::Moved, source, ..Default::default() };
+                assert!(!send(packet, window, cx).propagate);
+                assert_eq!(history.smooth.advance_host(true), (false, false));
+                assert!(!history.viewport.borrow().wheel_to_bottom);
+                assert_eq!(history.viewport.borrow().gesture, gesture);
+                assert_eq!(tool.offset(), tool_before);
+                assert_eq!(lower.offset().y, px(0.));
+                if position == drawer && dy < 0. { assert!(status.offset().y < px(0.)); }
+            }
+            seed(window);
+            send(lines(status_clipped, -1.), window, cx);
+            assert!(history.viewport.borrow().wheel_to_bottom);
+            assert!(tool.offset().y < tool_before.y);
             send(lines(point(px(350.), inside.y), -1.), window, cx);
             assert!(lower.offset().y < px(0.), "chat area outside editor and tool still scrolls");
         }).unwrap();

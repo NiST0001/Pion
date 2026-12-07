@@ -1,8 +1,17 @@
-import type { SessionEntry } from '@earendil-works/pi-coding-agent'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { CURRENT_SESSION_VERSION, SessionManager, type SessionEntry } from '@earendil-works/pi-coding-agent'
 import { describe, expect, it, vi } from 'vitest'
 import { AgentBridge, projectAgentDisplay } from '../../../src/main/agent/agent-bridge'
 import { sessionBranch, sessionTurnTimings, toWireEntry } from '../../../src/main/agent/wire'
+import { scanHistoryBranch } from '../../../src/host/native/conversation/history-branch'
+import { finishHistory } from '../../../src/host/native/conversation/history-work'
 import { messageText, messageToolCalls, type WireMessage } from '../../../src/shared/types'
+
+const io = vi.hoisted(() => ({ stat: vi.fn(), statSync: vi.fn() }))
+vi.mock('node:fs/promises', async original => ({ ...await original<typeof import('node:fs/promises')>(), stat: io.stat }))
+vi.mock('node:fs', async original => ({ ...await original<typeof import('node:fs')>(), statSync: io.statSync }))
 
 const timing = { startedAt: 10, finishedAt: 30, durationMs: 20, outcome: 'completed' as const }
 const entry = (id: string, parentId: string | null, fields: Record<string, unknown>): SessionEntry => ({
@@ -22,6 +31,252 @@ function harness(entries: SessionEntry[], leafId: string) {
   const bridge = Object.assign(Object.create(AgentBridge.prototype), { getActiveEntries, getState }) as AgentBridge
   return { bridge, getActiveEntries, getState }
 }
+
+describe('ordinary SDK history source', () => {
+  const path = '/fixture/old-format.jsonl'
+  const stamp = { dev: 1n, ino: 2n, size: 3n, mtimeNs: 4n, ctimeNs: 5n }
+  const makeBridge = () => Object.assign(Object.create(AgentBridge.prototype), {
+    sessionManagers: new Map(), sessionManagerSignatures: new Map(), sessionSourceStats: new Map()
+  }) as AgentBridge
+
+  it('checks before stat and after its await, and a retired waiter does not open or derail the live waiter', async () => {
+    io.stat.mockReset()
+    io.statSync.mockReset().mockReturnValue(stamp)
+    const bridge = makeBridge()
+    const original = user()
+    const ancestry = [original]
+    const manager = { getSessionFile: () => path, getHeader: () => ({ id: 'session' }),
+      getEntries: vi.fn(() => [...ancestry]), getBranch: vi.fn(() => [...ancestry]),
+      buildContextEntries: vi.fn(() => [...ancestry]), getEntryCount: () => ancestry.length,
+      getLeafId: () => ancestry.at(-1)!.id }
+    const open = vi.spyOn(SessionManager, 'open').mockReturnValue(manager as unknown as SessionManager)
+    let finishStat!: (value: typeof stamp) => void
+    io.stat.mockImplementationOnce(() => new Promise(resolve => { finishStat = resolve }))
+    try {
+      const rejected = () => { throw new Error('selection retired') }
+      await expect(bridge.getSessionHistorySnapshot(path, rejected)).rejects.toThrow('selection retired')
+      expect(io.stat).not.toHaveBeenCalled()
+
+      let selected = true
+      const a = bridge.getSessionHistorySnapshot(path, () => { if (!selected) rejected() })
+      const b = bridge.getSessionHistorySnapshot(path, () => {})
+      expect(io.stat).toHaveBeenCalledOnce()
+      selected = false
+      finishStat(stamp)
+      await expect(a).rejects.toThrow('selection retired')
+      const snapshot = await b
+      expect(open).toHaveBeenCalledOnce()
+      expect(open).toHaveBeenCalledWith(path)
+      expect(snapshot).toMatchObject({ sessionId: 'session', leafId: 'user', immutableEntries: true })
+      expect(snapshot.branch[0]).toBe(original)
+      expect(snapshot.entries[1]).toBe(original)
+      expect(snapshot.contextEntries[0]).toBe(original)
+
+      io.stat.mockResolvedValue(stamp)
+      expect(await bridge.getSessionHistorySnapshot(path)).toBe(snapshot)
+      expect(io.stat).toHaveBeenCalledTimes(2)
+      expect(io.statSync).not.toHaveBeenCalled()
+      expect(manager.getEntries).toHaveBeenCalledOnce()
+      expect(manager.getBranch).toHaveBeenCalledOnce()
+      expect(manager.buildContextEntries).toHaveBeenCalledOnce()
+      ancestry.push(user('append', 'user'))
+      const appendedStamp = { ...stamp, size: 7n }
+      io.stat.mockResolvedValue(appendedStamp)
+      io.statSync.mockReturnValue(appendedStamp)
+      expect((await bridge.getSessionHistorySnapshot(path)).branch).toHaveLength(2)
+      expect(snapshot.branch).toEqual([original])
+      expect(snapshot.contextEntries).toEqual([original])
+    } finally { open.mockRestore(); io.stat.mockReset(); io.statSync.mockReset() }
+  })
+
+  it.each([1, 2])('shares one pre-open v%s snapshot, then observes migration once before staying warm', async version => {
+    const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    const sync = await vi.importActual<typeof import('node:fs')>('node:fs')
+    const cwd = await mkdtemp(join(tmpdir(), 'pion-v1-history-'))
+    const file = join(cwd, 'session.jsonl')
+    const timestamp = '2026-01-01T00:00:00.000Z'
+    const open = vi.spyOn(SessionManager, 'open')
+    const bridge = makeBridge()
+    io.stat.mockReset().mockImplementation(fs.stat)
+    io.statSync.mockReset().mockImplementation(sync.statSync)
+    try {
+      await writeFile(file, [{ type: 'session', version, id: `v${version}`, cwd, timestamp },
+        version === 1 ? { type: 'message', timestamp, message: { role: 'user', content: 'legacy fixture', timestamp: 10 } }
+          : entry('v2-entry', null, { type: 'message', message: { role: 'hookMessage', hookType: 'fixture', display: true, content: 'legacy' } })]
+        .map(value => JSON.stringify(value)).join('\n') + '\n')
+      const first = bridge.getSessionHistorySnapshot(file)
+      const second = bridge.getSessionHistorySnapshot(file)
+      const snapshot = await first
+      expect(await second).toBe(snapshot)
+      expect(io.stat).toHaveBeenCalledOnce()
+      const saved = (await readFile(file, 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line))
+      expect(saved[0].version).toBe(CURRENT_SESSION_VERSION)
+      expect(saved[1].id).toBe(snapshot.leafId)
+      expect(snapshot.contextEntries[0]).toBe(snapshot.branch[0])
+      expect(saved[1].message.role).toBe(version === 1 ? 'user' : 'custom')
+      const migrated = await bridge.getSessionHistorySnapshot(file)
+      expect(migrated.leafId).toBe(snapshot.leafId)
+      expect(migrated.sourceRevision).not.toBe(snapshot.sourceRevision)
+      expect(await bridge.getSessionHistorySnapshot(file)).toBe(migrated)
+      expect(io.stat).toHaveBeenCalledTimes(3)
+      expect(io.statSync).not.toHaveBeenCalled()
+      expect(open).toHaveBeenCalledTimes(2)
+    } finally { open.mockRestore(); io.stat.mockReset(); io.statSync.mockReset(); await rm(cwd, { recursive: true, force: true }) }
+  })
+
+  it('captures Pi context membership with the full branch before the real manager changes leaf', async () => {
+    const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    const cwd = await mkdtemp(join(tmpdir(), 'pion-compacted-history-'))
+    const file = join(cwd, 'session.jsonl')
+    const bridge = makeBridge()
+    const bridgeCache = bridge as unknown as { sessionManagers: Map<string, SessionManager> }
+    const build = vi.spyOn(SessionManager.prototype, 'buildContextEntries')
+    const branch = vi.spyOn(SessionManager.prototype, 'getBranch')
+    io.stat.mockReset().mockImplementation(fs.stat)
+    const old = user('old')
+    const kept = user('kept', 'old')
+    const retainedSystem = entry('system', 'kept', { type: 'message', message: { role: 'system', content: 'system', timestamp: 15 } })
+    const summary = entry('compact', retainedSystem.id, { type: 'compaction', firstKeptEntryId: kept.id, summary: 'compressed', tokensBefore: 100 })
+    const edit = entry('edit', summary.id, { type: 'context_edit', targetId: kept.id, replacement: { content: 'model only' } })
+    const tail = user('tail', edit.id)
+    try {
+      await writeFile(file, [{ type: 'session', version: CURRENT_SESSION_VERSION, id: 'compacted', cwd, timestamp: old.timestamp },
+        old, user('other-branch', old.id), kept, retainedSystem, summary, edit, tail]
+        .map(value => JSON.stringify(value)).join('\n') + '\n')
+      // The legacy index/selection and SDK history can share the same branch list.
+      expect((await bridge.getHistoryIndex(file))?.leafId).toBe('tail')
+      const snapshot = await bridge.getSessionHistorySnapshot(file)
+      const manager = bridgeCache.sessionManagers.get(file)!
+      expect(branch).toHaveBeenCalledOnce()
+      expect(build).toHaveBeenCalledOnce()
+      expect(build.mock.contexts[0]).toBe(manager)
+      expect(snapshot.branch.map(row => row.id)).toEqual(['old', 'kept', 'system', 'compact', 'edit', 'tail'])
+      expect(snapshot.contextEntries.map(row => row.id)).toEqual(['compact', 'kept', 'edit', 'tail'])
+      expect(snapshot.contextEntries[1]).toBe(snapshot.branch[1])
+      expect(Object.isFrozen(snapshot.contextEntries[1])).toBe(false)
+      expect(snapshot.contextEntries[1]).toMatchObject({ message: { content: 'same' } })
+      expect(manager.buildSessionProjection().entries.find(({ sourceEntry }) => sourceEntry.id === 'kept')?.messages[0])
+        .toMatchObject({ content: 'model only' })
+
+      manager.resetLeaf()
+      const empty = await bridge.getSessionHistorySnapshot(file)
+      expect(empty).toMatchObject({ leafId: null, branch: [], contextEntries: [] })
+      manager.branch(old.id)
+      const moved = await bridge.getSessionHistorySnapshot(file)
+      expect(moved.contextEntries.map(row => row.id)).toEqual(['old'])
+      expect(moved.sourceRevision).not.toBe(snapshot.sourceRevision)
+      expect(snapshot.leafId).toBe('tail')
+      expect(snapshot.contextEntries.map(row => row.id)).toEqual(['compact', 'kept', 'edit', 'tail'])
+      expect(snapshot.branch.at(-1)?.id).toBe('tail')
+    } finally { build.mockRestore(); branch.mockRestore(); io.stat.mockReset(); await rm(cwd, { recursive: true, force: true }) }
+  })
+
+  it.each(['before-stat-return', 'after-open'])('does not reinstall deleted source membership (%s)', async timing => {
+    const bridge = makeBridge()
+    const internals = bridge as unknown as { forgetRemovedSessionSource(path: string): void;
+      sessionManagers: Map<string, SessionManager>; historyMembership?: unknown }
+    const open = vi.spyOn(SessionManager, 'open').mockReturnValue({ getSessionFile: () => path } as SessionManager)
+    let finishStat!: (value: typeof stamp) => void
+    io.stat.mockReset().mockImplementationOnce(() => new Promise(resolve => { finishStat = resolve }))
+    try {
+      const pending = bridge.getSessionHistorySnapshot(path)
+      if (timing === 'before-stat-return') internals.forgetRemovedSessionSource(path)
+      finishStat(stamp)
+      if (timing === 'after-open') queueMicrotask(() => internals.forgetRemovedSessionSource(path))
+      await expect(pending).rejects.toThrow()
+      expect(open).toHaveBeenCalledTimes(timing === 'after-open' ? 1 : 0)
+      expect(internals.sessionManagers.has(path)).toBe(false)
+      expect(internals.historyMembership).toBeUndefined()
+    } finally { open.mockRestore(); io.stat.mockReset() }
+  })
+
+  it('never labels a parsed manager with a write that happened during SDK open', async () => {
+    const bridge = makeBridge()
+    const makeManager = (rows: SessionEntry[]) => ({ getSessionFile: () => path, getHeader: () => ({ id: 'session' }),
+      getEntries: () => [...rows], getBranch: () => [...rows], buildContextEntries: () => [...rows],
+      getEntryCount: () => rows.length, getLeafId: () => rows.at(-1)!.id }) as unknown as SessionManager
+    const before = makeManager([user()])
+    const after = makeManager([user(), user('appended', 'user')])
+    io.stat.mockReset().mockResolvedValue(stamp)
+    const grown = { ...stamp, size: stamp.size + 100n, mtimeNs: stamp.mtimeNs + 1n }
+    io.statSync.mockReset().mockReturnValue(grown)
+    const open = vi.spyOn(SessionManager, 'open').mockReturnValue(after).mockImplementationOnce(() => {
+      // A separate runtime can append after readFileSync and before parsing ends.
+      io.stat.mockResolvedValue(grown)
+      return before
+    })
+    try {
+      const first = await bridge.getSessionHistorySnapshot(path)
+      const second = await bridge.getSessionHistorySnapshot(path)
+      expect([first.leafId, second.leafId]).toEqual(['user', 'appended'])
+      expect(second.sourceRevision).not.toBe(first.sourceRevision)
+      expect(await bridge.getSessionHistorySnapshot(path)).toBe(second)
+      expect(open).toHaveBeenCalledTimes(2)
+      expect(io.statSync).not.toHaveBeenCalled()
+    } finally { open.mockRestore(); io.stat.mockReset(); io.statSync.mockReset() }
+  })
+
+  it('releases the deleted archive membership while keeping unrelated membership warm', async () => {
+    const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    const cwd = await mkdtemp(join(tmpdir(), 'pion-deleted-history-'))
+    const a = join(cwd, 'a.jsonl'), b = join(cwd, 'b.jsonl')
+    const bridge = makeBridge()
+    Object.assign(bridge, {
+      backendPool: Object.assign(new Map(), { pendingStartCount: 0 }), backendKeysBySessionPath: new Map(),
+      unreadSessionPaths: new Set(), pushSubagentSessions: vi.fn(), pushSessionInfo: vi.fn(), refreshSidebarSessions: vi.fn()
+    })
+    const caches = bridge as unknown as {
+      sessionManagers: Map<string, SessionManager>; sessionManagerSignatures: Map<string, string>
+      historyMembership?: { path: string; snapshot: unknown }
+    }
+    const open = vi.spyOn(SessionManager, 'open')
+    io.stat.mockReset().mockImplementation(fs.stat)
+    io.statSync.mockReset()
+    const save = (path: string, id: string) => writeFile(path, [
+      { type: 'session', version: CURRENT_SESSION_VERSION, cwd, id, timestamp: user().timestamp }, user(id)
+    ].map(value => JSON.stringify(value)).join('\n') + '\n')
+    try {
+      await save(a, 'A')
+      await save(b, 'B')
+      const aSnapshot = await bridge.getSessionHistorySnapshot(a)
+      expect(caches.historyMembership?.snapshot).toBe(aSnapshot)
+      await bridge.deleteSession(a) // Bridge is already parked outside A.
+      expect(caches.sessionManagers.has(a)).toBe(false)
+      expect(caches.sessionManagerSignatures.has(a)).toBe(false)
+      expect(caches.historyMembership).toBeUndefined()
+      await expect(fs.stat(a)).rejects.toMatchObject({ code: 'ENOENT' })
+
+      await save(a, 'A2')
+      await bridge.getSessionHistorySnapshot(a)
+      const bSnapshot = await bridge.getSessionHistorySnapshot(b)
+      const bManager = caches.sessionManagers.get(b)
+      await bridge.deleteSession(a)
+      expect(caches.historyMembership?.snapshot).toBe(bSnapshot)
+      expect(caches.sessionManagers.get(b)).toBe(bManager)
+      expect(await bridge.getSessionHistorySnapshot(b)).toBe(bSnapshot)
+      expect(open).toHaveBeenCalledTimes(3)
+      expect(io.statSync).not.toHaveBeenCalled()
+    } finally { open.mockRestore(); io.stat.mockReset(); io.statSync.mockReset(); await rm(cwd, { recursive: true, force: true }) }
+  })
+
+  it('rechecks after manager acquisition, before capturing SDK membership', async () => {
+    io.stat.mockReset().mockResolvedValue(stamp)
+    io.statSync.mockReset().mockReturnValue(stamp)
+    const bridge = makeBridge()
+    let live = true
+    const getBranch = vi.fn()
+    const open = vi.spyOn(SessionManager, 'open').mockImplementation(() => {
+      queueMicrotask(() => { live = false })
+      return { getSessionFile: () => path, getBranch } as unknown as SessionManager
+    })
+    try {
+      await expect(bridge.getSessionHistorySnapshot(path, () => { if (!live) throw new Error('selection retired') }))
+        .rejects.toThrow('selection retired')
+      expect(open).toHaveBeenCalledOnce()
+      expect(getBranch).not.toHaveBeenCalled()
+    } finally { open.mockRestore(); io.stat.mockReset(); io.statSync.mockReset() }
+  })
+})
 
 describe('main history timing projection', () => {
   it('preserves SDK event/queue envelopes and identities while stripping structured results only at live/history display boundaries', async () => {
@@ -139,6 +394,10 @@ describe('main history timing projection', () => {
       [receipt('before-user'), user('user', 'before-user')]
     ]
     for (const branch of cases) expect(sessionTurnTimings(branch).size).toBe(0)
-    expect(sessionTurnTimings([user(), receipt(), receipt('same-record', 'receipt')]).get('user')).toEqual(timing)
+    const same = [user(), receipt(), receipt('same-record', 'receipt')]
+    expect(sessionTurnTimings(same).get('user')).toEqual(timing)
+    for (const branch of [...cases, same]) {
+      expect(finishHistory(scanHistoryBranch(branch)).timings).toEqual(sessionTurnTimings(branch, true))
+    }
   })
 })

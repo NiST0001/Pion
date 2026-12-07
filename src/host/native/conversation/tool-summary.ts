@@ -2,6 +2,7 @@ import { COMPUTER_USE_AGENT_SOURCE_FIELD } from '../../../shared/computer-use-ag
 import { PLAN_READ_ONLY_BUILTIN_TOOL_NAMES } from '../../../shared/capabilities'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { NATIVE_TOOL_OUTPUT_BYTES, NATIVE_TOOL_OUTPUT_LINES, type NativeToolOutput, type NativeToolSummary } from '../../../shared/desktop-protocol/native-tool-summary'
+import { historyRedacted } from './history-branch'
 
 const ordinary = new Set<string>([...PLAN_READ_ONLY_BUILTIN_TOOL_NAMES, 'edit', 'write', 'bash', 'powershell'])
 export const ordinaryToolName = (v: unknown): v is string => typeof v === 'string' && ordinary.has(v)
@@ -35,7 +36,7 @@ function grepInput(args: unknown): boolean {
  * collide with their apparent empty-result strings, so keep them generic. */
 function summarizeToolOutput(result: Record<string, unknown>, grep: boolean, isError: boolean,
   incompleteEnvelope = false): NativeToolSummary | undefined {
-  if (privateToolDisplay(result) || privateToolDisplay(result.details) || result.binary === true
+  if (historyRedacted(result) || privateToolDisplay(result) || privateToolDisplay(result.details) || result.binary === true
     || (record(result.details) && result.details.binary === true)) return
   const { content } = result
   const incomplete = incompleteEnvelope || incompleteDisplay(result)
@@ -45,7 +46,9 @@ function summarizeToolOutput(result: Record<string, unknown>, grep: boolean, isE
   if (!Array.isArray(content) || content.length > 128) return
   let count = 0, incompleteParts = false
   for (const part of content) {
-    if (!record(part) || privateToolDisplay(part) || part.binary === true || part.type !== 'text' || typeof part.text !== 'string') return
+    if (!record(part) || privateToolDisplay(part) || part.binary === true || part.type !== 'text') return
+    if (historyRedacted(part)) { incompleteParts = true; continue }
+    if (typeof part.text !== 'string') return
     if (part.text.length) count++
     if (incompleteDisplay(part)) incompleteParts = true
   }
@@ -99,7 +102,8 @@ function previewOutput(name: string, result: Record<string, unknown>, isError: b
   // SDK spill paths, or generic runtime error strings (which may quote args).
   if (!Array.isArray(content) || content.length !== 1 || !record(content[0])) return
   const part = content[0]
-  if (Object.keys(part).length !== 2 || part.type !== 'text' || typeof part.text !== 'string' || part.text.length > scanLimit) return
+  if (historyRedacted(part) || Object.keys(part).length !== 2 || part.type !== 'text'
+    || typeof part.text !== 'string' || part.text.length > scanLimit) return
   if (['mimeType', 'data', 'media', 'image', 'stdout', 'stderr', 'attachments', 'bytes'].some(key => Object.hasOwn(result, key))) return
   if (details !== undefined && (!record(details) || Object.keys(details).some(key =>
     !['truncation', 'fullOutputPath', 'entryLimitReached', 'resultLimitReached', 'matchLimitReached', 'linesTruncated'].includes(key)))) return
@@ -141,7 +145,8 @@ export function attachHistoryToolSummaries(page: object, rows: ReadonlyMap<objec
   if (rows.size) historySummaries.set(page, rows)
 }
 export function historyToolSummary(link: { name: string; call: Record<string, unknown>; result: Record<string, unknown>; assistant?: Record<string, unknown> }, cwd: string): HistorySummary | undefined {
-  if (!ordinaryToolName(link.name) || privateToolDisplay(link.call) || privateToolDisplay(link.call.arguments)
+  if (!ordinaryToolName(link.name) || historyRedacted(link.assistant) || historyRedacted(link.call)
+    || privateToolDisplay(link.call) || privateToolDisplay(link.call.arguments)
     || link.result.role !== 'toolResult' || typeof link.result.isError !== 'boolean') return
   const text = summarizeToolOutput(link.result,
     link.name === 'grep' && !incompleteDisplay(link.call) && grepInput(link.call.arguments), link.result.isError)

@@ -29,6 +29,13 @@ interface CatalogCache {
 
 export type PluginMutationGuard = (phase?: 'admit' | 'dispatch') => void
 
+class ClosedPluginCliFailure extends Error {}
+
+/** The CLI callback and child close both arrived; package state may still have changed. */
+export function isClosedPluginCliFailure(error: unknown): boolean {
+  return error instanceof ClosedPluginCliFailure
+}
+
 export interface PluginManagerDependencies {
   fetch?: typeof fetch
   homeDir?: () => string
@@ -465,7 +472,7 @@ export class PluginManager {
       let failure: Error | null = null
       const finish = (): void => {
         if (!callbackDone || !closed) return
-        if (failure) reject(failure)
+        if (failure) reject(new ClosedPluginCliFailure('插件操作失败', { cause: failure }))
         else resolvePromise()
       }
       beforeDispatch?.('dispatch')
@@ -479,7 +486,7 @@ export class PluginManager {
           timeout: CLI_TIMEOUT_MS
         }, (error) => {
           callbackDone = true
-          if (error) failure = new Error('插件操作失败', { cause: error })
+          failure = error
           finish()
         })
       } catch (cause) {

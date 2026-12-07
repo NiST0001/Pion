@@ -84,37 +84,75 @@ export function capabilityBackendIdle(backend: BackendRecord): boolean {
 }
 
 export type CapabilityRpcRejection = { command: 'set_model'; provider: string; modelId: string } | { command: 'compact' }
-  | { command: 'export_html'; requestId: string | undefined }
+  | { command: 'export_html' | 'set_thinking_level'; requestId: string | undefined }
 const negativeResponses = new WeakMap<Error, { client: RpcClient; command: string; requestId: string; message: string }>()
 const observedClients = new WeakSet<RpcClient>()
+type RpcInternals = {
+  getData(response: unknown): unknown
+  send(command: { type: string }): Promise<unknown>
+  requestId?: number
+}
+
+function decodeCapabilityResponse(
+  client: RpcClient, decode: RpcInternals['getData'], receiver: RpcInternals, response: unknown, thinkingRequestId?: string
+): unknown {
+  try { return decode.call(receiver, response) }
+  catch (error) {
+    if (error instanceof Error && record(response) && response.type === 'response' && response.success === false
+      && typeof response.id === 'string' && /^req_[1-9][0-9]*$/.test(response.id)
+      && (response.command === 'set_model' || response.command === 'compact' || response.command === 'export_html'
+        || (response.command === 'set_thinking_level' && response.id === thinkingRequestId))
+      && typeof response.error === 'string' && response.error === error.message) {
+      negativeResponses.set(error, { client, command: response.command, requestId: response.id, message: response.error })
+    }
+    throw error
+  }
+}
 
 /** SDK 1.4.0 erases RPC negatives into ordinary Errors in getData. Observe that
- * exact decoder, not error text/stack or arbitrary transport rejections. The next
- * request ID belongs to a command invoked synchronously after this observation. */
-export function observeCapabilityRpcRejections(client: RpcClient): string | undefined {
+ * exact decoder; the next request ID belongs to a synchronously invoked command. */
+function observeCapabilityRpcDecoder(client: RpcClient): string | undefined {
   if (VERSION !== '1.4.0') return
-  type Decoder = { getData(response: unknown): unknown; requestId?: number }
-  const decoder = client as unknown as Decoder
+  const rpc = client as unknown as RpcInternals
   if (!observedClients.has(client)) {
-    const original = (RpcClient.prototype as unknown as Decoder).getData
-    if (typeof original !== 'function' || decoder.getData !== original) return
-    decoder.getData = function (response: unknown): unknown {
-      try { return original.call(this, response) }
-      catch (error) {
-        if (error instanceof Error && record(response) && response.type === 'response' && response.success === false
-          && typeof response.id === 'string' && /^req_[1-9][0-9]*$/.test(response.id)
-          && (response.command === 'set_model' || response.command === 'compact' || response.command === 'export_html')
-          && typeof response.error === 'string' && response.error === error.message) {
-          negativeResponses.set(error, { client, command: response.command, requestId: response.id, message: response.error })
-        }
-        throw error
-      }
-    }
+    const decode = (RpcClient.prototype as unknown as RpcInternals).getData
+    if (typeof decode !== 'function' || rpc.getData !== decode) return
+    rpc.getData = function (this: RpcInternals, response) { return decodeCapabilityResponse(client, decode, this, response) }
     observedClients.add(client)
   }
-  const requestId = decoder.requestId
+  const requestId = rpc.requestId
   return typeof requestId === 'number' && Number.isSafeInteger(requestId) && requestId >= 0 && requestId < Number.MAX_SAFE_INTEGER
     ? `req_${requestId + 1}` : undefined
+}
+
+export function observeCapabilityRpcRejections(client: RpcClient): string | undefined
+export function observeCapabilityRpcRejections<T>(client: RpcClient, invokeThinking: (requestId: string | undefined) => Promise<T>): Promise<T>
+export function observeCapabilityRpcRejections<T>(client: RpcClient, invokeThinking?: (requestId: string | undefined) => Promise<T>): string | undefined | Promise<T> {
+  const requestId = observeCapabilityRpcDecoder(client)
+  if (!invokeThinking) return requestId
+  const rpc = client as unknown as RpcInternals
+  const { send, getData } = RpcClient.prototype as unknown as RpcInternals
+  if (!requestId || typeof send !== 'function' || typeof getData !== 'function' || rpc.send !== send) return invokeThinking(undefined)
+
+  // setThinkingLevel only awaits send(), discarding even negative responses.
+  // Inspect the original send's matched reply for this invocation only. Its
+  // timeout/pipe rejection bypasses decoding and remains unknown to the owner.
+  const hadOwnSend = Object.hasOwn(rpc, 'send')
+  rpc.send = function (this: RpcInternals, command) {
+    const pending = send.call(this, command)
+    if (command.type !== 'set_thinking_level') return pending
+    return pending.then(response => {
+      if (!record(response) || response.type !== 'response' || response.command !== command.type
+        || response.id !== requestId || typeof response.success !== 'boolean') throw new Error('Thinking level RPC response mismatch')
+      if (!response.success) decodeCapabilityResponse(client, getData, this, response, requestId)
+      return response
+    })
+  }
+  try { return invokeThinking(requestId) }
+  finally {
+    if (hadOwnSend) rpc.send = send
+    else Reflect.deleteProperty(rpc, 'send')
+  }
 }
 
 export function knownCapabilityRpcRejection(client: RpcClient, error: unknown, expected?: CapabilityRpcRejection): boolean {
@@ -122,7 +160,7 @@ export function knownCapabilityRpcRejection(client: RpcClient, error: unknown, e
   const receipt = negativeResponses.get(error)
   negativeResponses.delete(error)
   if (!receipt || receipt.client !== client || receipt.command !== expected.command) return false
-  if (expected.command === 'export_html') return receipt.requestId === expected.requestId
+  if (expected.command === 'export_html' || expected.command === 'set_thinking_level') return receipt.requestId === expected.requestId
   return expected.command === 'set_model'
     ? receipt.message === `Model not found: ${expected.provider}/${expected.modelId}`
       || receipt.message === `No API key for ${expected.provider}/${expected.modelId}`

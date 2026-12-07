@@ -98,7 +98,7 @@ pub struct ReadingEvent {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum ReadingOutcome { Loaded(Option<ReadingPosition>), Saved, Failed(&'static str) }
+pub enum ReadingOutcome { Loaded(Option<ReadingPosition>), Saved, SaveFailed(&'static str), Failed(&'static str) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadGate { Unread, Ready, Failed }
@@ -179,7 +179,7 @@ impl BackendReading {
     /// A new history snapshot under the exact same selection retires geometry,
     /// while preserving the original metadata read/write gate and actual slot.
     /// Pending metadata targets contain no history revision; their receipts may
-    /// settle the renewed scope, including failures that keep writes disabled.
+    /// settle the renewed scope. Only an initial read failure disables writes.
     pub(crate) fn refresh_scope(&mut self, scope: ReadingScope)
         -> Result<Option<(ReadingScope, ReadGate)>, &'static str>
     {
@@ -280,12 +280,16 @@ impl BackendReading {
         let active = self.active.as_mut().filter(|a| a.scope == pending.scope && a.target == pending.target)?;
         let outcome = match (pending.write, result.and_then(|value| parse_reading_reply(value, &pending.target))) {
             (None, Ok(position)) => { active.gate = ReadGate::Ready; ReadingOutcome::Loaded(position) }
-            (Some(expected), Ok(Some(position))) if expected == position => ReadingOutcome::Saved,
-            (_, result) => {
+            (None, Err(error)) => {
                 active.gate = ReadGate::Failed;
                 active.captured = None;
-                ReadingOutcome::Failed(result.err().unwrap_or("reading write receipt mismatch"))
+                ReadingOutcome::Failed(error)
             }
+            // A returned save settles only this attempt. The host store owns
+            // any source or close failure; keep the successful read gate.
+            (Some(expected), Ok(Some(position))) if expected == position => ReadingOutcome::Saved,
+            (Some(_), Ok(_)) => ReadingOutcome::SaveFailed("reading write receipt mismatch"),
+            (Some(_), Err(error)) => ReadingOutcome::SaveFailed(error),
         };
         Some(ReadingEvent { scope: pending.scope, ticket: pending.ticket, outcome })
     }
@@ -360,6 +364,8 @@ mod tests {
         assert!(matches!(reading.handle_event(7, &OwnerEvent::Rejected { ticket: 12 }).unwrap().outcome,
             ReadingOutcome::Failed(_)));
         assert!(!reading.is_pending());
+        let (scope, gate) = reading.refresh_scope(scope).unwrap().unwrap();
+        assert_eq!(gate, ReadGate::Failed);
         assert!(!reading.capture(scope, ReadingPosition { entry_id: None, offset: 0., follow: true, reference: None }));
         let mut owner = ReadOnlyOwner::new_interactive(7);
         let tickets = Cell::new(12);
@@ -396,21 +402,45 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_refresh_preserves_failed_and_pending_failure_gates() {
-        for write in [None, Some(ReadingPosition { entry_id: None, offset: 0., follow: true, reference: None })] {
+    fn returned_save_failure_releases_slot_for_new_capture_without_replay() {
+        let target = target();
+        let position = ReadingPosition { entry_id: Some("sdk-user".into()), offset: -12., follow: false, reference: None };
+        let mismatched = ReadingPosition { offset: -16., ..position.clone() };
+        let receipt = |ticket, result| OwnerEvent::Response(Response {
+            connection_epoch: 7, ticket, id: ticket, method: Method::ReadingSet, result,
+        });
+        for (reply, error) in [
+            (OwnerEvent::Rejected { ticket: 12 }, "reading RPC rejected"),
+            (receipt(12, Err("operation-failed".into())), "reading RPC failed"),
+            (receipt(12, Ok(target.set_params(&mismatched).unwrap())), "reading write receipt mismatch"),
+            (receipt(12, Ok(ReadingTarget { selection_revision: 2, ..target.clone() }.set_params(&position).unwrap())), INVALID),
+        ] {
             let mut reading = BackendReading::new(7);
-            let target = target();
             let old = reading.set_scope(Some(target.clone())).unwrap().unwrap();
-            if write.is_some() { reading.active.as_mut().unwrap().gate = ReadGate::Ready; }
-            reading.pending = Some(Pending { ticket: 12, scope: old, target, write });
+            reading.pending = Some(Pending { ticket: 11, scope: old, target: target.clone(), write: None });
+            assert_eq!(reading.handle_event(7, &OwnerEvent::Response(Response {
+                connection_epoch: 7, ticket: 11, id: 11, method: Method::ReadingGet,
+                result: Ok(json!({"target": target.encode(), "position": null})),
+            })).unwrap().outcome, ReadingOutcome::Loaded(None));
+            reading.pending = Some(Pending { ticket: 12, scope: old, target: target.clone(), write: Some(position.clone()) });
             let (fresh, _) = reading.refresh_scope(old).unwrap().unwrap();
-            assert_eq!(reading.pending.as_ref().unwrap().ticket, 12);
-            let event = reading.handle_event(7, &OwnerEvent::Rejected { ticket: 12 }).unwrap();
+            let mut owner = ReadOnlyOwner::new_interactive(7);
+            let tickets = Cell::new(12);
+            assert!(reading.handle_event(7, &receipt(13, Err("operation-failed".into()))).is_none());
+            assert!(reading.is_pending());
+            assert_eq!(reading.flush(&mut owner, &tickets, fresh), Ok(None));
+            let event = reading.handle_event(7, &reply).unwrap();
             assert_eq!(event.scope, fresh);
-            assert!(matches!(event.outcome, ReadingOutcome::Failed(_)));
-            let (next, gate) = reading.refresh_scope(fresh).unwrap().unwrap();
-            assert_eq!(gate, ReadGate::Failed);
-            assert!(!reading.capture(next, ReadingPosition { entry_id: None, offset: 0., follow: true, reference: None }));
+            assert_eq!(event.outcome, ReadingOutcome::SaveFailed(error));
+            assert!(!reading.is_pending());
+            assert_eq!(reading.request_get(&mut owner, &tickets, fresh), Ok(None));
+            assert_eq!(reading.flush(&mut owner, &tickets, fresh), Ok(None));
+            assert_eq!(tickets.get(), 12);
+            assert!(reading.capture(fresh, ReadingPosition { offset: -20., ..position.clone() }));
+            // A new capture reaches owner admission; the test owner is dormant.
+            assert_eq!(reading.flush(&mut owner, &tickets, fresh), Err("owner not ready"));
+            assert_eq!(tickets.get(), 13);
+            assert_eq!(reading.flush(&mut owner, &tickets, fresh), Ok(None));
         }
     }
 

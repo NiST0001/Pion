@@ -1,17 +1,19 @@
-//! Bounded display projection of the existing local commit-tree service.
-use super::{Source, text};
+//! Display projection of the existing local commit-tree service.
+use super::text;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use serde_json::Value;
+use std::{collections::{BTreeMap, BTreeSet}, rc::Rc};
 
 const PAGE_SIZE: usize = 200;
 const MAX_OFFSET: u64 = 0x7fff_ffff - PAGE_SIZE as u64;
-pub(super) const PAGE_BYTES: usize = 192 * 1024;
+const PAGE_BYTES: usize = 192 * 1024;
 const LANES: usize = 8;
 const COLORS: usize = 6;
+pub(super) const ROW: f32 = 56.;
 
 #[derive(Deserialize)]
-pub(super) struct History {
-    pub page: HistoryPage,
+struct History {
+    page: HistoryPage,
 }
 
 #[derive(Deserialize)]
@@ -74,7 +76,15 @@ fn hex(value: &str) -> bool {
 }
 
 impl HistoryPage {
-    pub(super) fn valid(&self, source: &Source, cursor: Option<&Cursor>) -> bool {
+    pub(super) fn parse_reply(value: Value, args: &Value, root: &str) -> Option<(Self, Option<Cursor>)> {
+        let cursor: Option<Cursor> = serde_json::from_value(args.get("cursor")?.clone()).ok()?;
+        if value.get("page")?.to_string().len() > PAGE_BYTES { return None; }
+        // The surrounding compatibility fields carry no review or pagination authority.
+        let History { page } = serde_json::from_value(value).ok()?;
+        page.valid(root, cursor.as_ref()).then_some((page, cursor))
+    }
+
+    fn valid(&self, root: &str, cursor: Option<&Cursor>) -> bool {
         let offset = cursor.map_or(0, |c| c.offset);
         let sample = self.head.as_deref()
             .or_else(|| self.refs.first().map(|r| r.hash.as_str()))
@@ -82,7 +92,7 @@ impl HistoryPage {
         let hash = |s: &str| sample.is_some_and(|h| matches!(h.len(), 40 | 64) && s.len() == h.len() && hex(s));
         let mut seen = BTreeSet::new();
         let mut refs = BTreeSet::new();
-        self.root == source.root
+        self.root == root
             && self.revision.len() == 64 && hex(&self.revision)
             && offset <= MAX_OFFSET
             && cursor.is_none_or(|c| c.revision == self.revision && !self.commits.is_empty())
@@ -108,46 +118,131 @@ impl HistoryPage {
                     && next.offset <= MAX_OFFSET && next.offset == offset + PAGE_SIZE as u64
             })
     }
-    pub(super) fn continues(&self, previous: &Self, requested: &Cursor) -> bool {
-        previous.next_cursor.as_ref() == Some(requested)
-            && self.root == previous.root && self.revision == previous.revision
-            && self.head == previous.head && self.current_branch == previous.current_branch
-            && self.refs == previous.refs
-            && !previous.commits.iter().any(|old| self.commits.iter().any(|new| old.hash == new.hash))
+
+    fn same_snapshot(&self, other: &Self) -> bool {
+        self.root == other.root && self.revision == other.revision && self.head == other.head
+            && self.current_branch == other.current_branch && self.refs == other.refs
     }
 }
 
 #[derive(Default)]
 pub(super) struct ViewedHistory {
+    // One set of refs/HEAD plus a contiguous prefix; next_cursor belongs to its tail.
     pub page: Option<HistoryPage>,
-    pub offset: u64,
     pub graph: Graph,
+    pub scroll: gpui::UniformListScrollHandle,
+    pub focus: std::cell::RefCell<Option<gpui::FocusHandle>>,
+    pub detail_scroll: gpui::ScrollHandle,
+    pub refs_scroll: gpui::ScrollHandle,
+    indices: BTreeMap<Rc<str>, usize>,
+    refs_by_hash: BTreeMap<String, Vec<usize>>,
     selected: Option<usize>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Target {
+    Loaded(usize),
+    PendingPage,
+    OutsideView,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Publication { KeepPosition, Replace }
+
 impl ViewedHistory {
-    pub fn publish(&mut self, page: HistoryPage, cursor: Option<&Cursor>) {
-        // Keep only the current page. Carry the bounded lane frontier, never the older rows.
-        let frontier = if cursor.is_some() { std::mem::take(&mut self.graph.frontier) } else { Frontier::default() };
-        let graph = layout(&page, frontier);
-        self.selected = self.selected().and_then(|old| page.commits.iter().position(|new| new == old));
+    /// Incoming pages have already passed wire/shape validation. No partially accepted prefix.
+    pub fn publish(&mut self, mut page: HistoryPage, cursor: Option<&Cursor>) -> Option<Publication> {
+        if let Some(cursor) = cursor {
+            let previous = self.page.as_mut()?;
+            if !page.same_snapshot(previous) || previous.next_cursor.as_ref() != Some(cursor)
+                || cursor.offset != previous.commits.len() as u64
+                || page.commits.iter().any(|commit| {
+                    self.indices.contains_key(commit.hash.as_str())
+                        || commit.parents.iter().any(|parent| self.indices.contains_key(parent.as_str()))
+                })
+            { return None; }
+            self.graph.extend(&mut self.indices, &page);
+            previous.commits.append(&mut page.commits);
+            previous.next_cursor = page.next_cursor;
+            return Some(Publication::KeepPosition);
+        }
+        if let Some(previous) = &self.page {
+            if previous.root == page.root && previous.revision == page.revision {
+                let expected_more = previous.commits.len() > PAGE_SIZE || previous.next_cursor.is_some();
+                return (page.same_snapshot(previous)
+                    && page.commits == previous.commits[..previous.commits.len().min(PAGE_SIZE)]
+                    && page.next_cursor.is_some() == expected_more).then_some(Publication::KeepPosition);
+            }
+        }
+        let selected = self.selected().map(|c| c.hash.clone());
+        self.indices.clear();
+        self.refs_by_hash.clear();
+        for (index, reference) in page.refs.iter().enumerate() {
+            self.refs_by_hash.entry(reference.hash.clone()).or_default().push(index);
+        }
+        self.graph = Graph::default();
+        self.graph.extend(&mut self.indices, &page);
+        self.selected = selected.as_deref().and_then(|hash| self.index(hash));
         self.page = Some(page);
-        self.offset = cursor.map_or(0, |c| c.offset);
-        self.graph = graph;
+        Some(Publication::Replace)
     }
-    pub fn select(&mut self, hash: &str) -> Option<usize> {
-        let index = self.page.as_ref()?.commits.iter().position(|c| c.hash == hash)?;
+
+    pub fn index(&self, hash: &str) -> Option<usize> { self.indices.get(hash).copied() }
+    pub fn commit(&self, index: usize) -> Option<&Commit> { self.page.as_ref()?.commits.get(index) }
+    pub fn select(&mut self, index: usize) -> bool {
+        if self.commit(index).is_none() || self.selected == Some(index) { return false; }
         self.selected = Some(index);
-        Some(index)
+        true
     }
-    pub fn selected(&self) -> Option<&Commit> {
-        self.page.as_ref()?.commits.get(self.selected?)
+    pub fn selected_index(&self) -> Option<usize> { self.selected }
+    pub fn selected(&self) -> Option<&Commit> { self.commit(self.selected?) }
+    pub fn target(&self, hash: &str) -> Target {
+        self.index(hash).map(Target::Loaded).unwrap_or_else(|| {
+            if self.page.as_ref().is_some_and(|p| p.next_cursor.is_some()) { Target::PendingPage }
+            else { Target::OutsideView }
+        })
     }
+    pub fn refs_at(&self, hash: &str) -> impl Iterator<Item = &Reference> + ExactSizeIterator {
+        self.refs_by_hash.get(hash).map_or(&[][..], Vec::as_slice).iter()
+            .map(|&i| &self.page.as_ref().unwrap().refs[i])
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum HistoryKey { Up, Down, Home, End, Enter }
+impl HistoryKey {
+    pub fn parse(key: &str) -> Option<Self> {
+        Some(match key {
+            "up" => Self::Up,
+            "down" => Self::Down,
+            "home" => Self::Home,
+            "end" => Self::End,
+            "enter" | "space" => Self::Enter,
+            _ => return None,
+        })
+    }
+    pub fn target(self, selected: Option<usize>, count: usize) -> Option<usize> {
+        let last = count.checked_sub(1)?;
+        Some(match self {
+            Self::Up => selected.map_or(last, |i| i.saturating_sub(1)),
+            Self::Down => selected.map_or(0, |i| (i + 1).min(last)),
+            Self::Home => 0,
+            Self::End => last,
+            Self::Enter => selected.unwrap_or(0),
+        })
+    }
+}
+
+pub(super) fn reading_row(scroll_y: f32, count: usize) -> Option<(usize, f32)> {
+    if !scroll_y.is_finite() { return None; }
+    let distance = (-scroll_y).max(0.);
+    let index = (distance / ROW).floor() as usize;
+    (index < count).then(|| (index, distance - index as f32 * ROW))
 }
 
 #[derive(Default)]
 pub(super) struct Graph {
     pub rows: Vec<GraphRow>,
-    pub columns: usize,
     pub clipped: bool,
     frontier: Frontier,
 }
@@ -159,7 +254,7 @@ struct Frontier {
 }
 impl Frontier {
     fn lane_for(&self, hash: &str) -> Option<usize> {
-        self.lanes.iter().position(|lane| lane.as_ref().is_some_and(|lane| lane.hash == hash))
+        self.lanes.iter().position(|lane| lane.as_ref().is_some_and(|lane| &*lane.hash == hash))
     }
     fn vacant(&self) -> Option<usize> { self.lanes.iter().position(Option::is_none) }
     fn color(&mut self) -> usize {
@@ -168,106 +263,72 @@ impl Frontier {
         color
     }
 }
-struct Lane { hash: String, color: usize }
+struct Lane { hash: Rc<str>, color: usize }
 
 #[derive(Clone)]
 pub(super) struct GraphRow {
     pub lane: usize,
     pub color: usize,
     pub edges: Vec<Edge>,
+    pub clipped: bool,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum Edge {
-    Through(usize, usize),
+    Through { lane: usize, color: usize, target: Rc<str> },
     Incoming(usize, usize),
-    Parent { from: usize, to: usize, color: usize },
+    Parent { from: usize, to: usize, color: usize, target: Rc<str> },
+    Boundary,
 }
 
-fn layout(page: &HistoryPage, mut frontier: Frontier) -> Graph {
-    let mut graph = Graph::default();
-    let indices: BTreeMap<_, _> = page.commits.iter().enumerate().map(|(i, c)| (c.hash.as_str(), i)).collect();
-    let has_more = page.next_cursor.is_some();
-    if !has_more {
-        for slot in &mut frontier.lanes {
-            if slot.as_ref().is_some_and(|lane| !indices.contains_key(lane.hash.as_str())) { *slot = None; }
+impl Graph {
+    fn extend(&mut self, indices: &mut BTreeMap<Rc<str>, usize>, page: &HistoryPage) {
+        let frontier = &mut self.frontier;
+        let has_more = page.next_cursor.is_some();
+        let start = self.rows.len();
+        for (i, commit) in page.commits.iter().enumerate() {
+            indices.insert(Rc::from(commit.hash.as_str()), start + i);
         }
-    }
-    for (index, commit) in page.commits.iter().enumerate() {
-        let incoming = frontier.lane_for(&commit.hash);
-        let lane = incoming.or_else(|| frontier.vacant()).unwrap_or(LANES);
-        // The extra column is only for an untracked node; it never aliases a live lane.
-        graph.clipped |= lane == LANES;
-        let color = incoming.map(|i| frontier.lanes[i].as_ref().unwrap().color).unwrap_or_else(|| frontier.color());
-        let mut edges = Vec::new();
-        for (i, pending) in frontier.lanes.iter().enumerate() {
-            if let Some(pending) = pending {
-                edges.push(if Some(i) == incoming { Edge::Incoming(i, pending.color) } else { Edge::Through(i, pending.color) });
-                graph.columns = graph.columns.max(i + 1);
+        if !has_more {
+            for slot in &mut frontier.lanes {
+                if slot.as_ref().is_some_and(|lane| !indices.contains_key(&*lane.hash)) { *slot = None; }
             }
         }
-        if let Some(i) = incoming { frontier.lanes[i] = None; }
-        // Keep holes: pending lanes retain their column and color across page boundaries.
-        for (parent_index, parent) in commit.parents.iter().enumerate() {
-            if indices.get(parent.as_str()).map_or(!has_more, |&i| i <= index) { continue; }
-            let target = if let Some(i) = frontier.lane_for(parent) {
-                i
-            } else {
-                let free = if parent_index == 0 && lane < LANES { Some(lane) } else { frontier.vacant() };
-                let Some(i) = free else { graph.clipped = true; continue; };
-                let color = if parent_index == 0 { color } else { frontier.color() };
-                frontier.lanes[i] = Some(Lane { hash: parent.clone(), color });
-                i
-            };
-            let color = frontier.lanes[target].as_ref().unwrap().color;
-            edges.push(Edge::Parent { from: lane, to: target, color });
-            graph.columns = graph.columns.max(target + 1);
+        for commit in &page.commits {
+            let incoming = frontier.lane_for(&commit.hash);
+            // Overflow never uses a column that carries a different commit.
+            let lane = incoming.or_else(|| frontier.vacant()).unwrap_or(LANES);
+            let mut clipped = lane == LANES;
+            let color = incoming.map(|i| frontier.lanes[i].as_ref().unwrap().color).unwrap_or_else(|| frontier.color());
+            let mut edges = Vec::new();
+            for (i, pending) in frontier.lanes.iter().enumerate() {
+                if let Some(pending) = pending {
+                    edges.push(if Some(i) == incoming { Edge::Incoming(i, pending.color) } else {
+                        Edge::Through { lane: i, color: pending.color, target: pending.hash.clone() }
+                    });
+                }
+            }
+            if let Some(i) = incoming { frontier.lanes[i] = None; }
+            for (parent_index, parent) in commit.parents.iter().enumerate() {
+                if !has_more && !indices.contains_key(parent.as_str()) {
+                    edges.push(Edge::Boundary);
+                    continue;
+                }
+                let target = if let Some(i) = frontier.lane_for(parent) { i } else {
+                    let free = if parent_index == 0 && lane < LANES { Some(lane) } else { frontier.vacant() };
+                    let Some(i) = free else { clipped = true; continue; };
+                    let color = if parent_index == 0 { color } else { frontier.color() };
+                    frontier.lanes[i] = Some(Lane { hash: Rc::from(parent.as_str()), color });
+                    i
+                };
+                let target_lane = frontier.lanes[target].as_ref().unwrap();
+                edges.push(Edge::Parent { from: lane, to: target, color: target_lane.color, target: target_lane.hash.clone() });
+            }
+            self.clipped |= clipped;
+            self.rows.push(GraphRow { lane, color, edges, clipped });
         }
-        graph.columns = graph.columns.max(lane + 1);
-        graph.rows.push(GraphRow { lane, color, edges });
     }
-    graph.frontier = frontier;
-    graph
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn commit(id: &str, parents: &[&str]) -> Commit {
-        Commit { hash: id.repeat(40), parents: parents.iter().map(|p| p.repeat(40)).collect(),
-            subject: String::new(), author: String::new(), authored_at: "2026-01-01T00:00:00Z".into() }
-    }
-    fn page(commits: Vec<Commit>, next_cursor: Option<Cursor>) -> HistoryPage {
-        HistoryPage { root: "/repo".into(), revision: "e".repeat(64), head: Some("a".repeat(40)),
-            current_branch: Some("main".into()), commits, refs: vec![], next_cursor }
-    }
-
-    #[test]
-    fn merge_lanes_continue_across_pages_without_retaining_old_detail() {
-        let cursor = || Cursor { revision: "e".repeat(64), offset: PAGE_SIZE as u64 };
-        let mut newer = vec![commit("a", &["b", "c"])];
-        newer.extend((0..PAGE_SIZE - 1).map(|i| Commit { hash: format!("d{i:039x}"), ..commit("d", &[]) }));
-        let mut view = ViewedHistory::default();
-        view.publish(page(newer, Some(cursor())), None);
-        assert_eq!(view.select(&"a".repeat(40)), Some(0));
-        let older = page(vec![commit("b", &["d"]), commit("c", &["d"]), commit("d", &[])], None);
-        assert!(older.continues(view.page.as_ref().unwrap(), &cursor()));
-        view.publish(older, Some(&cursor()));
-        assert!(view.selected().is_none());
-        assert_eq!(view.graph.rows.iter().map(|r| r.lane).collect::<Vec<_>>(), vec![0, 1, 0]);
-        assert!(view.graph.rows[1].edges.iter().any(|e| matches!(e, Edge::Parent { from: 1, to: 0, .. })));
-        assert!(view.graph.rows[2].edges.iter().all(|e| !matches!(e, Edge::Parent { .. })));
-    }
-
-    #[test]
-    fn pagination_rejects_a_changed_ref_snapshot() {
-        let next = Cursor { revision: "e".repeat(64), offset: PAGE_SIZE as u64 };
-        let first = page(vec![commit("a", &["b"])], Some(next));
-        let cursor = first.next_cursor.as_ref().unwrap();
-        let mut second = page(vec![commit("b", &[])], None);
-        assert!(second.continues(&first, cursor));
-        second.refs.push(Reference { name: "v1".into(), full_name: "refs/tags/v1".into(),
-            hash: "b".repeat(40), kind: RefKind::Tag });
-        assert!(!second.continues(&first, cursor));
-    }
-}
+#[path = "p4_git_history_tests.rs"]
+mod tests;

@@ -24,7 +24,8 @@ async function fixture(path = 'file') {
   const runner = { run: vi.fn(async (_id: string, spec: CommandSpec, emit: (chunk: CommandChunk) => void) => {
     const command = spec.args.find(a => ['config', 'rev-parse', 'worktree', 'status', 'ls-files', 'for-each-ref'].includes(a))
     let text = ''
-    if (command === 'rev-parse') text = spec.args.includes('--git-path') ? `${cwd}/.git/index\n` : `${cwd}\n`
+    if (command === 'rev-parse') text = spec.args.includes('--git-path') ? `${cwd}/.git/index\n`
+      : spec.args.includes('--absolute-git-dir') ? `${cwd}/.git\n` : `${cwd}\n`
     else if (command === 'worktree') text = `worktree ${cwd}\0HEAD ${'a'.repeat(40)}\0branch refs/heads/main\0\0`
     else if (command === 'ls-files' && !spec.args.includes('--stage') && !spec.args.includes('--ignored')) text = `${path}\0`
     emit({ stream: 'stdout', text })

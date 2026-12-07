@@ -1,7 +1,7 @@
 //! Retained P4 model settings. Auth belongs to an independently mounted global
 //! owner/panel; this session-scoped panel never renders or retains auth secrets.
 use std::{cell::Cell, rc::Rc};
-use gpui::{div, prelude::*, px, rgb, Context, Entity, EventEmitter, FocusHandle, Role, ScrollHandle, Subscription, Window};
+use gpui::{div, prelude::*, px, rgb, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Pixels, Role, ScrollHandle, Subscription, Window};
 use gpui_base::{actions::{Cancel, SelectDown, SelectUp}, input::{InputAccessibility, InputEvent, InputState}, Popup, Select};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -163,9 +163,10 @@ fn confirms(request: &BusinessRequest, snapshot: &Snapshot) -> bool {
 
 pub struct ModelsPanel {
     provider_settings: bool,
+    topbar_inset: Pixels,
     header: Option<Box<dyn Fn() -> gpui::AnyElement>>,
     state: BusinessPanelState, palette: NativePalette, snapshot: Option<Snapshot>,
-    message: String, menu: Option<Picker>, highlighted: usize, focus: [FocusHandle; 6], menu_scroll: ScrollHandle,
+    error: Option<&'static str>, menu: Option<Picker>, highlighted: usize, focus: [FocusHandle; 6], menu_scroll: ScrollHandle,
     catalog_choice: Option<(String, String, String)>,
     staged: Option<(&'static str, Value, String)>,
     pending: Option<BusinessRequest>, stamp: Rc<()>, fresh: bool,
@@ -174,9 +175,15 @@ pub struct ModelsPanel {
 impl EventEmitter<BusinessRequest> for ModelsPanel {}
 impl ModelsPanel {
     pub fn can_dispatch(&self, request: &BusinessRequest) -> bool { self.state.can_dispatch(request) }
+    pub fn settings_composing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.provider_settings || !self.state.scope().active || self.state.busy() || !self.fresh
+            || self.snapshot.as_ref().is_none_or(|snapshot| snapshot.subagents.is_none()) { return false; }
+        self.limits.iter().flatten().any(|editor| editor.input.focus_handle(cx).is_focused(window)
+            && editor.input.update(cx, |input, cx| input.marked_text_range(window, cx).is_some()))
+    }
     pub fn new(tickets: Rc<Cell<u64>>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self { provider_settings: false, header: None, state: BusinessPanelState::new("models", tickets), palette: NativePalette::default(), snapshot: None,
-            message: "显式刷新读取固定 SDK 与模型配置目录".into(), menu: None, highlighted: 0, focus: std::array::from_fn(|_| cx.focus_handle()), menu_scroll: ScrollHandle::default(), catalog_choice: None,
+        Self { provider_settings: false, topbar_inset: px(0.), header: None, state: BusinessPanelState::new("models", tickets), palette: NativePalette::default(), snapshot: None,
+            error: None, menu: None, highlighted: 0, focus: std::array::from_fn(|_| cx.focus_handle()), menu_scroll: ScrollHandle::default(), catalog_choice: None,
             staged: None, pending: None, stamp: Rc::new(()), fresh: false, limits: None }
     }
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
@@ -184,7 +191,7 @@ impl ModelsPanel {
             // Clear display on every owner/selection incarnation, preserving true pending.
             self.staged = None;
             self.stamp = Rc::new(()); self.fresh = false; self.limits = None;
-            self.snapshot = None; self.menu = None; self.catalog_choice = None; self.message = "点击刷新读取当前所属设置".into();
+            self.snapshot = None; self.menu = None; self.catalog_choice = None; self.error = None;
             self.state.set_scope(scope); cx.notify();
         }
     }
@@ -201,12 +208,18 @@ impl ModelsPanel {
         self
     }
     pub fn set_palette(&mut self, palette: NativePalette, cx: &mut Context<Self>) { self.palette = palette; cx.notify(); }
+    pub fn set_topbar_inset(&mut self, inset: Pixels, cx: &mut Context<Self>) {
+        if self.topbar_inset == inset { return; }
+        self.topbar_inset = inset;
+        cx.notify();
+    }
     pub fn receive(&mut self, response: &Response, cx: &mut Context<Self>) {
         if let Some(reply) = self.state.receive(response) {
             let pending = self.pending.take();
             if reply.current {
                 self.fresh = false;
-                if reply.error { self.message = "结果未确认；保留上次结果，请显式刷新".into(); }
+                self.error = None;
+                if reply.error { self.error = Some("结果未确认；保留上次结果，请显式刷新"); }
                 else if reply.operation == "setSubagentSettings" {
                     let confirmed = serde_json::from_value::<Subagents>(reply.payload).ok().filter(|settings| {
                         pending.as_ref().is_some_and(|p| confirms_limits(&p.params["args"], settings))
@@ -215,8 +228,7 @@ impl ModelsPanel {
                         snapshot.subagents = Some(settings);
                         self.limits = None;
                         self.fresh = true;
-                        self.message = "子代理数值已保存；下一批生效".into();
-                    } else { self.message = "子代理数值保存未确认；请刷新".into(); }
+                    } else { self.error = Some("子代理数值保存未确认；请刷新"); }
                 }
                 else if let Some(mut snapshot) = serde_json::from_value::<Snapshot>(reply.payload).ok()
                     .filter(|s| valid_snapshot(s) && pending.as_ref().is_some_and(|p| confirms(p, s))
@@ -243,8 +255,7 @@ impl ModelsPanel {
                     args["modelOffset"] = json!(next);
                     self.snapshot = Some(snapshot);
                     if continue_models { self.request("pageSnapshot", args, cx); }
-                    self.message = if reply.operation == "snapshot" || reply.operation == "pageSnapshot" { "已读取所属元数据页" } else { "已保存并读取所属结果" }.into();
-                } else { self.message = "模型设置回执格式无效".into(); }
+                } else { self.error = Some("模型设置回执格式无效"); }
             }
             cx.notify();
         }
@@ -254,14 +265,15 @@ impl ModelsPanel {
         let current = self.pending.as_ref().is_some_and(|p| self.state.can_dispatch(p));
         self.pending = None;
         self.state.rejected(ticket);
-        if !current { cx.notify(); return; } self.message = "请求未进入传输，可显式重试".into(); cx.notify();
+        if current { self.error = Some("请求未进入传输，可显式重试"); }
+        cx.notify();
     }
     pub fn owner_closed(&mut self, epoch: u64, cx: &mut Context<Self>) {
         self.state.owner_closed(epoch);
         if !self.state.busy() { self.pending = None; }
         if self.state.scope().epoch == epoch {
             self.set_scope(BusinessScope { active: false, ..self.state.scope().clone() }, cx);
-            self.message = "所属连接已关闭".into();
+            self.error = Some("所属连接已关闭");
         }
         cx.notify();
     }
@@ -273,7 +285,7 @@ impl ModelsPanel {
             && self.snapshot.as_ref().and_then(|s| s.subagents.as_ref()).is_none() { return; }
         if let Some(request) = self.state.request(operation, args) {
             self.stamp = Rc::new(()); self.pending = Some(request.clone());
-            self.message = "正在等待实际操作收口…".into(); cx.emit(request); cx.notify();
+            self.error = None; cx.emit(request); cx.notify();
         }
     }
     fn choose(&mut self, picker: Picker, value: Value, cx: &mut Context<Self>) {
@@ -421,17 +433,23 @@ impl Render for ModelsPanel {
         let stamp = self.stamp.clone();
         let active = self.state.scope().active && !self.state.busy();
         let editable = active && self.fresh;
-        let mut body = div().id("p4-models-panel").size_full().overflow_y_scroll().p_3().flex().flex_col().gap_2().text_color(rgb(c.text))
+        let scroller = div().id("p4-models-panel").size_full().flex().flex_col().overflow_y_scroll().text_color(rgb(c.text));
+        let topbar_inset = self.topbar_inset;
+        let finish = |body| scroller.child(panel_style::scroll_body(topbar_inset, body));
+        let mut body = div().p_3().flex().flex_col().gap_2()
             .child(div().text_size(px(16.)).child(if self.provider_settings { "提供商" } else { "模型" }))
             .children(self.header.as_ref().filter(|_| self.provider_settings).map(|header| div().flex_shrink_0().child(header())))
             .child(controls::button("p4-models-refresh", if self.provider_settings { "刷新提供商目录" } else { "刷新本地模型目录" }, self.palette).disabled(!active)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if Rc::ptr_eq(&this.stamp, &stamp) { this.request("snapshot", json!({}), cx); }
-                })))
-            .child(div().text_size(px(12.)).text_color(rgb(c.muted)).child(self.message.clone()));
+                })));
+        if let Some(error) = self.error {
+            body = body.child(div().text_size(px(12.)).text_color(rgb(c.muted)).child(error));
+        }
         if let Some(snapshot) = self.snapshot.clone() {
-            let enabled = snapshot.availability == "available" && snapshot.backend_id.is_some() && editable;
-            if !enabled && self.state.scope().target.is_some() {
+            let runtime_available = snapshot.availability == "available";
+            let enabled = runtime_available && snapshot.backend_id.is_some() && editable;
+            if !runtime_available && self.state.scope().target.is_some() {
                 body = body.child("所属运行时 unavailable · 目录仍可只读浏览；主模型变更需现存空闲运行时");
             }
             let page = &snapshot.pagination;
@@ -476,7 +494,7 @@ impl Render for ModelsPanel {
             } else { body = body.child(format!("本地模型目录 {} · 保留已保存设置", snapshot.catalog_availability)); }
             if self.state.scope().target.is_some() {
                 let models = snapshot.models.iter().filter(|model| model.visible).map(|m| Choice { label: m.label(), value: json!({"provider":m.provider,"id":m.id,"transport":m.transport}) }).collect();
-                body = body.child(self.picker(Picker::Model, "p4-main-model", snapshot.selected.as_ref().map(Model::label).unwrap_or_else(|| "主会话模型待读取".into()), models, enabled, window, cx));
+                body = body.child(self.picker(Picker::Model, "p4-main-model", snapshot.selected.as_ref().map(Model::label).unwrap_or_else(|| "主会话模型".into()), models, enabled, window, cx));
                 let thinking = snapshot.thinking_levels.iter().map(|level| Choice { label: level.clone(), value: json!(level) }).collect();
                 body = body.child(self.picker(Picker::Thinking, "p4-main-thinking", format!("主会话思考：{}", snapshot.thinking.as_deref().unwrap_or("未知")), thinking, enabled, window, cx));
             }
@@ -512,12 +530,12 @@ impl Render for ModelsPanel {
                         }
                     })));
             }
-            if self.provider_settings { return body; }
+            if self.provider_settings { return finish(body); }
             body = body.child(div().text_size(px(14.)).child("子代理默认 · 下一批生效，选择即保存"));
             let Some(settings) = &snapshot.subagents else {
                 self.limits = None;
-                return body.child(div().text_size(px(12.)).text_color(rgb(c.muted))
-                    .child("子代理设置读取不可用 · 保留原配置，可显式刷新重读"));
+                return finish(body.child(div().text_size(px(12.)).text_color(rgb(c.muted))
+                    .child("子代理设置读取不可用 · 保留原配置，可显式刷新重读")));
             };
             if snapshot.subagent_models_availability != "available" { body = body.child("子模型目录 unavailable · 已保存默认值保留"); }
             // Independent unfiltered catalog, including hidden providers.
@@ -550,7 +568,7 @@ impl Render for ModelsPanel {
                     }
                 })));
         }
-        body
+        finish(body)
     }
 }
 

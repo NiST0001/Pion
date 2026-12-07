@@ -125,7 +125,7 @@ describe('native P4 source session leases', () => {
       effect: { effectId: 'private-effect', adoptedTarget: { cwd, sessionPath: second, sessionId: 'fresh-sdk-id', selectionRevision: 2 } } }))
     const capture = vi.fn((_op: unknown, _args: unknown, _context: unknown, guard: () => void) => { guard(); return { invoke } })
     const record = vi.fn()
-    const source: NativeP4SessionSourcePort = { mutations: ['copy', 'fork', 'revert', 'rename'], capture, record,
+    const source: NativeP4SessionSourcePort = { mutations: ['copy', 'fork', 'revert', 'rename', 'delete'], capture, record,
       forkPoints: vi.fn(async () => ({ points: [{ entryId: 'real-entry', preview: 'same text' }, { entryId: 'other-real-entry', preview: 'same text' }], leafId: 'real-leaf' })) }
     return { ...fixture(undefined, source, rewind), source, invoke, capture, record }
   }
@@ -223,6 +223,36 @@ describe('native P4 source session leases', () => {
     f.listSessions.mockImplementationOnce(async () => { current = false; return [{ cwd, path }] })
     await expect(f.domain.execute('copy', intent, { ...context(), assertCurrent() { if (!current) throw new Error('ABA owner'); } })).rejects.toThrow('ABA')
     expect(f.capture).not.toHaveBeenCalled(); expect(f.invoke).not.toHaveBeenCalled()
+  })
+  it('returns the missing-session refusal before capture and admits a fresh explicit retry', async () => {
+    const f = sourceFixture(); const ctx = context()
+    const business = createNativeBusinessService({ domains: [f.domain], ownerId: ctx.ownerId,
+      assertCurrent: ctx.assertCurrent, assertTarget: ctx.assertCurrent })
+    const copy = (intentRevision: number) => business.request(JSON.stringify({ domain: 'sessions', operation: 'copy',
+      target: ctx.target, args: intent, intentRevision }))
+    f.listSessions.mockResolvedValueOnce([{ cwd, path: second }])
+    expect((await copy(1)).payload).toEqual({ operation: 'copy', phase: 'pre-mutation-rejected',
+      selectionEpoch: intent.selectionEpoch, selectionIntent: intent.selectionIntent, displayCurrent: true,
+      warning: 'Selected session is absent from exact-cwd discovery' })
+    expect(f.capture).not.toHaveBeenCalled()
+    expect(f.record).not.toHaveBeenCalled()
+    expect(business.operationPending).toBe(false)
+    expect((await copy(2)).payload).toMatchObject({ phase: 'accepted' })
+    expect(f.invoke).toHaveBeenCalledTimes(1)
+  })
+  it('projects the rewind refusal without altering resource failures or invoking delete', async () => {
+    const warning = 'Resolve the retained rewind recovery before moving or deleting its session'
+    const closeError = new Error('Draft FD close unknown')
+    const assertNoRecovery = vi.fn<NonNullable<NativeP4SessionsPorts['rewind']>['assertNoRecovery']>()
+      .mockRejectedValueOnce(new Error(warning)).mockRejectedValueOnce(closeError)
+    const f = sourceFixture({ assertNoRecovery, retire: vi.fn(), execute: vi.fn() })
+    expect(await f.domain.execute('delete', intent, context())).toEqual({ operation: 'delete', phase: 'pre-mutation-rejected',
+      selectionEpoch: intent.selectionEpoch, selectionIntent: intent.selectionIntent, displayCurrent: true, warning })
+    await expect(f.domain.execute('delete', intent, context())).rejects.toBe(closeError)
+    expect(f.capture).not.toHaveBeenCalled()
+    expect(f.invoke).not.toHaveBeenCalled()
+    expect(f.record).not.toHaveBeenCalled()
+    expect(await f.domain.execute('copy', intent, context())).toMatchObject({ phase: 'accepted' })
   })
   it('retains an accepted fact after retirement and holds shutdown until the actual invoke resolves', async () => {
     const f = sourceFixture()

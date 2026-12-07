@@ -1,5 +1,5 @@
 //! Smooth discrete wheel input against retained native viewport offsets.
-use std::{cell::RefCell, rc::Rc, time::Instant};
+use std::{cell::{Cell, RefCell}, rc::Rc, time::Instant};
 
 use gpui::{
     App, Bounds, Canvas, DispatchPhase, Hitbox, HitboxBehavior, HitboxId, IntoElement,
@@ -157,6 +157,33 @@ impl Motion {
 fn vertical_delta(delta: Point<Pixels>, editor: bool) -> Pixels {
     // Match a native Div with only vertical overflow scrolling enabled.
     if !editor && delta.y == px(0.) { delta.x } else { delta.y }
+}
+
+/// Isolate a composite overlay without stealing its children's wheel offer.
+/// The front witness includes its inherited clip and sits above even occluding
+/// children. Register the handler behind those children for Bubble ordering.
+pub(crate) fn wheel_boundary<F: Fn() + 'static>(handoff: F)
+    -> (impl IntoElement + use<F>, impl IntoElement + use<F>) {
+    let front = Rc::new(Cell::new(None::<HitboxId>));
+    let witness = front.clone();
+    let handoff = Rc::new(handoff);
+    let listener = canvas(|_, _, _| (), move |_, _, window, _| {
+        let Some(hitbox) = witness.get() else { return; };
+        let handoff = handoff.clone();
+        window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
+            if !hitbox.should_handle_scroll(window) || gpui_base::active_focus_trap(window, cx).is_some() { return; }
+            match phase {
+                DispatchPhase::Capture => handoff(),
+                DispatchPhase::Bubble => cx.stop_propagation(),
+            }
+        });
+    }).absolute().inset_0();
+    let witness = canvas(move |bounds, window, _| {
+        let visible = bounds.intersect(&window.content_mask().bounds);
+        front.set((visible.size.width > px(0.) && visible.size.height > px(0.))
+            .then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal).id));
+    }, |_, _, _, _| {}).absolute().inset_0();
+    (listener, witness)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

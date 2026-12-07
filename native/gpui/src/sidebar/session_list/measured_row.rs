@@ -23,10 +23,16 @@ pub(super) struct MeasuredRow {
     pub button_x: f32,
     pub button_width: Option<f32>,
     pub glass: Option<RowGlass>,
-    pub menu: Option<(gpui::Entity<SidebarView>, Row)>,
+    pub action: Option<RowAction>,
     pub height: f32,
     pub offset: [f32; 2],
     pub enabled: bool,
+}
+
+pub(super) struct RowAction {
+    pub owner: gpui::Entity<SidebarView>,
+    pub row: Row,
+    pub menu: bool,
 }
 
 /// Test the displaced full button against both the inherited clip and the
@@ -163,32 +169,37 @@ impl MeasuredRow {
             .when(enabled, |b| b.cursor_pointer())
             .when(!enabled, |b| b.role(None::<Role>));
         let mut child = button.when(enabled, |button| {
-            let Some((owner, row)) = self.menu else { return button; };
+            let Some(RowAction { owner, row, menu }) = self.action else { return button; };
             let keyboard_anchor = point(visible.left() + px(12.), visible.bottom());
-            let mouse_owner = owner.clone();
             let mouse_row = row.clone();
-            button.capture_any_mouse_down(move |event, window, cx| {
-                mouse_owner.update(cx, |view, cx| {
-                    if event.button == gpui::MouseButton::Right && visible.contains(&event.position) {
-                        view.open_row_menu(&mouse_row, event.position, window, cx);
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    } else if visible.contains(&event.position) {
-                        view.guard_row_press(&mouse_row, event, window, cx);
-                    }
-                });
-            }).on_key_down(move |event, window, cx| {
+            let click_row = row.clone();
+            button.capture_any_mouse_down(window.listener_for(&owner, move |view, event: &gpui::MouseDownEvent, window, cx| {
+                if !visible.contains(&event.position) { return; }
+                if menu && event.button == gpui::MouseButton::Right {
+                    view.row_press = None;
+                    view.open_row_menu(&mouse_row, event.position, window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                } else {
+                    view.guard_row_press(&mouse_row, event, window, cx);
+                }
+            })).on_click(window.listener_for(&owner, move |view, event, window, cx| {
+                view.activate_measured_row(&click_row, visible, event, window, cx);
+            })).when(menu, |button| button.on_key_down(move |event, window, cx| {
                 let stroke = &event.keystroke;
                 if !event.is_held && !event.prefer_character_input && !stroke.modifiers.modified()
                     && !stroke.modifiers.function
                     && ((stroke.modifiers.shift && stroke.key == "f10")
                         || (!stroke.modifiers.shift && matches!(stroke.key.as_str(), "menu" | "contextmenu")))
-                    && owner.update(cx, |view, cx| view.open_row_menu(&row, keyboard_anchor, window, cx))
+                    && owner.update(cx, |view, cx| {
+                        view.row_press = None;
+                        view.open_row_menu(&row, keyboard_anchor, window, cx)
+                    })
                 {
                     window.prevent_default();
                     cx.stop_propagation();
                 }
-            })
+            }))
         }).w(button_bounds.size.width).into_any_element();
         let mut presentation = self.presentation.map(IntoElement::into_any_element);
         window.with_content_mask(aperture.clone(), |window| {

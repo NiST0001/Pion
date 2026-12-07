@@ -1,5 +1,6 @@
+import { isUtf8 } from 'node:buffer'
 import { createHash, randomUUID } from 'node:crypto'
-import { access, lstat, mkdir, readFile, readlink, rename, rm, writeFile } from 'node:fs/promises'
+import { access, lstat, mkdir, open, readFile, readlink, rename, rm, writeFile, type FileHandle } from 'node:fs/promises'
 import { constants as fsConstants, createReadStream } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import type { HostEventSink } from '../host/event-sink'
@@ -9,6 +10,7 @@ import { getGitCommitTree } from './git/commit-tree'
 import type {
   GitCommitResult,
   GitConflictContent,
+  GitConflictStageMode,
   GitDiffScope,
   GitFileDiff,
   GitFileStatus,
@@ -33,6 +35,29 @@ export { parsePorcelainV2, parseUnifiedDiff } from './git/parsers'
 export type { ParsedDiff } from './git/parsers'
 
 const SNAPSHOT_CHANNEL = IPC_EVENTS.GitSnapshot
+
+interface NativeConflictFilesystem {
+  writeContent(root: string, path: string, content: string): Promise<void>
+  removeMissingSide(root: string, path: string): Promise<void>
+}
+export type ConflictPreview = { bytes?: Buffer; binary?: boolean; truncated?: boolean }
+type NativeConflictWorkingRead = (root: string, path: string) => Promise<ConflictPreview>
+
+function conflictStageMode(mode: string): GitConflictStageMode {
+  return mode === '100644' || mode === '100755' || mode === '120000' || mode === '160000' ? mode : 'unsupported'
+}
+
+export async function readGitConflictBytes(file: FileHandle, size: number): Promise<Buffer> {
+  const bytes = Buffer.allocUnsafe(size + 1)
+  let used = 0
+  while (used < bytes.length) {
+    const { bytesRead } = await file.read(bytes, used, bytes.length - used, used)
+    if (!bytesRead) break
+    used += bytesRead
+  }
+  if (used !== size) throw new Error('冲突工作文件已变化，请刷新')
+  return bytes.subarray(0, used)
+}
 
 // Wait for every started branch, including after an earlier branch fails.
 async function settleAll<T extends readonly unknown[]>(promises: { [K in keyof T]: Promise<T[K]> }): Promise<T> {
@@ -124,12 +149,13 @@ export class GitService {
     return this.admit(() => this.commitInternal(cwd, snapshotId, message, nativeGuard))
   }
 
-  readConflict(cwd: string, path: string): Promise<GitConflictContent> {
-    return this.admit(() => this.readConflictInternal(cwd, path))
+  readConflict(cwd: string, path: string, nativeReadWorking?: NativeConflictWorkingRead): Promise<GitConflictContent> {
+    return this.admit(() => this.readConflictInternal(cwd, path, nativeReadWorking))
   }
 
-  resolveConflict(cwd: string, snapshotId: string, path: string, strategy: 'ours' | 'theirs' | 'content', content?: string): Promise<GitWorkspaceSnapshot> {
-    return this.admit(() => this.resolveConflictInternal(cwd, snapshotId, path, strategy, content))
+  resolveConflict(cwd: string, snapshotId: string, path: string, strategy: 'ours' | 'theirs' | 'content', content?: string,
+    nativeFilesystem?: NativeConflictFilesystem): Promise<GitWorkspaceSnapshot> {
+    return this.admit(() => this.resolveConflictInternal(cwd, snapshotId, path, strategy, content, nativeFilesystem))
   }
 
   continueOperation(cwd: string, snapshotId: string): Promise<GitWorkspaceSnapshot> {
@@ -313,29 +339,43 @@ export class GitService {
     return { commit, summary: output, snapshot: await this.changedSnapshot(snapshot.root) }
   }
 
-  private async readConflictInternal(cwd: string, path: string): Promise<GitConflictContent> {
+  private async readConflictInternal(cwd: string, path: string, nativeReadWorking?: NativeConflictWorkingRead): Promise<GitConflictContent> {
     const snapshot = await this.getStatusInternal(cwd)
     const file = snapshot.files.find((candidate) => candidate.path === path && candidate.conflicted)
     if (!file) throw new Error('文件不再处于冲突状态')
     const target = safeRepoPath(snapshot.root, path)
     const stages = await this.readConflictStages(snapshot.root, path)
     const [base, ours, theirs, working] = await settleAll([
-      this.readStage(snapshot.root, 1, path, stages),
-      this.readStage(snapshot.root, 2, path, stages),
-      this.readStage(snapshot.root, 3, path, stages),
-      readFile(target).catch((error: unknown) => { if (isMissing(error)) return undefined; throw error })
+      this.previewConflictStage(snapshot.root, 1, path, stages.get(1)),
+      this.previewConflictStage(snapshot.root, 2, path, stages.get(2)),
+      this.previewConflictStage(snapshot.root, 3, path, stages.get(3)),
+      nativeReadWorking ? nativeReadWorking(snapshot.root, path) : this.previewConflictWorking(target)
     ])
-    const values = [base, ours, theirs, working].filter((value): value is Buffer => Boolean(value))
-    const specialMode = [...stages.values()].some((mode) => mode === '120000' || mode === '160000')
-    const binary = specialMode || values.some((value) => value.includes(0))
+    const parts = [base, ours, theirs, working]
+    const binary = parts.some(part => part.binary || (part.bytes && (part.bytes.includes(0) || !isUtf8(part.bytes))))
     return {
-      path,
-      base: binary ? undefined : base?.toString('utf8'),
-      ours: binary ? undefined : ours?.toString('utf8'),
-      theirs: binary ? undefined : theirs?.toString('utf8'),
-      working: binary ? undefined : working?.toString('utf8'),
-      binary
+      path, stages: { base: stages.has(1), ours: stages.has(2), theirs: stages.has(3) },
+      stageModes: { base: stages.get(1) ?? null, ours: stages.get(2) ?? null, theirs: stages.get(3) ?? null },
+      base: binary ? undefined : base.bytes?.toString('utf8'),
+      ours: binary ? undefined : ours.bytes?.toString('utf8'),
+      theirs: binary ? undefined : theirs.bytes?.toString('utf8'),
+      working: binary ? undefined : working.bytes?.toString('utf8'),
+      binary, truncated: parts.some(part => part.truncated)
     }
+  }
+
+  private async previewConflictWorking(target: string): Promise<ConflictPreview> {
+    const stat = await lstat(target).catch((error: unknown) => { if (isMissing(error)) return undefined; throw error })
+    if (!stat) return {}
+    if (!stat.isFile()) return { binary: true }
+    if (stat.size > MAX_CONFLICT_TEXT) return { truncated: true }
+    const file = await open(target, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
+    try {
+      const opened = await file.stat()
+      if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) throw new Error('冲突工作文件已变化，请刷新')
+      if (opened.size > MAX_CONFLICT_TEXT) return { truncated: true }
+      return { bytes: await readGitConflictBytes(file, opened.size) }
+    } finally { await file.close() }
   }
 
   private async resolveConflictInternal(
@@ -343,27 +383,39 @@ export class GitService {
     snapshotId: string,
     path: string,
     strategy: 'ours' | 'theirs' | 'content',
-    content?: string
+    content?: string,
+    nativeFilesystem?: NativeConflictFilesystem
   ): Promise<GitWorkspaceSnapshot> {
     const snapshot = await this.assertSnapshot(cwd, snapshotId)
     const file = snapshot.files.find((candidate) => candidate.path === path && candidate.conflicted)
     if (!file) throw new Error('文件不再处于冲突状态')
     const target = safeRepoPath(snapshot.root, path)
+    const stages = await this.readConflictStages(snapshot.root, path)
+    // The native write seam supports ordinary stages only. checkout-index may
+    // materialize a symlink as a regular file (e.g. core.symlinks=false).
+    if ([...stages.values()].some(mode => mode === '160000' || mode === 'unsupported'
+      || (mode === '120000' && (nativeFilesystem || strategy === 'content')))) {
+      throw new Error('此 Git 冲突阶段类型不支持在此解决')
+    }
     if (strategy === 'content') {
       if (typeof content !== 'string') throw new Error('缺少冲突解决内容')
-      const temp = `${target}.${randomUUID()}.pion-merge`
-      await mkdir(dirname(target), { recursive: true })
-      await writeFile(temp, Buffer.from(content))
-      await rename(temp, target)
+      if (nativeFilesystem) await nativeFilesystem.writeContent(snapshot.root, path, content)
+      else {
+        const temp = `${target}.${randomUUID()}.pion-merge`
+        await mkdir(dirname(target), { recursive: true })
+        await writeFile(temp, Buffer.from(content))
+        await rename(temp, target)
+      }
     } else {
       const stage = strategy === 'ours' ? 2 : 3
-      const stages = await this.readConflictStages(snapshot.root, path)
-      const bytes = await this.readStage(snapshot.root, stage, path, stages)
-      if (bytes === undefined) {
-        await rm(target, { force: true })
+      const mode = stages.get(stage)
+      if (mode === undefined) {
+        if (nativeFilesystem) await nativeFilesystem.removeMissingSide(snapshot.root, path)
+        else await rm(target, { force: true })
       } else {
-        // checkout-index preserves executable and symlink modes; writing the
-        // stage bytes directly would turn a symlink conflict into a regular file.
+        await this.conflictStageSize(snapshot.root, stage, path)
+        // Git owns materialization (including executable mode or legacy
+        // symlink handling) independently of the text preview limit.
         await runGitBuffer(snapshot.root, ['checkout-index', '--force', `--stage=${stage}`, '--', path])
       }
     }
@@ -499,9 +551,9 @@ export class GitService {
     return aggregate.digest('hex')
   }
 
-  private async readConflictStages(root: string, path: string): Promise<Map<1 | 2 | 3, string>> {
+  private async readConflictStages(root: string, path: string): Promise<Map<1 | 2 | 3, GitConflictStageMode>> {
     const records = await runGitBuffer(root, ['ls-files', '--unmerged', '-z', '--', `:(literal)${path}`])
-    const stages = new Map<1 | 2 | 3, string>()
+    const stages = new Map<1 | 2 | 3, GitConflictStageMode>()
     for (const record of records.toString('utf8').split('\0')) {
       if (!record) continue
       const tab = record.indexOf('\t')
@@ -509,22 +561,27 @@ export class GitService {
       if (tab < 0 || !header || record.slice(tab + 1) !== path) throw new Error('Git 冲突索引记录无效，请刷新后重试')
       const stage = Number(header[2]) as 1 | 2 | 3
       if (stages.has(stage)) throw new Error('Git 冲突索引记录重复，请刷新后重试')
-      stages.set(stage, header[1])
+      stages.set(stage, conflictStageMode(header[1]))
     }
     if (stages.size === 0) throw new Error('文件不再处于冲突状态')
     return stages
   }
 
-  private async readStage(
-    root: string,
-    stage: 1 | 2 | 3,
-    path: string,
-    stages: ReadonlyMap<1 | 2 | 3, string>
-  ): Promise<Buffer | undefined> {
-    if (!stages.has(stage)) return undefined
-    const value = await runGitBuffer(root, ['show', `:${stage}:${path}`])
-    if (value.length > MAX_CONFLICT_TEXT) throw new Error('冲突文件超过 2 MiB 限制')
-    return value
+  private async conflictStageSize(root: string, stage: 1 | 2 | 3, path: string): Promise<number> {
+    const size = (await runGitBuffer(root, ['cat-file', '-s', `:${stage}:${path}`])).toString('utf8').trim()
+    if (!/^\d+$/.test(size) || !Number.isSafeInteger(Number(size))) throw new Error('Git 冲突对象大小无效')
+    return Number(size)
+  }
+
+  private async previewConflictStage(root: string, stage: 1 | 2 | 3, path: string, mode?: GitConflictStageMode): Promise<ConflictPreview> {
+    if (mode === undefined) return {}
+    if (mode === '160000' || mode === 'unsupported') return { binary: true }
+    const size = await this.conflictStageSize(root, stage, path)
+    if (mode === '120000') return { binary: true }
+    if (size > MAX_CONFLICT_TEXT) return { truncated: true }
+    const bytes = await runGitBuffer(root, ['show', `:${stage}:${path}`])
+    if (bytes.length !== size) throw new Error('Git 冲突对象已变化，请刷新')
+    return { bytes }
   }
 
   private async detectOperation(root: string): Promise<GitOperation> {

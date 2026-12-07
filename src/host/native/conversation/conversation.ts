@@ -30,6 +30,8 @@ export interface NativeConversationDependencies {
   /** The actual Bridge prompt/steer call reports invocation; local queue acceptance also owns input. */
   tracksSendInvocation?: boolean
   assertCurrent(): void
+  /** Publish host bookkeeping with the accepted logical intent before another request can change it. */
+  selectionAccepted?(intent: NativeConversationTarget, logicalSelectionChanged: boolean, viewEpoch: number | undefined): void
   executeCommand?(target: NativeConversationTarget, rawSlash: string, guard: () => void, clipboard?: NativeConversationParameters['conversation.send']['clipboard']): Promise<NativeP4CommandResult | null>
   /** Composition-only explicit Send preparation. Reuses Bridge's existing backend
    * startup/state synchronization; never expose as a general G1 method. */
@@ -41,11 +43,10 @@ export interface NativeConversationDependencies {
   prepareNew?(target: NativeConversationTarget, mode: 'build' | 'plan', assertCurrent: () => void): Promise<{
     info: SessionInfo; discard(): Promise<void>
   }>
-  /** Explicit existing-session activation; mark the first mutation boundary. */
-  prepareResume?(target: NativeExistingConversationTarget, assertCurrent: () => void, markInvoked: () => void, expectedLeafId?: string | null): Promise<SessionInfo>
-  /** Saved-source identity check before Resume or unbound Send. Keep this port
-   * preflight even though production Resume rechecks identity and the leaf at admission. */
-  validateTarget(target: NativeConversationTarget, assertCurrent: () => void): Promise<void>
+  /** Explicit existing-session activation, including the original startup Promise. */
+  prepareResume?(target: NativeExistingConversationTarget, assertCurrent: () => void): Promise<SessionInfo>
+  /** Source check for legacy Send ports without the combined switch/prepare path. */
+  validateTarget?(target: NativeConversationTarget, assertCurrent: () => void): Promise<void>
   resolveAttachments?(ids: string[], logical: NativeConversationTarget, actual: NativeConversationTarget, guard: () => void, messageLength: number): ImageContent[]
   resolveReferences?(ids: string[], logical: NativeConversationTarget, actual: NativeConversationTarget, guard: () => void, message: string): string
   rebindReferences?(logical: NativeConversationTarget, actual: NativeConversationTarget, guard: () => void, ids: readonly string[]): void
@@ -53,8 +54,8 @@ export interface NativeConversationDependencies {
   preparedTarget?(logical: NativeConversationTarget, actual: NativeConversationTarget, guard: () => void, ids: NativeInputIds): void
   attachmentsAccepted?(ids: string[], actual: NativeConversationTarget): void
 }
-type ModelRecovery = { target: NativeExistingConversationTarget; backendId: string; discard?: () => Promise<void> }
-type Selection = { intent: NativeConversationTarget; bound?: NativeConversationTarget; modelRecovery?: ModelRecovery; startUnknown?: boolean; generation: number; diagnostics?: NativeConversationDiagnostic[] }
+type ModelRecovery = { target: NativeExistingConversationTarget; backendId: string; staged?: true; discard?: () => Promise<void> }
+type Selection = { intent: NativeConversationTarget; bound?: NativeConversationTarget; modelRecovery?: ModelRecovery; generation: number; diagnostics?: NativeConversationDiagnostic[] }
 class Rejected extends Error {
   constructor(readonly code: NativeConversationErrorCode) { super(code) }
 }
@@ -77,7 +78,7 @@ const idle = (info: SessionInfo): boolean => {
 /** One service per private connection. Selection is pure intent; every SDK mutation
  * is explicit and retains its lane until the original Promise settles.
  * Lexical absolute paths are correlation, not filesystem/sandbox authority. */
-export function createNativeConversationService({ invoke, tracksSendInvocation = false, assertCurrent, prepare, captureSend, prepareNew, prepareResume, validateTarget, resolveAttachments, resolveReferences, rebindReferences, consumeReferences, preparedTarget, attachmentsAccepted, executeCommand }: NativeConversationDependencies) {
+export function createNativeConversationService({ invoke, tracksSendInvocation = false, assertCurrent, selectionAccepted, prepare, captureSend, prepareNew, prepareResume, validateTarget, resolveAttachments, resolveReferences, rebindReferences, consumeReferences, preparedTarget, attachmentsAccepted, executeCommand }: NativeConversationDependencies) {
   let selected: Selection | undefined
   const selectionChecks = new WeakMap<Selection, { generation: number; check: () => void }>()
   let revision = 0
@@ -106,7 +107,6 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
     discarded.add(cleanup)
     void cleanup.then(() => discarded.delete(cleanup))
   }
-  const quarantined = new Set<string>()
   // Existing Bridge rejects even a redundant mode.set while streaming. Reuse
   // only this exclusive lane's positively completed application on the same
   // real backend; a requested mode change still goes through Bridge admission.
@@ -149,7 +149,7 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       throw new Rejected('project-untrusted')
     }
   }
-  const verify = (value: unknown, target: NativeConversationTarget, backendId?: string, allowQuarantined = false): SessionInfo => {
+  const verify = (value: unknown, target: NativeConversationTarget, backendId?: string): SessionInfo => {
     const info = value as SessionInfo | null
     const live = info?.liveState
     if (!info || !live || typeof live.backendId !== 'string' || !live.backendId
@@ -160,27 +160,21 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       || (target.sessionId !== null && info.sessionId !== target.sessionId)
       || (target.sessionPath !== null && path(info.sessionFile) !== target.sessionPath)
       || (backendId !== undefined && live.backendId !== backendId)) throw new Rejected('scope-unverified')
-    if (!allowQuarantined && quarantined.has(live.backendId)) throw new Rejected('backend-quarantined')
     return info
   }
-  function select(target: NativeConversationTarget, check?: () => void): NativeConversationResponse {
+  function select(target: NativeConversationTarget, viewEpoch?: number): NativeConversationResponse {
     // Same revision is idempotent only for the identical frozen intent.
     // High-water never decreases, so A -> B -> A cannot revive an old lease.
     if (target.selectionRevision < revision || (target.selectionRevision === revision
-      && (check || !selected || !same(selected.intent, target)))) return response(target, 'not-sent', 'stale-selection')
-    if (check) {
-      check()
-      // A catalog click may only replace pure intent. In particular a staged
-      // Start owns a discard callback which can stop a writer/SDK process.
-      if (sending || aborting || externalMutation || discarded.size || selected?.modelRecovery?.discard) {
-        return response(target, 'not-sent', 'operation-pending')
-      }
-    }
-    if (target.selectionRevision > revision) {
+      && (!selected || !same(selected.intent, target)))) return response(target, 'not-sent', 'stale-selection')
+    const logicalSelectionChanged = target.selectionRevision > revision
+    if (logicalSelectionChanged) {
       revision = target.selectionRevision
       replaceSelection({ intent: target, generation: 0 })
     }
-    return response(selected?.bound ?? target, 'accepted')
+    selectionAccepted?.(target, logicalSelectionChanged, viewEpoch)
+    // Select acknowledges intent only. The existing selection still owns its backend binding.
+    return response(target, 'accepted')
   }
   const failure = (error: unknown): NativeConversationErrorCode => error instanceof Rejected ? error.code
     : error instanceof SdkHostPatchError ? 'sdk-host-patch-required' : 'preparation-failed'
@@ -194,11 +188,9 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
   }
 
   async function start(target: NativeConversationTarget, mode: 'build' | 'plan'): Promise<NativeConversationResponse> {
-    let selection: Selection | undefined
     try {
-      const draft = selection = match(target)
+      const draft = match(target)
       if (draft.bound || target.sessionPath !== null || target.sessionId !== null) throw new Rejected('scope-unverified')
-      if (draft.startUnknown) return response(target, 'unknown', 'preparation-failed')
       const info = await withExternalMutation(target, async guard => {
         await trusted(draft, draft.generation)
         guard()
@@ -212,20 +204,17 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
           const observed = verify(await prepare(recovery.target, guard, recovery.backendId), recovery.target, recovery.backendId)
           guard()
           if (observed.messageCount !== 0) throw new Rejected('scope-unverified')
-          if (!idle(observed)) throw new Rejected('operation-pending')
           return observed
         }
         if (!prepareNew) throw new Rejected('preparation-failed')
         const prepared = await prepareNew(target, mode, guard)
         try {
           const verified = verify(prepared.info, target)
-          if (verified.liveState!.cwd !== target.cwd || verified.sessionFile !== path(verified.sessionFile!)
-            || verified.liveState!.sessionPath !== verified.sessionFile || verified.messageCount !== 0) throw new Rejected('scope-unverified')
-          if (!idle(verified)) throw new Rejected('operation-pending')
+          if (verified.messageCount !== 0) throw new Rejected('scope-unverified')
           guard()
           draft.modelRecovery = {
-            target: Object.freeze({ ...target, cwd: verified.liveState!.cwd, sessionId: verified.sessionId, sessionPath: verified.sessionFile! }),
-            backendId: verified.liveState!.backendId, discard: prepared.discard
+            target: Object.freeze({ ...target, sessionId: verified.sessionId, sessionPath: path(verified.sessionFile!) }),
+            backendId: verified.liveState!.backendId, staged: true, discard: prepared.discard
           }
           return verified
         } catch (error) {
@@ -236,15 +225,13 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       return response(target, 'accepted', undefined, info)
     } catch (error) {
       if ((error as { closeUnknown?: boolean } | null)?.closeUnknown === true) {
-        if (selection) selection.startUnknown = true
         return response(target, 'unknown', 'preparation-failed')
       }
       return response(target, 'not-sent', failure(error))
     }
   }
 
-  async function resume(target: NativeExistingConversationTarget, expectedLeafId?: string | null): Promise<NativeConversationResponse> {
-    let invoked = false
+  async function resume(target: NativeExistingConversationTarget): Promise<NativeConversationResponse> {
     let selectionForDiagnostic: Selection | undefined
     let activity: { selection: Selection; operation: 'resume' } | undefined
     try {
@@ -255,24 +242,17 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       const info = await withExternalMutation(target, async guard => {
         diagnosticActivity = originalActivity
         await trusted(selection, generation)
+        const prepared = await prepareResume(target, guard)
         guard()
-        await validateTarget(target, guard)
-        guard()
-        const prepared = await prepareResume(target, guard, () => { guard(); invoked = true }, expectedLeafId)
-        // Once verified, acceptance belongs to the original operation. A new
-        // selection or a closed view merely prevents adopting that receipt.
-        if (prepared?.sessionFile !== target.sessionPath || prepared.liveState?.sessionPath !== target.sessionPath
-          || prepared.liveState?.cwd !== target.cwd) throw new Rejected('scope-unverified')
         const info = verify(prepared, target)
-        try { guard(); selection.bound = target } catch { /* display retired */ }
+        selection.bound = target
         return info
       })
       return response(target, 'accepted', undefined, info)
     } catch (error) {
-      const category = invoked ? 'resume-unknown' : failure(error)
-      const outcome = invoked ? 'unknown' : 'not-sent'
-      recordDiagnostic(selectionForDiagnostic, 'resume', outcome, category)
-      return response(target, outcome, category)
+      const category = failure(error)
+      recordDiagnostic(selectionForDiagnostic, 'resume', 'not-sent', category)
+      return response(target, 'not-sent', category)
     } finally {
       if (activity && diagnosticActivity === activity) diagnosticActivity = undefined
     }
@@ -312,7 +292,6 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       } finally { sending = false }
     }
     if (!p.message.trim() && !p.attachmentIds?.length && !p.referenceIds?.length) return response(target, 'not-sent', 'empty-message')
-    if (selection.startUnknown) return response(target, 'not-sent', 'backend-quarantined')
     if (sending || aborting || externalMutation || discarded.size) return response(target, 'not-sent', 'operation-pending')
     sending = true
     const generation = selection.generation
@@ -320,7 +299,6 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
     let invoked = false
     const recovery = selection.modelRecovery
     let actualTarget = selection.bound ?? recovery?.target ?? target
-    let backendId: string | undefined
     try {
       const ids = [...(p.attachmentIds ?? [])]
       const referenceIds = [...(p.referenceIds ?? [])]
@@ -335,19 +313,20 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       // An already adopted session has an active Bridge identity. Capture that
       // original Send path directly; re-preparing it would impose idle-only
       // mode/yolo setters and could restart a backend during ordinary input.
-      const sendLease = selection.bound && captureSend
-        ? await captureSend(selection.bound as NativeExistingConversationTarget, assertPreparedCurrent) : undefined
+      let switchedInfo: SessionInfo | undefined
+      if (!selection.bound && !recovery && actualTarget.sessionPath !== null && prepareResume) {
+        switchedInfo = verify(await prepareResume(actualTarget as NativeExistingConversationTarget, assertPreparedCurrent), actualTarget)
+        assertPreparedCurrent()
+      }
+      const sendLease = (selection.bound || switchedInfo) && captureSend
+        ? await captureSend(actualTarget as NativeExistingConversationTarget, assertPreparedCurrent) : undefined
       if (sendLease) {
         current(selection, generation)
         if (sendLease.mode !== p.mode) throw new Rejected('scope-unverified')
-      } else if (recovery) {
-        // This draft may have no persisted history yet. Verify its existing
-        // runtime before entering active-backend preparation; never reopen it.
-        const recoveredInfo = verify(await call(selection, generation, 'session.state', { target: actualTarget }), actualTarget, recovery.backendId)
-        if (!idle(recoveredInfo)) throw new Rejected('operation-pending')
-      } else {
+      } else if (!recovery && !switchedInfo) {
         if (actualTarget.sessionPath !== null) {
           assertPreparedCurrent()
+          if (!validateTarget) throw new Rejected('preparation-failed')
           await validateTarget(actualTarget, assertPreparedCurrent)
           assertPreparedCurrent()
         }
@@ -361,13 +340,11 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
           }
         }
       }
-      // Explicit preparation checks the active backend; the scoped state read
-      // above can also see background sessions and alone cannot admit dispatch.
-      const preparedInfo = sendLease?.info ?? (recovery ? await prepare(actualTarget, assertPreparedCurrent, recovery.backendId)
+      const preparedInfo = sendLease?.info ?? switchedInfo ?? (recovery ? await prepare(actualTarget, assertPreparedCurrent, recovery.backendId)
         : await prepare(actualTarget, assertPreparedCurrent))
-      const info = verify(preparedInfo, actualTarget, recovery?.backendId)
+      const info = verify(preparedInfo, actualTarget, recovery?.backendId ?? switchedInfo?.liveState?.backendId)
       assertPreparedCurrent()
-      backendId = info.liveState!.backendId
+      const backendId = info.liveState!.backendId
       const prepared: NativeExistingConversationTarget = Object.freeze({ ...target, sessionId: info.sessionId, sessionPath: path(info.sessionFile!) })
       actualTarget = prepared
       if (!sendLease) {
@@ -380,7 +357,6 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       await trusted(selection, generation)
       const liveInfo = verify(sendLease?.info ?? await call(selection, generation, 'session.state', { target: actualTarget }), actualTarget, backendId)
       current(selection, generation)
-      if (recovery && !idle(liveInfo)) throw new Rejected('operation-pending')
       sendMessage = resolveMessage()
       // Bridge's scoped get_state projection populates all three own fields,
       // even when the SDK has no selected model. Slash commands may run without one.
@@ -394,7 +370,7 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       }
       const images = resolveAttachments?.(ids, selection.intent, actualTarget, assertPreparedCurrent, Buffer.byteLength(sendMessage, 'utf8')) ?? []
       current(selection, generation)
-      const explicitPreparation = !!recovery?.discard
+      const explicitPreparation = recovery?.staged === true
       const bindMedia = () => {
         // Move only the media used by this invocation; other drafts can share the logical scope.
         preparedTarget?.(selection.intent, actualTarget, assertPreparedCurrent, { attachmentIds: ids, referenceIds })
@@ -404,18 +380,17 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
         bindMedia()
         selection.bound = actualTarget
         delete selection.modelRecovery
-      } else {
-        // Dispatch may have escaped. Keep exact identity for quarantine/abort,
-        // but never discard it or bind the logical draft on an unknown result.
-        delete recovery!.discard
       }
-      // Instrumented composition distinguishes Bridge admission from its actual
-      // prompt/steer invocation. Legacy ports keep the conservative boundary.
-      invoked = !(sendLease ? sendLease.tracksSendInvocation : tracksSendInvocation)
+      // Transfer disposal ownership only when original dispatch may have
+      // escaped; a pre-invocation failure still owns the unused draft lease.
       dispatching = true
       let accepted = false
-      const onInvoked = () => { invoked = true }
-      const onAccepted = () => { invoked = true; accepted = true }
+      const onInvoked = () => {
+        invoked = true
+        if (recovery?.staged) delete recovery.discard
+      }
+      const onAccepted = () => { onInvoked(); accepted = true }
+      if (!(sendLease ? sendLease.tracksSendInvocation : tracksSendInvocation)) onInvoked()
       try {
         if (sendLease) await sendLease.dispatch(p.kind, sendMessage, images, onAccepted, onInvoked)
         else await invoke(p.kind === 'queue' ? 'agent.queue' : 'agent.send', { message: sendMessage, ...(images.length ? { images } : {}),
@@ -439,7 +414,6 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       return response(actualTarget, 'accepted', undefined, liveInfo)
     } catch (error) {
       if (invoked) {
-        if (backendId) quarantined.add(backendId)
         recordDiagnostic(selection, 'send', 'unknown', 'dispatch-unknown')
         return response(actualTarget, 'unknown', 'dispatch-unknown')
       }
@@ -467,34 +441,28 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
     // First prepared Send deliberately keeps the draft unbound until the
     // dispatch receipt. Stop still needs the captured backend in that window.
     const recovery = selection.modelRecovery
-    const dispatchLease = recovery && !recovery.discard && (dispatching || quarantined.has(recovery.backendId)) ? recovery : undefined
+    const dispatchLease = recovery?.staged && (dispatching || !recovery.discard) ? recovery : undefined
     const actualTarget = selection.bound ?? dispatchLease?.target ?? target
     if (actualTarget.sessionPath === null) return response(target, 'not-sent', 'scope-unverified')
     aborting = true
     let invoked = false
-    let backendId: string | undefined
     try {
-      // Unknown dispatch blocks more input, while a positively matched abort
-      // remains available to request cleanup of that same backend.
-      const info = verify(await call(selection, generation, 'session.state', { target: actualTarget }), actualTarget, dispatchLease?.backendId, true)
-      backendId = info.liveState!.backendId
+      const info = verify(await call(selection, generation, 'session.state', { target: actualTarget }), actualTarget, dispatchLease?.backendId)
+      const backendId = info.liveState!.backendId
       current(selection, generation)
       invoked = true
       await invoke('agent.abort', { target: actualTarget, expectedBackendId: backendId })
       // Positive cleanup acceptance is an operation fact, independent of display retirement.
       return response(actualTarget, 'accepted')
     } catch (error) {
-      if (invoked) {
-        if (backendId) quarantined.add(backendId)
-        return response(actualTarget, 'unknown', 'dispatch-unknown')
-      }
+      if (invoked) return response(actualTarget, 'unknown', 'dispatch-unknown')
       return response(actualTarget, 'not-sent', failure(error))
     } finally { aborting = false }
   }
 
   /** Composition-only mutation lane. Selection may retire while the original
-   * Promise continues to exclude competing mutations. Callers with a captured
-   * backend lease can pass its ID to check quarantine even after draft binding. */
+   * Promise continues to exclude competing mutations. A caller's captured backend
+   * ID must match any staged draft lease. */
   function withExternalMutation<T>(target: NativeConversationTarget, work: (guard: () => void) => Promise<T>, expectedBackendId?: string | null): Promise<T> {
     owner()
     const normalized = normalize(target)
@@ -504,11 +472,7 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
     const generation = selection.generation
     if (sending || aborting || externalMutation) return Promise.reject(new Rejected('operation-pending'))
     if (recovery && expectedBackendId != null && expectedBackendId !== recovery.backendId) return Promise.reject(new Rejected('scope-unverified'))
-    const backendId = expectedBackendId ?? recovery?.backendId
-    const guard = () => {
-      current(selection, generation)
-      if (backendId !== undefined && quarantined.has(backendId)) throw new Rejected('backend-quarantined')
-    }
+    const guard = () => current(selection, generation)
     // Defer invocation until the slot is installed, including synchronous work.
     const priorCleanup = [...discarded]
     const original = Promise.resolve().then(async () => {
@@ -545,18 +509,14 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       else yoloApprovedBackends.delete(backendId)
     },
     withExternalMutation,
-    /** Queue promotion shares dispatch admission and quarantine, while Stop can
-     * still retire its generation and reach Bridge during the original Promise. */
-    async dispatchQueuedSend(backendId: string, assertSelected: () => void,
+    /** Queue promotion shares the actual dispatch slot. Stop may still retire
+     * its generation and reach Bridge during the original Promise. */
+    async dispatchQueuedSend(assertSelected: () => void,
       dispatch: (assertCurrent: () => void) => Promise<void>): Promise<void> {
-      const guard = () => {
-        assertSelected()
-        if (quarantined.has(backendId)) throw new QueuedMessageTargetError('Queue backend is quarantined')
-      }
-      guard()
+      assertSelected()
       if (sending || aborting || externalMutation || discarded.size) throw new QueuedMessageTargetError('Conversation mutation pending')
       sending = dispatching = true
-      try { await dispatch(guard) } finally { sending = dispatching = false }
+      try { await dispatch(assertSelected) } finally { sending = dispatching = false }
     },
     /** HOST-only synchronous takeover of a core/header-verified effect. Root
      * calls inside its empty-composer/epoch transaction; no SDK selection/start.
@@ -578,24 +538,6 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
     retire(): void { retired = true; replaceSelection() },
     /** Bridge stop must begin before waiting for work that may be blocked on SDK RPC. */
     async shutdownExternalMutations(): Promise<void> { await Promise.allSettled([externalMutation, ...discarded]) },
-    /** Capture even the initially blank selection and any generation/binding changes. */
-    captureSelection() {
-      owner()
-      const original = selected, generation = selected?.generation, bound = selected?.bound
-      return () => {
-        owner()
-        if (original !== selected || generation !== selected?.generation || bound !== selected?.bound) throw new Rejected('stale-selection')
-      }
-    },
-    /** Private synchronous invocation of the same select after catalog verification. */
-    selectVerifiedCatalog(rawParams: string, check: () => void): NativeConversationResponse {
-      owner()
-      const p = parseNativeConversationParams('conversation.select', rawParams)
-      if (p.catalogSource || !p.viewEpoch || !p.target.sessionPath) throw new Rejected('scope-unverified')
-      const target = normalize(p.target)
-      if (!same(target, p.target)) throw new Rejected('scope-unverified')
-      return select(target, check)
-    },
     /** Host-only selected identity; never metadata-create a client. */
     selectedTarget(): NativeConversationTarget | null { owner(); return selected ? { ...(selected.bound ?? selected.intent) } : null },
     /** Model-only access to a verified allocation. It leaves the draft and other scopes unbound. */
@@ -633,12 +575,13 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
     request(method: NativeConversationMethod, rawParams: unknown): Promise<NativeConversationResponse> {
       try {
         owner()
+        if (method === 'conversation.select') {
+          // Older peers still send catalogSource; selection only uses the ordinary intent and view epoch.
+          const p = parseNativeConversationParams(method, rawParams)
+          return Promise.resolve(select(normalize(p.target), p.viewEpoch))
+        }
         const p = parseNativeConversationParams(method, rawParams)
         const target = normalize(p.target)
-        if (method === 'conversation.select') {
-          if ((p as NativeConversationParameters['conversation.select']).catalogSource) throw new Rejected('scope-unverified')
-          return Promise.resolve(select(target))
-        }
         if (method === 'conversation.start') {
           if (!same(target, p.target)) return Promise.resolve(response(p.target, 'not-sent', 'scope-unverified'))
           return start(target, (p as NativeConversationParameters['conversation.start']).mode)
@@ -647,7 +590,7 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
           if (!same(target, p.target) || target.sessionPath === null || target.sessionId === null) {
             return Promise.resolve(response(p.target, 'not-sent', 'scope-unverified'))
           }
-          return resume(target as NativeExistingConversationTarget, (p as NativeConversationParameters['conversation.resume']).expectedLeafId)
+          return resume(target as NativeExistingConversationTarget)
         }
         if (method === 'conversation.abort') return abort(target)
         const work = send({ ...(p as NativeConversationParameters['conversation.send']), target })

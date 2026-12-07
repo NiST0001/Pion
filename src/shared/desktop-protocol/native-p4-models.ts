@@ -63,6 +63,17 @@ export function nativeModelText(value: unknown, max = 256): string {
   if (typeof value !== 'string' || !value.length || value.length > max || /[\s\u0000-\u001f\u007f]/u.test(value)) throw new Error('Invalid model identity')
   return value
 }
+/** Missing SDK metadata supplies no choices. Keep the order of valid levels;
+ * absent entries never become slider positions or submitted values. */
+export function nativeThinkingLevels(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  if (value.length > 32) throw new Error('Invalid thinking levels metadata')
+  const levels: string[] = []
+  for (const entry of value) {
+    try { levels.push(nativeModelText(entry, 64)) } catch { /* No choice for this entry. */ }
+  }
+  return levels
+}
 /** Optional SDK display metadata; spaces are valid and identity is separate. */
 export function nativeModelDisplayName(value: unknown): string | undefined {
   if (typeof value === 'string' && value.length && value.length <= 256 && !/[\u0000-\u001f\u007f-\u009f]/u.test(value)) return value

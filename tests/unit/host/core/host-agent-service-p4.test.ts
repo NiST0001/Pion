@@ -131,9 +131,12 @@ it('retires catalog publication and waits for the actual metadata read and catal
   } finally { metadata.resolve({ source: 'fixed-sdk-builtin-and-models-json', providers: [], models: [] }); catalogClose.resolve(); await h.service.shutdown() }
 })
 
-it('strictly exposes a single business route and keeps all business outside the eight-method readonly gate', async () => {
+it('strictly exposes a single business route and keeps all business outside the explicit readonly gate', async () => {
   expect(AGENT_METHODS).toContain('business.request')
-  expect(AGENT_READ_ONLY_METHODS).toHaveLength(8)
+  expect(AGENT_READ_ONLY_METHODS).toEqual([
+    'display.read', 'display.collections', 'control.status', 'session.list', 'session.state', 'session.entries',
+    'session.history.page', 'session.history.index', 'permission.pending', 'question.pending'
+  ])
   expect(AGENT_READ_ONLY_METHODS).not.toContain('business.request')
   const params: NativeBusinessRequest = { domain: 'usage', operation: 'settings', target: null, args: {}, intentRevision: 1 }
   expect(parseAgentRequest(JSON.stringify(wire(params)))).toEqual(wire(params))
@@ -226,7 +229,7 @@ it('materializes public model metadata and persists visibility through the real 
     await h.service.request({ kind: 'request', id: 1, method: 'conversation.select', params: { target } })
     const result = await h.service.request(wire({ domain: 'models', operation: 'setProviderVisible',
       args: { provider: 'fixture', visible: false }, target, intentRevision: 1 }))
-    expect(result).toMatchObject({ payload: { models: [], providersAvailability: 'available',
+    expect(result).toMatchObject({ payload: { models: [{ provider: 'fixture', id: 'exact', visible: false }], providersAvailability: 'available',
       providers: [{ id: 'fixture', name: 'Fixture display', configured: 'unknown', visible: false }],
       subagentModels: [{ provider: 'fixture', id: 'exact' }] } })
     expect(JSON.parse(await readFile(join(h.paths.userData, 'pion-provider-visibility.json'), 'utf8'))).toEqual({ version: 1, disabledProviderIds: ['fixture'] })
@@ -266,6 +269,26 @@ it('holds business requests, domain shutdown and both explicit stores before pro
     await expect(lstat(join(h.paths.userData, '.pion-profile-writer.lock'))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(query).toHaveBeenCalledOnce()
   } finally { pending.resolve({ timeoutMinutes: 10 }); organizationClose.resolve(); subagentClose.resolve(); await h.service.shutdown() }
+})
+
+it('keeps a pending business selection current when an identical selection reorders target fields', async () => {
+  const result = deferred<Awaited<ReturnType<AgentBridge['getCapabilitySettings']>>>()
+  const entered = deferred<void>()
+  vi.spyOn(AgentBridge.prototype, 'getCapabilitySettings').mockImplementation(() => { entered.resolve(); return result.promise })
+  const h = await open()
+  const target = { cwd: h.root, sessionPath: null, sessionId: null, selectionRevision: 1 }
+  const reordered = { selectionRevision: 1, sessionId: null, sessionPath: null, cwd: h.root }
+  const snapshot = { revision: 1, catalogueRevision: 'fixture', items: [], notices: [],
+    application: { state: 'no-backend' as const, requestedRevision: 1, pendingBackends: 0 } }
+  try {
+    await h.service.request({ kind: 'request', id: 1, method: 'conversation.select', params: { target, viewEpoch: 1 } })
+    const request = h.service.request(wire({ domain: 'capabilities', operation: 'snapshot', args: {}, target, intentRevision: 1 }))
+    await entered.promise
+    expect(await h.service.request({ kind: 'request', id: 2, method: 'conversation.select',
+      params: { target: reordered, viewEpoch: 1 } })).toEqual({ phase: 'accepted', target })
+    result.resolve(snapshot)
+    await expect(request).resolves.toMatchObject({ payload: snapshot })
+  } finally { result.resolve(snapshot); await h.service.shutdown() }
 })
 
 it('fences a pending business selection through A to B to A', async () => {

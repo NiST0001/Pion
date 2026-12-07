@@ -69,7 +69,8 @@ impl BackendChat {
     }
 
     pub(super) fn draft_start_allows_send(&self) -> bool {
-        self.draft_start().is_none() || self.prepared_draft().is_some()
+        matches!(self.draft_start(), None | Some(DraftStart::Retry | DraftStart::Unknown))
+            || self.prepared_draft().is_some()
     }
 
     pub(crate) fn draft_start_pending(&self) -> bool {
@@ -93,14 +94,14 @@ impl BackendChat {
             DraftStart::Armed(_) if self.trusted() => Some("新会话等待启动…"),
             DraftStart::Pending(_) => Some("正在启动 Agent 运行时…"),
             DraftStart::Retry => Some("Agent 运行时启动未完成 · 草稿已保留"),
-            DraftStart::Unknown => Some("Agent 运行时启动结果未知 · 草稿已保留，请重新打开工作区以恢复"),
+            DraftStart::Unknown => Some("Agent 运行时启动结果未确认 · 草稿已保留"),
             _ => None,
         }
     }
 
     pub(crate) fn can_retry_draft_start(&self) -> bool {
         self.available() && self.interactive && !self.hold_host_selection && !self.mutation_pending()
-            && self.admission.attempt.is_none() && matches!(self.draft_start(), Some(DraftStart::Retry))
+            && self.admission.attempt.is_none() && matches!(self.draft_start(), Some(DraftStart::Retry | DraftStart::Unknown))
     }
 
     pub(crate) fn retry_draft_start(&mut self) -> Result<(), &'static str> {
@@ -144,9 +145,8 @@ impl BackendChat {
     }
 
     pub(super) fn retire_draft_start(&mut self) {
-        // A prepared runtime was leased to the old host selection. Returning
-        // to the draft requires an explicit recovery; keep pending/unknown
-        // operations tracked separately from the visible lease.
+        // A prepared runtime was leased to the old host selection. Drop the
+        // visible lease; pending requests still settle on their original route.
         if matches!(self.draft_start(), Some(DraftStart::Armed(_) | DraftStart::Prepared(_))) {
             let route = self.route().unwrap().to_owned();
             self.draft_starts.insert(route, DraftStart::Retry);
@@ -212,9 +212,10 @@ mod tests {
         assert!(chat.draft_start_allows_send()); // Cold restored draft has no start intent.
         chat.draft_starts.insert(route.clone(), DraftStart::Pending(2));
         assert!(!chat.draft_start_allows_send());
+        assert!(!chat.can_discard_local_draft("/project", &route));
         chat.finish_draft_start(&scope, Some(&receipt), false, false);
         assert_eq!(chat.prepared_backend_id(), None);
-        assert!(!chat.draft_start_allows_send());
+        assert!(chat.draft_start_allows_send());
         chat.draft_starts.insert(route.clone(), DraftStart::Pending(2));
         chat.finish_draft_start(&scope, Some(&receipt), true, false);
         assert_eq!(chat.prepared_backend_id(), Some("backend-a"));
@@ -231,7 +232,9 @@ mod tests {
         chat.draft_starts.insert(route.clone(), DraftStart::Pending(2));
         chat.finish_draft_start(&scope, None, true, false);
         assert!(matches!(chat.draft_starts.get(&route), Some(DraftStart::Unknown)));
-        assert!(!chat.can_retry_draft_start());
+        assert!(chat.draft_start_allows_send());
+        assert!(chat.can_discard_local_draft("/project", &route));
+        assert!(!chat.advance_draft_start(), "a settled failure never arms a replay");
     }
 
     #[test]

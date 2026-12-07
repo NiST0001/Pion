@@ -82,15 +82,23 @@ describe('native P5 plugin domain', () => {
     expect((await f.call('installed', { offset: 0, limit: 8 })).items[0].installed).toBe(true)
   })
 
-  it('records dispatched failure as unknown without raw diagnostics or automatic retry', async () => {
+  it('retains the original mutation slot when dispatch failed without a close receipt', async () => {
     const f = fixture()
-    f.manager.install.mockImplementationOnce(async (_source, guard) => { guard?.(); throw Error('SECRET package log') })
+    f.manager.install.mockImplementationOnce(async (_source, guard) => {
+      guard?.()
+      throw Object.assign(new Error('SECRET package log'), { closeUnknown: true })
+    })
     const confirmation = await f.call('prepare', { action: 'install', source: item.source })
     const result = await f.call('apply', { ticket: confirmation.ticket, confirmed: true })
     expect(result).toMatchObject({ state: 'unknown', warning: 'plugins.mutation-unknown' })
     expect(JSON.stringify(result)).not.toContain('SECRET')
-    expect((await f.call('snapshot', {})).available.mutation).toBe(false)
+    await f.call('installed', { offset: 0, limit: 8 })
+    expect(await f.call('snapshot', {})).toMatchObject({ mutationState: 'unknown', mutationOperationId: result.operationId,
+      available: { mutation: false } })
+    expect(await f.call('operation', { operationId: result.operationId })).toEqual(result)
+    await expect(f.call('prepare', { action: 'uninstall', source: item.source })).rejects.toThrow('unavailable-or-busy')
     expect(f.manager.install).toHaveBeenCalledOnce()
+    expect(f.manager.uninstall).not.toHaveBeenCalled()
     expect(f.resourcesChanged).not.toHaveBeenCalled()
   })
 

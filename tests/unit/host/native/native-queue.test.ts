@@ -118,9 +118,9 @@ describe('native queue identity adapter', () => {
       assertCurrent: value => { conversation.assertSelected(value) },
       captureSendSelection: conversation.assertSelected,
       retainEdit: vi.fn(),
-      invoke: async (_method, request, guard) => {
+      invoke: async (_method, _request, guard) => {
         if (!guard) throw new Error('Missing native guard')
-        await conversation.dispatchQueuedSend(request.backendId, guard.assertCurrent, async assertCurrent => {
+        await conversation.dispatchQueuedSend(guard.assertCurrent, async assertCurrent => {
           entered.resolve()
           expect(guard.sessionId).toBe(target.sessionId)
           await wait.promise
@@ -144,7 +144,7 @@ describe('native queue identity adapter', () => {
     expect(sent).not.toHaveBeenCalled()
   })
 
-  it('checks conversation quarantine against the queued backend ID', async () => {
+  it('allows explicit queue promotion after an earlier abort has rejected and settled', async () => {
     const { target, queue } = params()
     const conversation = createNativeConversationService({ assertCurrent: () => {},
       prepare: vi.fn(), validateTarget: vi.fn(), invoke: async method => {
@@ -157,9 +157,8 @@ describe('native queue identity adapter', () => {
     expect(await conversation.request('conversation.abort', wire)).toMatchObject({ phase: 'unknown' })
     const dispatch = vi.fn().mockResolvedValue(undefined)
     const guard = conversation.assertSelected(target)
-    await expect(conversation.dispatchQueuedSend(queue.backendId, guard, dispatch)).rejects.toBeInstanceOf(QueuedMessageTargetError)
     expect(dispatch).not.toHaveBeenCalled()
-    await conversation.dispatchQueuedSend('replacement-backend', guard, dispatch)
+    await conversation.dispatchQueuedSend(guard, dispatch)
     expect(dispatch).toHaveBeenCalledOnce()
   })
 

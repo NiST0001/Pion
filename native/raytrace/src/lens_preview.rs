@@ -9,9 +9,9 @@ const LENS_AREA: &str = include_str!("shaders/lens_area.wgsl");
 const LENS_ENTRY: &str = "lens_main";
 const QUALITY_OVERRIDE: &str = "LENS_REFLECTION_QUALITY";
 // The first vec4<u32> retains surface index, packed light damage, and media mode.
-// The second is [x, y, width, height] in render pixels; zeros disable the crop.
+// Two crop vec4s (32 B total), [x, y, width, height] in render pixels; zeros disable each crop.
 pub(super) const LENS_COMPOSER_CROP_OFFSET: u64 = 16;
-pub(super) const LENS_INPUT_SIZE: u64 = LENS_COMPOSER_CROP_OFFSET + 16;
+pub(super) const LENS_INPUT_SIZE: u64 = LENS_COMPOSER_CROP_OFFSET + 32;
 const STYLE_SIZE: u64 = std::mem::size_of::<GpuUiStyle>() as u64;
 const UI_MATERIAL_SIZE: u64 = std::mem::size_of::<GpuUiMaterial>() as u64;
 const UI_LIGHT_STRIDE: u64 = std::mem::size_of::<GpuUiLight>() as u64;
@@ -100,8 +100,16 @@ fn buffer_entry(
 fn frost_texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     entry(binding, wgpu::ShaderStages::COMPUTE, wgpu::BindingType::Texture {
         sample_type: wgpu::TextureSampleType::Float { filterable: true },
-        view_dimension: wgpu::TextureViewDimension::D2,
+        view_dimension: wgpu::TextureViewDimension::D2Array,
         multisampled: false,
+    })
+}
+
+fn frost_image_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    entry(binding, wgpu::ShaderStages::COMPUTE, wgpu::BindingType::StorageTexture {
+        access: wgpu::StorageTextureAccess::WriteOnly,
+        format: FROST_FORMAT,
+        view_dimension: wgpu::TextureViewDimension::D2Array,
     })
 }
 
@@ -123,8 +131,8 @@ impl FrostPipelines {
         let c = wgpu::ShaderStages::COMPUTE;
         let seed_layout = layout(device, vec![uniform_entry(c),
             buffer_entry(1, c, wgpu::BufferBindingType::Uniform, LENS_INPUT_SIZE),
-            texture_entry(2, c), image_entry(3, FROST_FORMAT), texture_entry(4, c)]);
-        let reduce_layout = layout(device, vec![image_entry(3, FROST_FORMAT),
+            texture_entry(2, c), frost_image_entry(3), texture_entry(4, c)]);
+        let reduce_layout = layout(device, vec![frost_image_entry(3),
             frost_texture_entry(5), frost_sampler_entry(7)]);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lens frost sources"),
@@ -156,6 +164,7 @@ pub(super) struct FrostFrame {
     sampler: wgpu::Sampler,
     seed_output: wgpu::TextureView,
     base_size: FrostSize,
+    layers: u32,
     reductions: Vec<(FrostSize, wgpu::BindGroup)>,
 }
 
@@ -173,22 +182,22 @@ impl FrostFrame {
     pub(super) fn new(device: &wgpu::Device, p: &FrostPipelines, size: FrostSize,
         uniform: &wgpu::Buffer, lens_input_uniform: &wgpu::Buffer, background_view: &wgpu::TextureView,
     ) -> Self {
-        Self::new_with_composer(device, p, size, uniform, lens_input_uniform, background_view, background_view)
+        Self::new_with_replay(device, p, size, uniform, lens_input_uniform, background_view, background_view, 1)
     }
 
-    /// A second, full-render-grid pyramid; only the seed reads the bounded crop.
-    /// `size` is the render size. The opaque crop is a separate sampled view.
-    pub(super) fn new_with_composer(device: &wgpu::Device, p: &FrostPipelines, size: FrostSize,
+    /// Each layer has the wallpaper grid and mip count. Only the seed reads the
+    /// bounded replay atlas; per-layer dispatch extends that band's crop with wallpaper.
+    pub(super) fn new_with_replay(device: &wgpu::Device, p: &FrostPipelines, size: FrostSize,
         uniform: &wgpu::Buffer, lens_input_uniform: &wgpu::Buffer, background_view: &wgpu::TextureView,
-        composer_view: &wgpu::TextureView,
+        crop_view: &wgpu::TextureView, layers: u32,
     ) -> Self {
         use wgpu::BindingResource::{Sampler, TextureView};
-        assert!(size.0 > 0 && size.1 > 0);
+        assert!(size.0 > 0 && size.1 > 0 && (1..=2).contains(&layers));
         let sizes: Vec<_> = frost_sizes(size).collect();
         let base_size = sizes[0];
         let backdrop = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("lens frost linear backdrop"),
-            size: wgpu::Extent3d { width: base_size.0, height: base_size.1, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d { width: base_size.0, height: base_size.1, depth_or_array_layers: layers },
             mip_level_count: sizes.len() as u32,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -196,15 +205,16 @@ impl FrostFrame {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
             view_formats: &[],
         });
-        let level_view = |level| backdrop.create_view(&wgpu::TextureViewDescriptor {
-            base_mip_level: level, mip_level_count: Some(1), ..Default::default()
+        let view = |base_mip_level, mip_level_count| backdrop.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array), base_mip_level, mip_level_count,
+            ..Default::default()
         });
-        let seed_output = level_view(0);
-        let source = Self::bind_source(device, p, uniform, lens_input_uniform, background_view, &seed_output, composer_view);
+        let seed_output = view(0, Some(1));
+        let source = Self::bind_source(device, p, uniform, lens_input_uniform, background_view, &seed_output, crop_view);
         let reductions = sizes.iter().copied().enumerate().skip(1).map(|(level, size)| {
             let level = level as u32;
-            let output = level_view(level);
-            let input = level_view(level - 1);
+            let output = view(level, Some(1));
+            let input = view(level - 1, Some(1));
             let entries = [
                 (3, TextureView(&output)),
                 (5, TextureView(&input)),
@@ -214,9 +224,10 @@ impl FrostFrame {
                 label: Some("lens frost reduction"), layout: &p.reduce_layout, entries: &entries,
             }))
         }).collect();
-        Self { source, backdrop: backdrop.create_view(&Default::default()),
-            sampler: p.sampler.clone(), seed_output, base_size, reductions }
+        Self { source, backdrop: view(0, None), sampler: p.sampler.clone(), seed_output, base_size, layers, reductions }
     }
+
+    pub(super) fn layers(&self) -> u32 { self.layers }
 
     fn bind_source(device: &wgpu::Device, p: &FrostPipelines, uniform: &wgpu::Buffer,
         lens_input_uniform: &wgpu::Buffer, background_view: &wgpu::TextureView,
@@ -231,15 +242,15 @@ impl FrostFrame {
     pub(super) fn source_group(&self, device: &wgpu::Device, p: &FrostPipelines,
         uniform: &wgpu::Buffer, lens_input_uniform: &wgpu::Buffer, background_view: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
-        self.source_group_with_composer(device, p, uniform, lens_input_uniform, background_view, background_view)
+        self.source_group_with_replay(device, p, uniform, lens_input_uniform, background_view, background_view)
     }
 
     /// Rebind a replacement crop without reallocating the pyramid at the same render size.
-    pub(super) fn source_group_with_composer(&self, device: &wgpu::Device, p: &FrostPipelines,
+    pub(super) fn source_group_with_replay(&self, device: &wgpu::Device, p: &FrostPipelines,
         uniform: &wgpu::Buffer, lens_input_uniform: &wgpu::Buffer, background_view: &wgpu::TextureView,
-        composer_view: &wgpu::TextureView,
+        crop_view: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
-        Self::bind_source(device, p, uniform, lens_input_uniform, background_view, &self.seed_output, composer_view)
+        Self::bind_source(device, p, uniform, lens_input_uniform, background_view, &self.seed_output, crop_view)
     }
 
     pub(super) fn encode(&self, encoder: &mut wgpu::CommandEncoder, p: &FrostPipelines,
@@ -257,7 +268,7 @@ impl FrostFrame {
         });
         seed.set_pipeline(&p.seed);
         seed.set_bind_group(0, &self.source, &[]);
-        seed.dispatch_workgroups(self.base_size.0.div_ceil(8), self.base_size.1.div_ceil(4), 1);
+        seed.dispatch_workgroups(self.base_size.0.div_ceil(8), self.base_size.1.div_ceil(4), self.layers);
         drop(seed);
         for (i, &(size, ref group)) in self.reductions.iter().enumerate() {
             let end_writes = if i + 1 == self.reductions.len() {
@@ -267,7 +278,12 @@ impl FrostFrame {
                     end_of_pass_write_index: writes.end_of_pass_write_index,
                 })
             } else { None };
-            compute(encoder, &p.reduce, group, size, end_writes);
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("lens frost reduction"), timestamp_writes: end_writes,
+            });
+            pass.set_pipeline(&p.reduce);
+            pass.set_bind_group(0, group, &[]);
+            pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), self.layers);
         }
     }
 }
@@ -407,7 +423,7 @@ impl LensPipelines {
     }
 
     /// The crop must be a separate texture from the optical storage outputs.
-    /// Both frost chains use the render grid, with the same mip layout and sampler.
+    /// Wall layer and replay layers share the render grid, mip layout and sampler.
     pub(super) fn optical_group_with_composer(
         &self,
         device: &wgpu::Device,

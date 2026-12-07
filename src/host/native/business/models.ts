@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
-import { NATIVE_P4_MODEL_OPERATIONS, NATIVE_P4_MODELS_PAGE_SIZE, nativeModelDisplayName, nativeModelText, parseNativeP4ModelsArgs, type NativeP4ModelIdentity, type NativeP4ModelOption, type NativeP4ModelsSnapshot, type NativeP4Provider, type NativeP4SubagentSettings } from '../../../shared/desktop-protocol/native-p4-models'
+import { NATIVE_P4_MODEL_OPERATIONS, NATIVE_P4_MODELS_PAGE_SIZE, nativeModelDisplayName, nativeModelText, nativeThinkingLevels, parseNativeP4ModelsArgs, type NativeP4ModelIdentity, type NativeP4ModelOption, type NativeP4ModelsSnapshot, type NativeP4Provider, type NativeP4SubagentSettings } from '../../../shared/desktop-protocol/native-p4-models'
 import { SUBAGENT_LIMITS, validateSubagentSettings, type SubagentSettings } from '../../../shared/subagents'
 import type { SubagentSettingsStore } from '../../../main/subagent-settings'
 import type { NativeBusinessContext, NativeBusinessDomain } from './types'
@@ -116,10 +116,10 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
   }, assertCurrent)
   type FullSnapshot = Omit<NativeP4ModelsSnapshot, 'pagination'>
   let saved: { id: string; owner: number; target: string; value: FullSnapshot } | null = null
-  function page(context: NativeBusinessContext, args: { snapshotId: string; provider: string | null; providerOffset: number; modelOffset: number }): NativeP4ModelsSnapshot {
+  function page(context: NativeBusinessContext, args: { snapshotId: string; provider: string | null; providerOffset: number; modelOffset: number }, source = saved): NativeP4ModelsSnapshot {
     assertOpen(context)
-    if (!saved || saved.id !== args.snapshotId || saved.owner !== context.ownerId || saved.target !== JSON.stringify(context.target)) throw new Error('Models page owner retired')
-    const full = saved.value
+    if (!source || source.id !== args.snapshotId || source.owner !== context.ownerId || source.target !== JSON.stringify(context.target)) throw new Error('Models page owner retired')
+    const full = source.value
     if (args.provider !== null && !full.providers.some(provider => provider.id === args.provider)) throw new Error('Models page provider unavailable')
     const filter = <T extends { provider: string }>(items: T[]): T[] => args.provider === null ? items : items.filter(item => item.provider === args.provider)
     const catalogModels = filter(full.catalog?.models ?? [])
@@ -153,9 +153,11 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
     const total = Math.max(count(full.models), count(full.catalog?.models ?? []), count(full.subagentModels))
     return page(context, { snapshotId: refreshed.pagination.snapshotId, provider, providerOffset, modelOffset: cursor.modelOffset < total ? cursor.modelOffset : 0 })
   }
-  async function snapshot(context: NativeBusinessContext, lease: NativeP4ModelsLease | null): Promise<NativeP4ModelsSnapshot> {
+  async function snapshot(context: NativeBusinessContext, lease: NativeP4ModelsLease | null, expectedThinking?: string): Promise<NativeP4ModelsSnapshot> {
     // Materialize only the captured existing client before consulting its public cache.
     const runtime = lease ? await lease.read() : null; assertOpen(context); lease?.assertCurrent()
+    const thinkingLevels = nativeThinkingLevels(runtime?.thinkingLevels)
+    if (expectedThinking !== undefined && runtime?.thinking !== expectedThinking) throw new Error('Thinking level receipt mismatch')
     // Optional settings/catalog failures belong to their own unavailable state.
     // Recheck ownership outside the catch so retirement still rejects the response.
     const assertCurrent = () => { assertOpen(context); lease?.assertCurrent() }
@@ -168,7 +170,6 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
     const subagents = await optional(async () => validateSubagentSettings(await ports.subagents.get()), assertCurrent)
     const subagentSnapshot = await readSubagentModels(assertCurrent)
     const subagentModels = subagentModelUnion(catalog?.models, subagentSnapshot)
-    if ((runtime?.thinkingLevels.length ?? 0) > 32) throw new Error('Invalid thinking levels metadata')
     // Keep SDK order, multiplicity and authority. The profile filter only
     // decorates card visibility; neither the catalog nor provider labels can
     // substitute for it. Names are optional metadata from the captured SDK.
@@ -189,13 +190,15 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
       providers,
       models: runtimeModels.map(model => ({ ...model, visible: visibleKeys?.has(modelKey(model)) ?? false })),
       subagentModels: subagentModels.map(m => ({ provider: nativeModelText(m.provider, 128), id: nativeModelText(m.id) })),
-      thinkingLevels: (runtime?.thinkingLevels ?? []).map(level => nativeModelText(level, 64)),
+      thinkingLevels,
       selected: runtime?.selected ? cleanModel(runtime.selected) : null, thinking: runtime?.thinking ? nativeModelText(runtime.thinking, 64) : null,
       // Global challenges never enter a session-scoped model snapshot.
       subagents, authentication: ports.auth ? 'available' : 'unsupported'
     }
-    saved = { id: randomUUID(), owner: context.ownerId, target: JSON.stringify(context.target), value }
-    return page(context, { snapshotId: saved.id, provider: null, providerOffset: 0, modelOffset: 0 })
+    const next = { id: randomUUID(), owner: context.ownerId, target: JSON.stringify(context.target), value }
+    const first = page(context, { snapshotId: next.id, provider: null, providerOffset: 0, modelOffset: 0 }, next)
+    saved = next
+    return first
   }
   async function run(operation: string, raw: unknown, context: NativeBusinessContext): Promise<NativeP4ModelsSnapshot | NativeP4AuthState | NativeP4DeviceCodeReveal | SubagentSettings> {
     assertOpen(context)
@@ -272,11 +275,11 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
         // Transport comes solely from the exact runtime row, never command text.
         await lease.setModel(choice)
       } else {
-        if (!metadata.thinkingLevels.includes(argument)) throw new Error('Thinking level unavailable')
+        if (!nativeThinkingLevels(metadata.thinkingLevels).includes(argument)) throw new Error('Thinking level unavailable')
         await lease.setThinking(argument)
       }
       assertCurrent()
-      const refreshed = await snapshot(context, lease); assertCurrent()
+      const refreshed = await snapshot(context, lease, args.kind === 'thinking' ? argument : undefined); assertCurrent()
       // Keep the resident page/filter when its bounds still exist. Metadata changes
       // may invalidate the previous offset, in which case expose the new first page.
       return preservePage(context, refreshed, cursor)
@@ -289,8 +292,10 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
         if (!metadata.models.some(model => sameModel(model, choice))) throw new Error('Exact model unavailable')
         await lease.setModel(choice)
       } else {
-        if (!metadata.thinkingLevels.includes(args.level as string)) throw new Error('Thinking level unavailable')
-        await lease.setThinking(args.level as string)
+        const level = args.level as string
+        if (!nativeThinkingLevels(metadata.thinkingLevels).includes(level)) throw new Error('Thinking level unavailable')
+        await lease.setThinking(level); assertCurrent()
+        return snapshot(context, lease, level)
       }
       assertCurrent()
     } else if (operation === 'setProviderVisible') {

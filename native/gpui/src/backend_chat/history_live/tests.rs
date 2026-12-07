@@ -44,6 +44,154 @@ fn state(revision: u64, events: Value) -> Value {
         "revision":revision,"backendId":"live","cwd":"/w","sessionPath":"/sdk/a.jsonl","events":events}})
 }
 
+fn context_page(request: &HistoryRequest) -> Response {
+    let mut response = transfer_page(request, 2, 4, 4, json!([]));
+    let value = response.result.as_mut().unwrap();
+    value["context"] = json!(true);
+    value["transfer"]["offset"] = json!(0);
+    value["transfer"]["next"] = json!(0);
+    value["transfer"]["done"] = json!(false);
+    value["page"]["entries"][0]["message"] = json!({"role":"user","content":"context user","timestamp":1000});
+    value["page"]["entries"][1]["message"]["stopReason"] = json!("pending");
+    response
+}
+
+#[test]
+fn first_live_binding_merges_without_restarting_the_current_history_root() {
+    // Bind at each point around a real, single logical complete read.
+    for bind_at in 0..=3 {
+        let mut h = HistoryLive::new(HistoryTarget {
+            cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
+        }, 1, 1).unwrap();
+        let snapshot = state(1, json!([{"type":"message_start","message":{
+            "role":"assistant","content":"live tail","_pionLiveMessageId":"tail"}}]));
+        let bind = |h: &mut HistoryLive| {
+            h.domain_state(1, 1, &snapshot).unwrap();
+            assert_eq!(h.source_backend.as_deref(), Some("live"));
+            assert!(!h.needs_source_refresh());
+            assert_eq!(h.entries().last().unwrap().text, "live tail");
+        };
+        let root = h.begin(HistoryAction::Latest, 20).unwrap();
+        if bind_at == 0 { bind(&mut h); }
+        assert!(h.receive_work(context_page(&root), None).1.unwrap().context);
+        assert_eq!(h.continuation_root(), Some(20));
+        if bind_at == 1 { bind(&mut h); }
+        let next = h.load_continuation(21).unwrap();
+        assert!(h.is_context_preview() && h.accepts_work(21));
+        if bind_at == 2 { bind(&mut h); }
+        let mut response = transfer_page(&next, 0, 4, 4, json!([]));
+        let entries = &mut response.result.as_mut().unwrap()["page"]["entries"];
+        for n in [2, 3] {
+            entries[n] = context_page(&root).result.unwrap()["page"]["entries"][n - 2].clone();
+        }
+        assert!(h.receive_preserving(response, None));
+        if bind_at == 3 { bind(&mut h); }
+        assert_eq!(h.entries().last().unwrap().text, "live tail");
+        assert_eq!(h.completed_read_ticket(), Some(20));
+        assert_eq!(h.index_ticket(), Some(20));
+        assert_eq!(h.transport_ticket(), 21);
+        assert!(!h.pending() && !h.needs_source_refresh());
+    }
+}
+
+#[test]
+fn real_append_and_producer_replacement_still_require_a_history_refresh() {
+    let mut h = HistoryLive::new(HistoryTarget {
+        cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
+    }, 1, 1).unwrap();
+    let read = |h: &mut HistoryLive, ticket| {
+        let root = h.begin(HistoryAction::Latest, ticket).unwrap();
+        assert!(h.receive_preserving(transfer_page(&root, 0, 1, 1, json!([])), None));
+    };
+    read(&mut h, 1);
+    h.domain_state(1, 1, &state(0, json!([]))).unwrap();
+    assert!(!h.needs_source_refresh());
+    h.domain_event(1, 1, &event(1, json!({"type":"entry_appended","entry":{
+        "id":"meta","type":"custom","customType":"pion-turn-timing"}}))).unwrap();
+    assert!(h.needs_source_refresh());
+    read(&mut h, 2);
+    assert!(!h.needs_source_refresh());
+    h.domain_event(1, 1, &event(2, json!({"type":"message_end","message":{
+        "role":"assistant","content":"final","stopReason":"stop","_pionLiveMessageId":"final"}}))).unwrap();
+    assert!(h.needs_source_refresh());
+    read(&mut h, 3);
+    assert!(!h.needs_source_refresh());
+    let mut replacement = state(0, json!([]));
+    replacement["liveState"]["backendId"] = json!("new");
+    h.domain_state(1, 1, &replacement).unwrap();
+    assert_eq!(h.source_backend.as_deref(), Some("new"));
+    assert!(h.needs_source_refresh());
+}
+
+#[test]
+fn context_publication_keeps_root_live_text_and_render_keys_through_final() {
+    let mut front = HistoryLive::new(HistoryTarget {
+        cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
+    }, 1, 1).unwrap();
+    front.domain_state(1, 1, &state(0, json!([]))).unwrap();
+    front.domain_event(1, 1, &event(1, json!({"type":"message_start","message":{"role":"assistant",
+        "content":[],"_pionLiveMessageId":"assistant","_pionNativeEntryId":"e3"}}))).unwrap();
+    let append = |front: &mut HistoryLive, revision, delta| {
+        front.project_event(1, 1, &event(revision, json!({"type":"message_update","_pionLiveMessageId":"assistant",
+            "assistantMessageEvent":{"type":"text_delta","delta":delta}})), true).unwrap();
+    };
+    let root = front.begin(HistoryAction::Latest, 20).unwrap();
+    let mut work = front.take_response_work();
+    let (accepted, commit) = work.receive_work(context_page(&root), None);
+    assert!(!accepted && commit.unwrap().context);
+    let mut preview = work.context_publication();
+    append(&mut front, 2, "live start");
+    assert!(front.adopt_context_work(20, &mut preview));
+    assert!(front.accepts_work(20) && front.pending());
+    assert!(front.context_user_anchor("e2"));
+    assert_eq!(front.entries().last().unwrap().text, "live start");
+    let user = EntryId::Sdk("e2".into());
+    let assistant = EntryId::Sdk("e3".into());
+    let keys = (front.render_key(&user), front.render_key(&assistant));
+    assert!(keys.0.is_some() && keys.1.is_some());
+    assert_eq!(front.message_time(&user).unwrap().timestamp, Some(1000.));
+    assert!(front.index().is_none() && front.image_page_ticket().is_none());
+
+    append(&mut front, 3, " already newer");
+    let next = work.load_continuation(21).unwrap();
+    let mut response = transfer_page(&next, 0, 4, 4, json!([]));
+    let value = response.result.as_mut().unwrap();
+    let context = context_page(&root).result.unwrap();
+    value["page"]["entries"][2] = context["page"]["entries"][0].clone();
+    value["page"]["entries"][3] = context["page"]["entries"][1].clone();
+    let (accepted, commit) = work.receive_work(response, None);
+    assert!(accepted && !commit.unwrap().context);
+    assert!(!work.live_changed_since(&front));
+    drop(work.keep_latest_live(&mut front));
+    assert_eq!(work.entries().last().unwrap().text, "live start already newer");
+    assert_eq!((work.render_key(&user), work.render_key(&assistant)), keys);
+    assert_eq!(work.completed_read_ticket(), Some(20));
+    assert_eq!(work.index_ticket(), Some(20));
+    assert!(!work.is_context_preview());
+}
+
+#[test]
+fn context_full_failure_leaves_the_front_publication_and_allows_retry() {
+    let mut front = HistoryLive::new(HistoryTarget {
+        cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
+    }, 1, 1).unwrap();
+    let root = front.begin(HistoryAction::Latest, 20).unwrap();
+    let mut work = front.take_response_work();
+    assert!(work.receive_work(context_page(&root), None).1.unwrap().context);
+    assert!(front.adopt_context_work(20, &mut work.context_publication()));
+    let next = work.load_continuation(21).unwrap();
+    let mut failure = transfer_page(&next, 0, 4, 4, json!([]));
+    failure.result = Err("failed fixture".into());
+    assert!(matches!(work.receive_work(failure, None), (false, None)));
+    drop(work.keep_latest_live(&mut front));
+    assert_eq!(work.entries()[0].text, "context user");
+    assert_eq!(work.error(), Some("history read failed"));
+    assert!(!work.pending() && work.completed_read_ticket().is_none());
+    let retry = work.begin(HistoryAction::Latest, 22).unwrap();
+    assert!(retry.params.get("context").is_none());
+    assert!(retry.params["transfer"]["snapshotId"].is_null());
+}
+
 #[test]
 fn actual_user_append_joins_history_before_during_and_after_streaming() {
     for history_first in [false, true] {

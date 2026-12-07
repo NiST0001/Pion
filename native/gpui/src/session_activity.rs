@@ -63,6 +63,10 @@ impl ActivityLog {
         self.picker_slot(id).ok().map(|slot| self.records.len() - 1 - slot)
     }
 
+    pub(super) fn running_sample(&self) -> bool {
+        self.records.last().is_some_and(|row| matches!(row.detail, Detail::Sample { state: SampleState::Running, .. }))
+    }
+
     pub(super) fn records(&self) -> &[ActivityRecord] {
         &self.records
     }
@@ -76,36 +80,6 @@ impl ActivityLog {
         }
     }
 
-    pub(super) fn headline(&self) -> String {
-        let Some(row) = self.records.last() else { return "空闲".into(); };
-        match row.detail {
-            Detail::Picker(phase) => match phase {
-                PickerPhase::Waiting => "正在选择附件",
-                PickerPhase::Selected => "空闲 · 上次已选择附件",
-                PickerPhase::Cancelled => "空闲 · 上次已取消附件选择",
-                PickerPhase::Unconfirmed => "附件选择结果未确认",
-            }.into(),
-            Detail::Sample { kind, state, name, .. } => {
-                let action = match (kind, state) {
-                    (SampleKind::Read, SampleState::Running) => "正在读取",
-                    (SampleKind::Read, SampleState::Success(_)) => "已读取",
-                    (SampleKind::Read, SampleState::Error(_)) => "读取失败",
-                    (SampleKind::Tool, SampleState::Running) => "正在使用工具",
-                    (SampleKind::Tool, SampleState::Success(_)) => "工具已完成",
-                    (SampleKind::Tool, SampleState::Error(_)) => "工具失败",
-                    (SampleKind::Mcp, SampleState::Running) => "正在调用 MCP",
-                    (SampleKind::Mcp, SampleState::Success(_)) => "MCP 已返回",
-                    (SampleKind::Mcp, SampleState::Error(_)) => "MCP 调用失败",
-                };
-                if matches!(state, SampleState::Running) { format!("示例 · {action} {name}") }
-                else { format!("空闲 · 上次示例：{action} {name}") }
-            }
-        }
-    }
-
-    pub(super) fn running_sample(&self) -> bool {
-        matches!(self.records.last().map(|row| row.detail), Some(Detail::Sample { state: SampleState::Running, .. }))
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -235,23 +209,20 @@ mod tests {
 
     #[test]
     fn only_full_sidebar_routes_seed_labeled_samples() {
-        for (route, headline, active) in [
-            ("10:/demo/pion/demo/sessions/welcome", "空闲 · 上次示例：工具已完成 提炼日记线索", false),
-            ("10:/demo/pion/demo/sessions/glass", "示例 · 正在读取 透射与反射说明", true),
-            ("10:/demo/pion/demo/sessions/motion", "示例 · 正在使用工具 整理切换规则", true),
-            ("18:/demo/pion-feature/demo/sessions/sidebar", "示例 · 正在调用 MCP 侧栏设计笔记", true),
+        for route in [
+            "10:/demo/pion/demo/sessions/welcome",
+            "10:/demo/pion/demo/sessions/glass",
+            "10:/demo/pion/demo/sessions/motion",
+            "18:/demo/pion-feature/demo/sessions/sidebar",
         ] {
             let log = ActivityLog::for_route(route);
-            assert_eq!(log.headline(), headline);
-            assert_eq!(log.running_sample(), active);
+            assert_eq!(log.records().len(), 2);
             assert!(log.records().iter().all(|row| row.source_label().starts_with("本地示例")
                 && row.result().starts_with("示例") && row.timing().is_none()));
         }
         for route in ["", "glass", "10:/demo/fake/demo/sessions/glass", "10:/demo/pion/demo/sessions/sidebar"] {
             let log = ActivityLog::for_route(route);
             assert!(log.records().is_empty());
-            assert_eq!(log.headline(), "空闲");
-            assert!(!log.running_sample());
         }
         assert!(ActivityLog::default().records().is_empty());
         let sidebar = ActivityLog::for_route("18:/demo/pion-feature/demo/sessions/sidebar");
@@ -263,14 +234,11 @@ mod tests {
         let mut log = ActivityLog::for_route("10:/demo/pion/demo/sessions/glass");
         assert!(log.observe_picker(4, PickerPhase::Waiting));
         assert!(!log.observe_picker(4, PickerPhase::Waiting));
-        assert_eq!(log.headline(), "正在选择附件");
-        assert!(!log.running_sample()); // An actual pending chooser stays static.
+        assert_eq!(log.get(RecordKey::Picker(4)).unwrap().state_label(), "等待选择");
         assert!(log.observe_picker(4, PickerPhase::Selected));
         assert!(!log.observe_picker(4, PickerPhase::Waiting));
         assert!(!log.observe_picker(4, PickerPhase::Selected));
         assert!(!log.observe_picker(4, PickerPhase::Cancelled));
-        assert_eq!(log.headline(), "空闲 · 上次已选择附件");
-        assert!(!log.running_sample());
         assert_eq!(log.records().len(), 3);
         assert_eq!(log.get(RecordKey::Sample(4)).unwrap().name(), "透射与反射说明");
         let picker = log.get(RecordKey::Picker(4)).unwrap();
@@ -285,8 +253,7 @@ mod tests {
         assert!(log.observe_picker(1, PickerPhase::Cancelled));
         assert_eq!(log.records()[0].key, RecordKey::Picker(1));
         assert_eq!(log.records()[1].key, RecordKey::Picker(2));
-        assert_eq!(log.headline(), "附件选择结果未确认");
-        assert!(!log.running_sample());
+        assert_eq!(log.get(RecordKey::Picker(2)).unwrap().state_label(), "结果未确认");
         assert!(!log.observe_picker(2, PickerPhase::Waiting));
     }
 }

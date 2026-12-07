@@ -2,6 +2,8 @@ import { isAbsolute, relative, resolve } from 'node:path'
 import type { SessionEntry } from '@earendil-works/pi-coding-agent'
 import type { WireEntry } from '../../../shared/types'
 import type { NativeCapturedFileChange } from '../../../shared/desktop-protocol/native-file-change'
+import { historyRedacted } from './history-branch'
+import { finishHistory } from './history-work'
 
 // Match legacy text-preview exclusions, including textual SVG.
 const nonText = new Set(`png jpg jpeg gif webp bmp ico svg avif heic heif tif tiff psd exr raw
@@ -32,10 +34,10 @@ function capture(cwd: string, userEntryId: string, call: Record<string, unknown>
   const args = call.arguments
   const details = result.details
   if ((kind !== 'edit' && kind !== 'write') || result.toolName !== kind || result.isError !== false
-    || nested(call) || nested(result) || !record(args) || nested(args)
-    || result.binary === true || args.binary === true
+    || historyRedacted(call) || historyRedacted(result) || nested(call) || nested(result) || !record(args) || nested(args)
+    || result.binary === true || args.binary === true || historyRedacted(args) || historyRedacted(details)
     || (record(details) && (details.binary === true || nested(details)))
-    || !Array.isArray(result.content) || !result.content.every(part => record(part) && !nested(part)
+    || !Array.isArray(result.content) || !result.content.every(part => record(part) && !historyRedacted(part) && !nested(part)
       && part.type === 'text' && typeof part.text === 'string')) return
   const path = args.path
   if (typeof path !== 'string' || !path.trim() || encoded(path) > 256 || encoded(userEntryId) > 128
@@ -84,6 +86,7 @@ export interface HistoryToolLink {
   name: string
   userEntryId: string
   call: Record<string, unknown>
+  callPartIndex?: number
   result: Record<string, unknown>
 }
 
@@ -97,41 +100,55 @@ export function resolveHistoryTools(branch: readonly SessionEntry[], window: rea
       wanted.add(entry.message.toolCallId)
     }
   }
+  return finishHistory(scanHistoryTools(branch, wanted))
+}
+
+export function* scanHistoryTools(branch: readonly SessionEntry[], wanted: ReadonlySet<string>): Generator<void, ReadonlyMap<string, HistoryToolLink>> {
   const links = new Map<string, HistoryToolLink>()
   if (!wanted.size) return links
-  const calls = new Map<string, { assistantEntryId: string; assistant: Record<string, unknown>; userEntryId: string; group: number; call: Record<string, unknown> } | null>()
+  const calls = new Map<string, { assistantEntryId: string; assistant: Record<string, unknown>; userEntryId: string; group: number; call: Record<string, unknown>; callPartIndex: number } | null>()
   const results = new Map<string, { entryId: string; userEntryId: string; group: number; result: Record<string, unknown> } | null>()
   let userEntryId = '', group = 0
   for (const entry of branch) {
+    yield
     if (entry.type === 'compaction' || entry.type === 'branch_summary') { group++; continue }
     if (entry.type !== 'message' || !record(entry.message)) continue
     const message: Record<string, unknown> = entry.message
     if (message.role === 'user') {
-      userEntryId = !nested(message) && (typeof message.content === 'string' || (Array.isArray(message.content)
+      userEntryId = !historyRedacted(message) && !nested(message) && (typeof message.content === 'string' || (Array.isArray(message.content)
         && !message.content.some(part => record(part) && nested(part))
-        && (!message.content.length || message.content.some(part => record(part) && part.type === 'text' && typeof part.text === 'string'))))
+        && (!message.content.length || message.content.some(part => record(part) && !historyRedacted(part)
+          && part.type === 'text' && typeof part.text === 'string'))))
         ? entry.id : ''
       group++
     } else if (message.role === 'assistant') {
       group++
       if (!Array.isArray(message.content)) continue
-      const opaque = nested(message) || message.content.some(p => !record(p) || !id(p.type) || nested(p)
+      const opaque = historyRedacted(message) || nested(message) || message.content.some(p => !record(p) || !id(p.type) || nested(p)
         || (p.type === 'text' && typeof p.text !== 'string'))
-      for (const part of message.content) {
+      for (const [callPartIndex, part] of message.content.entries()) {
+        yield
         if (!record(part) || part.type !== 'toolCall' || !id(part.id) || !wanted.has(part.id)) continue
-        calls.set(part.id, calls.has(part.id) || opaque || !id(part.name)
-          ? null : { assistantEntryId: entry.id, assistant: message, userEntryId, group, call: part })
+        // A hidden ID still consumes its identity; a later duplicate stays ambiguous.
+        calls.set(part.id, calls.has(part.id) || opaque || historyRedacted(part) || !id(part.name)
+          ? null : { assistantEntryId: entry.id, assistant: message, userEntryId, group, call: part, callPartIndex })
       }
     } else if (message.role === 'toolResult' && id(message.toolCallId) && wanted.has(message.toolCallId)) {
-      results.set(message.toolCallId, results.has(message.toolCallId) ? null : { entryId: entry.id, userEntryId, group, result: message })
+      results.set(message.toolCallId, results.has(message.toolCallId) || historyRedacted(message)
+        ? null : { entryId: entry.id, userEntryId, group, result: message })
     }
   }
   for (const [callId, result] of results) {
+    yield
     const call = calls.get(callId)
     if (!call || !result || call.group !== result.group || call.userEntryId !== result.userEntryId) continue
     const name = call.call.name
     if (!id(name) || result.result.toolName !== name || nested(result.result)) continue
-    links.set(result.entryId, { assistantEntryId: call.assistantEntryId, assistant: call.assistant, name, userEntryId: call.userEntryId, call: call.call, result: result.result })
+    // Context makes the whole tool-result row opaque on any redacted part.
+    const { content } = result.result
+    if (Array.isArray(content) && content.some(historyRedacted)) continue
+    links.set(result.entryId, { assistantEntryId: call.assistantEntryId, assistant: call.assistant, name, userEntryId: call.userEntryId, call: call.call,
+      callPartIndex: call.callPartIndex, result: result.result })
   }
   return links
 }
@@ -149,7 +166,7 @@ export function attachHistoryFileChanges(page: object, cwd: string, links: Reado
     const message = entry.message
     if (message?.role !== 'toolResult' || message.isError !== false) continue
     const link = links.get(entry.id)
-    if (!link?.userEntryId) continue
+    if (!link?.userEntryId || historyRedacted(link.assistant)) continue
     const limit = Math.min(remaining, MAX_DIFF_BYTES)
     let trial = trials?.get(message)
     if (trial?.limit !== limit) {

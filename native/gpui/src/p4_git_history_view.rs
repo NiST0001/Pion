@@ -1,247 +1,433 @@
-//! Git history paints retained data; only the existing refresh/page buttons request Git.
-use super::{GitPanel, Source, history::{Commit, Cursor, Edge, GraphRow, History, HistoryPage, PAGE_BYTES, RefKind, ViewedHistory}};
+//! Read-only rendering and navigation of the retained local history.
+use super::{
+    GitPanel,
+    history::{Commit, Edge, GraphRow, HistoryKey, HistoryPage, Publication, ROW, RefKind, Target,
+        ViewedHistory, reading_row},
+    review::review_ink,
+};
 use crate::{activation::primary_activation, p4_models::panel_style, theme::NativePalette};
-use gpui::{ClickEvent, Context, Div, ElementId, PathBuilder, Stateful, div, point, prelude::*, px, rgb};
+use gpui::{App, ClickEvent, Context, Div, ElementId, FontWeight, KeyDownEvent, ListSizingBehavior,
+    PathBuilder, Point, Pixels, ScrollStrategy, Stateful, Window, div, point, prelude::*, px, relative, rgb, uniform_list};
 use gpui_base::Button;
+use pion_ui::animation::ScalarTransition;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{cell::Cell, rc::Rc};
 
-const ROW: f32 = 46.;
-const PITCH: f32 = 12.;
-const INSET: f32 = 8.;
-const DARK_SURFACE_LANES: [u32; 6] = [0x56cfee, 0xc6a1f7, 0x81dca4, 0xf0bb6c, 0xec8b9c, 0x8baeff];
-const LIGHT_SURFACE_LANES: [u32; 6] = [0x216982, 0x734cb0, 0x2b7148, 0x936117, 0xa43d58, 0x365f9d];
+const MID: f32 = ROW / 2.;
+const PITCH: f32 = 9.;
+const INSET: f32 = 9.;
+const DARK_LANES: [u32; 6] = [0x80c2d0, 0xc6a1e2, 0x91c9a3, 0xe0b279, 0xdf91a1, 0xadaffe];
+const LIGHT_LANES: [u32; 6] = [0x216982, 0x734cb0, 0x2b7148, 0x936117, 0xa43d58, 0x5154a0];
+
+#[derive(Clone, Copy)]
+struct Frame { now: Option<f64>, enabled: bool, reduced: bool }
+impl Default for Frame {
+    fn default() -> Self { Self { now: None, enabled: true, reduced: true } }
+}
+impl Frame {
+    fn admit(self, admitted: bool) -> Self { Self { enabled: self.enabled && admitted, ..self } }
+}
 
 impl GitPanel {
     pub(super) fn clear_history(&mut self) {
         self.history = ViewedHistory::default();
-        self.history_source = None;
         self.history_stale = false;
+        self.history_notice = None;
         self.history_refs_open = false;
         self.history_scroll.set_offset(Default::default());
     }
 
-    pub(super) fn publish_history(&mut self, value: Value, args: &Value, source: Source) -> bool {
-        let cursor = match args.get("cursor") {
-            Some(Value::Null) => None,
-            Some(raw) => match serde_json::from_value::<Cursor>(raw.clone()) {
-                Ok(cursor) => Some(cursor),
-                Err(_) => return false,
-            },
-            None => return false,
-        };
-        if value["page"].to_string().len() > PAGE_BYTES { return false; }
-        let Ok(History { page }) = serde_json::from_value(value) else { return false; };
-        if !page.valid(&source, cursor.as_ref()) || cursor.as_ref().is_some_and(|cursor| {
-            self.history_stale || self.history_source.as_ref() != Some(&source)
-                || !self.history.page.as_ref().is_some_and(|previous| page.continues(previous, cursor))
-        }) {
-            return false;
+    pub(super) fn receive_history(&mut self, value: Value, args: &Value, failed: bool) {
+        if !self.history_visible() { return; }
+        if failed || !self.publish_history(value, args) {
+            self.history_stale = self.history.page.is_some();
+            self.history_notice = Some("提交图读取失败；请显式刷新。");
         }
-        if self.status.as_ref().is_some_and(|status| !source.matches_status(status)) { self.clear_review(); }
-        self.history.publish(page, cursor.as_ref());
-        self.history_source = Some(source);
+    }
+
+    fn publish_history(&mut self, value: Value, args: &Value) -> bool {
+        let Some(root) = self.selected_root() else { return false; };
+        let Some((page, cursor)) = HistoryPage::parse_reply(value, args, root) else { return false; };
+        if self.history_stale && cursor.is_some() { return false; }
+        let anchor = self.history.page.as_ref().filter(|_| cursor.is_none()).and_then(|old| {
+            let (index, within) = reading_row(f32::from(self.history_scroll.offset().y), old.commits.len())?;
+            Some((old.commits[index].hash.clone(), within))
+        });
+        let Some(publication) = self.history.publish(page, cursor.as_ref()) else { return false; };
         self.history_stale = false;
-        self.history_scroll.set_offset(Default::default());
+        if publication == Publication::Replace {
+            self.history.scroll.0.borrow_mut().deferred_scroll_to_item = None;
+            let y = anchor.and_then(|(hash, within)| self.history.index(&hash).map(|i| i as f32 * ROW + within)).unwrap_or(0.);
+            self.history_scroll.set_offset(point(px(0.), px(-y)));
+            self.history.detail_scroll.set_offset(Default::default());
+            self.history.refs_scroll.set_offset(Default::default());
+        }
         true
     }
 
+    fn history_visible(&self) -> bool {
+        self.state.scope().active && self.dock.is_none_or(|(_, history)| history)
+    }
+
+    fn history_interactive(&self) -> bool {
+        self.history_visible() && self.confirmation.is_none() && self.switch_proposal.is_none()
+    }
+
+    // Kept for the baseline entry; the dock can supply its existing frame clock and input gate.
     pub fn dock_history(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let c = self.palette.colors();
-        div().id("dock-git-history").size_full().flex().flex_col().gap(px(6.)).p(px(12.))
-            .overflow_y_scroll().text_color(rgb(c.text))
-            .child(self.button("dock-history-refresh", "刷新本地提交", self.confirmation.is_some() || self.switch_proposal.is_some(), cx, |this, cx| {
-                this.request("history", json!({"cursor":null}), cx);
-            }).border_0().when(self.palette == NativePalette::Contrast, |b| b.border_1().border_color(rgb(c.border))))
-            .when_some(self.notice, |body, notice| body.child(notice))
-            .child(self.history_rows(true, cx))
+        self.dock_history_frame(Frame::default(), cx)
+    }
+
+    pub fn dock_history_with_frame(&self, now: f64, enabled: bool, reduced: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.dock_history_frame(Frame { now: Some(now), enabled, reduced }, cx)
+    }
+
+    fn dock_history_frame(&self, frame: Frame, cx: &mut Context<Self>) -> Stateful<Div> {
+        let forced = self.palette == NativePalette::Contrast;
+        div().id("dock-git-history").relative().size_full().min_h_0().min_w_0().overflow_hidden()
+            .flex().flex_col().role(gpui::Role::Region).aria_label("提交图")
+            .when(forced, |d| d.bg(rgb(self.palette.colors().panel)))
+            .when(!forced, |d| d.children(self.review_base.map(|base| base())))
+            .child(div().relative().min_h_0().min_w_0().size_full().flex().flex_col().p(px(10.))
+                .child(self.history_body(true, frame, cx)))
     }
 
     pub(super) fn history_rows(&self, dock: bool, cx: &mut Context<Self>) -> Div {
-        let c = self.palette.colors();
-        let high_contrast = self.palette == NativePalette::Contrast;
-        let mut body = div().flex().flex_col().gap(px(6.)).min_h_0().min_w_0().text_size(px(12.));
-        if dock { body = body.flex_1(); }
-        if let Some(request) = self.pending.as_ref().filter(|r| r.params["operation"] == "history") {
-            body = body.child(if !self.state.can_dispatch(request) { "等待上一次读取结束…" }
-                else if request.params["args"]["cursor"].is_null() { "正在读取提交记录…" }
-                else { "正在读取更早提交…" });
-        }
-        let Some(page) = &self.history.page else {
-            return body.child(if self.selected_root().is_some() { "刷新以读取本地提交和引用。" } else { "选择项目以查看提交和分支。" });
-        };
-        if self.history_stale { body = body.child("仓库快照已变化或读取失败；请刷新。"); }
-        let heading = match (&page.head, &page.current_branch) {
-            (Some(_), Some(branch)) => format!("当前分支 · {branch}"),
-            (Some(head), None) => format!("游离 HEAD · {}", short_hash(head)),
-            (None, _) => "HEAD 尚无提交".to_owned(),
-        };
-        body = body.child(div().truncate().child(heading));
-        if page.commits.is_empty() { return body.child("此仓库暂无提交。"); }
-
-        let mut refs_by_hash = BTreeMap::<&str, Vec<_>>::new();
-        for reference in &page.refs { refs_by_hash.entry(&reference.hash).or_default().push(reference); }
-        let indices: BTreeMap<_, _> = page.commits.iter().enumerate().map(|(i, commit)| (commit.hash.as_str(), i)).collect();
-        body = body.child(div().flex().items_center().gap(px(6.)).child(format!("提交 {}–{}", self.history.offset + 1,
-            self.history.offset + page.commits.len() as u64))
-            .child(self.history_button("git-history-refs", format!("分支与标签 · {} {}", page.refs.len(), if self.history_refs_open { "▾" } else { "▸" }),
-                false, cx, |this, cx| { this.history_refs_open = !this.history_refs_open; cx.notify(); })));
-        if self.history_refs_open {
-            body = body.child(self.history_refs(page, &indices, cx));
-        }
-        body = body.child(self.history_detail(page));
-        if self.history.graph.clipped { body = body.child("提交线过多，部分连线已省略；详情仍显示完整父提交。"); }
-
-        let width = 2. * INSET + self.history.graph.columns.saturating_sub(1) as f32 * PITCH;
-        let mut list = div().id("git-history-commits").flex().flex_col().min_h_0().overflow_y_scroll().track_scroll(&self.history_scroll);
-        list = if dock { list.flex_1().min_h(px(ROW * 2.)) } else { list.max_h(px(ROW * 8.)) };
-        for (commit, graph) in page.commits.iter().zip(&self.history.graph.rows) {
-            let head = Some(&commit.hash) == page.head.as_ref();
-            let selected = self.history.selected().is_some_and(|selected| selected.hash == commit.hash);
-            let refs = refs_by_hash.get(commit.hash.as_str());
-            let label = format!("查看提交 {}：{}{}{}", short_hash(&commit.hash), subject(commit),
-                if head { "，当前 HEAD" } else { "" }, if commit.parents.len() > 1 { "，合并提交" } else { "" });
-            let hash = commit.hash.clone();
-            let mut title = div().flex().gap(px(5.)).items_center().min_w_0();
-            if head { title = title.child(badge("HEAD", c.accent, high_contrast)); }
-            title = title.child(div().min_w_0().truncate().child(subject(commit).to_owned()));
-            let mut badges = div().flex().items_center().gap(px(5.)).min_w_0().overflow_hidden();
-            if let Some(refs) = refs {
-                for reference in refs.iter().take(3) {
-                    badges = badges.child(badge(format!("{} · {}", reference.kind.label(), reference.name),
-                        ref_color(reference.kind, c.text, c.accent), high_contrast));
-                }
-                if refs.len() > 3 { badges = badges.child(badge(format!("+{}", refs.len() - 3), c.text, high_contrast)); }
-            }
-            let row = self.history_control(ElementId::NamedInteger(commit.hash.clone().into(), 0), label, false, cx,
-                move |this, cx| { if this.history.select(&hash).is_some() { cx.notify(); } })
-                .selected(selected).aria_selected(selected).h(px(ROW)).flex_1().min_w_0().justify_start()
-                .styles(|styles| styles.selected(|style| style.bg(panel_style::highlight(self.palette, 0.24))))
-                .when(selected && high_contrast, |b| b.font_weight(gpui::FontWeight::BOLD))
-                .child(div().flex().flex_col().min_w_0().w_full().overflow_hidden().child(title)
-                    .child(div().truncate().child(format!("{} · {} · {}", short_hash(&commit.hash), author(commit), commit.authored_at.get(..16).unwrap_or(&commit.authored_at))))
-                    .when(refs.is_some(), |body| body.child(badges)));
-            list = list.child(div().flex().flex_none().h(px(ROW)).min_w_0()
-                .child(draw_lanes(graph.clone(), width, head, self.palette))
-                .child(row));
-        }
-        body = body.child(list);
-        if let Some(cursor) = &page.next_cursor {
-            let args = json!({"cursor":cursor});
-            body.child(self.button("git-history-more", "加载更早的本地提交",
-                self.history_stale || self.confirmation.is_some() || self.switch_proposal.is_some(), cx, move |this, cx| {
-                this.request("history", args.clone(), cx);
-            }).border_0().when(high_contrast, |b| b.border_1().border_color(rgb(c.border))))
-        } else {
-            body.child("已到达本地可达历史的末尾。")
-        }
+        self.history_body(dock, Frame::default(), cx)
     }
 
-    fn history_refs(&self, page: &HistoryPage, indices: &BTreeMap<&str, usize>, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut list = div().id("git-history-ref-groups").flex().flex_col().flex_none().max_h(px(132.)).overflow_y_scroll();
+    fn history_body(&self, dock: bool, frame: Frame, cx: &mut Context<Self>) -> Div {
+        let c = self.palette.colors();
+        let frame = frame.admit(self.history_interactive());
+        let page = self.history.page.as_ref();
+        let status = self.history_notice
+            .or_else(|| self.history_stale.then_some("提交图需刷新 · 已保留当前页"))
+            .or_else(|| page.map(|p| if p.commits.is_empty() { "此仓库暂无提交" }
+                else { "↑↓ / Home / End 浏览 · Enter 查看详情" }));
+
+        let refresh = self.history_control("git-history-refresh", "刷新本地提交".into(), !self.ready(), frame, cx,
+            |this, _, cx| { this.request("history", json!({"cursor":null}), cx); }).child("刷新");
+        let heading = match page {
+            Some(p) => match (&p.head, &p.current_branch) {
+                (Some(_), Some(branch)) => format!("HEAD → {branch}"),
+                (Some(head), None) => format!("游离 HEAD · {}", short_hash(head)),
+                (None, Some(branch)) => format!("{branch} · HEAD 尚无提交"),
+                (None, None) => "HEAD 尚无提交".into(),
+            },
+            None => "本地可达提交".into(),
+        };
+        let mut toolbar = div().flex().items_center().gap(px(5.)).h(px(28.)).flex_none()
+            .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).flex_1().min_w_0().truncate().child(heading))
+            .child(ink("history-refresh-ink", refresh, self.palette, frame.admit(self.ready())));
+        if let Some(head) = page.and_then(|p| p.head.as_ref()).filter(|h| self.history.index(h).is_some()) {
+            let head = head.clone();
+            let button = self.history_control("git-history-head", "定位当前 HEAD".into(), false, frame, cx,
+                move |this, window, cx| this.history_jump(&head, window, cx)).child("HEAD");
+            toolbar = toolbar.child(ink("history-head-ink", button, self.palette, frame));
+        }
+        let mut body = div().min_w_0().min_h_0().flex().flex_col().gap(px(5.)).text_color(review_ink(self.palette, false))
+            .text_size(px(12.)).line_height(px(17.)).when(dock, |d| d.flex_1())
+            .child(toolbar).children(status.map(|status|
+                div().h(px(18.)).flex_none().truncate().text_color(review_ink(self.palette, true)).child(status)));
+        let Some(page) = page.filter(|p| !p.commits.is_empty()) else { return body; };
+        let count = page.commits.len();
+        let focus = self.history.focus.borrow_mut().get_or_insert_with(|| cx.focus_handle().tab_stop(true)).clone();
+        let scroll = self.history.scroll.clone();
+        scroll.0.borrow_mut().base_handle = self.history_scroll.clone();
+        let entity = cx.entity().downgrade();
+        let generation = self.generation;
+        let keyboard_focus = focus.clone();
+        let commits = uniform_list("git-history-commits", count, move |range, _, cx| {
+            entity.update(cx, |this, cx| range.filter_map(|i| this.history_row(i, frame, cx)).collect::<Vec<_>>())
+                .unwrap_or_default()
+        }).with_sizing_behavior(ListSizingBehavior::Auto).track_scroll(&scroll).size_full();
+        let list = div().id("git-history-navigation").min_h_0().min_w_0().overflow_hidden().rounded(px(5.))
+            .border_1().border_color(gpui::transparent_black())
+            .role(gpui::Role::List).aria_label("本地提交图；上下键、Home、End 浏览，Enter 查看详情")
+            .when(frame.enabled, |list| list.track_focus(&focus).focus_visible(move |s| s.border_color(rgb(c.warm)))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    if this.generation != generation || !this.history_interactive() || !keyboard_focus.is_focused(window)
+                        || !window.is_window_active() || !window.is_visible() || event.keystroke.modifiers.modified()
+                    { return; }
+                    let Some(key) = HistoryKey::parse(&event.keystroke.key) else { return; };
+                    if matches!(key, HistoryKey::Enter) && event.is_held { return; }
+                    let Some(index) = key.target(this.history.selected_index(), count) else { return; };
+                    this.history_choose(index, true, window, cx);
+                    cx.stop_propagation();
+                    window.prevent_default();
+                })))
+            .when(dock, |l| l.flex_1())
+            .when(!dock, |l| l.h(px(ROW * count.min(7) as f32 + 2.)))
+            .child(commits);
+        body = body.child(list);
+
+        let mut footer = div().flex().items_center().gap(px(6.)).h(px(28.)).flex_none()
+            .child(div().flex_1().min_w_0().truncate().text_color(review_ink(self.palette, true))
+                .child(format!("已加载 {count} 条{} · 虚线止于视图边界",
+                    if self.history.graph.clipped { " · 部分连线省略" } else { "" })));
+        if let Some(cursor) = &page.next_cursor {
+            let args = json!({"cursor":cursor});
+            let disabled = self.history_stale || !self.ready();
+            let more = self.history_control("git-history-more", "加载更早的本地提交".into(),
+                disabled, frame, cx, move |this, _, cx| {
+                    if !this.history_stale { this.request("history", args.clone(), cx); }
+                }).child("加载更早");
+            footer = footer.child(ink("history-more-ink", more, self.palette, frame.admit(!disabled)));
+        } else {
+            footer = footer.child(div().text_color(review_ink(self.palette, true)).child("本地历史末尾"));
+        }
+        body.child(footer).child(self.history_inspector(page, dock, frame, cx))
+    }
+
+    fn history_row(&self, index: usize, frame: Frame, cx: &mut Context<Self>) -> Option<Div> {
+        let page = self.history.page.as_ref()?;
+        let commit = self.history.commit(index)?;
+        let graph = self.history.graph.rows.get(index)?.clone();
+        let c = self.palette.colors();
+        let head = page.head.as_ref() == Some(&commit.hash);
+        let selected = self.history.selected_index() == Some(index);
+        let hash = commit.hash.clone();
+        let mut badges = div().flex().gap(px(4.)).items_center().min_w_0().overflow_hidden().h(px(15.));
+        if head { badges = badges.child(badge("HEAD", rgb(c.warm))); }
+        let refs = self.history.refs_at(&hash);
+        let ref_count = refs.len();
+        for r in refs.take(3) {
+            let indent = if r.kind == RefKind::Branch { "分支" } else if r.kind == RefKind::Remote { "远程" } else { "标签" };
+            badges = badges.child(badge(format!("{indent} {}", r.name), review_ink(self.palette, false)));
+        }
+        if ref_count > 3 { badges = badges.child(badge(format!("+{}", ref_count - 3), review_ink(self.palette, true))); }
+        let label = format!("{}提交 {}：{}{}", if selected { "已选中 · " } else { "" }, &hash,
+            subject(commit), if head { " · 当前 HEAD" } else { "" });
+        let button = self.history_control(
+            ElementId::NamedInteger(format!("history-commit-{hash}").into(), 0), label, false, frame, cx,
+            move |this, window, cx| {
+                if this.history.index(&hash) == Some(index) { this.history_choose(index, false, window, cx); }
+            }).tab_stop(false).focusable(false).aria_selected(selected).h(px(ROW - 2.)).w_full().min_w_0().justify_start()
+            .when(selected, |b| b.font_weight(FontWeight::BOLD))
+            .child(div().flex().flex_col().min_w_0().w_full().overflow_hidden().gap(px(2.))
+                .child(div().truncate().text_size(px(13.)).line_height(px(16.)).child(subject(commit).to_owned()))
+                .child(div().truncate().text_color(review_ink(self.palette, true)).line_height(px(14.)).child(format!("{} · {} · {}{}",
+                    short_hash(&commit.hash), author(commit), &commit.authored_at[..10],
+                    if commit.parents.len() > 1 { " · 合并" } else { "" })))
+                .when(head || ref_count != 0, |d| d.child(badges)));
+        let confirmed = |hash: &str| self.history.index(hash).is_some();
+        let canvas = draw_lanes(graph, confirmed, head, self.palette);
+        Some(div().flex().items_center().h(px(ROW)).w_full().min_w_0().overflow_hidden()
+            .child(canvas).child(div().flex_1().min_w_0().child(ink(
+                ElementId::NamedInteger(format!("history-row-ink-{}", commit.hash).into(), 0),
+                button, self.palette, frame).selected(selected))))
+    }
+
+    fn history_inspector(&self, page: &HistoryPage, dock: bool, frame: Frame, cx: &mut Context<Self>) -> Div {
+        let c = self.palette.colors();
+        let refs_open = self.history_refs_open;
+        let refs_label = format!("分支与标签 · {}", page.refs.len());
+        let switch = self.history_control("git-history-ref-toggle", refs_label.clone(), false, frame, cx, |this, _, cx| {
+            this.history_refs_open = !this.history_refs_open;
+            cx.notify();
+        }).aria_expanded(refs_open).child(if refs_open { "返回详情".to_owned() } else { refs_label });
+        panel_style::raised(div().min_w_0().min_h_0().flex().flex_col().overflow_hidden()
+            .when(dock, |d| d.h(relative(0.34)).max_h(px(192.)).flex_shrink_1())
+            .when(!dock, |d| d.h(px(165.))), self.palette, c.panel, 8., cx)
+            .child(div().flex().h(px(34.)).flex_none().items_center().px(px(7.)).gap(px(6.))
+                .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD)
+                    .child(if refs_open { "分支与标签" } else { "提交详情" }))
+                .child(ink("history-ref-toggle-ink", switch, self.palette, frame)))
+            .child(if refs_open { self.history_refs(page, frame, cx) } else { self.history_detail(frame, cx) })
+    }
+
+    fn history_refs(&self, page: &HistoryPage, frame: Frame, cx: &mut Context<Self>) -> Stateful<Div> {
+        let mut list = inspector_scroll("git-history-ref-groups", &self.history.refs_scroll);
         for kind in RefKind::ALL {
             let refs = page.refs.iter().filter(|r| r.kind == kind);
-            list = list.child(format!("{} · {}", kind.label(), refs.clone().count()));
-            for reference in refs {
-                let loaded = indices.contains_key(reference.hash.as_str());
-                let current = kind == RefKind::Branch && page.current_branch.as_ref() == Some(&reference.name)
-                    && page.head.as_ref() == Some(&reference.hash);
-                let label = format!("{} · {}{}{}", reference.name, short_hash(&reference.hash),
-                    if current { " · 当前 HEAD" } else { "" }, if loaded { "" } else { " · 不在当前页" });
-                let hash = reference.hash.clone();
-                list = list.child(self.history_control(ElementId::NamedInteger(reference.full_name.clone().into(), 1),
-                    format!("{} · {}", reference.full_name, label), !loaded, cx, move |this, cx| {
-                        if let Some(index) = this.history.select(&hash) {
-                            this.history_scroll.scroll_to_item(index);
-                            cx.notify();
-                        }
-                    }).h(px(25.)).flex_none().w_full().min_w_0().justify_start().child(div().truncate().child(label)));
+            let count = refs.clone().count();
+            if count == 0 { continue; }
+            list = list.child(div().text_color(review_ink(self.palette, true)).child(format!("{} · {count}", kind.label())));
+            for r in refs {
+                let current = kind == RefKind::Branch && page.current_branch.as_ref() == Some(&r.name)
+                    && page.head.as_ref() == Some(&r.hash);
+                let name = format!("{}{} · {}", r.name, if current { " (HEAD)" } else { "" }, short_hash(&r.hash));
+                list = list.child(self.history_link(format!("git-ref-{}", r.full_name), name,
+                    format!("{} · {}", r.full_name, r.hash), &r.hash, frame, cx));
             }
         }
+        if page.refs.is_empty() { list = list.child("没有本地引用。"); }
         list
     }
 
-    fn history_detail(&self, page: &HistoryPage) -> Stateful<Div> {
-        let selected = self.history.selected();
-        let head = selected.is_some_and(|c| page.head.as_ref() == Some(&c.hash));
-        let mut detail = div().id("git-history-detail").flex().flex_col().flex_none().min_w_0().max_h(px(110.)).overflow_y_scroll()
-            .child(if head { "提交详情 · HEAD" } else { "提交详情" });
-        if let Some(commit) = selected {
-            detail = detail.child(format!("标题：{}", subject(commit)))
-                .child(format!("完整 Hash：{}", commit.hash))
-                .child(format!("作者：{}", author(commit)))
-                .child(format!("日期：{}", commit.authored_at))
-                .child(if commit.parents.is_empty() { "父提交：无".to_owned() } else { format!("父提交：{}", commit.parents.join("\n")) });
-        } else { detail = detail.child("选择提交以查看完整信息。"); }
+    fn history_detail(&self, frame: Frame, cx: &mut Context<Self>) -> Stateful<Div> {
+        let c = self.palette.colors();
+        let mut detail = inspector_scroll("git-history-detail", &self.history.detail_scroll);
+        let Some(commit) = self.history.selected() else { return detail.child("选择提交以查看作者、时间和父提交。"); };
+        if self.history.page.as_ref().and_then(|p| p.head.as_ref()) == Some(&commit.hash) {
+            detail = detail.child(div().text_color(rgb(c.warm)).child("当前 HEAD"));
+        }
+        detail = detail.child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(subject(commit).to_owned()))
+            .child(div().text_color(review_ink(self.palette, true)).child(format!("{} · {}", author(commit), commit.authored_at)))
+            .child(hash_text(&commit.hash));
+        for r in self.history.refs_at(&commit.hash) {
+            detail = detail.child(format!("{} · {}", r.kind.label(), r.name));
+        }
+        detail = detail.child(div().text_color(review_ink(self.palette, true)).child(format!("父提交 · {}", commit.parents.len())));
+        for (i, parent) in commit.parents.iter().enumerate() {
+            detail = detail.child(self.history_link(format!("git-parent-{}-{i}", commit.hash),
+                format!("父提交 {} · {}", i + 1, short_hash(parent)), format!("父提交 {} · {parent}", i + 1), parent, frame, cx))
+                .child(hash_text(parent));
+        }
         detail
     }
 
-    fn history_button(&self, id: &'static str, label: String, disabled: bool, cx: &mut Context<Self>, action: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> Button {
-        self.history_control(id, label.clone(), disabled, cx, action).child(label)
+    fn history_link(&self, id: String, label: String, accessible: String, hash: &str, frame: Frame, cx: &mut Context<Self>) -> impl IntoElement {
+        let status = match self.history.target(hash) {
+            Target::Loaded(_) => "",
+            Target::PendingPage if !self.history_stale => " · 尚未加载",
+            Target::PendingPage => " · 待刷新",
+            Target::OutsideView => " · 不在本地历史视图",
+        };
+        let hash = hash.to_owned();
+        let button = self.history_control(ElementId::NamedInteger(id.clone().into(), 0), format!("{accessible}{status}"),
+            !status.is_empty(), frame, cx, move |this, window, cx| this.history_jump(&hash, window, cx))
+            .w_full().min_w_0().justify_start().child(div().w_full().truncate().child(format!("{label}{status}")));
+        ink(ElementId::NamedInteger(id.into(), 1), button, self.palette, frame.admit(status.is_empty()))
     }
 
-    fn history_control(&self, id: impl Into<gpui::ElementId>, label: String, disabled: bool, cx: &mut Context<Self>, action: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> Button {
+    fn history_choose(&mut self, index: usize, reveal: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history.commit(index).is_none() { return; }
+        if self.history.select(index) { self.history.detail_scroll.set_offset(Default::default()); }
+        self.history_refs_open = false;
+        if reveal { self.history.scroll.scroll_to_item(index, ScrollStrategy::Nearest); }
+        if let Some(focus) = self.history.focus.borrow().as_ref() { focus.focus(window, cx); }
+        cx.notify();
+    }
+
+    fn history_jump(&mut self, hash: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.history.index(hash) { self.history_choose(index, true, window, cx); }
+    }
+
+    fn history_control(&self, id: impl Into<ElementId>, label: String, disabled: bool, frame: Frame, cx: &mut Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Button {
         let generation = self.generation;
-        let active = self.state.scope().active && self.dock.is_none_or(|(_, history)| history) && self.confirmation.is_none() && self.switch_proposal.is_none();
+        let disabled = disabled || !frame.enabled || !self.history_interactive();
         let c = self.palette.colors();
-        Button::new(id).disabled(disabled || !active).accessibility_label(label).text_color(rgb(c.text))
-            .text_size(px(12.)).px_2().rounded(px(5.)).border_0()
-            .when(self.palette == NativePalette::Contrast, |b| b.border_1().border_color(rgb(c.border)))
-            .focus_visible(move |style| style.underline().text_color(rgb(c.accent)))
-            .styles(|style| style.disabled(|style| style.opacity(0.5)))
+        let forced = self.palette == NativePalette::Contrast;
+        Button::new(id).disabled(disabled).accessibility_label(label).h(px(26.)).flex_none().px_2().rounded(px(5.))
+            .text_size(px(12.)).text_color(review_ink(self.palette, disabled))
+            .when(forced, |b| b.border_1().border_color(rgb(c.border)))
+            .focus_visible(move |s| s.underline().text_color(rgb(c.warm)))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                if !disabled && active && this.generation == generation && window.is_window_active()
-                    && primary_activation(event) { action(this, cx); }
+                if !disabled && this.generation == generation && this.history_interactive()
+                    && window.is_window_active() && window.is_visible() && primary_activation(event)
+                { action(this, window, cx); }
             }))
     }
 }
 
+fn inspector_scroll(id: &'static str, scroll: &gpui::ScrollHandle) -> Stateful<Div> {
+    div().id(id).flex_1().min_h_0().min_w_0().px(px(8.)).pb(px(6.))
+        .flex().flex_col().gap(px(3.)).overflow_y_scroll().track_scroll(scroll)
+}
 fn subject(commit: &Commit) -> &str { if commit.subject.is_empty() { "（无标题）" } else { &commit.subject } }
 fn author(commit: &Commit) -> &str { if commit.author.is_empty() { "作者未知" } else { &commit.author } }
 fn short_hash(hash: &str) -> &str { &hash[..8] }
-fn ref_color(kind: RefKind, text: u32, accent: u32) -> u32 { if kind == RefKind::Branch { accent } else { text } }
-fn badge(label: impl Into<gpui::SharedString>, color: u32, high_contrast: bool) -> Div {
+fn hash_text(hash: &str) -> Div {
+    div().min_w_0().font_family("monospace").text_size(px(11.))
+        .child(hash.as_bytes().chunks(8).map(|chunk| std::str::from_utf8(chunk).unwrap()).collect::<Vec<_>>().join(" "))
+}
+fn badge(label: impl Into<gpui::SharedString>, color: gpui::Rgba) -> Div {
     let label: gpui::SharedString = label.into();
-    div().min_w_0().px_1().rounded(px(3.)).text_color(rgb(color)).truncate().child(label)
-        .when(high_contrast, |d| d.border_1().border_color(rgb(color)))
+    div().min_w_0().px_1().text_color(color).text_size(px(11.)).line_height(px(14.)).truncate().child(label)
 }
 
-fn draw_lanes(row: GraphRow, width: f32, head: bool, palette: NativePalette) -> impl IntoElement {
+#[derive(Default)]
+struct Light { observed: Rc<Cell<bool>>, hovered: bool, curve: ScalarTransition, displayed: f32 }
+
+#[derive(IntoElement)]
+struct HistoryInk { id: ElementId, button: Button, palette: NativePalette, frame: Frame, selected: bool }
+fn ink(id: impl Into<ElementId>, button: Button, palette: NativePalette, frame: Frame) -> HistoryInk {
+    HistoryInk { id: id.into(), button, palette, frame, selected: false }
+}
+impl HistoryInk {
+    fn selected(mut self, selected: bool) -> Self { self.selected = selected; self }
+}
+impl RenderOnce for HistoryInk {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let base = if self.selected { 0.24 } else { 0. };
+        let palette = self.palette;
+        let button = self.button.when(self.selected, |b| b.bg(panel_style::highlight(palette, base)));
+        if !self.frame.enabled || !window.is_window_active() || !window.is_visible() || cx.has_active_drag() {
+            return button;
+        }
+        let Some(now) = self.frame.now.filter(|_| !self.frame.reduced && !cx.reduce_motion()
+            && self.palette != NativePalette::Contrast) else {
+            return button.hover(move |s| s.bg(panel_style::highlight(palette, base + 0.16)));
+        };
+        let state = window.use_keyed_state(self.id, cx, |_, _| Light::default());
+        let (gain, moving, observed) = state.update(cx, |s, _| {
+            let over = s.observed.get();
+            if over != s.hovered {
+                s.curve = ScalarTransition::new(s.displayed);
+                s.curve.retarget(now, if over { 1. } else { 0. }, if over { 0.160 } else { 0.220 });
+                s.hovered = over;
+            }
+            s.displayed = s.curve.sample(now);
+            (s.displayed, s.curve.active(now), s.observed.clone())
+        });
+        if moving { window.request_animation_frame(); }
+        button.on_hover(move |over, window, _| {
+            if observed.replace(*over) != *over { window.refresh(); }
+        }).when(gain > 0., |b| b.bg(panel_style::hover_tint(base + gain * 0.16)))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PaintEdge { Through(usize, usize), Incoming(usize, usize), Parent(usize, usize, usize) }
+
+fn draw_lanes(row: GraphRow, confirmed: impl Fn(&str) -> bool, head: bool, palette: NativePalette) -> impl IntoElement {
     let c = palette.colors();
+    let mut boundary = false;
+    let paths: Vec<_> = row.edges.iter().filter_map(|e| match e {
+        Edge::Through { lane, color, target } if confirmed(target) => Some(PaintEdge::Through(*lane, *color)),
+        Edge::Incoming(lane, color) => Some(PaintEdge::Incoming(*lane, *color)),
+        Edge::Parent { from, to, color, target } if confirmed(target) => Some(PaintEdge::Parent(*from, *to, *color)),
+        Edge::Parent { .. } | Edge::Boundary => { boundary = true; None }
+        _ => None,
+    }).collect();
     let colors = if palette == NativePalette::Contrast { [c.text; 6] }
-        else if palette.is_light() { LIGHT_SURFACE_LANES } else { DARK_SURFACE_LANES };
+        else if palette.is_light() { LIGHT_LANES } else { DARK_LANES };
     gpui::canvas(|_, _, _| (), move |bounds, _, window, _| {
-        let at = |x: f32, y: f32| point(bounds.left() + px(x), bounds.top() + px(y));
-        let x = |lane: usize| INSET + lane as f32 * PITCH;
-        let color = |i: usize| rgb(colors[i]);
-        for edge in &row.edges {
+        let at = |lane: usize, y: f32| point(bounds.left() + px(INSET + lane as f32 * PITCH), bounds.top() + px(y));
+        let draw = |window: &mut Window, points: &[Point<Pixels>], color| {
             let mut path = PathBuilder::stroke(px(1.35));
-            let i = match *edge {
-                Edge::Through(lane, color) => { path.move_to(at(x(lane), 0.)); path.line_to(at(x(lane), ROW)); color }
-                Edge::Incoming(lane, color) => { path.move_to(at(x(lane), 0.)); path.line_to(at(x(lane), ROW / 2.)); color }
-                Edge::Parent { from, to, color } => {
-                    path.move_to(at(x(from), ROW / 2.));
-                    if from != to {
-                        path.line_to(at(x(from), ROW / 2. + 4.));
-                        path.line_to(at(x(to), ROW - 4.));
-                    }
-                    path.line_to(at(x(to), ROW));
-                    color
-                }
-            };
-            if let Ok(path) = path.build() { window.paint_path(path, color(i)); }
+            path.move_to(points[0]);
+            for p in points.iter().skip(1) { path.line_to(*p); }
+            if let Ok(path) = path.build() { window.paint_path(path, rgb(color)); }
+        };
+        for edge in &paths {
+            match *edge {
+                PaintEdge::Through(lane, color) => draw(window, &[at(lane, 0.), at(lane, ROW)], colors[color]),
+                PaintEdge::Incoming(lane, color) => draw(window, &[at(lane, 0.), at(lane, MID)], colors[color]),
+                PaintEdge::Parent(from, to, color) => draw(window,
+                    &[at(from, MID), at(from, MID + 5.), at(to, ROW - 6.), at(to, ROW)], colors[color]),
+            }
+        }
+        let center = at(row.lane, MID);
+        if boundary {
+            for y in [6., 11., 16.] {
+                let start = point(center.x + px(3.), center.y + px(y));
+                draw(window, &[start, start + point(px(0.), px(2.))], c.muted);
+            }
         }
         let mut dot = |radius: f32, ring: bool, color| {
-            let mut path = if ring { PathBuilder::stroke(px(1.25)) } else { PathBuilder::fill() };
-            for i in 0..=20 {
+            let mut path = if ring { PathBuilder::stroke(px(1.35)) } else { PathBuilder::fill() };
+            for i in 0..20 {
                 let angle = std::f32::consts::TAU * i as f32 / 20.;
-                let p = at(x(row.lane) + radius * angle.cos(), ROW / 2. + radius * angle.sin());
+                let p = point(center.x + px(radius * angle.cos()), center.y + px(radius * angle.sin()));
                 if i == 0 { path.move_to(p); } else { path.line_to(p); }
             }
             path.close();
-            if let Ok(path) = path.build() { window.paint_path(path, color); }
+            if let Ok(path) = path.build() { window.paint_path(path, rgb(color)); }
         };
-        if head { dot(6.4, true, rgb(c.accent)); }
-        dot(3.4, false, color(row.color));
-    }).w(px(width)).h(px(ROW)).flex_none()
+        if head { dot(6.4, true, c.warm); }
+        dot(3.25, row.clipped, colors[row.color]);
+    }).w(px(2. * INSET + 8. * PITCH)).h(px(ROW)).flex_none()
 }

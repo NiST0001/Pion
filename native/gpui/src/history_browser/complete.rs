@@ -12,9 +12,21 @@ pub(super) struct CompleteCache {
     errors: BTreeMap<EntryId, &'static str>,
     positions: BTreeMap<String, u64>,
     skipped: usize,
-    /// Local ChatState receipt of the last atomic commit, never a wire ID.
-    display_token: Option<u64>,
+
 }
+/// Bounded display lane only. The original ChatState receipt and branch staging
+/// remain untouched until the same transfer reaches a real terminal chunk.
+pub(super) struct ContextPreview {
+    pub(super) chat: ChatState,
+    pub(super) revision: String,
+    pub(super) cursor: HistoryCursor,
+    pub(super) full_total: u64,
+    pub(super) tool_calls: Vec<ToolCallReceipt>,
+    pub(super) ambiguous_tool_calls: BTreeSet<String>,
+    pub(super) turn_file_changes: Vec<crate::turn_file_changes::HistoryTurnFileChanges>,
+    root: u64,
+}
+
 pub(super) struct CompleteTransfer {
     display: HistoryTicket,
     /// Wire identity of the logical read; continuation tickets only drain chunks.
@@ -22,7 +34,7 @@ pub(super) struct CompleteTransfer {
     snapshot: Option<String>,
     pub(super) base: Option<String>,
     prefix: u64,
-    prefix_rows: usize,
+    baseline: Option<Arc<CompleteCache>>,
     next: u64,
     cursor: Option<HistoryCursor>,
     revision: Option<String>,
@@ -85,6 +97,10 @@ fn association_entry(raw: &Value) -> Value {
     entry
 }
 
+impl CompleteTransfer {
+    pub(super) fn display_ticket(&self) -> &HistoryTicket { &self.display }
+}
+
 impl CompleteCache {
     pub(super) fn physical_position(&self, entry_id: &str) -> Option<u64> {
         self.positions.get(entry_id).copied()
@@ -97,7 +113,7 @@ impl CompleteCache {
             .map(|(id, position)| (id.clone(), *position)).collect();
         let keep = |id: &EntryId| matches!(id, EntryId::Sdk(id) if positions.contains_key(id));
         let rows: Vec<_> = self.rows.iter().filter(|row| keep(&row.id)).cloned().collect();
-        Ok(Self { display_token: None, raw: self.raw[..end].to_vec(), skipped: end - rows.len(), rows,
+        Ok(Self { raw: self.raw[..end].to_vec(), skipped: end - rows.len(), rows,
             times: self.times.iter().filter(|(id, _)| keep(id)).map(|(id, value)| (id.clone(), value.clone())).collect(),
             summaries: self.summaries.iter().filter(|(id, _)| keep(id)).map(|(id, value)| (id.clone(), value.clone())).collect(),
             errors: self.errors.iter().filter(|(id, _)| keep(id)).map(|(id, value)| (id.clone(), *value)).collect(), positions })
@@ -118,7 +134,7 @@ impl HistoryBrowser {
         if !continuing {
             let display = self.chat.begin_history()?;
             self.transfer = Some(CompleteTransfer { display, origin_wire_ticket: ticket, snapshot: None,
-                base: self.complete_base.take(), prefix: 0, prefix_rows: 0, next: 0,
+                base: self.complete_base.take(), prefix: 0, baseline: None, next: 0,
                 revision: None, cursor: None, data: CompleteCache::default(),
                 user_images: BTreeMap::new(), tool_images: BTreeMap::new() });
             self.source_refresh = false;
@@ -127,8 +143,11 @@ impl HistoryBrowser {
         let transfer = self.transfer.as_ref().ok_or("no history continuation")?;
         let target = json!({"cwd":self.target.cwd,"sessionPath":self.target.session_path,
             "sessionId":self.target.session_id,"selectionRevision":self.chat.scope().selection});
-        let params = json!({"target":target,"sourceRevision":transfer.revision,"before":null,"limit":200,
+        let mut params = json!({"target":target,"sourceRevision":transfer.revision,"before":null,"limit":null,
             "transfer":{"snapshotId":transfer.snapshot,"offset":transfer.next,"baseRevision":transfer.base}});
+        if !continuing && matches!(action, HistoryAction::Latest) && self.wants_context_preview() {
+            params["context"] = json!(true);
+        }
         let request = HistoryRequest { ticket, method: ReadMethod::HistoryPage, params };
         self.pending = Some(Pending { request: request.clone(), scope: self.chat.scope().clone(), before: None,
             revision: transfer.revision.clone(), cursor: transfer.cursor.clone(), display: Some(transfer.display.clone()),
@@ -139,22 +158,52 @@ impl HistoryBrowser {
     }
     // A prefix ending at the NEW total could also be a truncation. Check both
     // physical lengths and the leaf, independent of the number of display rows.
-    fn reusable_complete_window(&self, base: &str, next: &HistoryCursor) -> Option<u64> {
-        let cache = self.complete_cache.as_ref()?;
-        let accepted = cache.display_token?;
-        let old = self.cursor.as_ref()?;
-        let index = self.index.as_ref()?; // may be private during source refresh
-        let root = self.completed_read_ticket()?; // hide/rebind/close retired the old selection
-        (self.index_ticket.is_none_or(|ticket| ticket == root)
-            && self.revision.as_deref() == Some(base) && index.source_revision == base
-            && old.start == 0 && old.end == old.total && old.total == next.total
-            && cache.raw.len() as u64 == next.total && index.total == next.total
-            && old.leaf_id == next.leaf_id && index.leaf_id == next.leaf_id
-            && cache.rows.len() == self.chat.entries().len() && self.chat.can_reuse_history(accepted))
-            .then_some(accepted)
+    fn reuse_complete_window(&mut self, base: &str, next: &HistoryCursor, display: &HistoryTicket) -> Result<bool, &'static str> {
+        let (Some(cache), Some(accepted), Some(old), Some(index)) =
+            (&self.complete_cache, self.complete_display_token, &self.cursor, &self.index) else { return Ok(false); };
+        if !self.index_ticket.is_none_or(|ticket| self.completed_read_ticket() == Some(ticket))
+            || self.revision.as_deref() != Some(base) || index.source_revision != base
+            || old.start != 0 || old.end != old.total || old.total != next.total
+            || cache.raw.len() as u64 != next.total || index.total != next.total
+            || old.leaf_id != next.leaf_id || index.leaf_id != next.leaf_id
+            || cache.rows.len() != self.chat.entries().len() { return Ok(false); }
+        let installed = if self.chat.can_reuse_history(accepted) {
+            self.chat.finish_reused_history(display, accepted)?
+        } else if self.completed_read_ticket().is_none() && self.live.is_none() && cache.rows == self.chat.entries() {
+            // Reselection retired the scoped display token. Reinstall the
+            // certified disk-only window through the new receipt, while keeping
+            // the cached branch, index, derived tool receipts and image slots.
+            let installed = self.chat.finish_history_with_times(display,
+                HistoryWindow { entries: cache.rows.clone(), has_newer: false }, cache.times.clone())?;
+            if installed {
+                self.chat.apply_history_summaries(cache.summaries.clone(), true);
+                self.chat.replace_history_errors(cache.errors.clone());
+            }
+            installed
+        } else { return Ok(false); };
+        if !installed { return Err("retired complete history"); }
+        Ok(true)
+    }
+    #[doc(hidden)]
+    pub fn has_context_preview_from(&self, ticket: u64) -> bool {
+        self.context_preview.as_ref().is_some_and(|preview|
+            preview.root == ticket && preview.chat.scope() == self.chat.scope())
+    }
+    /// Adopt only the display lane; the front continues to own the exact
+    /// pending root while the worker sends/drains chunks on the fixed snapshot.
+    #[doc(hidden)]
+    pub fn adopt_context_preview(&mut self, ticket: u64, work: &Self) -> bool {
+        if !self.accepts_work(ticket) || !self.wants_context_preview() {
+            return false;
+        }
+        let Some(preview) = &work.context_preview else { return false; };
+        if preview.root != ticket || preview.chat.scope() != self.chat.scope() { return false; }
+        self.context_preview = Some(Arc::clone(preview));
+        true
     }
     fn complete_committed(&mut self, root: u64, display_token: u64, revision: String, prefix: u64, reused: bool) {
-        self.complete_cache.as_mut().unwrap().display_token = Some(display_token);
+        self.context_preview = None;
+        self.complete_display_token = Some(display_token);
         self.complete_base = Some(revision.clone());
         self.revision = Some(revision);
         self.index_ticket = Some(root);
@@ -179,6 +228,35 @@ impl HistoryBrowser {
         let next = number("next")?;
         let total = number("total")?;
         let done = receipt["done"].as_bool().ok_or("invalid history transfer completion")?;
+        let context = bounded.context().map_err(|_| "invalid history context flag")?;
+        if context {
+            let transfer = self.transfer.as_mut().ok_or("missing history transfer state")?;
+            if pending.request.params["context"] != true || self.complete_cache.is_some()
+                || transfer.origin_wire_ticket != pending.request.ticket || transfer.snapshot.is_some()
+                || offset != 0 || next != 0 || prefix != 0 || base.is_some() || done {
+                return Err("invalid history context receipt");
+            }
+            let page = bounded.project_context(&pending.scope, &self.target.session_id)
+                .map_err(|_| "invalid history context page")?;
+            if page.cursor.total > total { return Err("invalid history context range"); }
+            let mut display = self.chat.clone();
+            if display.finish_history_with_times(&transfer.display, page.window, page.times) != Ok(true) {
+                return Err("invalid history context window");
+            }
+            display.apply_history_summaries(page.thinking_summaries, true);
+            display.replace_history_errors(page.assistant_errors);
+            self.context_preview = Some(Arc::new(ContextPreview { chat: display, root: transfer.origin_wire_ticket,
+                revision: page.source_revision.clone(), cursor: page.cursor.clone(), full_total: total,
+                tool_calls: page.tool_calls, ambiguous_tool_calls: page.ambiguous_tool_calls,
+                turn_file_changes: page.turn_file_changes }));
+            transfer.snapshot = Some(snapshot.to_owned());
+            transfer.base = None;
+            transfer.revision = Some(page.source_revision);
+            // Context offsets are only display coordinates. Pin the real branch
+            // total and leaf while leaving the full transfer at physical zero.
+            transfer.cursor = Some(HistoryCursor { start: 0, end: 0, total, leaf_id: page.cursor.leaf_id });
+            return Ok(false);
+        }
         if prefix > 0 && base.is_none() { return Err("unverified history prefix"); }
         if prefix > offset || offset > next || next > total || done != (next == total)
             || (!done && next == offset) || raw_page["start"].as_u64() != Some(offset)
@@ -207,28 +285,32 @@ impl HistoryBrowser {
             && raw_page.as_object().is_some_and(|p| p.len() == 7)
             && transfer.origin_wire_ticket == pending.request.ticket
             && pending.display.as_ref() == Some(&transfer.display)
-            && let Some(accepted) = base.as_deref().and_then(|base| self.reusable_complete_window(base, &page.cursor)) {
-            let transfer = self.transfer.take().unwrap();
-            if !self.chat.finish_reused_history(&transfer.display, accepted)? { return Err("retired complete history"); }
-            // The producer can certify every branch slot against the old base
-            // even when the opaque source revision has advanced (e.g. off-branch).
-            self.index.as_mut().unwrap().source_revision.clone_from(&page.source_revision);
-            self.complete_committed(transfer.origin_wire_ticket, transfer.display.token(), page.source_revision, prefix, true);
-            return Ok(true);
+            && let Some(base) = base.as_deref() {
+            let display = transfer.display.clone();
+            if self.reuse_complete_window(base, &page.cursor, &display)? {
+                let transfer = self.transfer.take().unwrap();
+                // The producer can certify every branch slot against the old base
+                // even when the opaque source revision has advanced (e.g. off-branch).
+                self.index.as_mut().unwrap().source_revision.clone_from(&page.source_revision);
+                self.complete_committed(transfer.origin_wire_ticket, display.token(), page.source_revision, prefix, true);
+                return Ok(true);
+            }
         }
         let transfer = self.transfer.as_mut().unwrap();
         if first {
             if prefix > 0 {
                 if base.as_deref() != self.revision.as_deref() { return Err("unverified history prefix"); }
-                transfer.data = self.complete_cache.as_ref().ok_or("missing complete history base")?.prefix(prefix)?;
-                transfer.prefix_rows = transfer.data.rows.len();
+                let baseline = self.complete_cache.as_ref().filter(|base| prefix <= base.raw.len() as u64)
+                    .ok_or("missing complete history base")?;
+                transfer.baseline = Some(Arc::clone(baseline));
             }
             transfer.prefix = prefix;
             transfer.base = base;
         }
         for (index, row) in raw.iter().enumerate() {
             if let Some(id) = row["id"].as_str() {
-                if transfer.data.positions.insert(id.to_owned(), offset + index as u64).is_some() {
+                if transfer.baseline.as_ref().and_then(|base| base.physical_position(id)).is_some_and(|p| p < prefix)
+                    || transfer.data.positions.insert(id.to_owned(), offset + index as u64).is_some() {
                     return Err("duplicate history transfer entry");
                 }
             }
@@ -248,7 +330,23 @@ impl HistoryBrowser {
         transfer.snapshot = Some(snapshot.to_owned());
         transfer.next = next;
         if !done { return Ok(false); }
-        let transfer = self.transfer.take().unwrap();
+        let mut transfer = self.transfer.take().unwrap();
+        let mut prefix_rows = 0;
+        if let Some(base) = transfer.baseline.take() {
+            // The first chunk merely pins the immutable comparison snapshot.
+            // Materialize its retained range only for a valid terminal chunk.
+            let mut data = base.prefix(prefix)?;
+            prefix_rows = data.rows.len();
+            let suffix = transfer.data;
+            data.raw.extend(suffix.raw);
+            data.rows.extend(suffix.rows);
+            data.times.extend(suffix.times);
+            data.summaries.extend(suffix.summaries);
+            data.errors.extend(suffix.errors);
+            data.positions.extend(suffix.positions);
+            data.skipped += suffix.skipped;
+            transfer.data = data;
+        }
         let mut cursor = transfer.cursor.unwrap();
         cursor.start = 0;
         cursor.end = total;
@@ -259,7 +357,7 @@ impl HistoryBrowser {
         // prefix rows, independent of later live display merges or reticketing.
         let baseline = self.index.as_ref().filter(|index| Some(index.source_revision.as_str()) == transfer.base.as_deref());
         let (rows, landmarks) = match baseline.filter(|_| prefix != 0) {
-            Some(index) => (&transfer.data.rows[transfer.prefix_rows..], index.physical_prefix(prefix)),
+            Some(index) => (&transfer.data.rows[prefix_rows..], index.physical_prefix(prefix)),
             None => (transfer.data.rows.as_slice(), &[][..]),
         };
         let index = HistoryIndex::from_complete(rows, &transfer.data.positions, &transfer.data.times,
@@ -282,11 +380,11 @@ impl HistoryBrowser {
                 && by_call.get(image.call_id.as_str()).is_some_and(|call|
                     call.entry_id == image.assistant_entry_id && call.result_entry_id.as_ref() == Some(id)));
         }
-        self.tool_calls = calls;
-        self.ambiguous_tool_calls = ambiguous;
-        self.turn_file_changes = files;
+        self.tool_calls = calls.into();
+        self.ambiguous_tool_calls = ambiguous.into();
+        self.turn_file_changes = files.into();
         self.skipped = transfer.data.skipped;
-        self.complete_cache = Some(transfer.data);
+        self.complete_cache = Some(Arc::new(transfer.data));
         self.cursor = Some(cursor);
         self.index = Some(index);
         self.complete_committed(transfer.origin_wire_ticket, transfer.display.token(), revision, prefix, false);

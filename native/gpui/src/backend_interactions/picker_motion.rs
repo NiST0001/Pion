@@ -3,7 +3,7 @@
 use super::*;
 use gpui::{ContentMask, DispatchPhase, Div, Hitbox, HitboxBehavior, ScrollEvent, ScrollHandle, point};
 use crate::controls::SmoothScrollHandle;
-use super::command_drawer::PickerCopy;
+use super::command_drawer::{ModelCards, PickerCopy};
 
 #[derive(Default)]
 pub(super) struct Motion {
@@ -91,7 +91,14 @@ impl Presentation {
     }
 
     pub(super) fn advance(&mut self, page: Option<ModelSearchKind>, scroll_admitted: bool, now: f64, immediate: bool) -> (bool, bool) {
-        if page.is_none() || !scroll_admitted {
+        if page.is_none() {
+            let changed = self.motion.target.is_some();
+            self.suspend();
+            return (changed, false);
+        }
+        if !scroll_admitted {
+            // An interaction pause keeps the outgoing copy, offsets, and
+            // host-clock pose. Only real presentation loss resets them.
             self.retire_scroll();
         } else if let Some(scroll) = &self.scroll {
             scroll.set_animation_enabled(page == Some(ModelSearchKind::Model) && !immediate);
@@ -101,11 +108,12 @@ impl Presentation {
         (changed, moving)
     }
 
-    pub(super) fn capture(&mut self, page: ModelSearchKind, controls: &WorkspaceControls, query: &str, scale: Option<&ThinkingScale>) {
+    pub(super) fn capture(&mut self, page: ModelSearchKind, controls: &WorkspaceControls, query: &str, scale: Option<&ThinkingScale>) -> ModelCards {
         if self.snapshot_dirty || self.last.as_ref().is_none_or(|(old, _)| *old != page) {
-            self.last = Some((page, PickerCopy::capture(controls, query, scale.cloned())));
+            self.last = Some((page, PickerCopy::capture(controls, query, scale.cloned(), page == ModelSearchKind::Model)));
             self.snapshot_dirty = false;
         }
+        self.last.as_ref().unwrap().1.cards.clone()
     }
 
     pub(super) fn render(&self, active: AnyElement, palette: NativePalette, blocked: bool) -> Div {
@@ -197,7 +205,7 @@ impl Element for Aperture {
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "picker_motion/headless_tests.rs"]
-mod headless_tests;
+pub(super) mod headless_tests;
 
 #[cfg(test)]
 mod tests {

@@ -20,7 +20,9 @@ vi.mock('@earendil-works/pi-coding-agent', () => ({
   }
 }))
 
-import { PluginManager } from '../../../src/main/plugin-manager'
+import { isClosedPluginCliFailure, PluginManager } from '../../../src/main/plugin-manager'
+import { createNativeP5PluginsDomain } from '../../../src/host/native/business/plugins'
+import type { NativePluginResponse } from '../../../src/shared/desktop-protocol/native-p5-plugins'
 
 function deferred<T>() {
   let resolvePromise!: (value: T) => void
@@ -243,7 +245,73 @@ describe('PluginManager lifecycle', () => {
       getAgentDir: () => root, createSettingsManager: () => settings(),
       nodeExecutable: () => process.execPath, findExecutable: () => '/fixture/npm'
     })
-    await expect(manager.install('npm:fixture')).rejects.toMatchObject({ message: '插件操作失败', cause })
+    const failure = await manager.install('npm:fixture').catch((error: unknown) => error)
+    expect(failure).toMatchObject({ message: '插件操作失败', cause })
+    expect(isClosedPluginCliFailure(failure)).toBe(mode === 'callback')
+    await manager.shutdown()
+  })
+
+  it('keeps a native CLI failure local to its operation once the child closes', async () => {
+    const source = 'npm:fixture'
+    const child = new EventEmitter()
+    const started = deferred<(error: Error | null, stdout: string, stderr: string) => void>()
+    mocks.execFile.mockImplementationOnce((_node, _args, _options, callback) => {
+      started.resolve(callback)
+      return child
+    }).mockImplementationOnce((_node, _args, _options, callback) => {
+      const next = new EventEmitter()
+      queueMicrotask(() => { callback(null, '', ''); next.emit('close', 0, null) })
+      return next
+    })
+    const readPackages = vi.fn(() => [source])
+    const manager = new PluginManager({
+      homeDir: () => resolve('fixture-home'), getAgentDir: () => root, nodeExecutable: () => process.execPath,
+      createSettingsManager: () => settings({ getPackages: readPackages }), findExecutable: () => '/fixture/npm'
+    })
+    const resourcesChanged = vi.fn()
+    const domain = createNativeP5PluginsDomain({ manager, getScope: () => manager.getUserScope(),
+      mutationAvailable: true, ownerGuard() {}, resourcesChanged })
+    let intentRevision = 0
+    const call = (operation: string, args: unknown) => domain.execute(operation, args, {
+      target: null, ownerId: 1, intentRevision: ++intentRevision, assertCurrent() {}
+    }) as Promise<NativePluginResponse>
+    const prepare = async (action: 'install' | 'uninstall') => {
+      const result = await call('prepare', { action, source })
+      if (result.kind !== 'confirmation') throw new Error('Missing confirmation')
+      return { ticket: result.ticket, confirmed: true }
+    }
+
+    const installedPage = { offset: 0, limit: 8 }
+    await call('installed', installedPage)
+    const confirmation = await prepare('install')
+    const pending = call('apply', confirmation)
+    const callback = await started.promise
+    callback(new Error('SECRET package log'), '', '')
+    const snapshot = await call('snapshot', {})
+    expect(snapshot).toMatchObject({ mutationState: 'pending', available: { mutation: false } })
+    await expect(prepare('uninstall')).rejects.toThrow('unavailable-or-busy')
+
+    child.emit('close', 1, null)
+    const failed = await pending
+    expect(failed).toMatchObject({ kind: 'mutation', state: 'failed', warning: 'plugins.mutation-failed' })
+    expect(JSON.stringify(failed)).not.toContain('SECRET')
+    if (failed.kind !== 'mutation') throw new Error('Missing mutation result')
+    expect(await call('snapshot', {})).toMatchObject({ mutationState: 'idle', mutationOperationId: failed.operationId,
+      available: { mutation: true }, installedState: { state: 'unknown' } })
+    expect(readPackages).toHaveBeenCalledOnce()
+    expect(resourcesChanged).not.toHaveBeenCalled()
+    expect(await call('installed', installedPage)).toMatchObject({ kind: 'page', items: [{ source }] })
+    expect(readPackages).toHaveBeenCalledTimes(2)
+    await expect(call('apply', confirmation)).rejects.toThrow('invalid-ticket')
+    expect(mocks.execFile).toHaveBeenCalledOnce()
+
+    const remove = await prepare('uninstall')
+    expect(mocks.execFile).toHaveBeenCalledOnce()
+    expect(await call('apply', remove)).toMatchObject({ state: 'succeeded', action: 'uninstall' })
+    expect(mocks.execFile.mock.calls.map(([, args]) => args.slice(1))).toEqual([['install', source], ['remove', source]])
+    expect(await call('operation', { operationId: failed.operationId })).toEqual(failed)
+    expect(resourcesChanged).toHaveBeenCalledOnce()
+    await domain.shutdown?.()
     await manager.shutdown()
   })
 

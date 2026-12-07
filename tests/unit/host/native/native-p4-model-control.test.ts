@@ -1,7 +1,18 @@
+import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
+import { RpcClient } from '@earendil-works/pi-coding-agent'
+import { serveAgentPipe } from '../../../../src/host/agent-pipe'
+import { createNativeP4ModelsDomain } from '../../../../src/host/native/business/models'
+import { createNativeBusinessService } from '../../../../src/host/native/business/registry'
+import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
+import { AGENT_HELLO, type AgentRequest } from '../../../../src/shared/desktop-protocol/agent'
+import { IPC_EVENTS } from '../../../../src/shared/ipc'
+import { DEFAULT_SUBAGENT_SETTINGS } from '../../../../src/shared/subagents'
+import { ProfilePipePeer } from '../../support/profile-pipe-peer'
 import { AgentBridge } from '../../../../src/main/agent/agent-bridge'
 import { BackendPool } from '../../../../src/main/agent/backend-pool'
 import { newBackendCapabilityState } from '../../../../src/main/agent/capability-state'
+import { LiveSessionProjection } from '../../../../src/main/agent/live-session-state'
 import type { BackendRecord } from '../../../../src/main/agent/types'
 
 const model = { provider: 'fixture', id: 'exact', api: 'fixture-api', reasoning: true }
@@ -16,14 +27,17 @@ function harness() {
   const create = (key: string) => {
     const target = { cwd: '/fixture/project', sessionPath: `/fixture/${key}.jsonl`, sessionId: key }
     const state = { sessionFile: target.sessionPath, sessionId: key, model: { ...model }, thinkingLevel: 'low', isStreaming: false, isCompacting: false, pendingMessageCount: 0 }
+    let emit!: (event: unknown) => void
     const client = { getState: vi.fn(async () => state), getAvailableModels: vi.fn(async () => [model]),
       getAvailableThinkingLevels: vi.fn(async () => ['low', 'high']),
-      setModel: vi.fn(async () => undefined), setThinkingLevel: vi.fn(async (level: string) => { state.thinkingLevel = level }) }
+      onEvent: (listener: typeof emit) => { emit = listener },
+      setModel: vi.fn(async (_provider: string, _id: string) => {}),
+      setThinkingLevel: vi.fn(async (level: string) => { state.thinkingLevel = level }) }
     const capability = { ...newBackendCapabilityState(1), state: 'applied', appliedRevision: 1 }
     const backend = { key, cwd: target.cwd, sessionPath: target.sessionPath, phase: 'running', client, capability,
       liveState: { backendId: `backend-${key}` }, pendingRunIds: [], localFollowUps: [] }
     pool.add(backend as unknown as BackendRecord)
-    return { target, state, client, backend }
+    return { target, state, client, backend, emit: (event: unknown) => emit(event) }
   }
   const a = create('A'), b = create('B')
   const bridge = Object.assign(Object.create(AgentBridge.prototype), {
@@ -40,6 +54,25 @@ function harness() {
   })
   return { bridge, a, b, pool, lease: () => bridge.captureNativeModelControl(a.target, () => {})!,
     activateA: () => { bridge.activeKey = 'A'; bridge.activeSessionPath = a.target.sessionPath } }
+}
+
+/** Keep SDK request correlation and timeout behavior; replace only the child wire. */
+function thinkingWire(h: ReturnType<typeof harness>) {
+  const client = Object.assign(new RpcClient(), h.a.client)
+  h.a.backend.client = client
+  h.a.client.setThinkingLevel.mockImplementation(function (this: RpcClient, level) {
+    return RpcClient.prototype.setThinkingLevel.call(this, level as Parameters<RpcClient['setThinkingLevel']>[0])
+  })
+  const wire = client as unknown as { process: unknown; handleLine(line: string): void; rejectPendingRequests(error: Error): void }
+  type Request = { id: string; type: string; level: string }
+  const entered = deferred<Request>()
+  const write = vi.fn((line: string) => entered.resolve(JSON.parse(line) as Request))
+  wire.process = { exitCode: null, stdin: { destroyed: false, writable: true, write } }
+  const reply = (request: Request, error?: string) => {
+    if (error === undefined) h.a.state.thinkingLevel = request.level
+    wire.handleLine(JSON.stringify({ type: 'response', id: request.id, command: request.type, success: error === undefined, error }))
+  }
+  return { client, entered: entered.promise, write, reply, close: () => wire.rejectPendingRequests(new Error('fixture closed')) }
 }
 
 describe('native existing model control composition lease', () => {
@@ -78,15 +111,22 @@ describe('native existing model control composition lease', () => {
     await lease.setModel(choice)
     expect(h.a.client.setModel).toHaveBeenCalledExactlyOnceWith(model.provider, model.id)
   })
-  it('preserves a confirmed mutation when preference persistence and optional refresh fail', async () => {
+  it('preserves a confirmed mutation when preference persistence fails without running the legacy refresh', async () => {
     const h = harness(); h.activateA()
     h.bridge.setCapabilityPreferenceError = vi.fn()
     h.bridge.sessionModelPreferences.setSessionModel.mockRejectedValueOnce(new Error('settings unavailable'))
-    h.bridge.refresh.mockRejectedValueOnce(new Error('optional refresh failed'))
     await expect(h.lease().setModel(choice)).resolves.toBeUndefined()
     expect(h.a.client.setModel).toHaveBeenCalledExactlyOnceWith(model.provider, model.id)
-    expect(h.bridge.setCapabilityPreferenceError).toHaveBeenCalledTimes(2)
+    expect(h.bridge.setCapabilityPreferenceError).toHaveBeenCalledTimes(1)
+    expect(h.bridge.refresh).not.toHaveBeenCalled()
     expect(h.a.backend.capability.quarantined).not.toBe(true)
+  })
+  it('keeps the legacy setModel refresh', async () => {
+    const h = harness(); h.activateA()
+    h.bridge.ensureActiveBackend.mockResolvedValueOnce(h.a.backend)
+    await h.bridge.setModel(model.provider, model.id)
+    expect(h.a.client.setModel).toHaveBeenCalledExactlyOnceWith(model.provider, model.id)
+    expect(h.bridge.refresh).toHaveBeenCalledTimes(1)
   })
   it('reads task scope only from accepted cached session and separate display/usage facts', () => {
     const h = harness()
@@ -219,6 +259,49 @@ describe('native existing model control composition lease', () => {
     rpc.resolve(undefined); await pending
     expect(h.bridge.dispatchNextLocalFollowUp).toHaveBeenCalledExactlyOnceWith(h.a.backend)
   })
+  it('retains the original thinking error even if the detached FIFO wake-up throws', async () => {
+    const h = harness(); h.activateA()
+    const sdk = thinkingWire(h)
+    const original = 'original thinking RPC error'
+    h.bridge.dispatchNextLocalFollowUp = vi.fn(() => { throw new Error('wake-up failed') })
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const failure = expect(h.lease().setThinking('high')).rejects.toThrow(original)
+      const request = await sdk.entered
+      Object.assign(h.a.backend, { queueAutoReady: true })
+      expect((h.a.backend as any).controlDispatchPromises.size).toBe(2)
+      expect(h.bridge.dispatchNextLocalFollowUp).not.toHaveBeenCalled()
+      sdk.reply(request, original)
+      await failure
+      expect(h.bridge.dispatchNextLocalFollowUp).toHaveBeenCalledExactlyOnceWith(h.a.backend)
+      expect(warning).toHaveBeenCalledWith('[pion] native model control follow-up failed')
+      expect(h.a.backend.capability.quarantined).not.toBe(true)
+    } finally { sdk.close(); warning.mockRestore() }
+  })
+  it('retains shared unknown ownership after the SDK wait times out without a receipt', async () => {
+    const h = harness(); h.activateA()
+    const sdk = thinkingWire(h)
+    const lease = h.lease()
+    h.bridge.dispatchNextLocalFollowUp = vi.fn()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const failure = expect(lease.setThinking('high')).rejects.toThrow('Timeout waiting for response to set_thinking_level')
+      const request = await sdk.entered
+      Object.assign(h.a.backend, { queueAutoReady: true })
+      sdk.reply({ ...request, id: 'req_99' }, 'unrelated negative')
+      await vi.advanceTimersByTimeAsync(29_999)
+      expect((h.a.backend as any).controlDispatchPromises.size).toBeGreaterThan(0)
+      expect(() => lease.setThinking('high')).toThrow('idle')
+      expect(h.bridge.dispatchNextLocalFollowUp).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await failure
+      expect(h.a.backend.capability.quarantined).toBe(true)
+      expect(() => lease.setThinking('high')).toThrow('retired')
+      expect(sdk.write).toHaveBeenCalledTimes(1)
+      sdk.reply(request) // A late response cannot retroactively complete the timed-out wait.
+      expect(h.bridge.dispatchNextLocalFollowUp).not.toHaveBeenCalled()
+    } finally { sdk.close(); vi.useRealTimers() }
+  })
   it('sets supported thinking and rejects busy or queued work', async () => {
     const h = harness(); h.activateA()
     await h.lease().setThinking('high')
@@ -227,4 +310,176 @@ describe('native existing model control composition lease', () => {
     expect(() => h.lease().setThinking('low')).toThrow('idle')
     expect(h.a.client.setThinkingLevel).toHaveBeenCalledTimes(1)
   })
+})
+
+function modelBusiness(bridge: ReturnType<typeof harness>['bridge']) {
+  const domain = createNativeP4ModelsDomain({
+    captureExisting: (target, context) => bridge.captureNativeModelControl(target, context.assertCurrent),
+    readProviders: async () => null, readSubagentModels: async () => null, setProviderVisible: async () => {},
+    subagents: { get: async () => DEFAULT_SUBAGENT_SETTINGS }, setSubagentSettings: async () => DEFAULT_SUBAGENT_SETTINGS
+  })
+  return createNativeBusinessService({ domains: [domain], ownerId: 1, assertCurrent() {}, assertTarget() {} })
+}
+
+const fixturePaths = {
+  userData: '/fixture/unused', sdkAgentDir: '/fixture/unused', nodeExecutable: '/fixture/unused', runtimeEntry: '/fixture/unused'
+}
+async function readyAgentPeer(peer: ProfilePipePeer) {
+  await peer.text(AGENT_HELLO)
+  expect((await peer.next()).kind).toBe('desktop-hello')
+  expect((await peer.next()).kind).toBe('desktop-selected')
+  await peer.send({ kind: 'desktop-accept', major: 1, minor: 0, families: ['agent', 'control'] })
+  expect((await peer.next()).kind).toBe('ready')
+}
+
+it('keeps the private pipe open through invalid levels, rejected SDK setters and a failed model projection', async () => {
+  const h = harness(); h.activateA()
+  const originalSetter = vi.spyOn(AgentBridge.prototype, 'setThinkingLevel')
+  const business = modelBusiness(h.bridge)
+  const target = { ...h.a.target, selectionRevision: 1 }
+  const sdk = thinkingWire(h)
+  h.a.client.getAvailableThinkingLevels.mockResolvedValueOnce(undefined as never)
+  // Any legacy full refresh (including a tree push) would be a regression.
+  const input = new PassThrough(), output = new PassThrough()
+  const peer = new ProfilePipePeer(output, input)
+  const server = serveAgentPipe(input, output, fixturePaths, async () => ({
+    request(request: { params: { intentRevision: number } }) {
+      if (request.params.intentRevision === 8) return { payload: { oversized: 'x'.repeat(200 * 1024) } }
+      // Exercise synchronous pending admission and asynchronous RPC rejection.
+      return business.request(JSON.stringify(request.params))
+    }, retire: business.retire, shutdown: business.shutdown
+  }) as never)
+  void server.catch(() => {})
+  const send = (id: number, operation: string, args: unknown = {}) => peer.send({ kind: 'request', id, method: 'business.request',
+    params: { domain: 'models', operation, target, args, intentRevision: id } })
+  const failed = (id: number) => ({ kind: 'response', id, ok: false, error: 'operation-failed' })
+  const thinking = { backendId: 'backend-A', level: 'high' }
+  try {
+    await readyAgentPeer(peer)
+    await send(1, 'snapshot')
+    expect(await peer.next()).toMatchObject({ id: 1, ok: true, value: { payload: { thinkingLevels: [] } } })
+    await send(2, 'setThinking', { ...thinking, level: 99 })
+    expect(await peer.next()).toEqual(failed(2))
+    await send(3, 'setThinking', { ...thinking, level: undefined })
+    expect(await peer.next()).toEqual(failed(3))
+    expect(h.a.client.setThinkingLevel).not.toHaveBeenCalled()
+    await send(4, 'setThinking', thinking)
+    const request = await sdk.entered
+    expect(request).toEqual({ id: 'req_1', type: 'set_thinking_level', level: 'high' })
+    await send(5, 'snapshot')
+    expect(await peer.next()).toEqual(failed(5))
+    await send(6, 'setThinking', thinking)
+    expect(await peer.next()).toEqual(failed(6))
+    expect(h.a.client.setThinkingLevel).toHaveBeenCalledExactlyOnceWith('high')
+    // A matching negative can carry any message, even timeout-like text.
+    sdk.reply(request, 'Timeout waiting for response to set_thinking_level')
+    expect(await peer.next()).toEqual(failed(4))
+    expect(h.a.backend.capability.quarantined).not.toBe(true)
+    expect(sdk.write).toHaveBeenCalledTimes(1)
+    sdk.write.mockImplementationOnce(line => sdk.reply(JSON.parse(line)))
+    await send(7, 'setThinking', thinking)
+    expect(await peer.next()).toMatchObject({ id: 7, ok: true, value: { payload: { backendId: thinking.backendId, thinking: 'high' } } })
+    expect(h.a.client.setThinkingLevel).toHaveBeenCalledTimes(2)
+    expect(originalSetter.mock.contexts).toEqual([h.bridge, h.bridge])
+    expect(h.a.client.setThinkingLevel.mock.contexts).toEqual([sdk.client, sdk.client])
+    expect(h.bridge.refresh).not.toHaveBeenCalled()
+    expect(h.bridge.ensureActiveBackend).not.toHaveBeenCalled()
+    await send(8, 'snapshot')
+    expect(await peer.next()).toEqual(failed(8))
+    sdk.write.mockImplementationOnce(line => sdk.reply(JSON.parse(line), `Model not found: ${choice.provider}/${choice.id}`))
+    h.a.client.setModel.mockImplementationOnce(async (provider, id) => { await RpcClient.prototype.setModel.call(sdk.client, provider, id) })
+    await send(9, 'setModel', { backendId: thinking.backendId, ...choice })
+    expect(await peer.next()).toEqual(failed(9))
+    expect(h.a.client.setModel).toHaveBeenCalledExactlyOnceWith(choice.provider, choice.id)
+    expect(h.a.backend.capability.quarantined).not.toBe(true)
+    await send(10, 'snapshot')
+    expect(await peer.next()).toMatchObject({ id: 10, ok: true, value: { payload: { thinking: 'high', selected: choice } } })
+    await peer.send({ kind: 'shutdown' })
+    expect(await peer.next()).toEqual({ kind: 'stopped' })
+    await server
+  } finally {
+    originalSetter.mockRestore(); sdk.close(); input.destroy(); output.destroy(); await server.catch(() => {})
+  }
+})
+
+it('publishes a scoped hint for a silent model switch, even with a deep tree and over-budget live replay', async () => {
+  const h = harness(); h.activateA()
+  const { client, state, target, backend } = h.a
+  const live = backend.liveState = new LiveSessionProjection()
+  const nextModel = { ...model, id: 'next' }
+  const selected = { ...choice, id: nextModel.id }
+  const makeTree = (i = 0): object => ({ entry: { type: 'model_change', id: `e${i}`, parentId: i ? `e${i - 1}` : null },
+    children: i < 79 ? [makeTree(i + 1)] : [] })
+  const getTree = vi.fn(async () => ({ tree: [makeTree()], leafId: 'e79' }))
+  Object.assign(client, { getTree })
+  client.getAvailableModels.mockResolvedValue([model, nextModel])
+  Object.assign(backend, { busy: false, compacting: false, modePrimed: 'build' })
+  const sendEvent = vi.fn()
+  Object.assign(h.bridge.win.webContents, { send: sendEvent })
+  Object.assign(h.bridge, { host: { nativeScopedEvents: true }, historyRevision: 0, yoloSessions: new Set(), listSessions: vi.fn(async () => []) })
+  // The regression would invoke the actual full refresh, not a stub that hides the tree push.
+  delete h.bridge.refresh
+  h.bridge.attachBackendEvents(backend)
+  const tree = await h.bridge.getTree()
+  expect(tree).not.toBeNull()
+  expect(() => nativeDisplayPayload({ kind: 'event', channel: IPC_EVENTS.AgentTree, value: tree })).toThrow('budget exceeded')
+  getTree.mockClear()
+  for (let i = 0; i < 80; i++) live.record({ type: 'tool_execution_start', toolCallId: `${i}-${'t'.repeat(500)}`, toolName: 'shell' })
+  const oversized = await h.bridge.getNativeConversationState(target)
+  expect(() => nativeDisplayPayload({ kind: 'event', channel: IPC_EVENTS.AgentState, value: oversized })).toThrow('budget exceeded')
+  client.setModel.mockImplementationOnce(async () => { state.model = nextModel })
+  client.setThinkingLevel.mockImplementationOnce(async level => {
+    state.thinkingLevel = level
+    h.a.emit({ type: 'thinking_level_changed', level })
+  })
+
+  const input = new PassThrough(), output = new PassThrough(), peer = new ProfilePipePeer(output, input)
+  const business = modelBusiness(h.bridge)
+  const server = serveAgentPipe(input, output, fixturePaths, async (_paths, publish) => {
+    sendEvent.mockImplementation(publish)
+    return {
+      async request(request: AgentRequest) {
+        return request.method === 'session.state' ? h.bridge.getNativeConversationState(target)
+          : business.request(JSON.stringify(request.params))
+      }, retire: business.retire, shutdown: business.shutdown
+    } as never
+  })
+  void server.catch(() => {})
+  const apply = (id: number, operation: string, args: object) => peer.send({ kind: 'request', id, method: 'business.request',
+    params: { domain: 'models', operation, target: { ...target, selectionRevision: 1 }, args: { backendId: live.backendId, ...args }, intentRevision: id } })
+  const readState = (id: number) => peer.send({ kind: 'request', id, method: 'session.state', params: null })
+  const hint = (sequence: number, type: string) => ({ kind: 'event', sequence, channel: IPC_EVENTS.AgentEvent,
+    value: { type: 'entry_appended', entry: { type }, _pionLive: live.metadata(target.cwd, target.sessionPath) } })
+  try {
+    await readyAgentPeer(peer)
+    const beforeSwitchRevision = live.revision
+    const beforeSwitchReads = client.getState.mock.calls.length
+    await apply(1, 'setModel', selected)
+    expect(await peer.next()).toEqual(hint(1, 'model_change'))
+    expect(live.revision).toBe(beforeSwitchRevision + 1)
+    expect(await peer.next()).toMatchObject({ id: 1, ok: true, value: { payload: { selected, thinking: 'low' } } })
+    // Only the existing domain/lease preflight, verification, and result readbacks.
+    expect(client.getState).toHaveBeenCalledTimes(beforeSwitchReads + 8)
+    expect(getTree).not.toHaveBeenCalled()
+    await readState(2)
+    expect(await peer.next()).toMatchObject({ id: 2, ok: true, value: { modelId: nextModel.id, nativeControls: { selected },
+      liveState: { ...live.metadata(target.cwd, target.sessionPath), events: [], truncated: true } } })
+    await apply(3, 'setThinking', { level: 'high' })
+    expect(await peer.next()).toEqual(hint(2, 'thinking_level_change'))
+    expect(await peer.next()).toMatchObject({ id: 3, ok: true, value: { payload: { selected, thinking: 'high' } } })
+    const beforeRead = client.getState.mock.calls.length
+    await readState(4)
+    expect(await peer.next()).toMatchObject({ id: 4, ok: true, value: { thinkingLevel: 'high', nativeControls: { selected, thinking: 'high' },
+      liveState: { ...live.metadata(target.cwd, target.sessionPath), events: [], truncated: true } } })
+    expect(client.getState).toHaveBeenCalledTimes(beforeRead + 1)
+    expect(client.setModel).toHaveBeenCalledExactlyOnceWith(nextModel.provider, nextModel.id)
+    expect(client.setThinkingLevel).toHaveBeenCalledExactlyOnceWith('high')
+    expect(sendEvent.mock.calls.map(([channel]) => channel)).toEqual([IPC_EVENTS.AgentEvent, IPC_EVENTS.AgentEvent])
+    expect(h.bridge.listSessions).not.toHaveBeenCalled()
+    expect(h.bridge.ensureActiveBackend).not.toHaveBeenCalled()
+    expect(live.snapshot(target.cwd, target.sessionPath).events).toHaveLength(80)
+    await peer.send({ kind: 'shutdown' })
+    expect(await peer.next()).toEqual({ kind: 'stopped' })
+    await server
+  } finally { input.destroy(); output.destroy(); await server.catch(() => {}) }
 })

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -230,87 +230,87 @@ it('lists persisted exact-cwd rows from real discovery on G1 without runtime, wr
   } finally { input.destroy(); output.destroy(); await server?.catch(() => {}); await rm(root, { recursive: true, force: true }) }
 })
 
-it('selects an exact cross-project catalog row and keeps the original history path', async () => {
+it('selects a cross-project catalog row after append or refresh and keeps the original history path', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'pion-catalog-select-')))
   const a = join(root, 'a'), b = join(root, 'b'), userData = join(root, 'profile'), sdkAgentDir = join(root, 'sdk')
   const paths = { userData, sdkAgentDir, nodeExecutable: join(root, 'forbidden-node'), runtimeEntry: join(root, 'forbidden-entry') }
   const session = (cwd: string, selectionRevision: number) => ({ cwd, sessionId: 'same-id', selectionRevision,
     sessionPath: join(sessionDiscoveryDirectory(cwd, sdkAgentDir), 'same.jsonl') })
-  const start = session(a, 1), dest = session(b, 1)
+  const start = session(a, 1), dest = session(b, 2)
   const entry = { type: 'message', id: 'entry-1', parentId: null, timestamp,
     message: { role: 'user', content: '内容只来自 B', timestamp: Date.parse(timestamp) } }
   const projects = JSON.stringify({ projects: [record(a), record(b)] })
   const projectFile = join(userData, 'projects.json')
+  const appended = `${JSON.stringify({ type: 'session_info', name: '更新后的会话' })}\n`
   const fixture = (cwd: string) => `${JSON.stringify({ type: 'session', version: 3, id: dest.sessionId, cwd, timestamp })}\n${JSON.stringify(entry)}\n`
   const history = vi.spyOn(AgentBridge.prototype, 'getSessionHistorySnapshot').mockImplementation(async path => {
     const [header, message] = (await readFile(path, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
-    return { sessionId: header.id, sourceRevision: 'fixture', entries: [header, message], branch: [message], leafId: message.id }
+    return { sessionId: header.id, sourceRevision: 'fixture', entries: [header, message], branch: [message], contextEntries: [message], leafId: message.id }
   })
-  let service: Awaited<ReturnType<typeof openAgentService>> | undefined, foreign: typeof service
+  const trust = vi.spyOn(AgentBridge.prototype, 'getProjectTrust').mockImplementation(cwd => ({
+    cwd, requiresTrust: true, decision: 'trusted', source: 'saved'
+  }))
+  const prepare = vi.spyOn(AgentBridge.prototype, 'prepareNativeConversation').mockRejectedValue(new Error('early binding failed; closed'))
+  const legacySwitch = vi.spyOn(AgentBridge.prototype, 'switchSession').mockResolvedValue({ cancelled: false })
+  let service: Awaited<ReturnType<typeof openAgentService>> | undefined
   try {
     await Promise.all([a, b, userData, sessionDiscoveryDirectory(a, sdkAgentDir), sessionDiscoveryDirectory(b, sdkAgentDir)]
       .map(dir => mkdir(dir, { recursive: true })))
     await writeFile(projectFile, projects)
     await writeFile(start.sessionPath, fixture(a)); await writeFile(dest.sessionPath, fixture(b))
     service = await openAgentService(paths, open)
-    foreign = await openAgentService(paths, open)
     const viewEpoch = 11
-    const ask = (method: string, params: unknown, host = service!) => host.request({ kind: 'request', method, params, id: 1 } as Parameters<typeof host.request>[0])
-    const startup = () => ask('control.status', { startupProject: true })
+    const ask = (method: string, params: unknown) => service!.request({ kind: 'request', method, params, id: 1 } as AgentRequest)
     const catalog = async (generation: number) => {
       let offset: number | null = 0
       while (offset !== null) offset = (await ask('project.catalog', { generation, offset }) as NativeProjectCatalogPage).nextOffset
     }
-    const source = (target: typeof start | { cwd: string; sessionPath: null; sessionId: null; selectionRevision: number } | null,
-      generation = 1, cwd = target?.cwd ?? a, revision = target?.selectionRevision ?? 0) => ({ target, cwd, generation, selectionRevision: revision })
-    const click = (catalogSource = source(null), target = dest, epoch = viewEpoch, host = service!) =>
-      ask('conversation.select', { target, viewEpoch: epoch, catalogSource }, host)
-    const select = (target: unknown) => ask('conversation.select', { target, viewEpoch })
-    const denied = { phase: 'not-sent' }
+    const click = (target = dest, from = start) => ask('conversation.select', { target, viewEpoch,
+      catalogSource: { target: from, cwd: from.cwd, selectionRevision: from.selectionRevision, generation: 1 } })
+    const select = (target: typeof start) => ask('conversation.select', { target, viewEpoch })
     await catalog(1)
-    await expect(click()).resolves.toMatchObject(denied) // no startup receipt
-    await expect(startup()).resolves.toEqual({ startupCwd: a })
-    await ask('control.status', { startupProject: true }, foreign)
-    await expect(click(source(null), dest, viewEpoch, foreign)).resolves.toMatchObject(denied)
-    await expect(click(source(null, 2))).resolves.toMatchObject(denied)
-    await expect(click(source(null, 1, b))).resolves.toMatchObject(denied)
-    await expect(click(source(null), { ...dest, cwd: a })).resolves.toMatchObject(denied)
-    await expect(click(source(null), { ...dest, sessionId: 'forged' })).resolves.toMatchObject(denied)
-    await expect(click(source(null), { ...dest, sessionPath: dest.sessionPath.replace('/same.jsonl', '/./same.jsonl') })).resolves.toMatchObject(denied)
+    await expect(click({ ...dest, cwd: 'relative' })).rejects.toThrow('absolute conversation path')
+    // An initial rejection leaves legacy Bridge ownership alone.
+    await expect(ask('session.switch', { sessionPath: start.sessionPath })).resolves.toEqual({ cancelled: false })
+    await expect(select(start)).resolves.toEqual({ phase: 'accepted', target: start })
+    await expect(ask('session.switch', { sessionPath: start.sessionPath })).rejects.toThrow('Native conversation owns session mutations')
+
+    await appendFile(dest.sessionPath, appended)
     await expect(click()).resolves.toEqual({ phase: 'accepted', target: dest })
     expect(history).not.toHaveBeenCalled()
+    expect(prepare).not.toHaveBeenCalled()
+    const { cwd, sessionId, sessionPath } = dest
+    const key = { cwd, sessionId, sessionPath, localDraftId: null }
+    await expect(ask('drafts.bind', { target: dest, key })).resolves.toMatchObject({ target: dest, key, present: false })
+    await expect(ask('business.request', { domain: 'commands', operation: 'diagnostics', target: dest,
+      intentRevision: 1, args: {} })).resolves.toMatchObject({ target: dest, payload: { activity: 'idle' } })
     const page = await ask('session.history.page', { target: dest, before: null, limit: 20, sourceRevision: null })
     expect(JSON.stringify(page)).toContain('内容只来自 B')
-    expect(history).toHaveBeenCalledWith(dest.sessionPath)
-    const draft = { cwd: a, sessionPath: null, sessionId: null, selectionRevision: 2 } as const
-    await select(draft)
-    const next = { ...dest, selectionRevision: 3 }
-    await expect(click(source(draft), next, viewEpoch + 1)).resolves.toMatchObject(denied)
-    await expect(click(source(draft), next)).resolves.toEqual({ phase: 'accepted', target: next })
-    const retired = { ...draft, selectionRevision: 4 }
-    await select(retired)
-    const reopen = { ...start, selectionRevision: 5 }
-    await expect(click(source(null, 1, a, 4), reopen)).resolves.toEqual({ phase: 'accepted', target: reopen })
-    const later = { ...dest, selectionRevision: 12 }
-    const stale = click(source(reopen), later)
-    await select({ ...dest, selectionRevision: 6 }); await select({ ...start, selectionRevision: 7 })
-    await expect(stale).resolves.toMatchObject(denied) // A -> B -> A, even with a newer destination revision
-    const current = { ...start, selectionRevision: 7 }
-    await writeFile(dest.sessionPath, fixture(b) + '\n')
-    await expect(click(source(current), later)).resolves.toMatchObject(denied)
-    await catalog(2)
+    expect(history).toHaveBeenCalledExactlyOnceWith(dest.sessionPath, expect.any(Function))
+    await expect(ask('conversation.resume', { target: dest })).resolves.toMatchObject({ phase: 'not-sent', errorCode: 'preparation-failed' })
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(dest, expect.any(Function), { resume: true })
+
+    const reopen = { ...start, selectionRevision: 3 }
+    await expect(select(reopen)).resolves.toEqual({ phase: 'accepted', target: reopen })
+    const stale = { phase: 'not-sent', errorCode: 'stale-selection' }
+    await expect(select(start)).resolves.toMatchObject(stale)
+    await expect(click()).resolves.toMatchObject(stale)
     await writeFile(projectFile, JSON.stringify({ projects: [record(a)] }))
-    await expect(click(source(current, 2), later)).resolves.toMatchObject(denied)
-    expect(await readFile(dest.sessionPath, 'utf8')).toBe(fixture(b) + '\n')
+    await catalog(2)
+    const later = { ...dest, selectionRevision: 4 }
+    await expect(click(later, reopen)).resolves.toEqual({ phase: 'accepted', target: later })
+    service.retire()
+    await expect(click({ ...dest, selectionRevision: 5 }, later)).rejects.toThrow('Desktop connection retired')
+    expect(await readFile(dest.sessionPath, 'utf8')).toBe(fixture(b) + appended)
     expect(await readFile(start.sessionPath, 'utf8')).toBe(fixture(a))
   } finally {
-    history.mockRestore()
-    await Promise.all([service?.shutdown(), foreign?.shutdown()])
+    for (const spy of [history, prepare, trust, legacySwitch]) spy.mockRestore()
+    await service?.shutdown()
     await rm(root, { recursive: true, force: true })
   }
 })
 
-it('reopens exact registered projects and healthy Git worktrees after local source loss', async () => {
+it('keeps browsing healthy Git worktrees after local source loss and accepts legacy catalog select metadata', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'pion-catalog-reopen-')))
   const main = join(root, 'repo'), linked = join(root, 'linked'), lost = join(root, 'lost')
   const nested = join(main, 'client'), plain = join(root, 'plain')
@@ -381,7 +381,7 @@ it('reopens exact registered projects and healthy Git worktrees after local sour
     await withPipe(async ask => {
       expect(await ask('control.status', { startupProject: true })).toEqual({ startupCwd: plain })
       await pages(ask, 1)
-      const rows = await pages(ask, 2) // metadata cache hits, each path has its own proof
+      const rows = await pages(ask, 2) // metadata cache hits for both saved identities
       expect(rows.filter(row => row.kind === 'session' && row.cwd === linked)).toEqual(expect.arrayContaining(
         [old, unversioned].map(path => expect.objectContaining({ path, id: 'same-id', label: '同名会话' }))))
       const first = target(linked, old)
@@ -397,7 +397,7 @@ it('reopens exact registered projects and healthy Git worktrees after local sour
     await withPipe(async ask => {
       expect(await ask('control.status', { startupProject: true })).toEqual({ startupCwd: plain })
       const exactNested = target(nested, nestedPath)
-      expect(await click(ask, exactNested, 2)).toMatchObject({ phase: 'not-sent' }) // old connection's generation
+      expect(await click(ask, exactNested, 2)).toEqual({ phase: 'accepted', target: exactNested }) // old generation is advisory
       const rows = await pages(ask, 1)
       expect(rows).toContainEqual({ kind: 'unavailable', cwd: lost })
       expect(rows).toContainEqual({ kind: 'worktree', projectCwd: main, cwd: linked, name: 'linked' })

@@ -3,7 +3,7 @@ use gpui::{Context, Div, FontWeight, Role, SharedString, Window, div, prelude::*
 use gpui_base::Button;
 use pion_ui::sidebar::{SidebarMode, SidebarPose};
 
-use crate::{controls::primary_activation, glass_window::RootView};
+use crate::glass_window::RootView;
 
 use super::{
     SidebarView,
@@ -16,7 +16,7 @@ pub(super) mod card;
 mod measured_row;
 pub(super) mod row_band;
 mod selected_glass;
-use measured_row::{MeasuredRow, RowGlass};
+use measured_row::{MeasuredRow, RowAction, RowGlass};
 use row_band::RowBand;
 
 const HEADER_HEIGHT: f32 = 48.;
@@ -126,6 +126,17 @@ impl SidebarView {
         }
     }
 
+    pub(super) fn row_is_action_target(&self, row: &Row) -> bool {
+        let query = &self.project.query;
+        self.session_row_action_enabled(row, !query.is_empty()) && self.tree.target_contains(row, query)
+    }
+
+    pub(super) fn retire_invalid_row_press(&mut self) {
+        if self.row_press.as_ref().is_some_and(|(row, _)| !self.row_is_action_target(row)) {
+            self.row_press = None;
+        }
+    }
+
     pub(super) fn render_session_list(
         &mut self,
         width: f32,
@@ -133,7 +144,8 @@ impl SidebarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let enabled = self.session_rows_enabled() && window.is_visible() && window.is_window_active();
+        let list_enabled = self.session_rows_enabled();
+        let enabled = list_enabled && self.row_window_presented(window);
         let oneiron = self.oneiron;
         let forced = self.forced_colors;
         let owner = cx.entity();
@@ -142,6 +154,8 @@ impl SidebarView {
         if let Some(glass) = &selected_glass { glass.set(None); }
         let searching = !self.project.query.is_empty();
         let plan = self.tree.row_plan(&self.project.query, window.scale_factor());
+        // Also cover organizer/search changes; use the current cached projection.
+        if enabled { self.retire_invalid_row_press(); } else { self.row_press = None; }
         let count = 1 + plan.rows().len();
         let pose = |i| self.motion.pose(SidebarMode::Sessions, i, count, extent);
         let color = |ink| rgb(if forced { 0xffffff } else { ink });
@@ -153,7 +167,7 @@ impl SidebarView {
         let heading_label = div().flex_none().whitespace_nowrap().child("项目");
         #[cfg(test)]
         let heading_label = tests::measure_label(heading_label, tests::Label::Heading);
-        let header_enabled = enabled && heading_pose.interactive;
+        let header_enabled = list_enabled && window.is_visible() && window.is_window_active() && heading_pose.interactive;
         let tools = self.render_project_tools(insets.gutter, header_enabled, window, cx);
         let header = div()
                 .flex_none()
@@ -205,8 +219,6 @@ impl SidebarView {
         display: &DisplayRow,
         pose: SidebarPose,
         height: f32,
-        full_slot: bool,
-        window: &Window,
     ) -> MeasuredRow {
         let DisplayRow { row, disclosure, in_target, .. } = display;
         let (disclosure, in_target) = (*disclosure, *in_target);
@@ -341,10 +353,10 @@ impl SidebarView {
             RowGlass::Card(_) => session,
             RowGlass::Selected(_) => selected && in_target,
         }).cloned();
-        let revealed = in_target && full_slot;
-        let enabled = band.enabled && interactive && revealed && self.session_row_action_enabled(row, band.searching);
-        let menu = (enabled && self.row_menu_candidate(row)).then(|| (band.owner.clone(), row.clone()));
-        let guard_press = menu.is_none();
+        let enabled = band.enabled && interactive && in_target && self.session_row_action_enabled(row, band.searching);
+        let action = enabled.then(|| RowAction {
+            owner: band.owner.clone(), row: row.clone(), menu: self.row_menu_candidate(row),
+        });
         button = self.session_marker_button(button, id, disclosure, session, selected && in_target,
             enabled, warm_group.then_some(mark_x), band.owner.downgrade());
         let pending = matches!(row, Row::Session { key: key @ SessionKey::Backend { project, route }, .. }
@@ -382,54 +394,36 @@ impl SidebarView {
         } else {
             button = button.child(label);
         }
-        button = button.when(enabled, |button| {
-            let row = row.clone();
-            let press_row = row.clone();
-            button.when(guard_press, |button| button.capture_any_mouse_down(window.listener_for(&band.owner, move |this, event, window, cx|
-                this.guard_row_press(&press_row, event, window, cx))))
-                .on_click(window.listener_for(&band.owner, move |this, event, window, cx| {
-                // The measured button owns pointer, keyboard and accessibility
-                // activation. Recheck intent in case an ancestor closed since paint.
-                if !primary_activation(event)
-                    || !this.session_rows_enabled()
-                    || !window.is_visible()
-                    || !window.is_window_active()
-                    || !this.project_activate_row(&row, event, window, cx)
-                    || !this.session_row_action_enabled(&row, !this.project.query.is_empty())
-                    || !this.tree.target_contains(&row, &this.project.query)
-                {
-                    return;
-                }
-                this.session_scroll.cancel();
-                match &row {
-                    Row::Group { key, .. } => {
-                        let moving = this.tree.disclosures_moving();
-                        this.tree
-                            .toggle_disclosure(key.clone(), this.reduced || this.forced_colors);
-                        if !moving && this.tree.disclosures_moving() {
-                            this.fold_last = None;
-                        }
-                    }
-                    Row::Session { key, .. } => {
-                        this.select_session_row(key);
-                        if this.tree.is_backend() { this.shared.borrow_mut().request_chat = true; }
-                    },
-                }
-                cx.notify();
-                window.refresh();
-            }))
-        });
         MeasuredRow {
             button,
             presentation,
             button_x: if session { session_x } else { 0. },
             button_width: session.then_some(session_width),
             glass: row_glass,
-            menu,
+            action,
             height,
             offset,
             enabled,
         }
+    }
+
+    fn activate_measured_row(&mut self, row: &Row, visible: gpui::Bounds<gpui::Pixels>, event: &gpui::ClickEvent,
+        window: &mut Window, cx: &mut Context<Self>) {
+        if !self.project_activate_row(row, visible, event, window, cx) { return; }
+        self.session_scroll.cancel();
+        match row {
+            Row::Group { key, .. } => {
+                let moving = self.tree.disclosures_moving();
+                self.tree.toggle_disclosure(key.clone(), self.reduced || self.forced_colors);
+                if !moving && self.tree.disclosures_moving() { self.fold_last = None; }
+            }
+            Row::Session { key, .. } => {
+                if self.tree.is_backend() { self.request_session_chat(key); }
+                else { self.select_session_row(key); }
+            }
+        }
+        cx.notify();
+        window.refresh();
     }
 }
 
@@ -637,7 +631,7 @@ mod tests {
                     })
                     .unwrap();
                 let view = handle.read(cx).unwrap();
-                assert_eq!(view.chat_route(), (false, String::new())); // No implied row selection.
+                assert_eq!(view.preview_chat_route(), (false, String::new())); // No implied row selection.
                 let scroll = view.session_scroll.native().bounds();
                 let layout = FooterLayout::new(h);
                 assert!((scroll.top().as_f32() - layout.content_top).abs() <= 1.);
@@ -714,7 +708,7 @@ mod tests {
                         view.tree.toggle(project.clone());
                         assert_eq!(view.session_row_count(), 2);
                         assert_eq!(
-                            view.chat_route(),
+                            view.preview_chat_route(),
                             (false, "18:/demo/pion-feature/demo/sessions/sidebar".into())
                         );
                         view.tree.toggle(project);
@@ -869,6 +863,165 @@ mod tests {
             draw(cx);
             assert!(handle.read(cx).unwrap().tree.rows().iter().any(|row| matches!(row,
                 Row::Group { name, .. } if &**name == "renamed")));
+            cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
+    #[test]
+    fn mouse_routes_surviving_and_partly_revealed_rows_but_rejects_a_hidden_or_replaced_press() {
+        use super::super::{organizer::{OrganizerFolder, OrganizerLayout, OrganizerPlacement, SidebarOrganizerProjection}, tree::SessionFilter};
+        use crate::project_catalog::{CatalogBranch, CatalogProject, ProjectCatalog};
+        use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+            WindowBounds, WindowOptions, point, size};
+        const CWD: &str = "/fixture/worktree";
+        const ROUTE: &str = "session:/fixture/saved.jsonl\0sdk";
+        let rows = || vec![(ROUTE.into(), "Saved".into())];
+        let mut catalog = ProjectCatalog { projects: vec![CatalogProject {
+            cwd: CWD.into(), name: "Project".into(), topology_unavailable: false,
+            branches: vec![CatalogBranch { cwd: CWD.into(), name: "main".into(),
+                unavailable: false, sessions: Vec::new() }],
+        }] };
+        gpui_platform::headless().run(move |cx| {
+            gpui_base::init(cx);
+            cx.set_global(Measurements { record_slots: true, ..Default::default() });
+            let handle = cx.open_window(WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(gpui::bounds(point(px(0.), px(0.)), size(px(1000.), px(800.))))),
+                ..Default::default()
+            }, |win, cx| cx.new(|cx| {
+                let mut view = SidebarView::new(win, cx, Default::default(), false);
+                view.start_in_sessions();
+                view.project.headless_row_actions = true;
+                view.set_backend_sessions(CWD, rows());
+                view.set_backend_sessions_listed(CWD, true);
+                view.set_project_catalog(&catalog, &Default::default());
+                view
+            })).unwrap();
+            let draw = |cx: &mut App| cx.update_window(handle.into(), |_, win, cx| {
+                win.refresh();
+                win.draw(cx).clear(cx);
+            }).unwrap();
+            let mouse = |cx: &mut App, position, down| cx.update_window(handle.into(), |_, win, cx| {
+                win.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+                win.dispatch_event(if down {
+                    PlatformInput::MouseDown(MouseDownEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() })
+                } else {
+                    PlatformInput::MouseUp(MouseUpEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() })
+                }, cx);
+            }).unwrap();
+            let slot = |cx: &App| cx.global::<Measurements>().rows[2];
+            let clear_selection = |cx: &mut App| handle.update(cx, |view, _, cx| {
+                view.select_backend_route(None);
+                view.shared.borrow_mut().request_chat = None;
+                cx.notify();
+            }).unwrap();
+            let assert_route = |cx: &App, expected| {
+                let view = handle.read(cx).unwrap();
+                assert_eq!(view.active_session().as_deref(), expected);
+                assert_eq!(view.shared.borrow().request_chat.as_ref().and_then(|request| request.route.as_deref()), expected);
+            };
+
+            for (filter, running, title) in [(SessionFilter::Idle, false, "Idle rename"),
+                (SessionFilter::Running, true, "Running rename")] {
+                handle.update(cx, |view, _, cx| {
+                    view.tree.set_filter(filter);
+                    view.project_session_facts(CWD, [(ROUTE.into(), Some(running), None, None)]);
+                    cx.notify();
+                }).unwrap();
+                draw(cx);
+                let row = slot(cx);
+                let press = point(row.center().x, row.top() + px(15.));
+                mouse(cx, press, true);
+                handle.update(cx, |view, _, cx| {
+                    assert!(!view.set_project_catalog(&catalog.clone(), &Default::default()));
+                    catalog.projects[0].branches[0].name = title.into();
+                    assert!(view.set_project_catalog(&catalog, &Default::default()));
+                    view.set_backend_sessions(CWD, vec![(ROUTE.into(), title.into())]);
+                    assert!(view.project_session_facts(CWD, [(ROUTE.into(), Some(running), None, Some(10))]));
+                    view.set_backend_interactive(false);
+                    cx.notify();
+                }).unwrap();
+                draw(cx);
+                mouse(cx, press, false);
+                assert_route(cx, Some(ROUTE));
+                clear_selection(cx);
+            }
+
+            handle.update(cx, |view, _, cx| { view.tree.set_filter(SessionFilter::All); cx.notify(); }).unwrap();
+            draw(cx);
+            let row = slot(cx);
+            // This point was on the full face but will be clipped at release.
+            mouse(cx, point(row.center().x, row.top() + px(50.)), true);
+            let branch = NodeKey::BackendBranch(CWD.into());
+            handle.update(cx, |view, _, cx| {
+                view.tree.toggle_disclosure(branch.clone(), true);
+                view.tree.toggle_disclosure(branch, false);
+                view.tree.advance_disclosures(0.0675, false);
+                cx.notify();
+            }).unwrap();
+            draw(cx);
+            let row = slot(cx);
+            assert_eq!(row.size.height, px(35.));
+            mouse(cx, row.center(), false);
+            assert_route(cx, None);
+            let outside = point(row.center().x, row.bottom() + px(5.));
+            mouse(cx, outside, true);
+            mouse(cx, outside, false);
+            assert_route(cx, None);
+            mouse(cx, row.center(), true);
+            mouse(cx, row.center(), false);
+            assert_route(cx, Some(ROUTE));
+
+            clear_selection(cx);
+            handle.update(cx, |view, _, cx| { view.tree.advance_disclosures(0., true); cx.notify(); }).unwrap();
+            draw(cx);
+            let press = slot(cx).center();
+            for replacement in [Vec::new(), vec![("session:/fixture/saved.jsonl\0new-id".into(), "Saved".into())]] {
+                mouse(cx, press, true);
+                handle.update(cx, |view, _, cx| {
+                    // Consume real removal or ID replacement before the same key reappears.
+                    view.set_backend_sessions(CWD, replacement);
+                    view.set_backend_sessions(CWD, rows());
+                    cx.notify();
+                }).unwrap();
+                draw(cx);
+                mouse(cx, press, false);
+                assert_route(cx, None);
+            }
+
+            const PATH: &str = "/fixture/saved.jsonl";
+            const ROOT_ROUTE: &str = "session:/fixture/root.jsonl\0root";
+            let mut organizer = SidebarOrganizerProjection { epoch: 1, cwd: CWD.into(), revision: 1,
+                archived_paths: Default::default(), layout: OrganizerLayout {
+                    folders: vec![OrganizerFolder { id: "folder".into(), name: "Folder".into(), parent: None,
+                        collapsed: false, order: None }],
+                    placements: [(PATH.into(), OrganizerPlacement { folder: Some("folder".into()), order: None })].into(),
+                } };
+            handle.update(cx, |view, _, cx| {
+                view.set_backend_sessions(CWD, vec![(ROOT_ROUTE.into(), "Root row".into()), (ROUTE.into(), "Saved".into())]);
+                view.set_organizer_owner(1, CWD, true);
+                view.set_organizer_routes(CWD, [(ROUTE.into(), PATH.into())]);
+                assert!(view.project_organizer(organizer.clone()));
+                cx.notify();
+            }).unwrap();
+            draw(cx);
+            for (index, expected) in [(4, None), (2, Some(ROOT_ROUTE))] {
+                let press = cx.global::<Measurements>().rows[index].center();
+                mouse(cx, press, true);
+                handle.update(cx, |view, _, cx| {
+                    assert!(view.row_press.is_some());
+                    // No frame between closing and reopening the folder.
+                    for collapsed in [true, false] {
+                        organizer.revision += 1;
+                        organizer.layout.folders[0].collapsed = collapsed;
+                        assert!(view.project_organizer(organizer.clone()));
+                        assert_eq!(view.row_press.is_some(), expected.is_some());
+                    }
+                    cx.notify();
+                }).unwrap();
+                draw(cx);
+                mouse(cx, press, false);
+                assert_route(cx, expected);
+            }
             cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
         });
     }

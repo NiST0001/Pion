@@ -1,5 +1,5 @@
 //! Build the first complete frame on the window thread; observe faults on its original device.
-use super::{Control, GraphicsState, Renderer, UnderlayFrame, install_wallpaper, ms};
+use super::{Control, GraphicsState, Renderer, UnderlayFrame, install_wallpaper, ms, shutdown};
 use gpui::AsyncApp;
 use std::{cell::RefCell, rc::Weak, sync::Arc, time::Instant};
 
@@ -25,12 +25,10 @@ pub(super) fn after_material_present(owner: Weak<RefCell<GraphicsState>>, app: A
         }
     };
     if failed || probe.is_some() {
-        app.spawn(async move |cx| {
-            if let Some(start) = probe {
-                eprintln!("[pion-startup] stage=normal_quit_requested elapsed_ms={:.3}", ms(start.elapsed()));
-            }
-            cx.update(|cx| cx.quit());
-        }).detach();
+        if let Some(start) = probe {
+            eprintln!("[pion-startup] stage=normal_quit_requested elapsed_ms={:.3}", ms(start.elapsed()));
+        }
+        shutdown::request(&state, &app);
     }
 }
 
@@ -104,10 +102,11 @@ pub(super) fn watch_gpu(errors: &Arc<gpui_wgpu::DeviceErrorState>, owner: Weak<R
         let Some(owner) = owner.upgrade() else { return; };
         {
             let mut state = owner.borrow_mut();
-            if state.closing || state.finished { return; }
+            if state.finished { return; }
             let stage = if state.reported_frame { "running" } else { "startup" };
-            state.fail(format!("{stage}: {error}"));
+            eprintln!("[pion-native] {stage}: {error}");
+            state.fail(error);
         }
-        cx.update(|cx| cx.quit());
+        shutdown::request(&owner, cx);
     })
 }

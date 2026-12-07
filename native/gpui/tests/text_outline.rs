@@ -1,28 +1,36 @@
 pub use gpui_wgpu::wgpu;
 #[path = "../../gpui-wgpu/src/text_outline.rs"]
 mod text_outline;
-use text_outline::{MONO_GLYPH_TAG, PARAMS_SIZE, TextOutline, TitleGlow, params_bytes};
+use text_outline::{MONO_GLYPH_TAG, PARAMS_SIZE, SenderGlow, TextOutline, TitleGlow, params_bytes};
 
 #[test]
 fn outline_uniform_and_geometry_contract() {
-    let base = TextOutline { radius: 1.5, title_glow: None };
+    let base = TextOutline { radius: 1.5, title_glow: None, sender_glow: None };
     let glow = TitleGlow { bounds: [1.0, 2.0, 7.0, 9.0], strength: 0.8, color: [0.25, 0.9, 1.0] };
+    let sender = SenderGlow { bounds: [90.0, 100.0, 140.0, 125.0], strength: 0.5 };
     let with_glow = |title_glow| Some(TextOutline { title_glow: Some(title_glow), ..base });
-    let bytes = params_bytes(with_glow(glow));
-    assert_eq!(bytes.len(), 48);
+    let both = TextOutline { title_glow: Some(glow), sender_glow: Some(sender), ..base };
+    let bytes = params_bytes(Some(both));
+    assert_eq!(bytes.len(), 64);
     let words: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_ne_bytes(b.try_into().unwrap())).collect();
-    assert_eq!(words, [1.5, 0.8, 0.0, 0.0, 1.0, 2.0, 7.0, 9.0, 0.25, 0.9, 1.0, 0.0]);
+    assert_eq!(words, [1.5, 0.8, 0.5, 0.0, 1.0, 2.0, 7.0, 9.0, 0.25, 0.9, 1.0, 0.0, 90.0, 100.0, 140.0, 125.0]);
+    let clamped_sender = params_bytes(Some(TextOutline { sender_glow: Some(SenderGlow { strength: 2.0, ..sender }), ..both }));
+    assert_eq!(&clamped_sender[8..12], &1.0f32.to_ne_bytes());
+    for invalid in [SenderGlow { strength: 0.0, ..sender }, SenderGlow { strength: f32::NAN, ..sender },
+        SenderGlow { bounds: [90.0, 125.0, 140.0, 100.0], ..sender }] {
+        assert_eq!(params_bytes(Some(TextOutline { sender_glow: Some(invalid), ..both })), params_bytes(with_glow(glow)));
+    }
     let clamped = params_bytes(with_glow(TitleGlow { strength: 2.0, color: [-0.5, 0.9, 2.0], ..glow }));
     assert_eq!(&clamped[4..8], &1.0f32.to_ne_bytes());
     assert_eq!(&clamped[32..36], &0.0f32.to_ne_bytes());
     assert_eq!(&clamped[40..44], &1.0f32.to_ne_bytes());
     let baseline = params_bytes(Some(base));
     assert_eq!(&baseline[..4], &1.5f32.to_ne_bytes());
-    assert_eq!(&baseline[4..], &[0; 44]);
+    assert_eq!(&baseline[4..], &[0; PARAMS_SIZE - 4]);
     assert_eq!(&params_bytes(Some(TextOutline { radius: 8.0, ..base }))[..4], &4.0f32.to_ne_bytes());
-    assert_eq!(params_bytes(None), [0; 48]);
+    assert_eq!(params_bytes(None), [0; PARAMS_SIZE]);
     for radius in [f32::NAN, f32::INFINITY, 0.0, -1.0] {
-        assert_eq!(params_bytes(Some(TextOutline { radius, title_glow: Some(glow) })), [0; 48]);
+        assert_eq!(params_bytes(Some(TextOutline { radius, ..both })), [0; PARAMS_SIZE]);
     }
     for invalid in [
         TitleGlow { strength: f32::NAN, ..glow },
@@ -32,6 +40,8 @@ fn outline_uniform_and_geometry_contract() {
         TitleGlow { color: [0.0, f32::NAN, 1.0], ..glow },
     ] {
         assert_eq!(params_bytes(with_glow(invalid)), baseline);
+        assert_eq!(params_bytes(Some(TextOutline { title_glow: Some(invalid), ..both })),
+            params_bytes(Some(TextOutline { title_glow: None, ..both })));
     }
     let common = include_str!("../../gpui-wgpu/src/text_outline.wgsl");
     assert!(common.contains(&format!("const MONO_GLYPH_TAG: u32 = 0x{MONO_GLYPH_TAG:08x}u")));
@@ -39,13 +49,25 @@ fn outline_uniform_and_geometry_contract() {
     assert!(mono.contains("(sprite.tile.padding & MONO_GLYPH_TAG) != 0u"));
     assert!(common.contains("length(matrix * vec2f(bounds.size.x, 0.0))"));
     assert!(common.contains("length(matrix * vec2f(0.0, bounds.size.y))"));
+    assert!(common.contains("glow_contains(text_outline.title_bounds, center)"));
+    assert!(!common.contains("glow_contains(text_outline.sender_bounds, center)"));
+    assert!(common.contains("text_outline.sender_bounds == vec4f(clip.origin, clip.origin + clip.size)"));
+    assert!(common.contains("expanded_glyph_intersects_clip(center, bounds, transform, tile, glow_outer_radius(radius), clip)"));
+    assert!(common.contains("bounds.size * (vec2f(0.5) + outline_unit_extension(bounds, transform, tile, radius))"));
+    assert!(common.contains("all(position >= bounds.xy) && all(position < bounds.zw)"));
+    assert!(common.contains("glow_contains(text_outline.sender_bounds, position)"));
+    assert!(common.contains("glow_contains(text_outline.title_bounds, position)"));
+    assert!(common.contains("max(rim - base_stroke, 0.0)"));
+    assert!(common.contains("max(base_stroke, max(outer, rim))"));
     for source in [include_str!("../../gpui-wgpu/src/shaders.wgsl"), include_str!("../../gpui-wgpu/src/shaders_subpixel.wgsl")] {
         assert!(source.contains("text_outline.radius"));
         assert!(source.contains("outline_unit_vertex(vertex, sprite.bounds, sprite.transformation, sprite.tile, extent)"));
         assert!(source.contains("distance_from_clip_rect_transformed(unit_vertex"));
         assert!(source.contains("dpdx(input.tile_position)"));
-        assert!(source.contains("title_glyph(radius, sprite.bounds, sprite.transformation)"));
-        assert!(source.contains("title_contains(input.position.xy)"));
+        assert!(source.contains("glyph_glow_scopes(radius, sprite.bounds, sprite.transformation, sprite.tile, sprite.content_mask)"));
+        assert!(source.contains("fragment_glow(scopes, input.position.xy)"));
+        assert!(source.contains("input.outline_radius, raw_stroke, stroke)"));
+        assert!(source.contains("glow_strength(glow)"));
     }
     // A 20x10 glyph at 2x scale gains one physical pixel of stroke sampling on each side, before the bilinear fringe.
     let extension = [1.0f32 / 40.0, 1.0 / 20.0];
@@ -89,16 +111,22 @@ fn gpu_mono_outline_real_shader() {
     let atlas_bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &atlas_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&atlas_view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) }] });
     for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Bgra8UnormSrgb] {
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor { label: None, layout: Some(&layout), vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_mono_sprite"), buffers: &[], compilation_options: Default::default() }, fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_mono_sprite"), targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })], compilation_options: Default::default() }), primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() }, depth_stencil: None, multisample: Default::default(), multiview_mask: None, cache: None });
-        for (enabled, clipped, svg, fractional, title_right) in [
-            (true, false, false, false, None), (true, true, false, false, None),
-            (false, false, false, false, None), (false, true, false, false, None),
-            (true, false, true, false, None), (true, false, false, true, None),
-            (true, false, false, false, Some(5.5)), // translated glyph center at x=5 is inside
-            (true, true, false, false, Some(5.5)),
-            (true, false, true, false, Some(5.5)),
-            (true, false, false, false, Some(5.0)), // intersecting glyph, center exactly at R
+        for (enabled, clipped, svg, fractional, title_right, sender) in [
+            (true, false, false, false, None, None), (true, true, false, false, None, None),
+            (false, false, false, false, None, None), (false, true, false, false, None, None),
+            (true, false, true, false, None, None), (true, false, false, true, None, None),
+            (true, false, false, false, Some(5.5), None), // translated glyph center at x=5 is inside
+            (true, true, false, false, Some(5.5), None),
+            (true, false, true, false, Some(5.5), None),
+            (true, false, false, false, Some(5.0), None), // title center exactly at R
+            // (content mask R, sender R); the translated glyph starts at x=2, center x=5.
+            (true, false, false, false, None, Some((3.5, 3.5))),
+            (true, false, false, false, None, Some((2.0, 2.0))), // only expanded geometry intersects
+            (true, false, false, false, None, Some((0.5, 0.5))), // halo pixel center exactly at R
+            (true, false, false, false, None, Some((3.5, 3.0))), // differently clipped neighbor
+            (true, false, true, false, None, Some((3.5, 3.5))), // untagged SVG
         ] {
-            let translated = title_right.is_some();
+            let translated = title_right.is_some() || sender.is_some();
             let offset = usize::from(fractional || translated);
             let radius = if fractional { 1.25 } else { 1.0 };
             // WGSL MonochromeSprite: order/pad, tile, bounds, content mask,
@@ -108,7 +136,7 @@ fn gpu_mono_outline_real_shader() {
             }
             let words: Vec<u32> = [0, 0, 0, 0, 0, if svg { 0 } else { MONO_GLYPH_TAG }, 0, 0, 6, 3].into_iter()
                 .chain(floats(&[1.0 + u8::from(fractional) as f32, 1.0, 6.0, 3.0]))
-                .chain(floats(&[0.0, 0.0, if clipped { 4.0 } else { 10.0 }, 5.0]))
+                .chain(floats(&[0.0, 0.0, sender.map_or(if clipped { 4.0 } else { 10.0 }, |(clip_right, _)| clip_right), 5.0]))
                 .chain(floats(&[0.0, 0.0, 0.8, 0.5]))
                 .chain(floats(&[1.0, 0.0, 0.0, 1.0, u8::from(translated) as f32, 0.0]))
                 .collect();
@@ -117,7 +145,8 @@ fn gpu_mono_outline_real_shader() {
             let sprite = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &sprite_bytes, usage: wgpu::BufferUsages::STORAGE });
             let sprite_bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &sprite_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: sprite.as_entire_binding() }] });
             let title_glow = title_right.map(|right| TitleGlow { bounds: [0.5, 0.0, right, 5.0], strength: 0.8, color: [0.24, 0.90, 1.0] });
-            let params = buffer(&params_bytes(enabled.then_some(TextOutline { radius, title_glow })));
+            let sender_glow = sender.map(|(_, right)| SenderGlow { bounds: [0.0, 0.0, right, 5.0], strength: 1.0 });
+            let params = buffer(&params_bytes(enabled.then_some(TextOutline { radius, title_glow, sender_glow })));
             let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &globals_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: gamma.as_entire_binding() }, wgpu::BindGroupEntry { binding: 2, resource: params.as_entire_binding() }] });
             let target = device.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width: 10, height: 5, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[] });
             let view = target.create_view(&Default::default());
@@ -141,13 +170,39 @@ fn gpu_mono_outline_real_shader() {
                 assert_eq!(rgba[3], 255, "white background stays opaque: {rgba:?}");
             };
             let fill = if format.is_srgb() { 243 } else { 230 };
+            let dark = if format.is_srgb() { 188 } else { 128 };
+            let (red, blue) = match format {
+                wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => (2, 0),
+                _ => (0, 2),
+            };
+            if let Some((clip_right, scope_right)) = sender {
+                let admitted = !svg && clip_right == scope_right;
+                if admitted && clip_right == 0.5 {
+                    check(0, 2, 255, "no halo at the exclusive clip edge");
+                    check(2, 2, 255, "clipped glyph core");
+                } else if admitted {
+                    let halo = pixel(0, 2);
+                    assert!(i32::from(halo[red]) - i32::from(halo[blue]) > 5,
+                        "{format:?} orange halo with glyph center outside {clip_right}: {halo:?}");
+                    if clip_right > 2.0 {
+                        let core = pixel(2, 2);
+                        assert!(i32::from(core[red]) >= fill + 8, "{format:?} warm core: {core:?}");
+                    } else {
+                        check(2, 2, 255, "clipped glyph core");
+                    }
+                } else {
+                    check(0, 2, 255, "sender clip mismatch or SVG bypass");
+                    check(2, 2, fill, "original foreground");
+                }
+                check(1, 2, if svg || clip_right == 0.5 { 255 } else { dark }, "original black coverage and opacity");
+                check(4, 2, 255, "sender content mask");
+                check(8, 2, 255, "neighbor tile");
+                drop(data); readback.unmap();
+                continue;
+            }
             if title_right == Some(5.5) && !svg {
                 let core = pixel(2, 2);
                 assert!(core[..3].iter().all(|&c| i32::from(c) >= fill + 8), "{format:?} near-white core: {core:?}");
-                let (red, blue) = match format {
-                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => (2, 0),
-                    _ => (0, 2),
-                };
                 let rim = pixel(1, 2);
                 assert!(i32::from(rim[blue]) - i32::from(rim[red]) > 20 && i32::from(rim[1]) - i32::from(rim[red]) > 15, "{format:?} cyan contour: {rim:?}");
                 let outer = pixel(0, 2);

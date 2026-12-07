@@ -4,7 +4,7 @@ use std::{cell::{Cell, RefCell}, collections::HashMap, path::PathBuf, rc::Rc, ti
 
 use gpui::{
     canvas, div, point, prelude::*, px, rgb, AnyElement, App, Bounds, Context, Element,
-    ElementId, Entity, EntityInputHandler, ExternalPaths, FocusHandle, Focusable, GlobalElementId, InspectorElementId,
+    ElementId, Entity, EntityInputHandler, ExternalPaths, Focusable, GlobalElementId, InspectorElementId,
     LayoutId, Pixels, Subscription, Window,
 };
 use pion_native_dev::conversation_state::{DraftReceipt, desktop_command, desktop_command_name};
@@ -14,10 +14,12 @@ use crate::{controls::{ButtonGeometry, ControlIcon, GlassButtonState, SmoothScro
 
 #[path = "slash_panel.rs"]
 mod slash_panel;
-use slash_panel::{SlashOverlay, SlashState};
+pub(crate) use slash_panel::CompletionDetail;
+use slash_panel::SlashState;
 #[path = "composer_view/oneiron.rs"]
 mod oneiron;
 mod model_search;
+mod sender_button;
 use crate::inline_trigger::{self, InlineTrigger};
 use pion_native_dev::image_reference::{self, ImageReferenceInsertion, ImageReferenceTokens};
 
@@ -195,6 +197,8 @@ struct EditorSlot {
     clipboard_selection: (std::ops::Range<usize>, usize),
     scroll: SmoothScrollHandle,
     saw_preedit: bool,
+    // Actual backend draft transaction, distinct from the disabled state of a parked editor.
+    frozen: bool,
     _composition: Subscription,
     _events: Subscription,
 }
@@ -285,11 +289,11 @@ pub struct ComposerView {
     model_search: Option<model_search::SearchEditor>,
     forced_colors: bool,
     blocked: bool,
-    draft_frozen: bool,
     oneiron: bool,
     oneiron_home: bool,
-    oneiron_sender: ScalarTransition,
-    oneiron_sender_displayed: f32,
+    sender_hover: sender_button::Hover,
+    sender_scratch: Option<ChatFrameState>,
+    sender_published: Option<ChatFrameState>,
     oneiron_clock: Instant,
 }
 
@@ -310,9 +314,9 @@ impl ComposerView {
             selected_backend_route: None, backend: None, backend_command_admitted: false, sender_scope: 0, sender_press: None,
             editor_scroll_motion: false, attachment, picker,
             route: Some((false, String::new())), picker_route: None, backend_media_selection: None,
-            backend_media_epoch: 0, attachment_press: None, slash: SlashState::default(), model_search: None, forced_colors, blocked: false, draft_frozen: false,
-            oneiron: false, oneiron_home: false, oneiron_sender: Default::default(),
-            oneiron_sender_displayed: 0., oneiron_clock: Instant::now() }
+            backend_media_epoch: 0, attachment_press: None, slash: SlashState::default(), model_search: None, forced_colors, blocked: false,
+            oneiron: false, oneiron_home: false, sender_hover: Default::default(),
+            sender_scratch: None, sender_published: None, oneiron_clock: Instant::now() }
     }
 
     fn new_editor(window: &mut Window, cx: &mut Context<Self>, forced_colors: bool, rows: usize, clock: Rc<Cell<u64>>) -> EditorSlot {
@@ -401,14 +405,17 @@ impl ComposerView {
             }
         });
         EditorSlot { input, media: DraftMedia::default(), revision, inline_changes, image_tokens, scroll, saw_preedit: false,
-            clipboard_revision: 0, paste_focus_revision: 0, clipboard_selection: (0..0, 0), _composition: composition, _events: events }
+            frozen: false, clipboard_revision: 0, paste_focus_revision: 0, clipboard_selection: (0..0, 0),
+            _composition: composition, _events: events }
     }
 
     /// Move the actual Base state (including selection, undo and scroll),
     /// without copying text through `set_value` or sharing IME admission.
     fn select_editor(&mut self, key: EditorKey, rows: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.editor_key == key { return false; }
-        let search_focused = self.finish_model_search(false, window, cx);
+        // A host selection may publish after the search started composing.
+        // Its mounted input can finish normally while the draft slots change.
+        let search_focused = !self.defer_model_search_exit(window, cx) && self.finish_model_search(false, window, cx);
         self.editor.scroll.set_animation_enabled(false);
         self.editor.scroll.cancel();
         let had_focus = self.editor.input.update(cx, |input, cx| {
@@ -423,11 +430,12 @@ impl ComposerView {
         let previous = std::mem::replace(&mut self.editor, next);
         self.parked.insert(std::mem::replace(&mut self.editor_key, key), previous);
         let disabled = self.blocked || self.editor_frozen();
+        let tab_stop = !self.blocked && self.model_search.is_none();
         let style = oneiron::editor_style(self.oneiron, self.forced_colors);
         self.editor.input.update(cx, |input, cx| {
             input.set_editor_style(style);
             input.set_auto_grow(1, rows, cx);
-            input.focus_handle(cx).tab_stop(!self.blocked);
+            input.focus_handle(cx).tab_stop(tab_stop);
             input.set_disabled(disabled, cx);
         });
         cx.notify();
@@ -452,7 +460,7 @@ impl ComposerView {
     }
 
     fn editor_frozen(&self) -> bool {
-        self.editor_backend().is_some() && self.draft_frozen
+        self.editor.frozen
     }
 
     fn active_backend_route(&self) -> Option<&str> {
@@ -470,7 +478,7 @@ impl ComposerView {
     }
 
     fn capture_inline_trigger(&self, route: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<(DraftReceipt, InlineTrigger)> {
-        if self.blocked || self.draft_frozen || self.backend_media_scope().map(|(active, _)| active) != Some(route)
+        if self.blocked || self.editor_frozen() || self.backend_media_scope().map(|(active, _)| active) != Some(route)
             || !window.is_visible() || !window.is_window_active() || cx.has_active_drag()
             || gpui_base::active_focus_trap(window, cx).is_some() { return None; }
         {
@@ -523,7 +531,7 @@ impl ComposerView {
     fn attachment_scope_matches(&self, epoch: Option<u64>) -> bool {
         match epoch {
             None => self.editor_backend().is_none(),
-            Some(epoch) => epoch == self.backend_media_epoch && !self.draft_frozen && self.backend_media_scope().is_some(),
+            Some(epoch) => epoch == self.backend_media_epoch && !self.editor_frozen() && self.backend_media_scope().is_some(),
         }
     }
 
@@ -608,6 +616,22 @@ impl ComposerView {
     fn retire_sender(&mut self) {
         self.sender_scope = self.sender_scope.wrapping_add(1);
         self.sender_press = None;
+        self.retire_sender_hover();
+    }
+
+    fn retire_sender_hover(&mut self) {
+        self.sender_hover = Default::default();
+        if let Some(frame) = &self.sender_published { sender_button::retire_lights(frame); }
+    }
+
+    // Presentation only; the press/IME admission below is unchanged.
+    fn sender_hover_enabled(&self, window: &Window, cx: &App) -> bool {
+        self.oneiron && (self.forced_colors || self.sender_scratch.is_some()) && !self.blocked
+            && window.is_visible() && window.is_window_active() && !cx.has_active_drag()
+            && gpui_base::active_focus_trap(window, cx).is_none() && {
+                let picker = self.picker.borrow();
+                !picker.is_busy() && !picker.closing()
+            }
     }
 
     fn can_activate_sender(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -620,27 +644,36 @@ impl ComposerView {
     fn editor_key_down(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.model_search.is_some() { return; }
         self.editor.scroll.cancel();
-        // Base propagates its plain submit Enter. Use the raw event after the
-        // host's slash capture, so a held key or IME confirmation never submits.
-        let stroke = &event.keystroke;
-        if stroke.key != "enter" || event.is_held || event.prefer_character_input
-            || stroke.modifiers.modified() || stroke.modifiers.shift || stroke.modifiers.function
-            || !self.editor.input.read(cx).focus_handle(cx).is_focused(window) { return; }
-        let action = self.active_backend_route().and_then(|_| self.backend).and_then(|admission|
-            classify_editor_submit(admission, self.backend_command_admitted && !self.draft_frozen,
-                self.editor.revision.get(), &self.editor.input.read(cx).value(), !self.editor.media.is_empty()));
-        let exact = self.active_backend_route().is_some() && desktop_command(&self.editor.input.read(cx).value());
-        if (action.is_some() || exact) && self.can_activate_sender(window, cx) {
-            if let Some(action) = action { self.emit_backend_action(action, cx); }
+        if self.submit_editor(event, window, cx) {
             window.prevent_default();
             cx.stop_propagation();
         }
     }
 
+    fn editor_submit_action(&self, text: &str) -> Option<SenderAction> {
+        classify_editor_submit(self.backend?, self.backend_command_admitted && !self.editor_frozen(),
+            self.editor.revision.get(), text, !self.editor.media.is_empty())
+    }
+
+    /// Shared by the Textarea and the slash capture; true also consumes a
+    /// desktop command whose admission declined to emit an action.
+    fn submit_editor(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let stroke = &event.keystroke;
+        if self.model_search.is_some() || self.active_backend_route().is_none()
+            || stroke.key != "enter" || event.is_held || event.prefer_character_input
+            || stroke.modifiers.modified() || stroke.modifiers.shift || stroke.modifiers.function
+            || !self.editor.input.read(cx).focus_handle(cx).is_focused(window) { return false; }
+        let text = self.editor.input.read(cx).value();
+        let action = self.editor_submit_action(&text);
+        if (action.is_none() && !desktop_command(&text)) || !self.can_activate_sender(window, cx) { return false; }
+        if let Some(action) = action { self.emit_backend_action(action, cx); }
+        true
+    }
+
     fn sender_action(&self, cx: &App) -> Option<SenderAction> {
         if self.model_search.is_some() { return None; }
         self.active_backend_route()?;
-        classify_sender(self.backend?, self.backend_command_admitted && !self.draft_frozen,
+        classify_sender(self.backend?, self.backend_command_admitted && !self.editor_frozen(),
             self.editor.revision.get(), &self.editor.input.read(cx).value(), !self.editor.media.is_empty())
     }
 
@@ -702,28 +735,34 @@ impl Render for ComposerView {
         let scope = self.sender_scope;
         let action = self.sender_action(cx);
         let sender_disabled = backend.is_some() && action.is_none();
+        let send_text = if self.oneiron_home { "开始对话" } else { "发送" };
         let (sender_label, sender_text) = match (action, backend) {
             (Some(SenderAction::Command(_)), _) => ("执行桌面命令", Some("执行")),
             (Some(SenderAction::Stop), _) => ("停止", Some("停止")),
+            (_, None) if self.oneiron_home => ("开始对话（待接入）", None),
             (_, None) => ("发送（待接入）", None),
             (_, Some(BackendComposerAdmission::Unavailable)) => ("发送不可用", Some("不可用")),
-            (_, Some(BackendComposerAdmission::Waiting)) => ("正在等待后端", Some("等待")),
             (_, Some(BackendComposerAdmission::Ready)) if sender_disabled && desktop_command(&self.editor.input.read(cx).value()) => ("桌面命令不可用", Some("不可用")),
-            _ => ("发送", None),
+            _ => (send_text, None),
         };
         let pixel = self.oneiron;
         let narrow = window.viewport_size().width < px(620.);
         let button_size = if pixel { px(30.) } else { composer_px(38.) };
-        let send_text = if self.oneiron_home { "开始对话 →" } else { "发送 →" };
-        let hover_enabled = pixel && !sender_disabled && !self.blocked && window.is_visible() && window.is_window_active();
-        let immediate_hover = self.forced_colors || cx.reduce_motion();
-        if !hover_enabled || immediate_hover { self.oneiron_sender = Default::default(); }
+        let hover_enabled = !sender_disabled && self.sender_hover_enabled(window, cx);
         let now = self.oneiron_clock.elapsed().as_secs_f64();
-        if self.oneiron_sender.active(now) { window.request_animation_frame(); }
-        let gain = self.oneiron_sender.sample(now);
-        self.oneiron_sender_displayed = gain;
+        let gain = if hover_enabled && !self.forced_colors {
+            if !window.is_window_hovered() { self.sender_hover.set(false, now); }
+            let (gain, moving) = self.sender_hover.sample(now, cx.reduce_motion());
+            if moving { window.request_animation_frame(); }
+            gain
+        } else {
+            self.retire_sender_hover();
+            0.
+        };
         let mut sender_highlight = rgb(0xffcaa6);
         sender_highlight.a = gain;
+        let sender_ink = if self.forced_colors { rgb(0xffffff) } else if pixel && (sender_disabled || self.blocked) { rgb(0x84766d) }
+            else if pixel { rgb(0xff873c).blend(sender_highlight) } else { rgb(0xffffff) };
         // Keep the nominal gaps, but yield them before the caret's minimum
         // column when the dock gives Chat a narrow pane.
         let gap = || div().w(if pixel { px(if narrow { 7. } else { 14. }) } else { composer_px(16.) }).flex_shrink_1();
@@ -734,7 +773,7 @@ impl Render for ComposerView {
             .when(attachment_visible, |row| row.child(
                 div().relative().size(button_size).flex_none().child(
                     Button::new(attachment_epoch.map_or_else(|| ElementId::from("composer-attachment"), |epoch| ElementId::from(("backend-composer-attachment", epoch))))
-                        .disabled(self.blocked || (backend.is_some() && self.draft_frozen) || {
+                        .disabled(self.blocked || self.editor_frozen() || {
                             let picker = self.picker.borrow();
                             picker.is_busy() || picker.closing()
                         })
@@ -768,7 +807,7 @@ impl Render for ComposerView {
             .child(gap()))
             .child(
                 div().relative().flex_1().min_w(composer_px(24.)).text_size(if pixel { px(21.) } else { composer_px(16.) })
-                    .when_some(attachment_epoch.filter(|_| attachment_visible && !self.blocked && !self.draft_frozen), |editor, epoch| {
+                    .when_some(attachment_epoch.filter(|_| attachment_visible && !self.blocked && !self.editor_frozen()), |editor, epoch| {
                         editor.on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx|
                             this.drop_backend_files(epoch, paths, window, cx)))
                     })
@@ -792,15 +831,12 @@ impl Render for ComposerView {
                     .when(self.forced_colors, |button| button.border_1().border_color(rgb(0xffffff)))
                     .focus_visible(|style| style.border_2().border_color(rgb(0x005fcc)))
                     .flex().items_center().justify_center()
-                    .text_color(if self.forced_colors { rgb(0xffffff) } else if pixel && sender_disabled { rgb(0x84766d) }
-                        else if pixel { rgb(0xff873c).blend(sender_highlight) } else { rgb(0xffffff) })
-                    .when(hover_enabled && immediate_hover, |b| b.hover(|s| s.font_weight(gpui::FontWeight::BOLD)))
-                    .when(hover_enabled && !immediate_hover, |b| b.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        if !this.oneiron || this.blocked || this.sender_scope != scope { return; }
-                        this.oneiron_sender = ScalarTransition::new(this.oneiron_sender_displayed);
-                        this.oneiron_sender.retarget(this.oneiron_clock.elapsed().as_secs_f64(),
-                            if *hovered { 1. } else { 0. }, if *hovered { 0.16 } else { 0.22 });
-                        cx.notify();
+                    .text_color(sender_ink)
+                    .when(hover_enabled && self.forced_colors, |b| b.hover(|s| s.font_weight(gpui::FontWeight::BOLD)))
+                    .when(hover_enabled && !self.forced_colors, |b| b.on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                        if this.sender_scope != scope || action != this.sender_action(cx) || !this.sender_hover_enabled(window, cx) { return; }
+                        let over = *hovered && window.is_window_hovered();
+                        if this.sender_hover.set(over, this.oneiron_clock.elapsed().as_secs_f64()) { cx.notify(); }
                     })))
                     .when(!sender_disabled, |button| button.cursor_pointer())
                     .accessibility_label(sender_label)
@@ -812,7 +848,7 @@ impl Render for ComposerView {
                         else if this.editor_backend().is_none() { this.handle_local_submit(event, window, cx); }
                     }))
                     .child(match sender_text {
-                        None if pixel => div().text_size(px(if narrow { 16. } else { 19. })).child(send_text).into_any_element(),
+                        None if pixel => sender_button::content(send_text, narrow, sender_ink, gain, self.sender_scratch.clone()).into_any_element(),
                         Some(text) if pixel => div().text_size(px(18.)).child(text).into_any_element(),
                         Some(text) => div().text_size(composer_px(12.)).child(text).into_any_element(),
                         None => control_icon(composer_px(25.), ControlIcon::ArrowUp).into_any_element(),
@@ -865,8 +901,9 @@ mod tests {
 
     #[test]
     fn streaming_button_stops_and_enter_submits_only_when_send_is_admitted() {
-        use BackendComposerAdmission::{Ready, Stop, StopAndSend};
-        for text in ["/plan", " /MODEL provider/id\nextra", "/my-resource"] {
+        use BackendComposerAdmission::{Ready, Stop, StopAndSend, Waiting};
+        assert_eq!(classify_sender(Waiting, true, 5, "draft", true), None);
+        for text in ["/plan", " /MODEL provider/id\nextra", "/my-resource", "/quit"] {
             for command_admitted in [false, true] {
                 let button = classify_sender(Stop, command_admitted, 5, text, true);
                 assert_eq!(button, Some(SenderAction::Stop));
@@ -882,6 +919,10 @@ mod tests {
         assert_eq!(classify_editor_submit(StopAndSend, false, 5, " ", false), None);
         assert_eq!(classify_editor_submit(StopAndSend, false, 5, "", true), Some(SenderAction::Send));
         assert_eq!(classify_editor_submit(StopAndSend, false, 5, "/plan", false), None);
+        for (text, admitted) in [("/plan", true), (" /MODEL provider/id", true), ("/quit", false)] {
+            assert_eq!(classify_sender(StopAndSend, admitted, 5, text, false), Some(SenderAction::Stop));
+            assert_eq!(classify_editor_submit(StopAndSend, admitted, 5, text, false), Some(SenderAction::Command(5)));
+        }
     }
 
     #[test]
@@ -1039,7 +1080,6 @@ pub struct MainView {
     _backend_composer_event: Subscription,
     _backend_picker_completion: Subscription,
     _slash_observer: Subscription,
-    slash_glass: Option<crate::chat_view::OverlayGlass>,
     slide: ScalarTransition,
     clock: MotionClock,
     started: Instant,
@@ -1050,7 +1090,6 @@ pub struct MainView {
     forced_colors: bool,
     settings: bool,
     panel_open: bool,
-    panel_focus: Option<FocusHandle>,
     restore_focus: bool,
     chat: ChatView,
     backend_panel: Option<Entity<crate::backend_interactions::InteractionPanel>>,
@@ -1063,10 +1102,12 @@ pub struct MainView {
     command_input: bool,
     picker_frame: (f64, bool),
     picker_completion: Option<(crate::backend_models::ModelSearch, bool)>,
-    slash_menu_open: bool,
     had_header: bool,
     editor_rows: usize,
     pane_height: Option<f32>,
+    topbar_inset: Pixels,
+    #[cfg(test)]
+    headless_picker_input: Option<bool>,
     oneiron: bool,
     oneiron_home: bool,
     corner_focus: Rc<RefCell<oneiron::CornerFocus>>,
@@ -1082,11 +1123,15 @@ impl gpui::EventEmitter<crate::chat_view::SessionControlRequest> for MainView {}
 impl MainView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, bounds: ComposerBounds, attachment: AttachmentControl, picker: Picker, forced_colors: bool, chat_frame: ChatFrameState) -> Self {
         let composer = cx.new(|cx| ComposerView::new(window, cx, attachment, picker, forced_colors));
-        composer.update(cx, |view, cx| view.editor.input.update(cx, |input, cx| input.focus(window, cx)));
+        composer.update(cx, |view, cx| {
+            view.sender_published = Some(chat_frame.clone());
+            view.editor.input.update(cx, |input, cx| input.focus(window, cx));
+        });
         // The compositor can skip presenting while hidden or inactive. Retire
-        // the anchor on the event even if no frame sees the paused state.
+        // the lights on the event even if no frame sees the paused state.
         cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             if !window.is_window_active() {
+                this.composer.update(cx, |view, _| view.retire_sender_hover());
                 this.retire_corner_focus();
                 this.retire_status();
                 this.dismiss_slash(window, cx);
@@ -1095,6 +1140,7 @@ impl MainView {
         }).detach();
         cx.observe_window_visibility(window, |this: &mut Self, _, window, cx| {
             if !window.is_visible() {
+                this.composer.update(cx, |view, _| view.retire_sender_hover());
                 this.retire_corner_focus();
                 this.chat.retire_history_placement();
                 this.retire_status();
@@ -1111,7 +1157,6 @@ impl MainView {
         cx.on_release(|this: &mut Self, _| {
             this.retire_corner_focus();
             this.retire_status();
-            if let Some(glass) = &this.slash_glass { glass.set(None); }
         }).detach();
         let slash_observer = cx.observe(&composer, |_, _, cx| cx.notify());
         let picker_activity = cx.subscribe(&composer, |this, _, event: &SessionPickerEvent, cx| {
@@ -1133,7 +1178,7 @@ impl MainView {
                     None => window.is_window_active() && !picker.is_busy(),
                 }
             };
-            if current_request && !view.blocked && !view.draft_frozen && window.is_visible()
+            if current_request && !view.blocked && !view.editor_frozen() && window.is_visible()
                 && view.backend_media_epoch == event.epoch
                 && view.backend_media_scope() == Some((picked.route.as_str(), picked.selection))
                 && gpui_base::active_focus_trap(window, cx).is_none()
@@ -1150,13 +1195,15 @@ impl MainView {
             composer, bounds, editor_height: Rc::new(Cell::new(px(COMPOSER_MIN_HEIGHT))),
             _picker_activity: picker_activity, _backend_composer_event: backend_composer_event,
             _backend_picker_completion: backend_picker_completion,
-            _slash_observer: slash_observer, slash_glass: None, slide: ScalarTransition::default(), clock: MotionClock::default(),
+            _slash_observer: slash_observer, slide: ScalarTransition::default(), clock: MotionClock::default(),
             started: Instant::now(), progress: 0.0, section: None, settings_body: None, wallpaper_editor, forced_colors,
-            settings: false, panel_open: false, panel_focus: None, restore_focus: false,
+            settings: false, panel_open: false, restore_focus: false,
             chat: ChatView::default(), backend_panel: None, chat_frame, chat_scratch: ChatFrameState::default(),
             chat_tab: CHAT_TAB, chat_scope: 0, status_press: None, had_drawer_room: false, had_header: false,
-            command_input: false, picker_frame: (0., false), picker_completion: None, slash_menu_open: false,
-            editor_rows: 6, pane_height: None,
+            command_input: false, picker_frame: (0., false), picker_completion: None,
+            editor_rows: 6, pane_height: None, topbar_inset: px(0.),
+            #[cfg(test)]
+            headless_picker_input: None,
             oneiron: false, oneiron_home: false,
             corner_focus: Default::default(), corner_host_blocked: false,
         }
@@ -1167,7 +1214,13 @@ impl MainView {
     pub(crate) fn set_composer_corner_blocked(&mut self, blocked: bool, cx: &mut Context<Self>) {
         if self.corner_host_blocked == blocked { return; }
         self.corner_host_blocked = blocked;
-        if blocked { self.retire_corner_focus(); }
+        if blocked {
+            self.composer.update(cx, |view, _| {
+                view.sender_scratch = None;
+                view.retire_sender_hover();
+            });
+            self.retire_corner_focus();
+        }
         cx.notify();
     }
 
@@ -1248,8 +1301,14 @@ impl MainView {
     }
 
     pub(crate) fn set_backend_chat(&mut self, route: &str, rows: Vec<crate::chat_view::BackendRow>,
-        history: crate::chat_view::BackendHistory, status: String, busy: bool) -> bool {
-        self.chat.set_backend_chat(false, route, rows, history, status, busy)
+        history: crate::chat_view::BackendHistory, status: String, busy: bool,
+        reading: Option<crate::reading_session::ReadingRows>,
+    ) -> bool {
+        self.chat.publish_backend_chat(false, route, rows, history, status, busy, reading)
+    }
+
+    pub(crate) fn set_history_reading_rows(&mut self, route: &str, reading: Option<crate::reading_session::ReadingRows>) -> bool {
+        self.chat.set_history_reading_rows(route, reading)
     }
 
     pub(crate) fn retire_history_images(&mut self, window: &mut Window) {
@@ -1264,6 +1323,13 @@ impl MainView {
     pub(crate) fn history_reading_measurement(&self, route: &str) -> Option<crate::chat_view::HistoryReadingMeasurement> {
         self.history_reading_gesture(route)?;
         self.chat.history_reading_measurement(route)
+    }
+
+    pub(crate) fn history_save_measurement(&self, route: &str, version: crate::reading_session::ReadingRowsVersion)
+        -> Option<crate::chat_view::HistoryReadingMeasurement>
+    {
+        self.history_reading_gesture(route)?;
+        self.chat.history_save_measurement(route, version)
     }
 
     pub(crate) fn history_bottom_clip(&self, route: &str, has_newer: bool)
@@ -1374,21 +1440,34 @@ impl MainView {
         });
     }
 
+    /// For synchronous operations on the active backend draft only. Deferred
+    /// results must use the route and editor entity captured by their owner.
     pub fn set_backend_draft_frozen(&mut self, frozen: bool, cx: &mut Context<Self>) {
-        if frozen && self.composer.read(cx).editor_backend().is_some() { self.retire_corner_focus(); }
-        self.composer.update(cx, |view, cx| {
-            if view.backend.is_none() || view.draft_frozen == frozen { return; }
-            view.draft_frozen = frozen;
-            if view.editor_backend().is_none() { return; }
+        let view = self.composer.read(cx);
+        let Some(route) = view.active_backend_route().map(str::to_owned) else { return; };
+        let entity = view.editor.input.entity_id();
+        self.set_backend_draft_frozen_for(&route, entity, frozen, cx);
+    }
+
+    /// Project the owner's actual draft transaction onto its exact editor. A
+    /// parked editor stays disabled until selected, regardless of this bit.
+    /// The owner still correlates its transaction before publishing changes.
+    pub fn set_backend_draft_frozen_for(&mut self, route: &str, entity: gpui::EntityId, frozen: bool, cx: &mut Context<Self>) {
+        let froze_visible_draft = self.composer.update(cx, |view, cx| {
+            let active = view.editor.input.entity_id() == entity;
+            let Some(slot) = view.backend_slot_mut(route).filter(|slot| slot.input.entity_id() == entity) else { return false; };
+            if slot.frozen == frozen { return false; }
+            slot.frozen = frozen;
+            if frozen { slot.clipboard_revision = slot.clipboard_revision.saturating_add(1); }
+            if !active { return false; }
             view.retire_sender();
-            if frozen {
-                view.retire_backend_media_gesture();
-                view.editor.clipboard_revision = view.editor.clipboard_revision.saturating_add(1);
-            }
+            if frozen { view.retire_backend_media_gesture(); }
             let disabled = view.blocked || frozen;
             view.editor.input.update(cx, |input, cx| input.set_disabled(disabled, cx));
             cx.notify();
+            frozen && view.model_search.is_none()
         });
+        if froze_visible_draft { self.retire_corner_focus(); }
     }
 
     /// Arm the active backend editor after `set_chat_context`; read-only callers leave this unset.
@@ -1401,7 +1480,7 @@ impl MainView {
 
     pub fn active_backend_media_route<'a>(&self, cx: &'a App) -> Option<&'a str> {
         let view = self.composer.read(cx);
-        (!view.blocked && !view.draft_frozen).then(|| view.active_backend_route()).flatten()
+        (!view.blocked && !view.editor_frozen()).then(|| view.active_backend_route()).flatten()
     }
 
     /// Capture the active editor's complete draft and its collapsed UTF-16 caret query.
@@ -1440,7 +1519,7 @@ impl MainView {
         inline: Option<&InlineTrigger>, window: &mut Window, cx: &mut Context<Self>,
     ) -> bool {
         self.composer.update(cx, |view, cx| {
-            if view.blocked || view.draft_frozen || view.model_search.is_some() || view.active_backend_route() != Some(route)
+            if view.blocked || view.editor_frozen() || view.model_search.is_some() || view.active_backend_route() != Some(route)
                 || view.editor.receipt(cx) != *expected { return false; }
             let selection = if let Some(trigger) = inline {
                 view.capture_inline_trigger(route, window, cx).and_then(|(draft, live)|
@@ -1478,7 +1557,7 @@ impl MainView {
     pub(super) fn clipboard_editor(&mut self, route: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<ClipboardEditor> {
         if self.composer_hidden() { return None; }
         self.composer.update(cx, |view, cx| {
-            if view.active_backend_route() != Some(route) || view.blocked || view.draft_frozen || view.model_search.is_some()
+            if view.active_backend_route() != Some(route) || view.blocked || view.editor_frozen() || view.model_search.is_some()
                 || view.editor.clipboard_revision == u64::MAX
                 || view.editor.has_preedit(window, cx) { return None; }
             let editor = view.editor.input.read(cx);
@@ -1491,7 +1570,7 @@ impl MainView {
 
     pub(super) fn clipboard_paste_input_blocked(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.composer_hidden() || self.composer.update(cx, |view, cx| {
-            view.blocked || view.editor_frozen() || !view.visible_input().read(cx).is_editable()
+            view.blocked || !view.visible_input().read(cx).is_editable()
                 || view.search_composition_blocks(true, window, cx).unwrap_or_else(|| view.composition_blocks(true, window, cx))
         })
     }
@@ -1547,7 +1626,7 @@ impl MainView {
     /// Replace only media on the active, unchanged draft. Root owns selection and transport checks.
     pub fn replace_backend_media(&mut self, route: &str, expected: &DraftReceipt, next: &DraftMedia, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.composer.update(cx, |view, cx| {
-            if view.blocked || view.draft_frozen || view.active_backend_route() != Some(route) || view.picker.borrow().closing()
+            if view.blocked || view.editor_frozen() || view.active_backend_route() != Some(route) || view.picker.borrow().closing()
                 || view.editor.has_preedit(window, cx) || view.editor.receipt(cx) != *expected { return false; }
             let ids = next.attachment_ids();
             if ids != expected.attachment_ids && !view.editor.remap_image_tokens(&expected.text, &ids, next, window, cx) {
@@ -1594,20 +1673,22 @@ impl MainView {
             view.active_backend_route() == Some(route) && view.editor.input.entity_id() == entity
                 && !view.editor.has_preedit(window, cx) && view.editor.receipt(cx) == *expected
         });
-        if current { self.set_backend_draft_frozen(true, cx); }
+        if current { self.set_backend_draft_frozen_for(route, entity, true, cx); }
         current
     }
 
-    /// Check every backend editor, including parked slots, without flushing IME.
+    /// Live mark of the currently presented Composer input (including search)
+    /// in backend mode. Use a route's completed receipt for writes to that slot.
     pub fn backend_draft_has_preedit(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.composer.update(cx, |view, cx| {
-            view.backend.is_some() && (view.editor.has_preedit(window, cx)
-                || view.parked.iter().any(|(key, slot)| matches!(key, EditorKey::Backend(_)) && slot.has_preedit(window, cx)))
-        })
+        let view = self.composer.read(cx);
+        if view.backend.is_none() || !self.composer_input_presented(view) { return false; }
+        let input = view.visible_input().clone();
+        input.update(cx, |input, cx| input.marked_text_range(window, cx).is_some())
     }
 
     /// Restore text and media together into an existing, unchanged, empty backend slot.
-    /// Returns the actual editor receipt after a silent programmatic write.
+    /// An ordinary read leaves the editor editable. At adoption the captured
+    /// receipt and the target's live IME state still have to match.
     pub fn restore_backend_draft(&mut self, route: &str, expected: &DraftReceipt, text: &str, media: &DraftMedia, window: &mut Window, cx: &mut Context<Self>) -> Option<DraftReceipt> {
         if !expected.text.is_empty() || !expected.attachment_ids.is_empty() || !expected.reference_ids.is_empty() { return None; }
         self.composer.update(cx, |view, cx| {
@@ -1629,7 +1710,7 @@ impl MainView {
             let picker = view.picker.borrow();
             if picker.is_busy() || picker.closing() { return None; }
             drop(picker);
-            if view.active_backend_route() != Some(source_route) || view.draft_frozen
+            if view.active_backend_route() != Some(source_route) || view.editor_frozen()
                 || view.composition_blocks(false, window, cx) || view.editor.receipt(cx) != *source
                 || view.backend_slot(destination).is_some() { return None; }
 
@@ -1714,7 +1795,7 @@ impl MainView {
     pub fn clear_backend_command(&mut self, route: &str, expected: &DraftReceipt, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !desktop_command(&expected.text) || !expected.attachment_ids.is_empty() || !expected.reference_ids.is_empty() { return false; }
         self.composer.update(cx, |view, cx| {
-            if view.blocked || view.draft_frozen || view.active_backend_route() != Some(route)
+            if view.blocked || view.editor_frozen() || view.active_backend_route() != Some(route)
                 || !view.editor.media.is_empty() || view.editor.saw_preedit || view.editor.receipt(cx) != *expected { return false; }
             if !view.editor.replace_draft("", &DraftMedia::default(), &view.revision_clock, window, cx) { return false; }
             view.slash.dismiss();
@@ -1722,6 +1803,13 @@ impl MainView {
             cx.notify();
             true
         })
+    }
+
+    pub(crate) fn set_topbar_inset(&mut self, inset: Pixels, cx: &mut Context<Self>) {
+        if self.topbar_inset == inset { return; }
+        self.topbar_inset = inset;
+        self.status_press = None;
+        cx.notify();
     }
 
     /// The host supplies the logical content height after both header reserves.
@@ -1766,6 +1854,7 @@ impl MainView {
             self.dismiss_slash(window, cx);
             self.chat.retire_drawer_focus(true, window, cx);
             self.chat.set_route(bot_mode, route);
+            self.picker_completion = None;
             if !bot_mode && self.composer.read(cx).backend.is_some() { self.chat.use_backend(); }
             let rows = self.editor_rows;
             let transfer_focus = self.composer.update(cx, |v, cx| {
@@ -1796,7 +1885,7 @@ impl MainView {
                 self.slide = ScalarTransition::new(self.progress);
                 self.had_drawer_room = false;
                 self.had_header = false;
-                self.restore_focus = tab == CHAT_TAB && !self.settings && !self.panel_open;
+                self.restore_focus = tab == CHAT_TAB && !self.settings && !self.panel_open && window.focused(cx).is_none();
             } else if transfer_focus {
                 self.restore_focus = true;
             }
@@ -1809,24 +1898,53 @@ impl MainView {
         self.chat_tab != CHAT_TAB || self.progress >= 1. || self.pane_too_short()
     }
 
+    fn composer_input_presented(&self, view: &ComposerView) -> bool {
+        (self.chat_visible() && !self.composer_hidden()) || view.search_draining()
+    }
+
     fn chat_visible(&self) -> bool {
         self.chat_tab == CHAT_TAB && !self.settings && self.progress == 0.0
     }
 
+    fn status_window_visible(&self, window: &Window) -> bool {
+        #[cfg(test)]
+        if self.headless_picker_input.is_some() { return true; }
+        window.is_visible()
+    }
+
+    fn status_window_active(&self, window: &Window) -> bool {
+        #[cfg(test)]
+        if let Some(active) = self.headless_picker_input { return active; }
+        window.is_window_active()
+    }
+
     fn status_header(&self, window: &Window) -> Option<f32> {
-        if !self.chat_visible() || !window.is_visible() { return None; }
+        if !self.chat_visible() || !self.status_window_visible(window) { return None; }
         status_header_height(self.content_height(window))
     }
 
     fn status_space(&self, content_height: f32, header: f32) -> StatusSpace {
         let budget = ComposerBudget::new(content_height, Some(header));
         let editor = self.editor_height.get().as_f32().max(COMPOSER_MIN_HEIGHT);
-        self.chat.status_space(header, budget.editor - editor)
+        let mut space = self.chat.status_space(header, budget.editor - editor);
+        space.picker_detail = self.picker_status_space(content_height, header).detail;
+        space
     }
 
-    fn status_action_fits(&self, action: StatusAction, window: &Window) -> bool {
+    fn picker_status_space(&self, content_height: f32, header: f32) -> StatusSpace {
+        let budget = ComposerBudget::new(content_height, Some(header));
+        self.chat.status_space(header, budget.editor - COMPOSER_MIN_HEIGHT)
+    }
+
+    fn status_action_fits(&self, action: StatusAction, window: &Window, cx: &App) -> bool {
         self.status_header(window).is_some_and(|header| {
-            ChatView::status_action_fits(self.status_space(self.content_height(window), header), action)
+            let height = self.content_height(window);
+            let space = if action == StatusAction::Detail && self.model_picker_requested(cx) {
+                self.picker_status_space(height, header)
+            } else {
+                self.status_space(height, header)
+            };
+            ChatView::status_action_fits(space, action)
         })
     }
 
@@ -1841,8 +1959,6 @@ impl MainView {
         }
         // Transfer the slash completion's ownership without moving editor focus.
         self.composer.update(cx, |view, cx| { if view.slash.dismiss() { cx.notify(); } });
-        if let Some(glass) = &self.slash_glass { glass.set(None); }
-        self.slash_menu_open = false;
         self.status_press = None;
         self.chat_scope = self.chat_scope.wrapping_add(1);
         cx.notify();
@@ -1851,17 +1967,30 @@ impl MainView {
 
     pub(super) fn queue_drawer_current(&self, window: &Window, cx: &App) -> bool {
         self.workspace_focus_available() && self.status_effects(window, cx)
-            && self.status_action_fits(StatusAction::Detail, window) && self.chat.backend_drawer_open()
+            && self.status_action_fits(StatusAction::Detail, window, cx) && self.chat.backend_drawer_open()
             && !self.chat.command_drawer_present(cx)
     }
 
+    fn command_surface_allowed(&self, window: &Window, cx: &App) -> bool {
+        self.command_input_ready(cx) && self.status_effects(window, cx)
+            && !window.has_active_prompt() && gpui_base::active_focus_trap(window, cx).is_none()
+    }
+
     fn command_input_allowed(&self, window: &Window, cx: &App) -> bool {
+        if self.composer.read(cx).search_draining() { return false; }
+        if self.model_picker_requested(cx) {
+            self.picker_input_allowed(window, cx) && self.model_search_current(cx)
+        } else {
+            self.command_surface_allowed(window, cx) && self.status_action_fits(StatusAction::Detail, window, cx)
+        }
+    }
+
+    fn command_input_ready(&self, cx: &App) -> bool {
         let composer = self.composer.read(cx);
-        self.workspace_focus_available() && self.status_effects(window, cx)
-            && self.status_action_fits(StatusAction::Detail, window)
-            && !self.slash_menu_open && !composer.blocked && !composer.editor.saw_preedit
+        // Presentation is independent of the parked draft's latch. Actual
+        // presses and Root dispatch still check composition on the visible input.
+        self.workspace_focus_available() && !self.chat.slash_detail_requested() && !composer.blocked
             && composer.active_backend_route().is_some() && !cx.has_active_drag()
-            && gpui_base::active_focus_trap(window, cx).is_none()
     }
 
     pub(super) fn command_drawer_current(&self, window: &Window, cx: &App) -> bool {
@@ -1878,8 +2007,16 @@ impl MainView {
 
     pub(super) fn activity_drawer_current(&mut self, generation: u64, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.workspace_focus_available() && window.is_visible() && self.status_effects(window, cx)
-            && self.status_action_fits(StatusAction::Detail, window) && self.chat.activity_drawer_current(generation)
+            && self.status_action_fits(StatusAction::Detail, window, cx) && self.chat.activity_drawer_current(generation)
             && !self.chat.command_drawer_present(cx) && self.can_open_settings(window, cx)
+    }
+
+    pub(super) fn tool_drawer_current(&mut self, user_key: Option<u64>, generation: u64, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.chat.tool_turn_current(user_key, generation) && self.activity_drawer_current(generation, window, cx)
+    }
+
+    pub(super) fn advance_activity_turn(&mut self, generation: u64, cx: &mut Context<Self>) {
+        self.chat.advance_activity_turn(generation, cx);
     }
 
     fn picker_status(&self, cx: &App) -> Option<PickerStatus> {
@@ -1896,7 +2033,7 @@ impl MainView {
     }
 
     fn status_effects(&self, window: &Window, cx: &App) -> bool {
-        window.is_window_active() && !self.panel_open && !self.picker_blocks_status(cx)
+        self.status_window_active(window) && !self.panel_open && !self.picker_blocks_status(cx)
             && self.status_header(window).is_some()
     }
 
@@ -1923,12 +2060,21 @@ impl MainView {
     }
 
     pub fn navigation_blocked(&mut self, window: &mut Window, cx: &mut Context<Self>, admit: bool) -> bool {
+        if self.settings && !self.panel_open {
+            let composing = if self.section == Some("外观") {
+                self.wallpaper_editor.update(cx, |editor, cx| editor.navigation_composing(window, cx))
+            } else {
+                self.settings_body.as_ref().is_some_and(|body| body.update(cx, |view, cx| view.settings_composing(window, cx)))
+            };
+            if composing { return true; }
+        }
         self.composer.update(cx, |view, cx| {
             let picker = view.picker.borrow();
             if picker.is_busy() || picker.closing() { return true; }
             drop(picker);
-            // Only an actual admission attempt may spend that press's preedit latch.
-            view.search_composition_blocks(admit, window, cx).unwrap_or_else(|| view.composition_blocks(admit, window, cx))
+            // Only the presented input owns this press's preedit latch.
+            self.composer_input_presented(view) && view.search_composition_blocks(admit, window, cx)
+                .unwrap_or_else(|| view.composition_blocks(admit, window, cx))
         })
     }
 
@@ -1957,13 +2103,12 @@ impl MainView {
         self.panel_open = open;
         if open {
             self.dismiss_slash(window, cx);
-            self.chat.retire_drawer_focus(true, window, cx);
+            if self.model_picker_requested(cx) { self.pause_model_picker_input(cx); }
+            else { self.chat.retire_drawer_focus(true, window, cx); }
         }
         self.retire_status();
         self.chat_scope = self.chat_scope.wrapping_add(1);
-        if !open && self.panel_focus.take().is_some_and(|focus| focus.is_focused(window)) {
-            window.blur(cx);
-        }
+        // Root retires the actual panel focus; preserve focus owned by the workspace.
         self.update_composer(window, cx);
     }
 
@@ -1974,13 +2119,19 @@ impl MainView {
         // changes cannot transiently re-enable a departing composer.
         let changed_page = self.settings != settings;
         let chat_tab = self.chat_tab == CHAT_TAB;
-        if changed_page && !settings && self.restore_focus && !panel_open && chat_tab {
-            // Explicit return from Settings: retire the settings-row focus. A
-            // subsequent click during the slide still wins over editor restore.
-            window.blur(cx);
-        }
+        // The navigation owner retires departing Settings focus. Keep any
+        // focus already transferred to the persistent topbar during the slide.
         self.settings = settings;
-        self.wallpaper_editor.update(cx, |editor, _| editor.set_active(settings && section == "外观" && !panel_open));
+        let appearance = settings && section == "外观";
+        let leading = if settings { self.topbar_inset } else { px(0.) };
+        self.wallpaper_editor.update(cx, |editor, cx| {
+            editor.set_active(appearance && !panel_open);
+            editor.set_topbar_inset(if appearance { leading } else { px(0.) }, cx);
+        });
+        if self.settings_body != settings_body {
+            if let Some(body) = &self.settings_body { body.update(cx, |view, cx| view.set_topbar_inset(px(0.), cx)); }
+        }
+        if let Some(body) = &settings_body { body.update(cx, |view, cx| view.set_topbar_inset(leading, cx)); }
         if changed_page {
             self.dismiss_slash(window, cx);
             self.chat.retire_drawer_focus(true, window, cx);
@@ -1988,9 +2139,6 @@ impl MainView {
         }
         if settings { self.chat_frame.borrow_mut().clear(); }
         self.set_panel_open(panel_open, window, cx);
-        if panel_open && self.panel_focus.is_none() {
-            self.panel_focus = window.focused(cx);
-        }
         let immediate = reduced || self.forced_colors;
         let running = chat_tab && !immediate && !panel_open && window.is_visible() && window.is_window_active();
         let target = if settings { 1.0 } else { 0.0 };
@@ -2044,7 +2192,7 @@ impl MainView {
     fn advance_corner_focus(&mut self, now: f64, reduced: bool, window: &Window, cx: &mut Context<Self>) -> bool {
         let view = self.composer.read(cx);
         let admitted = self.oneiron && !self.forced_colors && !self.corner_host_blocked
-            && !view.blocked && !view.editor_frozen() && window.is_visible() && window.is_window_active()
+            && !view.blocked && (view.model_search.is_some() || !view.editor_frozen()) && window.is_visible() && window.is_window_active()
             && !self.picker_blocks_status(cx) && !cx.has_active_drag()
             && gpui_base::active_focus_trap(window, cx).is_none();
         let focus = admitted.then(|| view.visible_input().read(cx).focus_handle(cx).is_focused(window));
@@ -2057,13 +2205,15 @@ impl MainView {
 
     fn update_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chat_tab = self.chat_tab == CHAT_TAB;
-        let blocked = !chat_tab || self.panel_open || self.settings || self.progress != 0.0 || self.pane_too_short();
+        let leaving_chat = !self.chat_visible();
+        let blocked = leaving_chat || self.panel_open || self.pane_too_short();
         if blocked { self.retire_corner_focus(); }
         let hidden = self.composer_hidden();
         if hidden { *self.bounds.borrow_mut() = None; }
+        let can_restore_focus = self.status_window_visible(window) && self.status_window_active(window);
         let restore_focus = &mut self.restore_focus;
         self.composer.update(cx, |view, cx| {
-            if blocked && view.finish_model_search(false, window, cx) { *restore_focus = chat_tab; }
+            if leaving_chat && view.finish_model_search(false, window, cx) { *restore_focus = chat_tab; }
             if hidden {
                 view.attachment.borrow_mut().geometry = None;
             }
@@ -2083,7 +2233,7 @@ impl MainView {
                 }
                 let disabled = blocked || view.editor_frozen();
                 view.editor.input.update(cx, |input, cx| {
-                    let focus = input.focus_handle(cx).tab_stop(!blocked);
+                    let focus = input.focus_handle(cx).tab_stop(!blocked && view.model_search.is_none());
                     if blocked && focus.is_focused(window) {
                         // Only release focus still owned by this editor. A tab
                         // click may already have handed focus to the topbar.
@@ -2094,11 +2244,11 @@ impl MainView {
                 });
                 cx.notify();
             }
-            if !blocked && *restore_focus && window.is_visible() && window.is_window_active() {
+            if !blocked && *restore_focus && can_restore_focus {
                 *restore_focus = false;
                 let picker = view.picker.borrow();
-                if !picker.is_busy() && !picker.closing() && window.focused(cx).is_none()
-                    && gpui_base::active_focus_trap(window, cx).is_none() {
+                if view.model_search.is_none() && !picker.is_busy() && !picker.closing() && window.focused(cx).is_none()
+                    && !window.has_active_prompt() && gpui_base::active_focus_trap(window, cx).is_none() {
                     drop(picker);
                     view.editor.input.update(cx, |input, cx| input.focus(window, cx));
                 }
@@ -2109,19 +2259,23 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.layout_page(window.is_visible(), window, cx)
+        self.layout_page(self.status_window_visible(window), window, cx)
     }
 }
 
 impl MainView {
     fn layout_page(&mut self, presented: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        // Only this frame's shell prepaint can supply the rail reference.
+        *self.bounds.borrow_mut() = None;
+        let topbar_inset = self.topbar_inset;
         let content_height = self.content_height(window);
         let chat_visible = self.chat_visible() && presented;
         if !presented { self.retire_corner_focus(); }
         let transcript_visible = chat_visible && !self.oneiron_home;
         let header = chat_visible.then(|| status_header_height(content_height)).flatten();
         let space = header.map(|h| self.status_space(content_height, h));
-        let room = space.is_some_and(ChatView::drawer_has_room);
+        let picker_room = space.is_some_and(ChatView::picker_has_room);
+        let room = if self.model_picker_requested(cx) { picker_room } else { space.is_some_and(ChatView::drawer_has_room) };
         let lost_room = std::mem::replace(&mut self.had_drawer_room, room) && !room;
         let lost_header = std::mem::replace(&mut self.had_header, header.is_some()) && header.is_none();
         if lost_room || lost_header {
@@ -2131,32 +2285,58 @@ impl MainView {
             self.chat_scope = self.chat_scope.wrapping_add(1);
         }
         self.update_composer(window, cx);
-        self.sync_model_search(room, window, cx);
-        let slash = if chat_visible { self.slash_overlay(window, cx) } else { None };
-        self.slash_menu_open = slash.is_some();
+        self.sync_model_search(window, cx);
+        let draining_search = self.composer.read(cx).search_draining();
+        let space = space.map(|mut space| {
+            if draining_search { space.detail = 0.; }
+            else if self.model_picker_requested(cx) && self.model_search_current(cx) { space.detail = space.picker_detail; }
+            space
+        });
+        let completion = if chat_visible { self.slash_detail(window, cx) } else { None };
+        let completing = completion.is_some();
+        if self.chat.set_slash_detail(completing) {
+            self.chat_scope = self.chat_scope.wrapping_add(1);
+            self.status_press = None;
+            if completing { self.chat.retire_drawer_focus(false, window, cx); }
+            window.request_animation_frame();
+        }
         let command_input = self.command_drawer_current(window, cx);
         if std::mem::replace(&mut self.command_input, command_input) && !command_input {
-            self.chat.retire_drawer_actions(cx);
+            if self.model_search_current(cx) { self.pause_model_picker_input(cx); }
+            else { self.chat.retire_drawer_actions(cx); }
         }
         // A publication can arrive between host ticks. Adopt its target at
         // the last host timestamp and use the same clock for later frames.
         if self.advance_model_picker(window, cx).1 { window.request_animation_frame(); }
-        let frame = ChatGlassFrame::reusing(chat_visible && !self.forced_colors, &self.chat_scratch);
+        let collect = chat_visible && !self.forced_colors;
+        let frame = ChatGlassFrame::reusing(collect, &self.chat_scratch);
+        // Register sender lamps into this tree's scratch snapshot. ChatGlassFrame
+        // clears it before child prepaint and publishes it with the other lights.
+        let sender_scratch = (collect && self.oneiron && !self.corner_host_blocked && !self.composer_hidden())
+            .then(|| self.chat_scratch.clone());
+        self.composer.update(cx, |view, _| {
+            view.sender_scratch = sender_scratch;
+            if view.sender_scratch.is_none() { view.retire_sender_hover(); }
+        });
         let content = div().relative().h_full().flex_1().min_h(px(0.)).min_w(px(0.)).flex().flex_col().items_center()
             .overflow_hidden()
             .when(self.settings && self.settings_body.is_none() && !self.forced_colors, |d| d.child(
                 crate::controls::content_glass::surface(crate::controls::content_glass::SurfaceLevel::Base, 0.)))
             .when_some(self.settings_body.clone(), |d, body| d.child(div().absolute().inset_0().child(body)))
-            .when_some(self.section.filter(|_| self.settings_body.is_none())
-                .or_else(|| (!self.settings && self.chat_tab != CHAT_TAB).then_some(self.chat_tab)), |d, section| d.child(div().absolute().left(px(24.)).top(px(24.))
+            .when_some(self.section.filter(|section| self.settings_body.is_none() && *section != "外观")
+                .or_else(|| (!self.settings && self.chat_tab != CHAT_TAB).then_some(self.chat_tab)), |d, section| d.child(div().absolute().left(px(24.)).top(px(24.) + topbar_inset)
                 .text_size(px(24.)).text_color(rgb(if self.forced_colors { 0xffffff } else { 0xe8f4f5 })).child(section)))
-            .when(self.settings && self.section == Some("外观"), |d| d.child(div().absolute().left(px(24.)).right(px(0.)).top(px(72.)).bottom(px(0.))
+            .when(self.settings && self.section == Some("外观"), |d| d.child(div().absolute().left(px(24.)).right(px(0.)).top(px(0.)).bottom(px(0.))
                 .text_size(px(16.)).text_color(rgb(if self.forced_colors { 0xffffff } else { 0xc4d5d8 }))
                 .child(self.wallpaper_editor.clone())));
         if !transcript_visible || self.panel_open || self.composer_hidden() { self.chat.retire_history_placement(); }
         if self.composer_hidden() {
             *self.bounds.borrow_mut() = None;
-            return frame.finish(content, self.chat_frame.clone());
+            // A very short pane can clip the search, but its focused IME
+            // handler still belongs to the same mounted Textarea until unmark.
+            return frame.finish(content.when(draining_search, |content| content.child(
+                div().absolute().left_0().right_0().bottom_0().child(self.composer.clone())
+            )), self.chat_frame.clone());
         }
         // Reserve the inline header and one complete editing row. The drawer
         // can use the remaining space; the editor never borrows its own height.
@@ -2174,15 +2354,23 @@ impl MainView {
             chat_visible && !self.chat.showing_bot() && !self.panel_open && panel.read(cx).external_present(window));
         let clearance = (transcript_visible && self.oneiron && !self.forced_colors && !self.panel_open
             && self.progress == 0. && interactions.is_none()).then(|| Rc::new(Cell::new(px(0.))));
-        let transcript = transcript_visible.then(|| self.chat.transcript_with_clearance(
+        let measured_composer = self.bounds.clone();
+        let composer_top: Rc<dyn Fn() -> Option<Pixels>> = Rc::new(move || measured_composer.borrow().as_ref()
+            .map(|measurement| measurement.clip.top()));
+        let transcript = transcript_visible.then(|| self.chat.transcript_with_composer_top(
             &frame, self.forced_colors, self.panel_open, cx.entity().downgrade(), clearance.clone(),
-            Some(self.composer.read(cx).editor.scroll.clone())));
+            Some(self.composer.read(cx).editor.scroll.clone()), composer_top, topbar_inset));
+        let navigation = if transcript_visible {
+            self.chat.history_navigation(&frame, self.forced_colors, self.panel_open, cx.entity().downgrade())
+                .map(crate::controls::content_glass::transcript)
+        } else { None };
+        let reserve_navigation = transcript_visible && self.chat.reserves_history_navigation();
         // Keep the compact editor width local to its shell below.
-        let mut column = div().w_full().min_w_0()
+        let mut column = div().relative().w_full().min_w_0()
             .min_h(px(0.)).flex_1().flex().flex_col().items_center().justify_end();
         let status = if let Some(space) = space {
             let scope = self.chat_scope;
-            let effects = self.status_effects(window, cx);
+            let header_effects = self.status_effects(window, cx);
             let pointer = cx.listener(move |this, event: &StatusPointer, window, cx| {
                 if this.chat_scope != scope { return; }
                 let admitted = !this.oneiron && !this.forced_colors && window.is_visible() && this.status_effects(window, cx)
@@ -2199,7 +2387,7 @@ impl MainView {
                         _ => true,
                     };
                     let armed = event.button == gpui::MouseButton::Left && this.chat_scope == scope && session_current
-                        && this.status_action_fits(*action, window) && window.is_window_active() && !cx.has_active_drag()
+                        && this.status_action_fits(*action, window, cx) && window.is_window_active() && !cx.has_active_drag()
                         && gpui_base::active_focus_trap(window, cx).is_none() && this.can_open_settings(window, cx);
                     this.status_press = armed.then_some((scope, *action, event.position));
                     if !armed { cx.stop_propagation(); }
@@ -2208,7 +2396,7 @@ impl MainView {
                     let press = this.status_press.take();
                     if let gpui::ClickEvent::Mouse(click) = event
                         && press != Some((scope, *action, click.down.position)) { return; }
-                    if this.chat_scope != scope || !this.status_action_fits(*action, window) || !primary_activation(event)
+                    if this.chat_scope != scope || !this.status_action_fits(*action, window, cx) || !primary_activation(event)
                         || !window.is_window_active() || cx.has_active_drag() || gpui_base::active_focus_trap(window, cx).is_some()
                         || !this.can_open_settings(window, cx) { return; }
                     match action {
@@ -2231,18 +2419,18 @@ impl MainView {
                     window.refresh();
                 });
             self.chat.set_activity_owner(cx.entity().downgrade());
-            let drawer_effects = effects && (!self.chat.command_drawer_present(cx) || command_input);
-            let status = self.chat.render(&frame, self.forced_colors, self.panel_open, space, drawer_effects, window, cx,
+            let drawer_effects = header_effects && (!self.chat.command_drawer_present(cx) || command_input);
+            let status = self.chat.render(&frame, self.forced_colors, self.panel_open, space, header_effects, drawer_effects, window, cx,
                 move |event, window, cx| pointer(&event, window, cx),
                 move |action, event, window, cx| press(&(action, event.clone()), window, cx),
-                move |action, event, window, cx| activate(&(action, event.clone()), window, cx));
+                move |action, event, window, cx| activate(&(action, event.clone()), window, cx), completion);
             // Scope a key held across a route/disclosure change to its original button tree.
             let status = status.id(("chat-status-scope", scope)).on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                 let stroke = &event.keystroke;
                 let key = stroke.key.as_str();
                 if !matches!(key, "up" | "down" | "home" | "end") || stroke.modifiers.modified() || stroke.modifiers.shift
                     || stroke.modifiers.function || event.prefer_character_input || this.chat_scope != scope
-                    || !this.status_action_fits(StatusAction::Records, window) || !this.status_effects(window, cx)
+                    || !this.status_action_fits(StatusAction::Records, window, cx) || !this.status_effects(window, cx)
                     || cx.has_active_drag() || gpui_base::active_focus_trap(window, cx).is_some()
                     || !this.can_open_settings(window, cx) { return; }
                 if this.chat.step_record(key, window, cx) {
@@ -2253,12 +2441,14 @@ impl MainView {
             }));
             Some(status.into_any_element())
         } else { None };
+        let draft_row = self.composer.read(cx).model_search.is_none();
         let height = self.editor_height.clone();
         let owner = cx.entity_id();
         let row = div().relative().w_full().flex_none()
             .child(canvas(move |measured, _, cx| {
-                // Rebudget once on an actual row height change, independently of the fold.
-                if height.replace(measured.size.height) != measured.size.height {
+                // The parked draft retains its last measurement. The picker
+                // reserves its own row and never publishes it as draft height.
+                if draft_row && height.replace(measured.size.height) != measured.size.height {
                     cx.defer(move |cx| cx.notify(owner));
                 }
             }, |_, _, _, _| {}).absolute().inset_0().size_full())
@@ -2274,17 +2464,23 @@ impl MainView {
             .when(!self.oneiron, |lane| lane.px(px(24.)))
             .child(shell);
         let corner = self.oneiron.then(|| (self.corner_focus.clone(), owner));
-        let composer = ComposerSlide { child: editor_lane.into_any_element(), progress: self.progress, pane_glass, slash, bounds: anchor, corner };
+        let slide = ComposerSlide { child: editor_lane.into_any_element(), progress: self.progress, pane_glass, completing, bounds: anchor, corner };
+        // A real fixed-width slot matches the navigation hit lane. Only the
+        // Composer's row gives way horizontally; history keeps its own viewport.
+        let composer = div().w_full().max_h_full().flex_none().flex().items_start()
+            .when(reserve_navigation, |row| row.child(crate::chat_view::history_rail::navigation_slot()))
+            .child(div().flex_1().min_w_0().max_h_full().flex().items_start().justify_center().child(slide));
         if let Some(clearance) = clearance {
-            let composer = div().w_full().max_h_full().flex().items_start().justify_center().child(composer);
             column = column.child(oneiron::FloatingConversation {
                 transcript: div().size_full().flex().flex_col().children(transcript).into_any_element(),
+                navigation: navigation.map(|rail| div().relative().size_full().child(rail).into_any_element()),
                 composer: composer.into_any_element(),
                 bounds: self.bounds.clone(),
+                topbar_inset,
                 clearance,
             });
         } else {
-            column = column.children(transcript);
+            column = column.children(transcript).children(navigation);
             if let Some(panel) = interactions {
                 column = column.child(div().id("backend-interactions-scroll").w_full().min_w_0()
                     .max_h(px((content_height * 0.25).min(220.))).flex_none().overflow_y_scroll().child(panel));
@@ -2301,7 +2497,7 @@ struct ComposerSlide {
     child: AnyElement,
     progress: f32,
     pane_glass: Option<(ComposerBounds, AttachmentControl)>,
-    slash: Option<SlashOverlay>,
+    completing: bool,
     bounds: ComposerBounds,
     corner: Option<(Rc<RefCell<oneiron::CornerFocus>>, gpui::EntityId)>,
 }
@@ -2313,7 +2509,7 @@ impl IntoElement for ComposerSlide {
 
 impl Element for ComposerSlide {
     type RequestLayoutState = ();
-    type PrepaintState = Option<AnyElement>;
+    type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> { None }
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> { None }
@@ -2354,17 +2550,14 @@ impl Element for ComposerSlide {
             if let Some(face) = visible { face.corner_gain = corner.displayed; }
             else { corner.retire(); }
         }
-        let shell = *self.bounds.borrow();
-        self.slash.take().and_then(|slash| slash.prepaint(shell.map(|s| s.bounds), window, cx))
     }
 
-    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), slash: &mut Self::PrepaintState, window: &mut Window, cx: &mut App) {
-        if slash.is_some() {
-            // This node is an ancestor of the Textarea. Reserve popup keys only
-            // in frames where the measured popup actually fits its Chat pane.
-            window.set_key_context(gpui::KeyContext::parse("PionSlashActive").expect("valid slash context"));
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        if self.completing {
+            // Ancestor of the Textarea: reserve completion keys while the
+            // common disclosure opens, without changing its focus owner.
+            window.set_key_context(gpui::KeyContext::parse(slash_panel::KEY_CONTEXT).expect("valid slash context"));
         }
         self.child.paint(window, cx);
-        if let Some(slash) = slash { slash.paint(window, cx); }
     }
 }

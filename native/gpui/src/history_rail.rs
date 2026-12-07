@@ -1,13 +1,13 @@
 //! Local history navigation UI. Only native button activation publishes an intent.
-use std::{cell::{Cell, RefCell}, collections::HashMap, hash::{DefaultHasher, Hash, Hasher}, rc::Rc, sync::Arc, time::Instant};
+use std::{cell::RefCell, collections::HashMap, hash::{DefaultHasher, Hash, Hasher}, rc::Rc, sync::Arc, time::Instant};
 
-use gpui::{App, FocusHandle, IntoElement, Pixels, RenderOnce, SharedString, Window, canvas, div, prelude::*, px, rgb};
+use gpui::{App, FocusHandle, IntoElement, RenderOnce, SharedString, Window, canvas, div, prelude::*, px, rgb};
 use gpui_base::Button;
 use pion_native_dev::history_index::HistoryIndex;
 use pion_raytrace_lab::{glass_surface::ChatGlassSurface, ui_material::{UiLight, UiLightShape}};
 use pion_ui::animation::ScalarTransition;
 
-use super::{HistoryReadingGesture, transcript_clearance};
+use super::HistoryReadingGesture;
 use crate::{chat_view::ChatGlassFrame, controls::primary_activation};
 
 const PITCH: f32 = 26.;
@@ -39,8 +39,7 @@ struct TrackLayout {
 }
 
 impl TrackLayout {
-    fn fit(width: f32, pane_height: f32, clearance: f32, count: usize) -> Option<Self> {
-        let height = (pane_height - clearance).max(0.);
+    fn fit(width: f32, height: f32, count: usize) -> Option<Self> {
         let available = height - 2. * GAP;
         let limit = ((available / PITCH) as usize).min(LIMIT).min(count);
         if limit < 2 || width < TRACK_WIDTH { return None; }
@@ -81,11 +80,15 @@ fn mark_face(frame: &ChatGlassFrame, pose: MarkPose, active: bool, forced: bool,
             .border_1().border_color(rgb(if active { 0xffffff } else { 0x000000 })))
 }
 
+pub(crate) fn navigation_slot() -> gpui::Div {
+    div().w(px(GUTTER_WIDTH)).flex_none()
+}
+
 pub(super) fn transcript_column(content: impl IntoElement) -> gpui::Div {
     // The tracked scroll node measures this direct child's true content height.
     // None of the width-only wrappers may shrink that height to the viewport.
     div().w_full().flex_shrink_0().flex().flex_row().items_start()
-        .child(div().w(px(GUTTER_WIDTH)).flex_shrink_0())
+        .child(navigation_slot())
         .child(div().flex_1().min_w_0().flex().items_start()
             .child(div().w_full().min_w_0().flex_shrink_0().child(content)))
 }
@@ -101,6 +104,7 @@ pub(crate) struct Jump {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ActiveEntry {
     Pending,
+    SourcePending,
     Measured(Option<String>),
     #[default]
     Retired,
@@ -110,6 +114,7 @@ pub(crate) enum ActiveEntry {
 pub(crate) struct Projection {
     pub selection: u64,
     pub ticket: u64,
+    pub display_ticket: u64,
     pub index: Arc<HistoryIndex>,
     pub active: ActiveEntry,
     pub busy: bool,
@@ -118,8 +123,8 @@ pub(crate) struct Projection {
 
 impl Projection {
     pub(super) fn same(&self, other: &Self) -> bool {
-        (self.selection, self.ticket, &self.active, self.busy) ==
-            (other.selection, other.ticket, &other.active, other.busy)
+        (self.selection, self.ticket, self.display_ticket, &self.active, self.busy) ==
+            (other.selection, other.ticket, other.display_ticket, &other.active, other.busy)
             && Rc::ptr_eq(&self.jump, &other.jump)
     }
 }
@@ -206,7 +211,7 @@ pub(super) struct State {
 impl State {
     fn sample_active(&mut self, ticket: u64, sample: &ActiveEntry, index: &HistoryIndex) -> Option<usize> {
         let entry = match sample {
-            ActiveEntry::Pending if self.active_ticket == Some(ticket) => self.active_entry.as_deref(),
+            ActiveEntry::Pending | ActiveEntry::SourcePending if self.active_ticket == Some(ticket) => self.active_entry.as_deref(),
             ActiveEntry::Measured(entry) => entry.as_deref(),
             _ => None,
         };
@@ -218,8 +223,8 @@ impl State {
         slot
     }
 
-    fn track_layout(&mut self, clearance: f32, count: usize) -> Option<TrackLayout> {
-        let layout = TrackLayout::fit(self.size.0, self.size.1, clearance, count);
+    fn track_layout(&mut self, count: usize) -> Option<TrackLayout> {
+        let layout = TrackLayout::fit(self.size.0, self.size.1, count);
         if layout.is_none() {
             self.retire();
             self.focus.clear();
@@ -241,26 +246,24 @@ impl State {
 }
 
 #[derive(IntoElement)]
-pub(super) struct Rail {
+pub(crate) struct Rail {
     pub projection: Projection,
-    pub state: Rc<RefCell<State>>,
+    pub(super) state: Rc<RefCell<State>>,
     pub forced: bool,
     pub frame: ChatGlassFrame,
-    pub clearance: Option<Rc<Cell<Pixels>>>,
     pub gesture: Rc<dyn Fn(&mut Window, &mut App) -> Option<HistoryReadingGesture>>,
 }
 
 impl RenderOnce for Rail {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { projection, state, forced, frame, clearance, gesture } = self;
+        let Self { projection, state, forced, frame, gesture } = self;
         let mut model = state.borrow_mut();
         if model.owner != Some(projection.selection) {
             *model = State { owner: Some(projection.selection), ..State::default() };
         }
         let (width, _) = model.size;
-        let clearance = transcript_clearance(clearance.as_deref());
-        // Cache the full height so a changing composer can shrink the rail in
-        // this layout. The absolute rail never contributes to scroll extent.
+        // Measure the pane sibling independently of the reading clip and
+        // Composer fold. The absolute rail adds no scroll extent.
         let measure = state.clone();
         let root = div().absolute().inset_0()
             .overflow_hidden()
@@ -273,11 +276,11 @@ impl RenderOnce for Rail {
                 }
             }, |_, _, _, _| {}).absolute().inset_0());
         let marks = &projection.index.landmarks;
-        let Some(TrackLayout { height, limit, gap, top }) = model.track_layout(clearance.into(), marks.len()) else { return root; };
-        let mut overlay = div().absolute().left_0().top_0().bottom(clearance).w_full().overflow_hidden();
+        let Some(TrackLayout { height, limit, gap, top }) = model.track_layout(marks.len()) else { return root; };
+        let mut overlay = div().absolute().inset_0().overflow_hidden();
         let max_start = marks.len() - limit;
         let previous_active = model.active_entry.clone();
-        let active = model.sample_active(projection.ticket, &projection.active, &projection.index);
+        let active = model.sample_active(projection.display_ticket, &projection.active, &projection.index);
         let mut start = model.start.unwrap_or(max_start).min(max_start);
         if let Some(slot) = active && (model.start.is_none() || previous_active != model.active_entry)
             && (model.start.is_none() || !(start..start + limit).contains(&slot)) {
@@ -300,9 +303,12 @@ impl RenderOnce for Rail {
             model.focus.retain(|id, _| ids.contains(id));
             model.visible = ids;
         }
-        let interactive = !projection.busy && window.is_window_active() && window.is_visible()
+        let source_pending = projection.active == ActiveEntry::SourcePending;
+        let effect_visible = window.is_window_active() && window.is_visible()
             && gpui_base::active_focus_trap(window, cx).is_none();
-        if !interactive { model.retire_effects(); }
+        let interactive = effect_visible && !projection.busy && !source_pending;
+        if !effect_visible || projection.busy && !source_pending { model.retire_effects(); }
+        if !interactive { model.hovered = None; }
         let preview = if interactive {
             shown.iter().position(|m| Some(&m.entry_id) == model.hovered.as_ref()).or_else(|| {
                 shown.iter().position(|mark| model.focus.get(&mark.entry_id).is_some_and(|f| f.is_focused(window)))
@@ -332,7 +338,7 @@ impl RenderOnce for Rail {
         for (slot, mark) in shown.iter().enumerate() {
             let focus = model.focus.entry(mark.entry_id.clone()).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone();
             let active = Some(start + slot) == active;
-            let pose = if interactive {
+            let pose = if interactive || source_pending && effect_visible {
                 let distance = preview.map(|i| i.abs_diff(slot)).unwrap_or(5) as f32;
                 let target = if distance < 5. { (-0.78 * distance).exp() * (1. - distance / 5.).sqrt() } else { 0. };
                 let motion = model.motion.entry(mark.entry_id.clone()).or_insert_with(|| MarkMotion::new(now, active));
@@ -363,13 +369,13 @@ impl RenderOnce for Rail {
                     }
                 })
                 .child(Button::new(SharedString::from(format!("history-marker-{selection}-{}", mark.entry_id)))
-                    .track_focus(&focus).tab_stop(!projection.busy).disabled(projection.busy)
+                    .track_focus(&focus).tab_stop(!projection.busy && !source_pending).disabled(projection.busy || source_pending)
                     .accessibility_label(label).w_full().h(px(PITCH)).min_h(px(0.)).px(px(SLOT_PAD_X)).py(px(0.))
                     .border_0().bg(gpui::transparent_black())
                     .focus_visible(move |d| d.border_1().border_color(rgb(0xffffff))
                         .bg(if forced { rgb(0x000000) } else { gpui::rgba(0) }))
                     .child(mark_face(&frame, pose, active, forced, selection, &mark.entry_id)).on_click(move |event, window, cx| {
-                        if !primary_activation(event) || !window.is_window_active() || !window.is_visible()
+                        if source_pending || !primary_activation(event) || !window.is_window_active() || !window.is_visible()
                             || matches!(event, gpui::ClickEvent::Keyboard(_) if !focus.is_focused(window)) { return; }
                         if let Some(gesture) = guard(window, cx) {
                             sink.borrow_mut().get_or_insert_with(|| Jump { selection, ticket, entry_id: entry_id.clone(), gesture });
@@ -423,12 +429,12 @@ mod tests {
         assert_eq!(PREVIEW_LEFT, GUTTER_WIDTH);
         // The brightest and widest face leaves room for keyboard focus.
         assert_eq!(MarkPose::new(1., 1.).width + 2. * (SLOT_PAD_X + 1.), TRACK_WIDTH);
-        let compact = TrackLayout::fit(96., 190., 100., 9).unwrap();
+        let compact = TrackLayout::fit(96., 90., 9).unwrap();
         assert_eq!((compact.height, compact.limit, compact.gap, compact.top), (90., 3, 0., GAP));
-        let roomy = TrackLayout::fit(96., 220., 100., 3).unwrap();
+        let roomy = TrackLayout::fit(96., 120., 3).unwrap();
         assert_eq!((roomy.limit, roomy.gap), (3, 4.));
         assert_eq!(roomy.top + 3. * PITCH + 2. * roomy.gap, roomy.height - roomy.top);
-        assert!(TrackLayout::fit(96., 163., 100., 9).is_none());
+        assert!(TrackLayout::fit(96., 63., 9).is_none());
     }
 
     #[test]
@@ -454,6 +460,7 @@ mod tests {
         a.sample(at(64), 0., false, false, false);
         b.sample(at(64), 0., true, false, false);
         assert_eq!(state.sample_active(1, &ActiveEntry::Pending, &index), Some(1));
+        assert_eq!(state.sample_active(1, &ActiveEntry::SourcePending, &index), Some(1));
         let (a_shown, _) = a.sample(at(90), 0., false, false, false);
         let (b_shown, _) = b.sample(at(90), 0., true, false, false);
         assert!(a_shown.power > 0. && b_shown.power > 0.);
@@ -465,7 +472,7 @@ mod tests {
         assert_eq!((b_reversed.width, b_reversed.power), (b_shown.width, b_shown.power));
         assert!(!a.sample(at(300), 0., true, false, false).1);
         assert!(!b.sample(at(300), 0., false, false, false).1);
-        assert_eq!(state.sample_active(2, &ActiveEntry::Pending, &index), None, "new index has no display receipt");
+        assert_eq!(state.sample_active(2, &ActiveEntry::SourcePending, &index), None, "new index has no display receipt");
         state.sample_active(2, &ActiveEntry::Measured(Some("a".into())), &index);
         Arc::make_mut(&mut index.landmarks)[0].entry_id = "replacement".into();
         assert_eq!(state.sample_active(2, &ActiveEntry::Pending, &index), None, "removed landmarks retire");
@@ -476,9 +483,9 @@ mod tests {
         assert_eq!(state.sample_active(2, &ActiveEntry::Pending, &index), None);
         state.sample_active(2, &ActiveEntry::Measured(Some("b".into())), &index);
         state.size = (96., 40.);
-        assert!(state.track_layout(0., 2).is_none());
+        assert!(state.track_layout(2).is_none());
         state.size = (96., 100.);
-        assert!(state.track_layout(0., 2).is_some());
+        assert!(state.track_layout(2).is_some());
         assert_eq!(state.sample_active(2, &ActiveEntry::Pending, &index), None, "hidden controls retire their display receipt");
         state.sample_active(2, &ActiveEntry::Measured(Some("b".into())), &index);
         state.retire();
@@ -539,11 +546,11 @@ mod tests {
                     }).collect(),
                     total: 3, leaf_id: None, source_revision: "fixture".into(),
                 });
-                let projection = Projection { selection: 1, ticket: 1, index, active: ActiveEntry::Measured(Some("2".into())),
+                let projection = Projection { selection: 1, ticket: 1, display_ticket: 1, index, active: ActiveEntry::Measured(Some("2".into())),
                     busy: false, jump: Default::default() };
                 let rail = Rail { projection, state: Rc::new(RefCell::new(State {
                     owner: Some(1), size: (96., 100.), ..State::default()
-                })), forced: false, frame: frame.clone(), clearance: None, gesture: Rc::new(|_, _| None) };
+                })), forced: false, frame: frame.clone(), gesture: Rc::new(|_, _| None) };
                 // Clip through the second face and exclude the third entirely.
                 let pane = div().w(px(96.)).h(px(50.)).overflow_hidden()
                     .child(div().absolute().top_0().left_0().w(px(96.)).h(px(100.)).child(rail));

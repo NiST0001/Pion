@@ -114,26 +114,22 @@ pub struct Admission {
     pub trusted: bool,
     pub policy_ready: bool,
     pub attempt: Option<SendReceipt>,
-    pub unknown: bool,
 }
 impl Admission {
-    pub fn ready(&self) -> bool { self.selected && self.trusted && self.policy_ready && !self.unknown && self.attempt.is_none() }
+    pub fn ready(&self) -> bool { self.selected && self.trusted && self.policy_ready && self.attempt.is_none() }
     pub fn begin(&mut self, receipt: SendReceipt) -> bool {
         if !self.ready() { return false; }
         self.attempt = Some(receipt); true
     }
-    /// UI retirement never retires an invoked attempt. Only its exact transport
-    /// receipt can accept it, confirm not-sent, or leave it locked as unknown.
+    /// UI retirement leaves the attempt with transport. An exact response
+    /// releases the slot regardless of outcome; only acceptance can clear a draft.
     pub fn finish(&mut self, receipt: &SendReceipt, epoch: u64, outcome: &SendOutcome, current: &DraftReceipt) -> bool {
         if epoch != receipt.epoch || self.attempt.as_ref() != Some(receipt) { return false; }
-        if *outcome == SendOutcome::Unknown { self.unknown = true; return false; }
-        let clear = matches!(outcome, SendOutcome::Accepted(_)) && receipt.draft == *current;
-        self.attempt = None; self.unknown = false; clear
+        self.attempt = None;
+        matches!(outcome, SendOutcome::Accepted(_)) && receipt.draft == *current
     }
     pub fn owner_closed(&mut self, epoch: u64) {
-        if self.attempt.as_ref().is_some_and(|r| r.epoch == epoch) {
-            self.attempt = None; self.unknown = false;
-        }
+        if self.attempt.as_ref().is_some_and(|r| r.epoch == epoch) { self.attempt = None; }
     }
 }
 
@@ -196,13 +192,13 @@ mod tests {
         assert!(!admission.finish(&receipt, 4, &SendOutcome::Accepted(None), &edited));
     }
     #[test]
-    fn unknown_attempt_remains_locked_and_preserves_draft() {
+    fn matched_unknown_releases_attempt_without_clearing_draft() {
         let mut a = Admission { selected: true, trusted: true, policy_ready: true, ..Default::default() };
         let draft = DraftReceipt { revision: 2, text: "中文\n👩🏽‍💻".into(), attachment_ids: vec![], reference_ids: vec![] };
         let receipt = send_receipt(draft.clone());
         assert!(a.begin(receipt.clone()));
         assert!(!a.finish(&receipt, 4, &SendOutcome::Unknown, &draft));
-        assert!(a.attempt.is_some()); assert!(!a.ready());
+        assert!(a.attempt.is_none()); assert!(a.ready());
     }
     #[test]
     fn accepted_old_revision_keeps_new_same_text_draft() {
@@ -266,16 +262,15 @@ mod tests {
         assert_eq!(a.attempt, Some(receipt));
     }
     #[test]
-    fn unknown_survives_selection_changes_until_its_real_owner_closes() {
+    fn attempt_without_a_response_survives_selection_changes_until_its_real_owner_closes() {
         let draft = DraftReceipt { revision: 1, text: "A".into(), attachment_ids: vec![], reference_ids: vec![] };
         let receipt = send_receipt(draft.clone());
         let mut a = Admission { attempt: Some(receipt.clone()), ..Default::default() };
-        assert!(!a.finish(&receipt, 4, &SendOutcome::Unknown, &draft));
         a.selected = false; a.selected = true;
         a.owner_closed(5);
-        assert!(a.unknown && a.attempt.is_some());
+        assert_eq!(a.attempt, Some(receipt));
         a.owner_closed(4);
-        assert!(!a.unknown && a.attempt.is_none());
+        assert!(a.attempt.is_none());
     }
     #[test]
     fn hidden_allocation_requires_original_selection_and_real_info() {

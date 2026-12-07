@@ -162,14 +162,7 @@ impl Element for RowBand {
             {
                 continue;
             }
-            let child = self.owner.read(cx).render_measured_row(
-                self,
-                row,
-                pose,
-                height,
-                !slot.partial,
-                window,
-            );
+            let child = self.owner.read(cx).render_measured_row(self, row, pose, height);
             #[cfg(test)]
             super::tests::record_row(&row.row, cx);
             children.push(child.prepaint(bounds, slot.partial, window, cx));

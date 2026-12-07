@@ -17,18 +17,58 @@ const SAVE_DELAY: Duration = Duration::from_millis(280);
 type Identity = (String, String, String); // exact cwd, path and persisted session ID
 type Viewport = (Bounds<Pixels>, Point<Pixels>);
 
+fn permits_placement(browser: &pion_native_dev::history_browser::HistoryBrowser) -> bool {
+    browser.error().is_none() && (!browser.pending() || browser.is_context_preview())
+}
+
 #[derive(Clone, PartialEq, Eq)]
-struct Branch {
-    source: String,
-    total: u64,
-    leaf: Option<String>,
+pub(crate) struct Branch {
+    pub(crate) source: String,
+    pub(crate) total: u64,
+    pub(crate) leaf: Option<String>,
 }
 
 impl Branch {
     fn current(chat: &BackendChat) -> Option<Self> {
-        let history = chat.history().filter(|b| b.loaded())?;
+        let history = chat.history().filter(|b| b.loaded() || b.is_context_preview())?;
         let cursor = history.cursor()?;
-        Some(Self { source: history.source_revision()?.to_owned(), total: cursor.total, leaf: cursor.leaf_id.clone() })
+        Some(Self { source: history.source_revision()?.to_owned(), total: history.source_total()?, leaf: cursor.leaf_id.clone() })
+    }
+}
+
+/// Existing front-side row revision and accepted history root, scoped to this
+/// selection. A worker's completion alone does not change the painted rows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReadingRowsVersion {
+    pub(crate) selection: u64,
+    pub(crate) root: u64,
+    pub(crate) display_revision: u64,
+}
+
+impl ReadingRowsVersion {
+    fn complete(chat: &BackendChat) -> Option<Self> {
+        let history = chat.history().filter(|h| h.loaded() && !h.is_context_preview())?;
+        Some(Self { selection: chat.selection_revision(), root: history.completed_read_ticket()?,
+            display_revision: history.display_revision() })
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ReadingRows {
+    pub(crate) selection: u64,
+    pub(crate) branch: Branch,
+    pub(crate) preview: bool,
+    pub(crate) version: Option<ReadingRowsVersion>,
+}
+
+impl ReadingRows {
+    pub(crate) fn current(chat: &BackendChat) -> Option<Self> {
+        Some(Self { selection: chat.selection_revision(), branch: Branch::current(chat)?,
+            preview: chat.history()?.is_context_preview(), version: ReadingRowsVersion::complete(chat) })
+    }
+
+    pub(crate) fn same_branch(&self, next: &Self) -> bool {
+        self.selection == next.selection && self.branch == next.branch
     }
 }
 
@@ -51,6 +91,7 @@ struct ViewScope {
     saved_or_captured: Option<ReadingPosition>,
     pending_placement: Option<HistoryPlacement>,
     save_at: Option<Instant>,
+    save_error: Option<&'static str>,
 }
 enum Stage {
     Unread, Getting, Locate, Index(u64),
@@ -103,6 +144,13 @@ impl ViewScope {
         };
     }
 
+    fn save_failed(&mut self, error: &'static str) {
+        self.save_error = Some(error);
+        // Keep newer user samples already queued during this write. Otherwise
+        // forget just the failed dedup entry, leaving the gesture baseline intact.
+        if self.save_at.is_none() { self.saved_or_captured = None; }
+    }
+
     fn finish(&mut self, failed: bool) {
         self.restore_live.set(false);
         self.position = None;
@@ -136,7 +184,8 @@ impl ReadingSession {
     fn retire_view(&mut self, chat: &mut BackendChat) {
         if let Some(v) = self.view.take() {
             v.restore_live.set(false);
-            if let Some(ticket) = v.stage.history_ticket() { chat.retire_history(ticket); }
+            if let Some(ticket) = v.stage.history_ticket()
+                && !chat.history().is_some_and(|browser| browser.is_complete_mode()) { chat.retire_history(ticket); }
         }
         let _ = self.rpc.set_scope(None);
     }
@@ -150,8 +199,10 @@ impl ReadingSession {
         if let Some(view) = &mut self.view {
             view.touched = true;
             self.visited.insert(view.id.clone());
-            // Reject publication; HistoryBrowser and G1 still hold their slots.
-            if let Some(ticket) = view.stage.history_ticket() { chat.retire_history(ticket); }
+            // Complete branches remain useful after a reading gesture changes.
+            // Retire only the restore; legacy overlap pages retain their guard.
+            if let Some(ticket) = view.stage.history_ticket()
+                && !chat.history().is_some_and(|browser| browser.is_complete_mode()) { chat.retire_history(ticket); }
             if !matches!(view.stage, Stage::Unread | Stage::Getting | Stage::Idle | Stage::Failed) {
                 view.finish(false);
             }
@@ -173,7 +224,8 @@ impl ReadingSession {
                         Stage::Idle
                     };
                 }
-                ReadingOutcome::Saved => {},
+                ReadingOutcome::Saved => view.save_error = None,
+                ReadingOutcome::SaveFailed(error) => view.save_failed(error),
                 ReadingOutcome::Failed(_) => {
                     view.finish(true);
                     view.save_at = None;
@@ -250,7 +302,7 @@ impl ReadingSession {
             self.view = Some(ViewScope { route, id, selection, branch: branch.clone(), receipt, gesture,
                 restore_live: Rc::new(Cell::new(true)), relay: None, edge: None, attempted_index: false, attempted_jump: false,
                 touched: gesture.generation != 0, stage: Stage::Unread, position: None,
-                last_sample, saved_or_captured: None, pending_placement: None, save_at: None });
+                last_sample, saved_or_captured: None, pending_placement: None, save_at: None, save_error: None });
         }
         if self.view.as_ref().is_some_and(|v| v.branch != branch) {
             self.cancel_restore(chat);
@@ -274,7 +326,7 @@ impl ReadingSession {
                 Err(_) => { v.finish(true); self.visited.insert(v.id.clone()); },
             },
             Stage::Locate => {
-                let Some(browser) = chat.history().filter(|b| !b.pending()) else { return false; };
+                let Some(browser) = chat.history().filter(|b| !b.pending() || b.is_context_preview()) else { return false; };
                 if browser.error().is_some() {
                     self.visited.insert(v.id.clone());
                     v.finish(true);
@@ -290,8 +342,11 @@ impl ReadingSession {
                     None
                 } else if let Some(id) = position.entry_id.clone() {
                     use pion_native_dev::chat_state::{EntryId, Role};
-                    let present = browser.entries().iter().any(|entry| entry.role == Role::User
+                    let present = browser.context_user_anchor(&id) || browser.entries().iter().any(|entry| entry.role == Role::User
                         && matches!(&entry.id, EntryId::Sdk(entry_id) if entry_id == &id));
+                    // A real current-context user can restore immediately;
+                    // older saved users retain the original intent until full.
+                    if !present && browser.is_context_preview() { return false; }
                     if !present && v.relay.is_none() {
                         // The production browser publishes the whole branch
                         // atomically. A missing user stays missing in that
@@ -339,6 +394,11 @@ impl ReadingSession {
                 return true;
             }
             Stage::Paint(token) => {
+                if chat.history().is_some_and(|b| b.is_context_preview() && !permits_placement(b)) {
+                    self.visited.insert(v.id.clone());
+                    v.finish(true);
+                    return false;
+                }
                 let result = content.update(cx, |view, _| view.take_history_reading_placement(&v.route, *token));
                 match result {
                     HistoryReadingPlacementResult::Pending => {},
@@ -379,7 +439,11 @@ impl ReadingSession {
             Stage::Idle if (changed_gesture || v.last_sample.is_none())
                 && chat.history().is_some_and(|b| !b.pending() && b.error().is_none()) => {
                 let latest = chat.history().is_some_and(|b| !b.can_newer());
-                if let Some(sample) = content.read(cx).history_reading_measurement(&v.route) {
+                // Pump adoption can precede the render that installs the full
+                // rows. Leave this gesture unconsumed until that layout paints.
+                if let Some(version) = ReadingRowsVersion::complete(chat)
+                    && let Some(sample) = content.read(cx).history_save_measurement(&v.route, version)
+                {
                     v.gesture = gesture;
                     if let Some(position) = sample_position(sample, latest) {
                         let moved = changed_gesture && v.last_sample.as_ref().is_some_and(|before| before != &position);
@@ -403,7 +467,7 @@ impl ReadingSession {
             v.finish(false);
             return;
         }
-        if !chat.history().is_some_and(|b| !b.pending() && b.error().is_none()) {
+        if !chat.history().is_some_and(|browser| permits_placement(browser)) {
             v.finish(true);
             return;
         }
@@ -425,7 +489,9 @@ impl ReadingSession {
         }
         if self.rpc.is_pending() { return; }
         v.save_at = None;
-        if self.rpc.flush(&mut self.owner.borrow_mut(), &self.tickets, v.receipt).is_err() { v.finish(true); }
+        if let Err(error) = self.rpc.flush(&mut self.owner.borrow_mut(), &self.tickets, v.receipt) {
+            v.save_failed(error);
+        }
     }
 
     fn observe_owner_close(&mut self) -> bool {
@@ -441,20 +507,75 @@ mod tests {
     use super::*;
 
     #[test]
-    fn snapshot_refresh_cancels_restore_and_resumes_measured_capture() {
-        let mut rpc = BackendReading::new(7);
-        let receipt = rpc.set_scope(Some(ReadingTarget {
-            cwd: "/work".into(), session_path: "/sdk/session".into(), selection_revision: 1,
-        })).unwrap().unwrap();
-        let position = ReadingPosition { entry_id: Some("sdk-user".into()), offset: -12., follow: false, reference: None };
-        let mut view = ViewScope {
+    fn context_placement_keeps_the_complete_read_in_flight() {
+        use pion_native_dev::{agent_wire::{AgentMethod as Method, Response}, history_browser::{HistoryBrowser, HistoryTarget}};
+        use serde_json::json;
+        let mut browser = HistoryBrowser::new_complete(HistoryTarget { cwd: "/work".into(),
+            session_path: "/sdk/session".into(), session_id: "session".into() }, 7, 1).unwrap();
+        let request = browser.begin(HistoryAction::Latest, 1).unwrap();
+        assert!(!permits_placement(&browser));
+        let response = Response { connection_epoch: 7, id: 1, ticket: 1, method: Method::HistoryPage,
+            result: Ok(json!({"target":request.params["target"],"sourceRevision":"frozen","context":true,
+                "transfer":{"snapshotId":"history-11111111-1111-4111-8111-111111111111","baseRevision":null,
+                    "prefix":0,"offset":0,"next":0,"total":3,"done":false},
+                "page":{"entries":[{"type":"message","id":"user","message":{"role":"user","content":"tail"}}],
+                    "toolResults":[],"start":0,"end":1,"total":1,"leafId":"user","mode":"build"}})) };
+        assert!(!browser.receive(response));
+        assert!(browser.pending() && browser.is_context_preview());
+        assert!(permits_placement(&browser));
+        assert!(browser.context_user_anchor("user"));
+        assert!(browser.completed_read_ticket().is_none() && browser.index().is_none());
+        let next = browser.load_continuation(2).unwrap();
+        browser.receive(Response { connection_epoch: 7, id: 2, ticket: next.ticket,
+            method: Method::HistoryPage, result: Err("fixture read failure".into()) });
+        assert!(browser.is_context_preview());
+        assert!(!permits_placement(&browser));
+    }
+
+    fn view_scope(receipt: ReadingScope, position: ReadingPosition) -> ViewScope {
+        ViewScope {
             route: "route".into(), id: ("/work".into(), "/sdk/session".into(), "session".into()), selection: 1,
             branch: Branch { source: "old".into(), total: 10, leaf: Some("old-leaf".into()) }, receipt,
             gesture: HistoryReadingGesture { scope: 1, generation: 2 }, restore_live: Rc::new(Cell::new(true)),
             relay: None, edge: Some(HistoryEdge::Bottom), attempted_index: true, attempted_jump: true, touched: false,
             stage: Stage::Paint(12), position: Some(position.clone()), last_sample: Some(position.clone()),
-            saved_or_captured: Some(position), pending_placement: None, save_at: Some(Instant::now()),
-        };
+            saved_or_captured: Some(position), pending_placement: None, save_at: Some(Instant::now()), save_error: None,
+        }
+    }
+
+    fn scoped_rpc() -> (BackendReading, ReadingScope) {
+        let mut rpc = BackendReading::new(7);
+        let receipt = rpc.set_scope(Some(ReadingTarget {
+            cwd: "/work".into(), session_path: "/sdk/session".into(), selection_revision: 1,
+        })).unwrap().unwrap();
+        (rpc, receipt)
+    }
+
+    #[test]
+    fn settled_save_error_preserves_idle_measurements_and_queued_user_movement() {
+        let (_, receipt) = scoped_rpc();
+        let position = ReadingPosition { entry_id: None, offset: 0., follow: true, reference: None };
+        let mut view = view_scope(receipt, position.clone());
+        view.stage = Stage::Idle;
+        let deadline = view.save_at;
+        let gesture = view.gesture;
+        view.save_failed("reading RPC failed");
+        assert_eq!(view.save_at, deadline);
+        assert_eq!(view.saved_or_captured, Some(position.clone()));
+        view.save_at = None;
+        view.save_failed("reading RPC rejected");
+        assert_eq!(view.save_error, Some("reading RPC rejected"));
+        assert!(view.saved_or_captured.is_none() && view.save_at.is_none());
+        assert_eq!(view.last_sample, Some(position));
+        assert_eq!(view.gesture, gesture);
+        assert!(matches!(view.stage, Stage::Idle));
+    }
+
+    #[test]
+    fn snapshot_refresh_cancels_restore_and_resumes_measured_capture() {
+        let (mut rpc, receipt) = scoped_rpc();
+        let position = ReadingPosition { entry_id: Some("sdk-user".into()), offset: -12., follow: false, reference: None };
+        let mut view = view_scope(receipt, position);
         let restore_live = view.restore_live.clone();
         let branch = Branch { source: "fresh".into(), total: 11, leaf: Some("new-sdk-leaf".into()) };
         let (fresh, _) = rpc.refresh_scope(receipt).unwrap().unwrap();

@@ -17,7 +17,6 @@ struct CatalogRoot {
 pub(super) struct CatalogWorktree {
     pub(super) root: Rc<str>,
     name: String,
-    topology_verified: bool,
     unavailable: bool,
     pub(super) sessions: Vec<Session>,
     pub(super) entries: HashMap<Rc<str>, CatalogEntry>,
@@ -30,8 +29,8 @@ pub(super) struct CatalogEntry {
 }
 
 impl CatalogWorktree {
-    fn new(root: Rc<str>, cwd: &Rc<str>, branch: &CatalogBranch, topology_verified: bool) -> Self {
-        let mut tree = Self { root, name: branch.name.clone(), topology_verified, unavailable: branch.unavailable,
+    fn new(root: Rc<str>, cwd: &Rc<str>, branch: &CatalogBranch) -> Self {
+        let mut tree = Self { root, name: branch.name.clone(), unavailable: branch.unavailable,
             sessions: Vec::with_capacity(branch.sessions.len()), entries: HashMap::with_capacity(branch.sessions.len()) };
         let mut paths = HashSet::new();
         for item in &branch.sessions {
@@ -66,7 +65,6 @@ impl CatalogTree {
                 && root.branches.iter().zip(&project.branches).all(|(cwd, branch)| {
                     let tree = &self.worktrees[cwd];
                     cwd.as_ref() == branch.cwd.as_str() && tree.name == branch.name && tree.unavailable == branch.unavailable
-                        && tree.topology_verified == (!project.topology_unavailable || branch.cwd == project.cwd)
                         && tree.sessions.len() == branch.sessions.len()
                         && tree.sessions.iter().zip(&branch.sessions).all(|(session, item)| {
                             let SessionKey::Backend { route, .. } = &session.key else { return false; };
@@ -90,8 +88,7 @@ impl CatalogTree {
             for branch in &project.branches {
                 if branch.cwd.is_empty() || worktrees.contains_key(branch.cwd.as_str()) { continue; }
                 let scope = if branch.cwd == project.cwd { cwd.clone() } else { Rc::from(branch.cwd.as_str()) };
-                let topology_verified = !project.topology_unavailable || branch.cwd == project.cwd;
-                worktrees.insert(scope.clone(), CatalogWorktree::new(cwd.clone(), &scope, branch, topology_verified));
+                worktrees.insert(scope.clone(), CatalogWorktree::new(cwd.clone(), &scope, branch));
                 branches.push(scope);
             }
             roots.push(CatalogRoot { cwd, name, branches });
@@ -165,10 +162,9 @@ impl Tree {
     }
 
     pub(in crate::sidebar) fn catalog_target(&self, key: &SessionKey) -> Option<&ConversationTarget> {
-        let SessionKey::Backend { project, route } = key else { return None; };
-        let branch = self.catalog.as_ref()?.worktrees.get(project)?;
-        if branch.unavailable || !branch.topology_verified { return None; }
-        Some(&branch.entries.get(route)?.target)
+        // Probe failures annotate the directory; an exact retained row still
+        // names the saved target that the ordinary open path will resolve.
+        self.catalog_session(key).map(|(_, entry)| &entry.target)
     }
 
     pub(in crate::sidebar) fn session_activation_enabled(&self, key: &SessionKey) -> bool {
@@ -182,6 +178,7 @@ impl Tree {
         self.backend.as_ref().is_some_and(|b| &b.project == cwd && b.routes.contains_key(route))
     }
 
+    #[cfg(test)]
     pub(in crate::sidebar) fn selected_catalog_target(&self, query: &str) -> Option<(ConversationTarget, String)> {
         let key = self.selected()?;
         let target = self.catalog_target(key)?;

@@ -2,11 +2,11 @@
 //! No I/O, SDK client or execution.
 //! `Response` must arrive from the owning, bounded agent_wire connection. JSON
 //! target equality supplies a display fence, not authentication of a producer.
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 use serde_json::{json, Value};
 use crate::{
     agent_wire::{ReadMethod, Response},
-    chat_state::{ChatScope, ChatState, Entry, EntryId, HistoryError, HistoryTicket, Role},
+    chat_state::{ChatScope, ChatState, Entry, EntryId, Frozen, HistoryError, HistoryTicket, Role},
     history_index::{IndexPager, HistoryIndex},
     history_projection::{project_history, HistoryCursor, ProjectedToolImages, ProjectedUserImages, ToolCallReceipt},
     live_projection::{LiveProjection, LiveError, LiveOutcome},
@@ -16,7 +16,7 @@ mod complete;
 #[cfg(test)]
 #[path = "history_browser/complete_tests.rs"]
 mod complete_tests;
-use complete::{CompleteCache, CompleteTransfer};
+use complete::{CompleteCache, CompleteTransfer, ContextPreview};
 const LIMIT: u64 = 80;
 const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
@@ -26,6 +26,7 @@ pub struct HistoryTarget { pub cwd: String, pub session_path: String, pub sessio
 pub enum HistoryAction { Continue, Latest, Older, Newer, ScrollOlder, ScrollNewer, Index, Jump { entry_id: String }, Refresh { entry_id: String } }
 #[derive(Clone, Debug)]
 pub struct HistoryRequest { pub ticket: u64, pub method: ReadMethod, pub params: Value }
+#[derive(Clone)]
 struct Pending {
     request: HistoryRequest, scope: ChatScope, before: Option<u64>, revision: Option<String>,
     cursor: Option<HistoryCursor>, display: Option<HistoryTicket>, retired: bool,
@@ -36,17 +37,19 @@ pub struct HistoryBrowser {
     pending: Option<Pending>, last_ticket: u64, cursor: Option<HistoryCursor>,
     revision: Option<String>, index: Option<HistoryIndex>, index_ticket: Option<u64>, skipped: usize,
     index_pager: Option<IndexPager>,
-    physical_positions: BTreeMap<String, u64>,
-    tool_calls: Vec<ToolCallReceipt>,
-    ambiguous_tool_calls: BTreeSet<String>,
-    turn_file_changes: Vec<crate::turn_file_changes::HistoryTurnFileChanges>,
+    physical_positions: Frozen<BTreeMap<String, u64>>,
+    tool_calls: Frozen<Vec<ToolCallReceipt>>,
+    ambiguous_tool_calls: Frozen<BTreeSet<String>>,
+    turn_file_changes: Arc<Vec<crate::turn_file_changes::HistoryTurnFileChanges>>,
     user_images: BTreeMap<EntryId, ProjectedUserImages>,
     tool_images: BTreeMap<String, ProjectedToolImages>,
     image_page_ticket: Option<u64>,
     error: Option<&'static str>, live: Option<LiveProjection>,
     source_refresh: bool,
     complete: bool,
-    complete_cache: Option<CompleteCache>,
+    complete_cache: Option<Arc<CompleteCache>>,
+    context_preview: Option<Arc<ContextPreview>>,
+    complete_display_token: Option<u64>,
     /// Revision we can offer for producer comparison. A root takes it at begin:
     /// Node can replace its comparison snapshot before Rust accepts the final.
     complete_base: Option<String>,
@@ -71,22 +74,113 @@ impl HistoryBrowser {
         }
         let chat = ChatState::new(scope(&target, epoch, selection))?;
         Ok(Self { target, chat, active: true, closed: false, pending: None, last_ticket: 0,
-            cursor: None, revision: None, index: None, index_ticket: None, skipped: 0, index_pager: None, physical_positions: BTreeMap::new(),
-            tool_calls: Vec::new(), ambiguous_tool_calls: BTreeSet::new(),
-            turn_file_changes: Vec::new(), user_images: BTreeMap::new(), tool_images: BTreeMap::new(), image_page_ticket: None,
+            cursor: None, revision: None, index: None, index_ticket: None, skipped: 0, index_pager: None, physical_positions: Frozen::default(),
+            tool_calls: Frozen::default(), ambiguous_tool_calls: Frozen::default(),
+            turn_file_changes: Arc::default(), user_images: BTreeMap::new(), tool_images: BTreeMap::new(), image_page_ticket: None,
             error: None, live: None, source_refresh: false, complete: false,
-            complete_cache: None, complete_base: None, transfer: None, accepted_prefix: 0, last_complete_reused: false })
+            complete_cache: None, context_preview: None, complete_display_token: None, complete_base: None,
+            transfer: None, accepted_prefix: 0, last_complete_reused: false })
     }
     pub fn new_complete(target: HistoryTarget, epoch: u64, selection: u64) -> Result<Self, &'static str> {
         let mut browser = Self::new(target, epoch, selection)?;
         browser.complete = true;
         Ok(browser)
     }
+    /// Move staging into pure work. The view retains its last accepted body
+    /// and the exact local publication fence while the worker owns the reply.
+    #[doc(hidden)]
+    pub fn take_response_work(&mut self) -> Self {
+        Self { index_pager: self.index_pager.take(), user_images: std::mem::take(&mut self.user_images),
+            tool_images: std::mem::take(&mut self.tool_images), transfer: self.transfer.take(),
+            ..self.publication_snapshot() }
+    }
+    /// Share the accepted disk lane, leaving mutable transfer/preview staging in place.
+    #[doc(hidden)]
+    pub fn publication_snapshot(&self) -> Self {
+        Self { target: self.target.clone(), chat: self.chat.clone(), active: self.active, closed: self.closed,
+            pending: self.pending.clone(), last_ticket: self.last_ticket, cursor: self.cursor.clone(),
+            revision: self.revision.clone(), index: self.index.clone(), index_ticket: self.index_ticket,
+            skipped: self.skipped, index_pager: None, physical_positions: self.physical_positions.clone(),
+            tool_calls: self.tool_calls.clone(), ambiguous_tool_calls: self.ambiguous_tool_calls.clone(),
+            turn_file_changes: self.turn_file_changes.clone(), user_images: BTreeMap::new(),
+            tool_images: BTreeMap::new(), image_page_ticket: self.image_page_ticket,
+            error: self.error, live: self.live.clone(), source_refresh: self.source_refresh, complete: self.complete,
+            complete_cache: self.complete_cache.clone(), context_preview: self.context_preview.clone(),
+            complete_display_token: self.complete_display_token,
+            complete_base: self.complete_base.clone(), transfer: None, accepted_prefix: self.accepted_prefix,
+            last_complete_reused: self.last_complete_reused }
+    }
+    /// Remember scope-interrupted refreshes before retiring the read. `pending`
+    /// covers wire/worker ownership; `transfer` also covers the gap between chunks.
+    #[doc(hidden)]
+    pub fn preserve_interrupted_refresh(&mut self) {
+        if self.complete && self.loaded() && self.pending() { self.source_refresh = true; }
+    }
+    /// Retire display only. The transport owner still drains the original wire slot.
+    #[doc(hidden)]
+    pub fn abandon_read(&mut self) -> Option<impl Send + use<>> {
+        let pending = self.pending.take();
+        let transfer = self.transfer.take();
+        let pager = self.index_pager.take();
+        if let Some(ticket) = pending.as_ref().and_then(|p| p.display.as_ref())
+            .or_else(|| transfer.as_ref().map(CompleteTransfer::display_ticket)) {
+            let _ = self.chat.finish_history(ticket, Err(HistoryError::ReadFailed));
+        }
+        (transfer.is_some() || pager.is_some()).then_some((transfer, pager))
+    }
+    #[doc(hidden)]
+    pub fn holds_work(&self, ticket: u64) -> bool {
+        self.pending.as_ref().is_some_and(|pending|
+            pending.request.ticket == ticket && pending.scope == *self.chat.scope())
+    }
+    #[doc(hidden)]
+    pub fn accepts_work(&self, ticket: u64) -> bool {
+        self.active && !self.closed && self.holds_work(ticket)
+            && self.pending.as_ref().is_some_and(|pending| !pending.retired)
+    }
     pub fn is_complete_mode(&self) -> bool { self.complete }
+    pub fn has_complete_cache(&self) -> bool { self.complete_cache.is_some() }
+    /// Projection ordering only; physical G1 ownership stays with the guardian.
+    #[doc(hidden)]
+    pub fn transport_ticket(&self) -> u64 { self.last_ticket }
+    pub fn is_context_preview(&self) -> bool { self.context_preview.is_some() }
+    pub fn wants_context_preview(&self) -> bool {
+        self.complete && !self.has_complete_cache() && self.context_preview.as_ref()
+            .is_none_or(|preview| preview.chat.scope() != self.chat.scope())
+    }
+    /// Only a real SDK user row in the currently shown preview can supply a
+    /// reading anchor; preview ordinals never serve as branch coordinates.
+    pub fn context_user_anchor(&self, entry_id: &str) -> bool {
+        self.context_preview.as_ref().is_some_and(|preview| preview.chat.scope() == self.chat.scope()
+            && preview.chat.entries().iter().any(|row|
+                row.role == Role::User && matches!(&row.id, EntryId::Sdk(id) if id == entry_id)))
+    }
+    #[doc(hidden)]
+    pub fn same_context_preview(&self, other: &Self) -> bool {
+        match (&self.context_preview, &other.context_preview) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
     pub fn load_continuation(&mut self, ticket: u64) -> Result<HistoryRequest, &'static str> {
         self.begin(HistoryAction::Continue, ticket)
     }
-    pub fn has_continuation(&self) -> bool { self.transfer.is_some() && self.pending.is_none() && self.active && !self.closed }
+    pub fn has_continuation(&self) -> bool { self.continuation_root().is_some() }
+    #[doc(hidden)]
+    pub fn continuation_root(&self) -> Option<u64> {
+        self.transfer.as_ref().filter(|_| self.pending.is_none() && self.active && !self.closed)
+            .map(|transfer| transfer.origin_wire_ticket)
+    }
+    #[doc(hidden)]
+    pub fn fail_continuation(&mut self, root: u64, error: &'static str) -> Option<impl Send + use<>> {
+        if self.continuation_root() != Some(root) { return None; }
+        let retired = self.abandon_read();
+        self.error = Some(error);
+        retired
+    }
+    #[doc(hidden)]
+    pub fn continuation_source_retired(&self) -> bool { self.loaded() && self.source_refresh }
     pub fn accepted_prefix(&self) -> u64 { self.accepted_prefix }
     /// Read after a successful complete root commit. Only the disk projection
     /// was reused; the new read, index and image tickets still take effect.
@@ -200,7 +294,10 @@ impl HistoryBrowser {
             (end.saturating_sub(LIMIT)..end).contains(position))
     }
     /// Only a confirmed pre-admission failure may use this (no request was sent).
-    pub fn admission_failed(&mut self, ticket: u64) {
+    pub fn admission_failed(&mut self, ticket: u64) { drop(self.take_admission_failure(ticket)); }
+    #[doc(hidden)]
+    pub fn take_admission_failure(&mut self, ticket: u64) -> impl Send + use<> {
+        let mut retired = None;
         if self.pending.as_ref().is_some_and(|p| p.request.ticket == ticket) {
             let pending = self.pending.take().unwrap();
             // A continuation may be unsent after earlier chunks were dispatched.
@@ -209,8 +306,10 @@ impl HistoryBrowser {
                 && let Some(root) = self.transfer.as_mut().filter(|t| t.origin_wire_ticket == ticket) {
                 self.complete_base = root.base.take();
             }
+            retired = self.transfer.take();
             self.finish_failed(&pending, "history admission failed");
         }
+        retired
     }
     /// Logical rejection retires publication; it supplies no actual close receipt.
     pub fn reject(&mut self, ticket: u64) {
@@ -251,8 +350,9 @@ impl HistoryBrowser {
             if let Some(ticket) = &pending.display { let _ = self.chat.finish_history(ticket, Err(HistoryError::ReadFailed)); }
             self.transfer = None;
             self.invalidate_index();
-            self.source_refresh = pending.revision.is_some();
-            self.error = pending.revision.is_none().then_some("history anchor unavailable");
+            self.source_refresh = !self.is_context_preview() && pending.revision.is_some();
+            self.error = if self.is_context_preview() { Some("history read failed") }
+                else { pending.revision.is_none().then_some("history anchor unavailable") };
             return false;
         }
         if self.complete {
@@ -335,10 +435,10 @@ impl HistoryBrowser {
                 self.index_ticket = None;
             }
             self.cursor = Some(projected.cursor); self.revision = Some(projected.source_revision);
-            self.physical_positions = positions;
-            self.turn_file_changes = projected.turn_file_changes;
-            self.tool_calls = projected.tool_calls;
-            self.ambiguous_tool_calls = projected.ambiguous_tool_calls;
+            self.physical_positions = Frozen::from(positions);
+            self.turn_file_changes = projected.turn_file_changes.into();
+            self.tool_calls = projected.tool_calls.into();
+            self.ambiguous_tool_calls = projected.ambiguous_tool_calls.into();
             self.user_images = projected.user_images;
             self.tool_images = projected.tool_images;
             self.image_page_ticket = Some(pending.request.ticket);
@@ -348,20 +448,36 @@ impl HistoryBrowser {
     }
     /// Invoke exclusively from the parent's REAL owner Closed event after its
     /// process/stdio/I/O barrier. Timeout, hidden, EOF or logical stop never call it.
-    pub fn closed(&mut self, epoch: u64) {
-        if self.pending.as_ref().is_some_and(|p| p.scope.connection == epoch) {
-            let pending = self.pending.take().unwrap();
-            self.finish_failed(&pending, "history connection closed");
+    pub fn closed(&mut self, epoch: u64) { drop(self.take_closed(epoch)); }
+    #[doc(hidden)]
+    pub fn take_closed(&mut self, epoch: u64) -> impl Send + use<> {
+        let owns_scope = self.chat.scope().connection == epoch;
+        // Move heavy staging before settling its display ticket. A previous
+        // epoch may drain its old pending slot without touching a new scope.
+        let pending = self.pending.take_if(|p| p.scope.connection == epoch);
+        let transfer = if owns_scope || pending.is_some() { self.transfer.take() } else { None };
+        let pager = if owns_scope || pending.as_ref().is_some_and(|p| p.request.method == ReadMethod::HistoryIndex) {
+            self.index_pager.take()
+        } else { None };
+        if let Some(pending) = pending {
+            if let Some(ticket) = &pending.display { let _ = self.chat.finish_history(ticket, Err(HistoryError::ReadFailed)); }
+            if !pending.retired && owns_scope && self.active { self.error = Some("history connection closed"); }
+        } else if let Some(transfer) = &transfer {
+            let _ = self.chat.finish_history(transfer.display_ticket(), Err(HistoryError::ReadFailed));
         }
-        if self.chat.scope().connection == epoch {
-            self.complete_base = None;
-            self.retire_idle_transfer();
-            self.index_pager = None;
+        let cache = owns_scope.then(|| {
             self.closed = true;
-            self.retire_page_images();
-            if let Some(live) = self.live.as_mut() { live.retire(); }
-            self.live = None;
-        }
+            self.complete_base = None;
+            self.complete_display_token = None;
+            self.last_complete_reused = false;
+            self.image_page_ticket = None;
+            self.index_ticket = None;
+            // Retain the last accepted display; only read caches and image
+            // assets are retired. The caller schedules destruction.
+            (self.complete_cache.take(), self.index.take(), self.live.take(),
+                self.take_history_user_images(), self.take_history_tool_images())
+        });
+        (cache, transfer, pager)
     }
     /// Caller captures epoch/selection at source admission, never at delivery.
     /// The initial UUID is pinned exclusively by a verified SessionInfo receipt.
@@ -393,15 +509,39 @@ impl HistoryBrowser {
         self.live.as_mut().ok_or(LiveError::InvalidSource)?.accept_event(&scope, &mut self.chat, event)
     }
     pub fn target(&self) -> &HistoryTarget { &self.target }
-    pub fn entries(&self) -> &[Entry] { self.chat.entries() }
-    pub fn assistant_error(&self, id: &EntryId) -> Option<&'static str> { self.chat.assistant_error(id) }
-    pub fn thinking_summary(&self, id: &EntryId) -> Option<&crate::chat_state::ThinkingSummary> { self.chat.thinking_summary(id) }
-    pub fn render_key(&self, id: &EntryId) -> Option<u64> { self.chat.render_key(id) }
-    pub fn message_time(&self, id: &EntryId) -> Option<&crate::conversation_time::MessageTime> { self.chat.message_time(id) }
+    fn display_chat(&self) -> &ChatState {
+        self.context_preview.as_ref().map_or(&self.chat, |preview| &preview.chat)
+    }
+    pub fn entries(&self) -> &[Entry] { self.display_chat().entries() }
+    /// The production disk lane has only SDK rows in physical order. Look up
+    /// a streaming overlap without scanning the complete transcript.
+    #[doc(hidden)]
+    pub fn disk_entry(&self, id: &EntryId) -> Option<&Entry> {
+        fn sdk_id(id: &EntryId) -> Option<&str> {
+            match id { EntryId::Sdk(id) => Some(id), _ => None }
+        }
+        let Some(cache) = self.complete_cache.as_ref() else {
+            return self.entries().iter().find(|row| &row.id == id);
+        };
+        let position = cache.physical_position(sdk_id(id)?)?;
+        let slot = self.entries().binary_search_by_key(&Some(position), |row|
+            sdk_id(&row.id).and_then(|id| cache.physical_position(id))).ok()?;
+        self.entries().get(slot).filter(|row| &row.id == id)
+    }
+    pub fn assistant_error(&self, id: &EntryId) -> Option<&'static str> { self.display_chat().assistant_error(id) }
+    pub fn thinking_summary(&self, id: &EntryId) -> Option<&crate::chat_state::ThinkingSummary> { self.display_chat().thinking_summary(id) }
+    pub fn render_key(&self, id: &EntryId) -> Option<u64> { self.display_chat().render_key(id) }
+    pub fn message_time(&self, id: &EntryId) -> Option<&crate::conversation_time::MessageTime> { self.display_chat().message_time(id) }
     pub fn turn_time(&self, id: &EntryId) -> Option<&crate::conversation_time::TurnTiming> { self.chat.turn_time(id) }
-    pub fn history_tool_calls(&self) -> &[ToolCallReceipt] { &self.tool_calls }
-    pub fn ambiguous_tool_calls(&self) -> &BTreeSet<String> { &self.ambiguous_tool_calls }
-    pub fn history_turn_file_changes(&self) -> &[crate::turn_file_changes::HistoryTurnFileChanges] { &self.turn_file_changes }
+    pub fn history_tool_calls(&self) -> &[ToolCallReceipt] {
+        self.context_preview.as_ref().map_or(&self.tool_calls[..], |preview| &preview.tool_calls)
+    }
+    pub fn ambiguous_tool_calls(&self) -> &BTreeSet<String> {
+        self.context_preview.as_ref().map_or(&*self.ambiguous_tool_calls, |preview| &preview.ambiguous_tool_calls)
+    }
+    pub fn history_turn_file_changes(&self) -> &[crate::turn_file_changes::HistoryTurnFileChanges] {
+        self.context_preview.as_ref().map_or(&self.turn_file_changes[..], |preview| &preview.turn_file_changes)
+    }
     fn retire_page_images(&mut self) {
         self.user_images.clear();
         self.tool_images.clear();
@@ -417,18 +557,45 @@ impl HistoryBrowser {
     pub fn take_history_tool_images(&mut self) -> BTreeMap<String, ProjectedToolImages> {
         std::mem::take(&mut self.tool_images)
     }
-    pub fn cursor(&self) -> Option<&HistoryCursor> { self.cursor.as_ref() }
-    pub fn source_revision(&self) -> Option<&str> { self.revision.as_deref() }
+    pub fn cursor(&self) -> Option<&HistoryCursor> {
+        self.context_preview.as_ref().map(|preview| &preview.cursor).or(self.cursor.as_ref())
+    }
+    pub fn source_revision(&self) -> Option<&str> {
+        self.context_preview.as_ref().map(|preview| preview.revision.as_str()).or(self.revision.as_deref())
+    }
+    /// The same frozen source identity spans its preview and full publication.
+    pub fn source_total(&self) -> Option<u64> {
+        self.context_preview.as_ref().map(|preview| preview.full_total).or_else(|| self.cursor.as_ref().map(|cursor| cursor.total))
+    }
     /// Called only after an accepted runtime receipt, never on a timer/delta.
     pub fn invalidate_source(&mut self) {
         if self.active && !self.closed && self.error.is_none() {
             self.source_refresh = true;
-            self.retire_idle_transfer();
             self.invalidate_index();
-            // Keep the real request slot until its reply/Closed, while retiring
-            // both its publication and any late failure from the old source.
-            if self.loaded() && let Some(pending) = &mut self.pending { pending.retired = true; }
+            // Preserve the only initial body, including between chunks. Its
+            // fixed snapshot can finish while a later source refresh is armed.
+            if self.loaded() {
+                if let Some(pending) = &mut self.pending { pending.retired = true; }
+                // The coordinator disposes of an idle complete transfer off
+                // the UI before any next chunk is allowed to dispatch.
+                if !self.complete { self.retire_idle_transfer(); }
+            }
         }
+    }
+    #[doc(hidden)]
+    pub fn fail_work(&mut self, ticket: u64) {
+        self.fail_pending(ticket, "history projection failed");
+    }
+    /// Fail this exact local projection while leaving transport ownership alone.
+    fn fail_pending(&mut self, ticket: u64, error: &'static str) {
+        if self.accepts_work(ticket) {
+            let pending = self.pending.take().unwrap();
+            self.finish_failed(&pending, error);
+        }
+    }
+    #[doc(hidden)]
+    pub fn carry_source_refresh(&mut self, previous: &Self) {
+        self.source_refresh |= previous.source_refresh;
     }
     pub fn needs_source_refresh(&self) -> bool { self.source_refresh && self.error.is_none() }
     fn invalidate_index(&mut self) {

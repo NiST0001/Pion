@@ -1,10 +1,10 @@
 //! P4 capabilities/policy projection. Constructors and scope changes perform no IO.
 //! Hidden panels retain transport pending; only actual replies/rejection/owner close drain it.
 use std::{cell::Cell, rc::Rc};
-use gpui::{div, prelude::*, px, rgb, Context, EventEmitter, Window};
+use gpui::{div, prelude::*, px, rgb, Context, EventEmitter, Pixels, Window};
 use serde_json::{json, Value};
 use crate::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRequest, BusinessScope},
-    theme::NativePalette};
+    p4_models::panel_style, theme::NativePalette};
 #[path = "p4_panel_controls.rs"]
 mod controls;
 #[path = "p4_notification_settings.rs"]
@@ -133,6 +133,12 @@ impl Policy {
         }))
     }
 }
+/// Existing wire arguments for an explicit user action (slash or button).
+pub fn yolo_set_args(backend_id: &str, enabled: bool) -> Value {
+    if enabled { json!({"expectedBackendId":backend_id,"enabled":true,"confirmed":true}) }
+    else { json!({"expectedBackendId":backend_id,"enabled":false}) }
+}
+
 pub fn confirms_mode(operation: &str, args: &Value, mode: &ModeSnapshot) -> bool {
     if operation == "mode.get" { return true; }
     if !mode.active || args["expectedBackendId"] != mode.backend_id { return false; }
@@ -158,28 +164,34 @@ pub struct CapabilitiesPanel {
     state: BusinessPanelState, palette: NativePalette, snapshot: Option<Snapshot>,
     policy: Option<Policy>, policy_draft: Option<[String; 5]>, policy_fresh: bool, confirm_reset: bool,
     question: Option<String>, error: Option<&'static str>,
-    mode: Option<ModeSnapshot>, confirm_yolo: bool, confirm_plan_exit: bool,
+    mode: Option<ModeSnapshot>, confirm_plan_exit: bool,
     pending: Option<BusinessRequest>, stamp: Rc<()>, caps_fresh: bool,
     notifications: NotificationSettings,
+    topbar_inset: Pixels,
 }
 impl EventEmitter<BusinessRequest> for CapabilitiesPanel {}
 impl EventEmitter<ModeChanged> for CapabilitiesPanel {}
 impl CapabilitiesPanel {
     pub fn can_dispatch(&self, request: &BusinessRequest) -> bool { self.state.can_dispatch(request) || self.notifications.can_dispatch(request) }
     pub fn new(tickets: Rc<Cell<u64>>, _window: &mut Window, _cx: &mut Context<Self>) -> Self {
-        Self { notifications: NotificationSettings::new(tickets.clone()), state: BusinessPanelState::new("capabilities", tickets), palette: NativePalette::default(), snapshot: None, policy: None, policy_draft: None, policy_fresh: false, confirm_reset: false,
-            question: None, error: None, mode: None, confirm_yolo: false, confirm_plan_exit: false, pending: None, stamp: Rc::new(()), caps_fresh: false }
+        Self { notifications: NotificationSettings::new(tickets.clone()), topbar_inset: px(0.), state: BusinessPanelState::new("capabilities", tickets), palette: NativePalette::default(), snapshot: None, policy: None, policy_draft: None, policy_fresh: false, confirm_reset: false,
+            question: None, error: None, mode: None, confirm_plan_exit: false, pending: None, stamp: Rc::new(()), caps_fresh: false }
     }
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
         if self.state.scope() != &scope {
             self.stamp = Rc::new(()); self.caps_fresh = false;
             self.snapshot = None; self.policy = None; self.policy_draft = None; self.policy_fresh = false;
-            self.question = None; self.error = None; self.mode = None; self.confirm_yolo = false; self.confirm_plan_exit = false; self.confirm_reset = false;
+            self.question = None; self.error = None; self.mode = None; self.confirm_plan_exit = false; self.confirm_reset = false;
         }
         self.notifications.set_scope(&scope);
         self.state.set_scope(scope); cx.notify();
     }
     pub fn set_palette(&mut self, palette: NativePalette, cx: &mut Context<Self>) { self.palette = palette; cx.notify(); }
+    pub fn set_topbar_inset(&mut self, inset: Pixels, cx: &mut Context<Self>) {
+        if self.topbar_inset == inset { return; }
+        self.topbar_inset = inset;
+        cx.notify();
+    }
     pub fn receive(&mut self, response: &Response, cx: &mut Context<Self>) -> bool {
         if self.notifications.receive(response) { cx.notify(); return true; }
         let Some(reply) = self.state.receive(response) else { return false; };
@@ -191,16 +203,13 @@ impl CapabilitiesPanel {
             if matches!(reply.operation.as_str(), "snapshot" | "update") { self.caps_fresh = false; }
             if reply.operation.starts_with("question.") { self.question = None; }
             if reply.error {
-                if matches!(reply.operation.as_str(), "mode.get" | "plan.set" | "yolo.set") { self.mode = None; self.confirm_yolo = false; }
                 self.error = Some("请求失败；请显式重试");
             }
             else if reply.payload["supported"] == false {
-                if matches!(reply.operation.as_str(), "mode.get" | "plan.set" | "yolo.set") { self.mode = None; self.confirm_yolo = false; }
                 self.error = Some("当前操作待接线（not-supported）");
             }
             else { match reply.operation.as_str() {
                 "mode.get" | "yolo.set" | "plan.set" => {
-                    self.confirm_yolo = false;
                     match ModeSnapshot::parse(&reply.payload) {
                         Some(mode) if confirms_mode(&reply.operation, args, &mode) => {
                             let operation = match reply.operation.as_str() {
@@ -210,7 +219,7 @@ impl CapabilitiesPanel {
                                 mode: mode.conversation_mode(),
                                 backend_id: mode.backend_id.clone(), backend_active: mode.active, operation });
                             self.mode = Some(mode);
-                        }, _ => { self.mode = None; self.error = Some("模式回执未获确认，请重新读取"); },
+                        }, _ => self.error = Some("模式请求失败，可用 /debug 查看诊断"),
                     }
                 },
                 "snapshot" | "update" => { match Snapshot::parse(&reply.payload) {
@@ -277,18 +286,18 @@ impl CapabilitiesPanel {
         if operation == "policy.set" && (!self.policy_fresh || policy.and_then(|(p, d)| p.patch(d)).as_ref() != Some(&args)) { return; }
         if operation == "policy.reset" && (!self.policy_fresh || !self.confirm_reset || !policy.is_some_and(|(p, d)| p.reset_args().as_ref() == Some(&args) && &p.rules == d)) { return; }
         if operation == "question.set" && self.question.is_none() { return; }
-        if operation == "yolo.set" && args["enabled"] == true && !self.confirm_yolo { return; }
+        if operation == "yolo.set" && args["enabled"] == true && args["confirmed"] != true { return; }
         if operation == "plan.set" && args["enabled"] == false && (!self.confirm_plan_exit
             || self.mode.as_ref().and_then(ModeSnapshot::conversation_mode) != Some(ConversationMode::Plan)) { return; }
         if matches!(operation, "plan.set" | "yolo.set")
             && !self.mode.as_ref().is_some_and(|m| m.active && args["expectedBackendId"].as_str() == Some(m.backend_id.as_str())) {
-            self.error = Some("当前无精确运行时模式回执；请重新读取"); cx.notify(); return;
+            self.error = Some("当前运行时已变化，请重新读取"); cx.notify(); return;
         }
         if let Some(request) = self.state.request(operation, args) { self.emit_request(request, cx); }
     }
     fn emit_request(&mut self, request: BusinessRequest, cx: &mut Context<Self>) {
         self.stamp = Rc::new(()); self.pending = Some(request.clone());
-        self.error = None; self.confirm_yolo = false; self.confirm_plan_exit = false; self.confirm_reset = false;
+        self.error = None; self.confirm_plan_exit = false; self.confirm_reset = false;
         cx.emit(request); cx.notify();
     }
     fn action(&self, id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, operation: &'static str, args: Value, cx: &mut Context<Self>) -> gpui_base::Button {
@@ -312,14 +321,13 @@ impl CapabilitiesPanel {
 impl Render for CapabilitiesPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.palette.colors();
-        let mut panel = div().id("p4-capabilities").size_full().min_h_0().overflow_y_scroll().flex().flex_col().gap_2().p_3().text_color(rgb(c.text)).text_size(px(12.));
-        if !self.state.scope().active { return panel.child("工具与权限 · 已隐藏，真实 pending 保留"); }
+        let scroller = div().id("p4-capabilities").size_full().min_h_0().flex().flex_col().overflow_y_scroll()
+            .text_color(rgb(c.text)).text_size(px(12.));
+        let finish = |body| scroller.child(panel_style::scroll_body(self.topbar_inset, body));
+        let mut panel = div().flex().flex_col().gap_2().p_3();
+        if !self.state.scope().active { return finish(panel); }
         panel = panel.child(self.notifications.section(self.palette, cx))
             .child("工具与能力 · desired / available / applied 独立显示");
-        if let Some(pending) = &self.pending {
-            let reading = matches!(pending.params["operation"].as_str(), Some("snapshot" | "policy.get" | "question.get" | "mode.get"));
-            panel = panel.child(if reading { "读取进行中" } else { "保存进行中 · 等待真实收口" });
-        }
         if let Some(error) = self.error { panel = panel.child(div().text_color(rgb(c.warm)).child(error)); }
         if !self.state.busy() {
             panel = panel.child(self.action("caps-refresh", "读取目录", "snapshot", json!({}), cx));
@@ -424,36 +432,18 @@ impl Render for CapabilitiesPanel {
                             if Rc::ptr_eq(&this.stamp, &stamp) && !this.state.busy()
                                 && this.mode.as_ref().is_some_and(|m| m.active && m.conversation_mode() == Some(ConversationMode::Plan)) {
                                 this.stamp = Rc::new(());
-                                this.confirm_plan_exit = true; this.confirm_yolo = false; cx.notify();
+                                this.confirm_plan_exit = true; cx.notify();
                             }
                         })));
                     }
                 } else if mode.conversation_mode() == Some(ConversationMode::Build) {
                     panel = panel.child(self.action("caps-plan-on", "开启计划模式", "plan.set", json!({"expectedBackendId":mode.backend_id,"enabled":true}), cx));
                 }
-                if mode.yolo {
-                    panel = panel.child(self.action("caps-yolo-off", "关闭 YOLO", "yolo.set", json!({"expectedBackendId":mode.backend_id,"enabled":false}), cx));
-                } else if self.confirm_yolo {
-                    panel = panel.child("YOLO 将跳过常规工具确认；deny 与其他安全门继续生效。确认开启？")
-                        .child(self.action("caps-yolo-confirm", "确认开启 YOLO", "yolo.set", json!({"expectedBackendId":mode.backend_id,"enabled":true,"confirmed":true}), cx))
-                        .child(controls::button("caps-yolo-cancel", "取消", self.palette).on_click(cx.listener(|this, _, _, cx| {
-                            this.stamp = Rc::new(());
-                            this.confirm_yolo = false; cx.notify();
-                        })));
-                } else {
-                    let scope = self.state.scope().clone();
-                    let backend_id = mode.backend_id.clone();
-                    panel = panel.child(controls::button("caps-yolo-prepare", "开启 YOLO…", self.palette).on_click(cx.listener(move |this, _, _, cx| {
-                        if this.state.scope() == &scope && !this.state.busy()
-                            && this.mode.as_ref().is_some_and(|m| m.backend_id == backend_id && m.active && !m.yolo) {
-                            this.stamp = Rc::new(());
-                            this.confirm_yolo = true; this.confirm_plan_exit = false; cx.notify();
-                        }
-                    })));
-                }
+                let label = if mode.yolo { "关闭 YOLO" } else { "开启 YOLO" };
+                panel = panel.child(self.action("caps-yolo", label, "yolo.set", yolo_set_args(&mode.backend_id, !mode.yolo), cx));
             }
         }
-        panel
+        finish(panel)
     }
 }
 
@@ -529,6 +519,14 @@ mod mode_tests {
         let next = Snapshot::parse(&v).unwrap();
         assert!(confirms_capabilities("update", &args, Some(&old), &next));
         assert!(next.application.contains("pending · desired r3 · applied r1"));
+    }
+    #[test]
+    fn explicit_yolo_toggle_uses_existing_wire_arguments() {
+        let mut state = BusinessPanelState::new("capabilities", Rc::new(Cell::new(0)));
+        state.set_scope(scope());
+        let request = state.request("yolo.set", yolo_set_args("b", true)).unwrap();
+        assert_eq!(request.params["args"], json!({"expectedBackendId":"b","enabled":true,"confirmed":true}));
+        assert_eq!(yolo_set_args("b", false), json!({"expectedBackendId":"b","enabled":false}));
     }
     #[test]
     fn mode_snapshot_bounds_and_local_revision_gate_precede_event_emission() {

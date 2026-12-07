@@ -2,7 +2,7 @@
 // Shared finite glass geometry and structural seats for optics and resolve.
 struct Primitive { a: vec4f, b: vec4f, data: vec4u }
 struct Material { base: vec4f, emission: vec4f, optical: vec4f, absorption: vec4f }
-struct LensInput { base: vec4u, crop: vec4u }
+struct LensInput { base: vec4u, crop: vec4u, topbar_crop: vec4u }
 const LENS_VIEW: vec3f = vec3f(0.0, 0.0, 1.0);
 const LENS_CAMERA_Z: f32 = 2.5;
 const LENS_Z_EPS: f32 = 1.0e-6;

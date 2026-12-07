@@ -1,6 +1,7 @@
 import { isAbsolute } from 'node:path'
 import { ASSISTANT_ERROR, historyAssistantErrors, LIVE_ASSISTANT_ERROR } from './assistant-error'
 import { NATIVE_FILE_CHANGE } from '../../../shared/desktop-protocol/native-file-change'
+import { NATIVE_GIT_CONFLICT_JSON_BYTES } from '../../../shared/desktop-protocol/native-p4-git'
 import { NATIVE_TOOL_OUTPUT, NATIVE_TOOL_SUMMARY } from '../../../shared/desktop-protocol/native-tool-summary'
 import { IPC_EVENTS } from '../../../shared/ipc'
 import { NATIVE_THINKING_SUMMARY, type NativeThinkingSummary } from '../../../shared/desktop-protocol/native-thinking-summary'
@@ -8,6 +9,9 @@ import { snapshotThinkingSummary } from '../../../shared/responses-display-summa
 import { historyToolSummaries, liveToolSummary } from './tool-summary'
 import { FILE_CHANGE_WIRE_BYTES, fileChangeForToolResult, isFileChangeHistoryPage } from './history-file-changes'
 import { historyImages } from './history-user-images'
+import { encodedHistoryPages } from './history-transfer'
+import type { historyToolSummary } from './tool-summary'
+import type { WireEntry } from '../../../shared/types'
 import { NATIVE_TOOL_IMAGES } from '../../../shared/desktop-protocol/native-tool-images'
 import { NATIVE_USER_IMAGES } from '../../../shared/desktop-protocol/native-user-images'
 import { parseNativeConversationParams } from '../../../shared/desktop-protocol/native-conversation'
@@ -27,20 +31,22 @@ export const NATIVE_QUEUE_DISPLAY_TRUNCATION = '_pionQueueDisplayTruncation'
 const QUEUE_SUMMARY_POINTS = 160 // Match the Rust queue summary before the ellipsis.
 const ELLIPSIS = '…'
 const ELLIPSIS_BYTES = Buffer.byteLength(ELLIPSIS, 'utf8')
-const MAX_NODES = 16000
+export const NATIVE_DISPLAY_NODES = 16000
+const MAX_NODES = NATIVE_DISPLAY_NODES
 
 // UTF-8 bytes expanded at most sixfold by JSON quoting (including lone UTF-16
 // surrogates). Metadata includes all keys, containers, scalars and receipts.
 // Ordinary serialized output <= 192 KiB + 6 * 96 KiB = 768 KiB. A trusted
 // preview response adds <=128 KiB canonical ASCII base64: total <=896 KiB.
-// A verified history page instead adds at most 128 KiB of file-change receipts
-// and 96 KiB of user/tool image projections; the resulting bound is 992 KiB.
+// Reader-owned history meters actual wire bytes instead. The fallback still
+// budgets verified file and media receipts separately.
 const displayFields = new Set(['content', 'text', 'body', 'delta', 'errorMessage', 'snapshotMessage'])
 const privateReasoningTypes = /^(?:thinking(?:_(?:start|delta|end))?|redacted_thinking|analysis|reasoning(?:_text)?|summary_text|response\.reasoning(?:_.*)?)$/
 const privateReasoningKeys = new Set(['thinking', 'thinkingSignature', 'textSignature', 'signature', 'analysis', 'reasoning', 'reasoning_content', 'encrypted_content', 'redacted_thinking'])
 const fail = (): never => { throw new Error('Native display payload budget exceeded') }
 
 function prefix(value: string, limit: number, points = Infinity): string {
+  if (points === Infinity && (value.length * 3 <= limit || value.length <= limit && Buffer.byteLength(value, 'utf8') <= limit)) return value
   let bytes = 0, end = 0
   for (const point of value) {
     if (points-- === 0) break
@@ -53,8 +59,27 @@ function prefix(value: string, limit: number, points = Infinity): string {
 
 /** The second argument comes only from the actual successful request dispatch,
  * never from an event, response value, or any flag carried by the payload. */
-export type NativeDisplaySuccessMethod = 'attachments.preview' | 'generated.preview' | 'resources.preview' | 'session.history.page' | 'session.state' | 'session.list'
+export type NativeDisplaySuccessMethod = 'attachments.preview' | 'generated.preview' | 'resources.preview' | 'session.history.page' | 'session.state' | 'session.list' | 'business.git.readConflict'
 export function nativeDisplayPayload(value: unknown, successfulMethod?: NativeDisplaySuccessMethod, includeHistoryImages = true): unknown {
+  if (successfulMethod === 'session.history.page' && objectRecord(value) && value.kind === 'response'
+    && value.ok === true && objectRecord(value.value)) {
+    const encoded = encodedHistoryPages.get(value.value)
+    if (encoded) {
+      const json = includeHistoryImages && historyImages(value.value) && encoded.withImages || encoded.plain
+      return { ...value, value: JSON.parse(json) }
+    }
+  }
+  return projectDisplay(value, successfulMethod, includeHistoryImages).output
+}
+
+/** Reader-only projection over its whitelisted SDK slot and private receipts. */
+export function projectHistoryRow(row: WireEntry, summary?: HistoryRowSummary) {
+  return projectDisplay(row, 'session.history.page', false, { row, summary })
+}
+
+type HistoryRowSummary = NonNullable<ReturnType<typeof historyToolSummary>>
+function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessMethod, includeHistoryImages = true,
+  historyRow?: { row: WireEntry; summary?: HistoryRowSummary }) {
   if (objectRecord(value) && (successfulMethod === 'session.list' && value.kind === 'response' && value.ok === true
     || value.kind === 'event' && value.channel === IPC_EVENTS.AgentSessions) && Array.isArray(value.value)) {
     value = { ...value, value: value.value.map(sessionListRow) }
@@ -64,8 +89,10 @@ export function nativeDisplayPayload(value: unknown, successfulMethod?: NativeDi
   if (preview) validatePreviewResponse(value, preview)
   const page = !preview && objectRecord(value) && value.kind === 'response' && value.ok === true
     && objectRecord(value.value) ? value.value : undefined
-  const history = page && isFileChangeHistoryPage(page)
-  const summaries = history ? historyToolSummaries(page) : undefined
+  const conflictPayload = successfulMethod === 'business.git.readConflict' && page?.domain === 'git'
+    && page.operation === 'readConflict' && objectRecord(page.payload) ? page.payload : undefined
+  const history = historyRow || page && isFileChangeHistoryPage(page)
+  const summaries = page && history ? historyToolSummaries(page) : undefined
   const liveEvent = objectRecord(value) && value.kind === 'event' && value.channel === IPC_EVENTS.AgentEvent
     && objectRecord(value.value) ? value.value : undefined
   const images = includeHistoryImages && successfulMethod === 'session.history.page' && page ? historyImages(page) : undefined
@@ -87,6 +114,7 @@ export function nativeDisplayPayload(value: unknown, successfulMethod?: NativeDi
     const summary = read(message)
     if (summary) thinking.set(message, summary)
   }
+  if (historyRow) addThinking(historyRow.row.message, message => snapshotThinkingSummary(message.content))
   if (successfulMethod === 'session.history.page' && page && history && objectRecord(page.page) && Array.isArray(page.page.entries)) {
     for (const entry of page.page.entries) if (objectRecord(entry) && entry.type === 'message') {
       addThinking(entry.message, message => snapshotThinkingSummary(message.content))
@@ -110,6 +138,9 @@ export function nativeDisplayPayload(value: unknown, successfulMethod?: NativeDi
     addLiveError(liveEvent, liveEvent._pionLive)
   }
   let nodes = 0, metadata = 0, changeBytes = 0, textRemaining = NATIVE_DISPLAY_TEXT_BYTES
+  // GPUI also bounds the concatenation of one row's text parts. This local
+  // cap never consumes another row's allowance and uses the same field receipt.
+  let historyTextRemaining = 256 * 1024
   let toolPreviewRemaining = 12 * 1024 // Inside, not in addition to, the metadata budget.
   const optionalSummaries: Array<() => void> = []
   const optionalToolPreviews: Array<() => void> = []
@@ -129,10 +160,10 @@ export function nativeDisplayPayload(value: unknown, successfulMethod?: NativeDi
         // base64 needs no JSON escaping; its quotes remain ordinary metadata.
         charge(2)
       } else if (display) {
-        // Caller supplies an already clipped prefix. Quotes are metadata;
-        // worst-case escaped text bytes are covered by the shared text quota.
         charge(2)
-        textRemaining -= Buffer.byteLength(input, 'utf8')
+        const size = Buffer.byteLength(input, 'utf8')
+        if (historyRow) historyTextRemaining -= size
+        else textRemaining -= size
       } else charge(6 * Buffer.byteLength(input, 'utf8') + 2)
       return input
     }
@@ -166,6 +197,13 @@ export function nativeDisplayPayload(value: unknown, successfulMethod?: NativeDi
       })
     }
     const raw = input as Record<string, unknown>
+    const contextSummary = raw === historyRow?.row && (raw.type === 'compaction' || raw.type === 'branch_summary')
+    if (raw === conflictPayload) {
+      // Git supplies a flat, bounded projection. Charge its actual serialized
+      // size separately from chat metadata's worst-case string expansion.
+      if (Buffer.byteLength(JSON.stringify(raw), 'utf8') > NATIVE_GIT_CONFLICT_JSON_BYTES) return fail()
+      return raw
+    }
     // Receipts are minted by this projection only, even on redacted images.
     if (Object.hasOwn(raw, NATIVE_DISPLAY_TRUNCATION) || Object.hasOwn(raw, NATIVE_QUEUE_DISPLAY_TRUNCATION)) return fail()
     // Drop the whole opaque image payload, including nested/unknown properties.
@@ -179,7 +217,7 @@ export function nativeDisplayPayload(value: unknown, successfulMethod?: NativeDi
             ? toolExecutionDisplay(raw, chargeNodes)
             : raw.type === 'toolcall_start' || raw.type === 'toolcall_delta' || raw.type === 'toolcall_end'
               ? { type: raw.type, contentIndex: numberField(raw.contentIndex), partial: raw.partial }
-              : historySlotDisplay(raw)
+              : historySlotDisplay(raw, raw === historyRow?.row)
     charge(2)
     const output: Record<string, unknown> = {}
     const fields: string[] = []
@@ -198,9 +236,11 @@ export function nativeDisplayPayload(value: unknown, successfulMethod?: NativeDi
         || key === '_pionTurnInputId' && (raw.role === 'user' || raw.role === 'assistant')) continue
       keyCharge(key)
       let projected = item
-      const isText = typeof item === 'string' && displayFields.has(key)
+      // Only the reader's approved boundary summary uses the normal text
+      // quota and field receipt. Legacy entries and replay carry shells only.
+      const isText = typeof item === 'string' && (displayFields.has(key) || contextSummary && key === 'summary')
       if (isText) {
-        projected = prefix(item, Math.min(NATIVE_DISPLAY_FIELD_BYTES, textRemaining))
+        projected = prefix(item, Math.min(NATIVE_DISPLAY_FIELD_BYTES, historyRow ? historyTextRemaining : textRemaining))
         if (projected !== item) fields.push(key)
       }
       const nextPath = (previewPath === 0 && key === 'value') ? 1
@@ -222,7 +262,7 @@ export function nativeDisplayPayload(value: unknown, successfulMethod?: NativeDi
     addReceipt(NATIVE_DISPLAY_TRUNCATION, fields)
     // Rust's existing Live/History receipt accepts scalar display fields only.
     addReceipt(NATIVE_QUEUE_DISPLAY_TRUNCATION, queueFields)
-    const change = history && raw.role === 'toolResult' && raw.isError === false && fileChangeForToolResult(raw)
+    const change = !historyRow && history && raw.role === 'toolResult' && raw.isError === false && fileChangeForToolResult(raw)
     if (change) {
       // Already canonical and line-budgeted; generic text clipping would make
       // omittedLines inaccurate. Charge the exact encoded fragment instead.
@@ -230,13 +270,12 @@ export function nativeDisplayPayload(value: unknown, successfulMethod?: NativeDi
       if (changeBytes > FILE_CHANGE_WIRE_BYTES) return fail()
       output[NATIVE_FILE_CHANGE] = change
     }
-    const summary = raw.role === 'toolResult' ? summaries?.get(raw) : undefined
+    const summary = raw.role === 'toolResult' ? raw === historyRow?.row.message ? historyRow.summary : summaries?.get(raw) : undefined
     const live = raw === liveEvent && raw.type === 'tool_execution_end' ? liveToolSummary(raw) : undefined
     const text = summary?.text ?? live?.text
     const toolOutput = (summary && successfulMethod === 'session.history.page' ? summary.output : live?.output)
     if (text !== undefined && (!summary || raw.toolName === undefined)) {
-      // Each entry adds < 96 encoded bytes; <= 200 entries. Charge actual
-      // JSON bytes (canonical keys and generated strings, no arbitrary input).
+      // Charge actual JSON bytes (canonical keys and generated strings).
       // Add only after all required structure has been charged.
       optionalSummaries.push(() => {
         const fields = { ...(summary ? { toolName: summary.toolName } : {}), [NATIVE_TOOL_SUMMARY]: text }
@@ -246,7 +285,7 @@ export function nativeDisplayPayload(value: unknown, successfulMethod?: NativeDi
         charge(bytes)
         chargeNodes(count)
         Object.assign(output, fields)
-        if (toolOutput) optionalToolPreviews.push(() => {
+        if (toolOutput && !historyRow) optionalToolPreviews.push(() => {
           const bytes = Buffer.byteLength(JSON.stringify({ [NATIVE_TOOL_OUTPUT]: toolOutput }), 'utf8')
           if (bytes > toolPreviewRemaining || metadata + bytes > NATIVE_DISPLAY_METADATA_BYTES || nodes + 4 > MAX_NODES) return
           toolPreviewRemaining -= bytes
@@ -268,8 +307,8 @@ export function nativeDisplayPayload(value: unknown, successfulMethod?: NativeDi
       // answer text. If even the receipt cannot fit, omit the optional field.
       const overhead = NATIVE_THINKING_SUMMARY.length + reasoningSummary.source.length + 48
       if (metadata + overhead > NATIVE_DISPLAY_METADATA_BYTES || nodes + 4 > MAX_NODES) return
-      const text = prefix(reasoningSummary.text, textRemaining)
-      charge(overhead); chargeNodes(4); textRemaining -= Buffer.byteLength(text, 'utf8')
+      const text = historyRow ? reasoningSummary.text : prefix(reasoningSummary.text, textRemaining)
+      charge(overhead); chargeNodes(4); if (!historyRow) textRemaining -= Buffer.byteLength(text, 'utf8')
       output[NATIVE_THINKING_SUMMARY] = { source: reasoningSummary.source, text, partial: reasoningSummary.partial || text !== reasoningSummary.text }
     })
     const toolImages = raw.role === 'toolResult' && images?.tools.get(raw)
@@ -289,7 +328,7 @@ export function nativeDisplayPayload(value: unknown, successfulMethod?: NativeDi
   for (const add of optionalSummaries) add()
   // Favor the newest results on a window with more eligible previews than room.
   for (const add of optionalToolPreviews.reverse()) add()
-  return output
+  return { output, nodes, metadata }
 }
 
 const objectRecord = (value: unknown): value is Record<string, unknown> =>
@@ -323,7 +362,7 @@ function sessionListRow(raw: unknown): Record<string, unknown> {
   }
 }
 
-function historySlotDisplay(raw: Record<string, unknown>): Record<string, unknown> {
+function historySlotDisplay(raw: Record<string, unknown>, verifiedRow: boolean): Record<string, unknown> {
   // The legacy entries adapter and forwarded append events can carry physical
   // SDK slots, including model-only summaries and replacement context.
   const { type, id, parentId, timestamp } = raw
@@ -332,7 +371,11 @@ function historySlotDisplay(raw: Record<string, unknown>): Record<string, unknow
     return boundary ? { type: '_pion_omitted' } : raw
   }
   const slot = { type, id, parentId: parentId === null ? null : stringField(parentId), timestamp }
-  if (boundary) return slot
+  if (boundary) {
+    if (!verifiedRow || typeof raw.summary !== 'string') return slot
+    return type === 'branch_summary' ? { ...slot, summary: raw.summary }
+      : { ...slot, summary: raw.summary, firstKeptEntryId: stringField(raw.firstKeptEntryId), tokensBefore: numberField(raw.tokensBefore) }
+  }
   if (type === 'context_edit') return { ...slot, targetId: stringField(raw.targetId) }
   if (type === 'message' && objectRecord(raw.message)) {
     const message = raw.message

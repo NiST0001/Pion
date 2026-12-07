@@ -17,21 +17,23 @@ fn chunk(request: &HistoryRequest, revision: &str, prefix: u64, offset: u64, nex
 fn stages_chunks_and_commits_once_with_local_full_index() {
     let mut browser = browser();
     let first = browser.begin(HistoryAction::Latest, 1).unwrap();
-    assert_eq!(first.params["limit"], 200);
+    assert!(first.params["limit"].is_null());
+    assert_eq!(first.params["context"], true);
     for mode in [crate::agent_wire::AgentMode::ReadOnly, crate::agent_wire::AgentMode::Interactive] {
         assert!(crate::agent_wire::validate_request(mode, first.method, &first.params).is_ok());
     }
-    assert!(!browser.receive(chunk(&first, "r1", 0, 0, 200, 230)));
+    assert!(!browser.receive(chunk(&first, "r1", 0, 0, 220, 230)));
     assert!(browser.entries().is_empty());
     assert!(browser.pending());
     assert!(browser.has_continuation());
     let next = browser.load_continuation(2).unwrap();
     assert_eq!(next.params["transfer"]["snapshotId"], "history-11111111-1111-4111-8111-111111111111");
-    assert_eq!(next.params["transfer"]["offset"], 200);
+    assert_eq!(next.params["transfer"]["offset"], 220);
+    assert!(next.params.get("context").is_none());
     for mode in [crate::agent_wire::AgentMode::ReadOnly, crate::agent_wire::AgentMode::Interactive] {
         assert!(crate::agent_wire::validate_request(mode, next.method, &next.params).is_ok());
     }
-    assert!(browser.receive(chunk(&next, "r1", 0, 200, 230, 230)));
+    assert!(browser.receive(chunk(&next, "r1", 0, 220, 230, 230)));
     assert_eq!(browser.entries().len(), 230);
     assert_eq!(browser.cursor().unwrap().start, 0);
     assert_eq!(browser.cursor().unwrap().end, 230);
@@ -40,6 +42,102 @@ fn stages_chunks_and_commits_once_with_local_full_index() {
     assert!(!browser.needs_index());
     assert!(!browser.pending());
 }
+fn context(request: &HistoryRequest) -> Response {
+    let mut response = chunk(request, "r1", 0, 0, 0, 5);
+    let value = response.result.as_mut().unwrap();
+    value["context"] = json!(true);
+    value["page"]["total"] = json!(2);
+    value["page"]["end"] = json!(2);
+    value["page"]["entries"] = json!([
+        {"type":"compaction","id":"compact","parentId":"entry-0","timestamp":"1970-01-01T00:00:00Z","summary":"Exact SDK summary"},
+        {"type":"message","id":"entry-4","message":{"role":"user","content":"preview body"}}
+    ]);
+    response
+}
+
+#[test]
+fn context_is_display_only_and_the_original_root_commits_the_same_snapshot() {
+    let mut b = browser();
+    let root = b.begin(HistoryAction::Latest, 10).unwrap();
+    let mut work = b.take_response_work();
+    assert!(!work.receive(context(&root)));
+    assert!(b.adopt_context_preview(root.ticket, &work));
+    assert!(b.accepts_work(root.ticket));
+    assert!(b.is_context_preview());
+    assert!(b.context_user_anchor("entry-4"));
+    assert!(!b.context_user_anchor("compact"));
+    assert!(!b.context_user_anchor("entry-0"));
+    assert_eq!(b.entries()[0].role, Role::Compaction);
+    assert_eq!(b.entries()[0].text, "Exact SDK summary");
+    assert!(b.message_time(&b.entries()[0].id).is_none());
+    assert!(b.message_time(&b.entries()[1].id).unwrap().timestamp.is_none());
+    assert!(!b.loaded() && !b.has_complete_cache());
+    assert!(b.completed_read_ticket().is_none() && b.index().is_none());
+    assert_eq!(b.cursor().map(|cursor| (cursor.start, cursor.end, cursor.total)), Some((0, 2, 2)));
+    assert_eq!(b.source_revision(), Some("r1"));
+    assert_eq!(b.source_total(), Some(5));
+    assert!(b.physical_position("entry-4").is_none());
+
+    let first = work.load_continuation(11).unwrap();
+    assert_eq!(first.params["sourceRevision"], "r1");
+    assert_eq!(first.params["transfer"], json!({"snapshotId":"history-11111111-1111-4111-8111-111111111111",
+        "offset":0,"baseRevision":null}));
+    assert!(!work.receive(chunk(&first, "r1", 0, 0, 4, 5)));
+    assert_eq!(work.entries(), b.entries());
+    let last = work.load_continuation(12).unwrap();
+    assert!(work.receive(chunk(&last, "r1", 0, 4, 5, 5)));
+    assert!(work.loaded() && work.has_complete_cache());
+    assert!(!work.is_context_preview());
+    assert_eq!(work.source_total(), b.source_total());
+    assert_eq!(work.source_revision(), b.source_revision());
+    assert_eq!(work.completed_read_ticket(), Some(root.ticket));
+    assert_eq!(work.index_ticket(), Some(root.ticket));
+    assert_eq!(work.physical_position("entry-4"), Some(4));
+    work.set_active(false);
+    work.activate(1, 3).unwrap();
+    let refresh = work.begin(HistoryAction::Latest, 13).unwrap();
+    assert!(refresh.params.get("context").is_none());
+    assert_eq!(work.entries().len(), 5);
+}
+
+#[test]
+fn context_suffix_failure_keeps_rows_and_allows_a_fresh_read() {
+    let mut b = browser();
+    let root = b.begin(HistoryAction::Latest, 1).unwrap();
+    assert!(!b.receive(context(&root)));
+    let next = b.load_continuation(2).unwrap();
+    let mut different = chunk(&next, "r1", 0, 0, 5, 5);
+    different.result.as_mut().unwrap()["transfer"]["snapshotId"] =
+        json!("history-22222222-2222-4222-8222-222222222222");
+    assert!(!b.receive(different));
+    assert_eq!(b.error(), Some("history snapshot changed"));
+    assert!(b.context_user_anchor("entry-4") && !b.pending());
+    assert!(b.completed_read_ticket().is_none());
+    let retry = b.begin(HistoryAction::Latest, 3).unwrap();
+    assert!(retry.params.get("context").is_none());
+    assert_eq!(retry.params["transfer"], json!({"snapshotId":null,"offset":0,"baseRevision":null}));
+    assert!(b.receive(chunk(&retry, "r2", 0, 0, 5, 5)));
+    assert!(!b.is_context_preview());
+    assert_eq!(b.completed_read_ticket(), Some(3));
+}
+
+#[test]
+fn context_rejects_wrong_receipts_and_old_selection_publications() {
+    let mut b = browser();
+    let root = b.begin(HistoryAction::Latest, 1).unwrap();
+    let mut malformed = context(&root);
+    malformed.result.as_mut().unwrap()["transfer"]["next"] = json!(2);
+    assert!(!b.receive(malformed));
+    assert!(!b.is_context_preview() && !b.has_continuation());
+    let root = b.begin(HistoryAction::Latest, 2).unwrap();
+    let mut work = b.take_response_work();
+    assert!(!work.receive(context(&root)));
+    b.set_active(false);
+    b.activate(1, 3).unwrap();
+    assert!(!b.adopt_context_preview(2, &work));
+    assert!(!b.is_context_preview());
+}
+
 #[test]
 fn confirmed_unsent_root_preserves_the_verified_prefix() {
     let mut browser = browser();

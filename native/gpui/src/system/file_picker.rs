@@ -1,13 +1,13 @@
 use std::{
     cell::RefCell,
-    future::Future,
+    future::{Future, poll_fn},
     path::PathBuf,
     pin::Pin,
     rc::Rc,
     task::{Context, Poll},
 };
 
-use gpui::{App, ForegroundExecutor, PathPromptOptions};
+use gpui::{App, PathPromptOptions};
 
 pub type Picker = Rc<RefCell<LocalFilePicker>>;
 
@@ -52,20 +52,21 @@ impl LocalFilePicker {
             return None;
         }
         let id = self.next_id.checked_add(1)?;
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
+        let mut receiver = cx.prompt_for_paths(PathPromptOptions {
             files: !directory,
             directories: directory,
             multiple: !directory,
             prompt: Some(if directory { "选择项目目录" } else { "选择文件" }.into()),
         });
-        self.install(id, Box::pin(async move {
-            match receiver.await {
+        // Keep the original receiver in the request even when its reply is unknown.
+        self.install(id, Box::pin(poll_fn(move |cx| {
+            Pin::new(&mut receiver).poll(cx).map(|reply| match reply {
                 Ok(Ok(Some(paths))) => PickerOutcome::Selected(paths),
                 Ok(Ok(None)) => PickerOutcome::Cancelled,
                 Ok(Err(error)) => PickerOutcome::Unknown(format!("file picker failed: {error:?}")),
                 Err(error) => PickerOutcome::Unknown(format!("file picker response lost: {error:?}")),
-            }
-        }))
+            })
+        })))
     }
 
     fn install(&mut self, id: u64, future: PickerFuture) -> Option<u64> {
@@ -122,7 +123,7 @@ impl LocalFilePicker {
     }
 
     /// Retire UI admission without cancelling or dropping the original request.
-    /// App shutdown continues polling this same future through finish_blocking.
+    /// App shutdown takes over polling this same future through `finish`.
     pub fn begin_close(&mut self) {
         self.closing = true;
     }
@@ -137,25 +138,36 @@ impl LocalFilePicker {
     }
 }
 
-pub fn finish_blocking(picker: &Picker, executor: &ForegroundExecutor) -> Result<(), String> {
+/// The single App shutdown task takes over from the retired UI poller.
+pub async fn finish(picker: &Picker) -> Result<(), String> {
     let id = {
         let mut picker = picker.borrow_mut();
         picker.begin_close();
         picker.request.as_ref().map(|request| request.id)
     };
-    if let Some(id) = id {
-        executor.block_on(std::future::poll_fn(|cx| picker.borrow_mut().poll(id, cx, true)));
-        if let Some(PickerOutcome::Unknown(error)) = picker.borrow().outcome(id) {
-            return Err(error);
+    let Some(id) = id else { return Ok(()); };
+    poll_fn(|cx| picker.borrow_mut().poll(id, cx, true)).await;
+
+    let mut picker = picker.borrow_mut();
+    match picker.request.as_ref().filter(|request| request.id == id)
+        .and_then(|request| request.outcome.as_ref())
+    {
+        Some(PickerOutcome::Selected(_) | PickerOutcome::Cancelled) => {
+            picker.request = None;
+            Ok(())
         }
+        Some(PickerOutcome::Unknown(error)) => Err(error.clone()),
+        None => Err("file picker shutdown receipt missing for the original request".into()),
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{sync::Arc, task::{Wake, Waker}};
+    use std::{
+        sync::{Arc, atomic::{AtomicUsize, Ordering}},
+        task::{Wake, Waker},
+    };
 
     struct Noop;
     impl Wake for Noop {
@@ -179,44 +191,97 @@ mod tests {
         assert!(picker.start_with_future(Box::pin(async { PickerOutcome::Cancelled })).is_none());
     }
 
-    #[test]
-    fn retired_ui_keeps_original_future_until_actual_completion() {
-        let outcome = Rc::new(RefCell::new(None));
-        let original = outcome.clone();
-        let mut picker = LocalFilePicker::default();
-        let id = picker.start_with_future(Box::pin(std::future::poll_fn(move |_| {
-            original.borrow_mut().take().map_or(Poll::Pending, Poll::Ready)
-        }))).unwrap();
-        let waker = Waker::from(Arc::new(Noop));
-        let mut cx = Context::from_waker(&waker);
-        picker.begin_close();
-        assert!(picker.closing());
-        assert_eq!(picker.phase(id), Some(PickerPhase::Waiting));
-        assert!(picker.poll(id, &mut cx, true).is_pending());
-        assert!(picker.start_with_future(Box::pin(async { PickerOutcome::Cancelled })).is_none());
-        *outcome.borrow_mut() = Some(PickerOutcome::Selected(vec![PathBuf::from("original.png")]));
-        // UI polling is retired, while the app-quit barrier retains the same request.
-        assert!(picker.poll(id, &mut cx, false).is_ready());
-        assert_eq!(picker.phase(id), Some(PickerPhase::Waiting));
-        assert!(picker.poll(id, &mut cx, true).is_ready());
-        assert_eq!(picker.outcome(id), Some(PickerOutcome::Selected(vec![PathBuf::from("original.png")])));
-        assert!(!picker.is_pending());
-        assert!(picker.start_with_future(Box::pin(async { PickerOutcome::Cancelled })).is_none());
+    #[derive(Default)]
+    struct Reply {
+        outcome: Option<PickerOutcome>,
+        waker: Option<Waker>,
+        polls: usize,
+        completed: bool,
+        dropped: bool,
+    }
+
+    struct ControlledFuture(Rc<RefCell<Reply>>);
+
+    impl Future for ControlledFuture {
+        type Output = PickerOutcome;
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<PickerOutcome> {
+            let mut reply = self.0.borrow_mut();
+            assert!(!reply.completed, "repolled the settled source");
+            reply.polls += 1;
+            if let Some(outcome) = reply.outcome.take() {
+                reply.completed = true;
+                Poll::Ready(outcome)
+            } else {
+                reply.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
+
+    impl Drop for ControlledFuture {
+        fn drop(&mut self) {
+            self.0.borrow_mut().dropped = true;
+        }
+    }
+
+    #[derive(Default)]
+    struct WakeCount(AtomicUsize);
+    impl Wake for WakeCount {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     #[test]
-    fn retired_unknown_keeps_original_request_and_never_repolls_it() {
-        let mut picker = LocalFilePicker::default();
-        let id = picker.start_with_future(Box::pin(async { PickerOutcome::Unknown("lost".into()) })).unwrap();
-        picker.begin_close();
-        let waker = Waker::from(Arc::new(Noop));
-        let mut cx = Context::from_waker(&waker);
-        assert!(picker.poll(id, &mut cx, true).is_ready());
-        assert!(picker.poll(id, &mut cx, true).is_ready());
-        assert_eq!(picker.request.as_ref().map(|request| request.id), Some(id));
-        assert_eq!(picker.phase(id), Some(PickerPhase::Unconfirmed));
-        assert!(picker.is_busy());
-        assert!(picker.start_with_future(Box::pin(async { PickerOutcome::Cancelled })).is_none());
+    fn finish_takes_over_original_request_and_releases_only_positive_receipts() {
+        for (outcome, receipt) in [
+            (PickerOutcome::Selected(vec![PathBuf::from("original.png")]), Ok(())),
+            (PickerOutcome::Cancelled, Ok(())),
+            (PickerOutcome::Unknown("lost".into()), Err("lost".to_owned())),
+        ] {
+            let picker = Picker::default();
+            let reply = Rc::new(RefCell::new(Reply::default()));
+            let id = picker.borrow_mut().start_with_future(Box::pin(ControlledFuture(reply.clone()))).unwrap();
+            let ui_waker = Waker::from(Arc::new(Noop));
+            let mut ui_cx = Context::from_waker(&ui_waker);
+            assert!(picker.borrow_mut().poll(id, &mut ui_cx, false).is_pending());
+            picker.borrow_mut().begin_close();
+
+            let wakes = Arc::new(WakeCount::default());
+            let shutdown_waker = Waker::from(wakes.clone());
+            let mut shutdown_cx = Context::from_waker(&shutdown_waker);
+            let mut closing = std::pin::pin!(finish(&picker));
+            assert!(closing.as_mut().poll(&mut shutdown_cx).is_pending());
+            assert_eq!(picker.borrow().phase(id), Some(PickerPhase::Waiting));
+            assert!(picker.borrow_mut().poll(id, &mut ui_cx, false).is_ready());
+            assert!(picker.borrow_mut().poll(id + 1, &mut ui_cx, true).is_ready());
+            assert_eq!(reply.borrow().polls, 2);
+            assert!(!reply.borrow().dropped);
+
+            let wake = {
+                let mut reply = reply.borrow_mut();
+                reply.outcome = Some(outcome);
+                reply.waker.take().unwrap()
+            };
+            wake.wake();
+            assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
+            assert_eq!(closing.as_mut().poll(&mut shutdown_cx), Poll::Ready(receipt.clone()));
+            if receipt.is_ok() {
+                assert_eq!(picker.borrow().phase(id), None);
+                assert!(!picker.borrow().is_busy());
+                assert!(reply.borrow().dropped);
+            } else {
+                assert_eq!(picker.borrow().phase(id), Some(PickerPhase::Unconfirmed));
+                assert!(picker.borrow().is_busy());
+                assert!(!reply.borrow().dropped);
+            }
+            assert!(picker.borrow_mut().poll(id, &mut ui_cx, true).is_ready());
+            assert_eq!(std::pin::pin!(finish(&picker)).poll(&mut shutdown_cx), Poll::Ready(receipt));
+            assert_eq!(reply.borrow().polls, 3);
+            assert_eq!(picker.borrow().next_id, id);
+            assert!(picker.borrow_mut().start_with_future(Box::pin(async { PickerOutcome::Cancelled })).is_none());
+        }
     }
 
     #[test]

@@ -78,12 +78,11 @@ export interface HistoryLiveIndex {
 }
 
 /** Scope and lineage are checked against the same snapshot as the page. */
-export function indexHistoryLiveEvidence(all: readonly FileEntry[], branch: readonly SessionEntry[],
-  target: NativeHistoryTarget): HistoryLiveIndex {
-  const positions = new Map<string, number>()
-  branch.forEach((entry, position) => positions.set(entry.id, position))
+export function* scanHistoryLiveEvidence(all: readonly FileEntry[], branch: readonly SessionEntry[],
+  target: NativeHistoryTarget, positions: ReadonlyMap<string, number>): Generator<void, HistoryLiveIndex> {
   const sdk = new Map<string, OrderedSdkEvidence>()
   for (const entry of all) {
+    yield
     if (entry.type === 'message' && !sdk.has(entry.id)) {
       sdk.set(entry.id, { entryId: entry.id, position: positions.get(entry.id) ?? null, order: sdk.size })
     }
@@ -95,21 +94,23 @@ export function indexHistoryLiveEvidence(all: readonly FileEntry[], branch: read
   const claim = (map: Map<string, string | null>, from: string, to: string) => {
     map.set(from, map.has(from) && map.get(from) !== to ? null : to)
   }
-  branch.forEach((entry, receiptPosition) => {
-    if (entry.type !== 'custom' || entry.customType !== PION_MESSAGE_IDENTITY_TYPE) return
+  for (const [receiptPosition, entry] of branch.entries()) {
+    yield
+    if (entry.type !== 'custom' || entry.customType !== PION_MESSAGE_IDENTITY_TYPE) continue
     const data = parseMessageIdentity(entry.data)
     if (!data || data.cwd !== target.cwd || data.sessionPath !== target.sessionPath || data.sessionId !== target.sessionId
-      || !data.inputId.startsWith(`${data.runtimeId}:message:`)) return
+      || !data.inputId.startsWith(`${data.runtimeId}:message:`)) continue
     const position = positions.get(data.entryId)
-    if (position === undefined || position >= receiptPosition) return
+    if (position === undefined || position >= receiptPosition) continue
     const message = branch[position]
-    if (message?.type !== 'message' || message.message.role !== data.role) return
+    if (message?.type !== 'message' || message.message.role !== data.role) continue
     claim(byInput, data.inputId, data.entryId)
     claim(byEntry, data.entryId, data.inputId)
-  })
+  }
   const inputs = new Map<string, OrderedInputEvidence>()
   const pagePositions = new Map<number, OrderedInputEvidence>()
   for (const [inputId, entryId] of byInput) {
+    yield
     if (entryId === null || byEntry.get(entryId) !== inputId) continue
     const position = positions.get(entryId)!
     const match = { entryId, inputId, position, order: inputs.size }

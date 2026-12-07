@@ -264,19 +264,12 @@ impl BackendAuth {
         let opener_busy = self.busy(Request::OpenLink);
         let action_busy = self.busy(Request::Reply) || self.busy(Request::Cancel);
         if self.can_read() { add(AuthAction::Refresh, "刷新认证状态".into()); }
-        if !self.flights.is_empty() { text.push_str("\n正在等待认证请求回执…"); }
         // A push describes host work, not settlement of the mutation RPC.
         if self.busy(Request::Prepare) { return Some((text, actions)); }
         if let Some(s) = &self.snapshot {
             if s.availability != "available" {
                 text.push_str("\n当前后端未开放认证。");
             } else if s.actual_pending || opener_busy {
-                let status = if s.phase == "cancelling" || s.phase == "cancelled" {
-                    "已请求取消，等待真实操作收口。"
-                } else if s.revision.is_some() && s.phase == "waiting" && self.operation().is_some() && s.auth_type.is_none() {
-                    "正在登出；请等待操作收口。"
-                } else { "认证操作进行中；可手动刷新进度。" };
-                text.push_str(&format!("\n{status}"));
                 let login = matches!(s.auth_type.as_deref(), Some("oauth" | "api_key")) && self.operation().is_some();
                 let waiting = login && s.actual_pending && s.phase == "waiting";
                 if login && s.actual_pending && !self.busy(Request::Cancel)
@@ -318,9 +311,9 @@ impl BackendAuth {
                 }
             } else {
                 text.push_str(match s.phase.as_str() {
-                    "completed" => "\n认证操作已收口。",
+                    "completed" => "\n认证操作已完成。",
                     "failed" => "\n认证操作失败。",
-                    "cancelled" => "\n取消请求已收口；凭据状态请手动刷新确认。",
+                    "cancelled" => "\n凭据状态请手动刷新确认。",
                     _ => "",
                 });
                 if !action_busy && !read_busy && self.notice != UNKNOWN {
@@ -340,7 +333,6 @@ impl BackendAuth {
                         }
                         page_controls(start, total, &mut add);
                     } else {
-                        text.push_str("\n提供商目录尚未准备。读取状态不会初始化目录。");
                         add(AuthAction::Prepare, "准备认证目录…".into());
                     }
                 }
@@ -672,6 +664,7 @@ mod tests {
         assert!(!auth.visible());
         assert_eq!(auth.snapshot.as_ref().unwrap().phase, "completed");
         auth.visible = true;
+        assert!(auth.controls().unwrap().0.contains("\n认证操作已完成。"));
         assert_eq!(auth.act(old, AuthAction::Cancel), Err(STALE));
     }
 
@@ -793,6 +786,8 @@ mod tests {
         event(&mut auth, 7, text_state(1, CHALLENGE, false));
         let first = auth.text.clone().unwrap();
         let ticket = preload(&mut auth, Request::Read, json!({}));
+        assert_eq!(auth.controls().unwrap().0, "提供商认证 · 全局");
+        assert!(!offered(&auth, AuthAction::Refresh));
         assert_eq!(auth.text.as_ref(), Some(&first));
         assert_eq!(auth.submit_text_with(&first, String::new(), |_, _| panic!("dispatch during refresh")), Err(REFRESHING));
         auth.receive(&Response { connection_epoch: 7, ticket, id: 1,
@@ -821,6 +816,10 @@ mod tests {
         assert_eq!(auth.submit_text_with(&replacement, String::new(), |_, _| panic!("cancelled dispatch")), Err(STALE));
         auth.owner_event(&OwnerEvent::Rejected { ticket: cancel });
         assert_ne!(auth.text.as_ref().unwrap(), &replacement);
+        let mut cancelled = state("cancelled", false);
+        cancelled["revision"] = json!(5);
+        event(&mut auth, 7, cancelled);
+        assert!(auth.controls().unwrap().0.contains("凭据状态请手动刷新确认。"));
     }
 
     #[test]

@@ -460,13 +460,15 @@ describe('native P4 models explicit existing-service domain', () => {
     let entered!: () => void
     const enteredPromise = new Promise<void>(resolve => { entered = resolve })
     const actual = new Promise<void>(resolve => { finish = resolve })
-    vi.mocked(h.lease.setThinking).mockImplementation(() => { entered(); return actual })
+    vi.mocked(h.lease.setThinking).mockImplementation(async level => { entered(); await actual; h.metadata.thinking = level })
     const call = h.run('resolveCommand', args)
     await enteredPromise
     expect(() => h.domain.execute('resolveCommand', args, h.ctx)).toThrow('pending')
+    expect(() => h.domain.execute('snapshot', {}, h.ctx)).toThrow('pending')
+    expect(() => h.domain.execute('setThinking', { backendId: 'backend-a', level: 'high' }, h.ctx)).toThrow('pending')
     expect(() => h.domain.execute('setModel', { backendId: 'backend-a', ...h.identity }, h.ctx)).toThrow('pending')
     finish()
-    await call
+    await expect(call).resolves.toMatchObject({ backendId: 'backend-a', thinking: 'high' })
     expect(h.lease.setThinking).toHaveBeenCalledExactlyOnceWith('high')
     expect(h.lease.setModel).not.toHaveBeenCalled()
     expect(h.ports.setSubagentSettings).not.toHaveBeenCalled()
@@ -475,6 +477,19 @@ describe('native P4 models explicit existing-service domain', () => {
     h.metadata.thinkingLevels = ['off']
     await expect(h.run('resolveCommand', { ...args, snapshotId: fresh.pagination.snapshotId })).rejects.toThrow('unavailable')
     expect(h.lease.setThinking).toHaveBeenCalledTimes(1)
+  })
+  it('retains the original page when a thinking readback does not confirm the requested level', async () => {
+    const h = harness()
+    const before = await h.run('snapshot') as NativeP4ModelsSnapshot
+    expect(() => parseNativeP4ModelsArgs('setThinking', { backendId: h.lease.backendId, level: -1 })).toThrow()
+    vi.mocked(h.lease.read).mockResolvedValueOnce({ ...h.metadata, thinkingLevels: undefined as never })
+    await expect(h.run('setThinking', { backendId: h.lease.backendId, level: 'high' })).rejects.toThrow('unavailable')
+    expect(h.lease.setThinking).not.toHaveBeenCalled()
+    // The setter settles but the live client still reports "off".
+    await expect(h.run('setThinking', { backendId: h.lease.backendId, level: 'high' })).rejects.toThrow('receipt mismatch')
+    const { snapshotId, provider, providerOffset, modelOffset } = before.pagination
+    await expect(h.run('pageSnapshot', { snapshotId, provider, providerOffset, modelOffset })).resolves.toEqual(before)
+    expect(h.lease.setThinking).toHaveBeenCalledExactlyOnceWith('high')
   })
   it('keeps cold commands dormant and rechecks the captured lease after metadata reads', async () => {
     const cold = harness()

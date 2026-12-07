@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createNativeP4GitDomain, type NativeP4GitPorts } from '../../../../src/host/native/business/git'
-import { parseNativeP4GitArgs } from '../../../../src/shared/desktop-protocol/native-p4-git'
+import { NATIVE_GIT_CONFLICT_JSON_BYTES, NATIVE_GIT_CONFLICT_TEXT_BYTES, parseNativeP4GitArgs } from '../../../../src/shared/desktop-protocol/native-p4-git'
+import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
 import type { NativeBusinessContext } from '../../../../src/host/native/business/types'
 import type { GitFileDiff, GitWorkspaceSnapshot } from '../../../../src/shared/types'
 import type { GitCommitTreePage } from '../../../../src/shared/git-commit-tree'
@@ -17,9 +18,9 @@ function fixture() {
     binary: false, additions: 1, deletions: 0, selectable: true, rawPatch: 'PRIVATE FULL PATCH',
     hunks: [{ id: 'h1', header: '@@ -0,0 +1 @@', oldStart: 0, oldLines: 0, newStart: 1, newLines: 1,
       lines: [{ id: 'l1', kind: 'add', newLine: 1, text: 'hello' }] }] }
-  const page: GitCommitTreePage = { root: cwd, revision: 'refs-real', head: 'abc', currentBranch: 'main',
+  const page: GitCommitTreePage = { root: cwd, revision: 'a'.repeat(64), head: 'abc', currentBranch: 'main',
     commits: [{ hash: 'abc', parents: [], subject: 'first', author: 'person', authoredAt: '2026-01-01' }], refs: [],
-    nextCursor: { revision: 'refs-real', offset: 1 } }
+    nextCursor: { revision: 'a'.repeat(64), offset: 1 } }
   const ports = {
     assertOfflineReads: vi.fn(() => {}),
     git: { getStatus: vi.fn(async () => status), getDiff: vi.fn(async () => diff), getCommitTree: vi.fn(async () => page) },
@@ -35,7 +36,8 @@ describe('native P4 Git owner-bound review domain', () => {
   it('constructs without reads and advertises strict confirmed mutation operations', () => {
     const { ports, domain } = fixture()
     expect(domain.domain).toBe('git')
-    expect(domain.operations).toEqual(['status', 'diff', 'history', 'worktrees', 'stage', 'unstage', 'commit', 'discard', 'createWorktree', 'deleteWorktree', 'applySelection'])
+    expect(domain.operations).toEqual(['status', 'diff', 'history', 'worktrees', 'stage', 'unstage', 'commit', 'discard',
+      'createWorktree', 'deleteWorktree', 'renameBranch', 'applySelection', 'readConflict', 'resolveConflict', 'continueOperation', 'abortOperation'])
     expect(ports.captureSource).not.toHaveBeenCalled()
     for (const op of ['commit', 'stage', 'discard', 'worktree.delete', 'fetch']) {
       expect(() => domain.parse(op, {})).toThrow()
@@ -85,6 +87,106 @@ describe('native P4 Git owner-bound review domain', () => {
     expect(() => parseNativeP4GitArgs('history', { cursor: { revision: 'r', offset: 1, extra: true } })).toThrow()
     expect(() => parseNativeP4GitArgs('history', { cursor: { revision: 'r', offset: -1 } })).toThrow()
     expect(() => parseNativeP4GitArgs('status', { cwd })).toThrow()
+  })
+  it('parses exact conflict intents without altering UTF-8 content', () => {
+    const snap = { root: cwd, snapshotId: 's', stamp: 'stamp', revision: 'r' }
+    const flags = { confirmed: true, sideEffectsConfirmed: true }
+    const read = { ...snap, path: 'a.ts' }
+    const edit = { ...read, ...flags, strategy: 'content', reviewReceipt: 'current-preview' }
+    expect(() => parseNativeP4GitArgs('resolveConflict', { ...edit, content: '', reviewReceipt: null })).toThrow()
+    for (const content of ['', '🙂\r\n你好\n']) {
+      expect(parseNativeP4GitArgs('resolveConflict', { ...edit, content })).toEqual({ ...edit, content })
+    }
+    for (const content of [null, '\0', '\ud800', '🙂'.repeat(NATIVE_GIT_CONFLICT_TEXT_BYTES / 4 + 1)]) {
+      expect(() => parseNativeP4GitArgs('resolveConflict', { ...edit, content })).toThrow()
+    }
+    expect(() => parseNativeP4GitArgs('resolveConflict', { ...edit, strategy: 'ours', content: '' })).toThrow()
+    expect(() => parseNativeP4GitArgs('readConflict', { ...read, path: '../a.ts' })).toThrow()
+    for (const op of ['continueOperation', 'abortOperation']) {
+      expect(parseNativeP4GitArgs(op, { ...snap, ...flags })).toEqual({ ...snap, ...flags })
+      expect(() => parseNativeP4GitArgs(op, { ...snap, ...flags, path: 'a.ts' })).toThrow()
+      expect(() => parseNativeP4GitArgs(op, { ...snap, ...flags, sideEffectsConfirmed: false })).toThrow()
+    }
+  })
+  it('bounds conflict preview including G1 escaping, preserves empty/missing and blocks manual edits when clipped or binary', async () => {
+    const f = fixture()
+    f.status.files[0].conflicted = true; f.status.operation = 'merge'; f.status.conflictCount = 1
+    const path = 'a.ts'
+    const stages = { base: false, ours: true, theirs: true }
+    const stageModes = { base: null, ours: '100644', theirs: '100755' } as const
+    const readConflict = vi.fn<NonNullable<NativeP4GitPorts['readConflict']>>().mockResolvedValue({
+      path, stages, stageModes, binary: false, truncated: false, ours: `${'🙂'.repeat(8191)}a🙂`, theirs: '\u0001'.repeat(32768), working: ''
+    })
+    const mutateConflict = vi.fn<NonNullable<NativeP4GitPorts['mutateConflict']>>()
+    const domain = createNativeP4GitDomain({ ...f.ports, readConflict, mutateConflict, mutationsAvailable: () => true })
+    const snap = { root: cwd, snapshotId: f.status.snapshotId, stamp: 'dev:ino', revision: 'source-real', path }
+    const edit = { ...snap, confirmed: true, sideEffectsConfirmed: true, strategy: 'content', content: '', reviewReceipt: 'guessed' }
+    await domain.execute('status', {}, f.ctx)
+    await expect(domain.execute('readConflict', { ...snap, root: '/wrong' }, f.ctx)).rejects.toThrow('review stale')
+    expect(readConflict).not.toHaveBeenCalled()
+    const payload = await domain.execute('readConflict', snap, f.ctx)
+    expect(payload).toMatchObject({ ...snap, base: null, ours: `${'🙂'.repeat(8191)}a`, working: '', truncated: true })
+    expect(Buffer.byteLength(JSON.stringify(payload))).toBeLessThanOrEqual(NATIVE_GIT_CONFLICT_JSON_BYTES)
+    const message = { kind: 'response', id: 1, ok: true, value: { domain: 'git', operation: 'readConflict', payload } }
+    expect(nativeDisplayPayload(message, 'business.git.readConflict')).toEqual(message)
+    await expect(domain.execute('resolveConflict', edit, f.ctx)).rejects.toThrow('complete text')
+    await domain.execute('status', {}, f.ctx)
+    const specialModes = { ...stageModes, ours: '160000', theirs: '120000' } as const
+    readConflict.mockResolvedValueOnce({ path, stages, stageModes: specialModes, binary: true, truncated: false })
+    await expect(domain.execute('readConflict', snap, f.ctx)).resolves.toMatchObject({ binary: true, truncated: false,
+      stageModes: specialModes, base: null, ours: null, theirs: null, working: null, reviewReceipt: null })
+    await expect(domain.execute('resolveConflict', edit, f.ctx)).rejects.toThrow('complete text')
+    expect(mutateConflict).not.toHaveBeenCalled()
+    await domain.execute('status', {}, f.ctx)
+    readConflict.mockResolvedValue({ path, stages, stageModes, binary: false, truncated: false, ours: '', theirs: '', working: '' })
+    const first = await domain.execute('readConflict', snap, f.ctx) as { reviewReceipt: string }
+    const second = await domain.execute('readConflict', snap, f.ctx) as { reviewReceipt: string }
+    expect(first.reviewReceipt).toEqual(expect.any(String))
+    expect(second.reviewReceipt).not.toBe(first.reviewReceipt)
+    const secondReply = { ...message, value: { ...message.value, payload: second } }
+    expect(nativeDisplayPayload(secondReply, 'business.git.readConflict')).toEqual(secondReply)
+    await expect(domain.execute('resolveConflict', { ...edit, reviewReceipt: first.reviewReceipt }, f.ctx)).rejects.toThrow('complete text')
+    await expect(domain.execute('resolveConflict', { ...edit, reviewReceipt: second.reviewReceipt }, f.ctx)).rejects.toThrow('review stale')
+    await domain.execute('status', {}, f.ctx)
+    const current = await domain.execute('readConflict', snap, f.ctx) as { reviewReceipt: string }
+    mutateConflict.mockResolvedValueOnce({ outcome: 'completed-review-unavailable' })
+    const apply = { ...edit, reviewReceipt: current.reviewReceipt }
+    await expect(domain.execute('resolveConflict', apply, f.ctx)).resolves.toEqual({ outcome: 'completed-review-unavailable', changed: null, refreshRequired: true })
+    await expect(domain.execute('resolveConflict', apply, f.ctx)).rejects.toThrow('review stale')
+    expect(mutateConflict).toHaveBeenCalledTimes(1)
+    await domain.execute('status', {}, f.ctx)
+    const cleanupPreview = await domain.execute('readConflict', snap, f.ctx) as { reviewReceipt: string }
+    mutateConflict.mockResolvedValueOnce({ outcome: 'temporary-cleanup-unconfirmed' })
+    await expect(domain.execute('resolveConflict', { ...edit, reviewReceipt: cleanupPreview.reviewReceipt }, f.ctx))
+      .resolves.toEqual({ outcome: 'temporary-cleanup-unconfirmed', changed: null, refreshRequired: true })
+  })
+  it('rechecks the original service snapshot before refreshing and retires the old operation receipt', async () => {
+    const f = fixture()
+    f.status.operation = 'rebase'; f.status.conflictCount = 1
+    const after: GitWorkspaceSnapshot = { ...f.status, operation: 'none', snapshotId: 'after', conflictCount: 0, files: [] }
+    const publishConflictSnapshot = vi.fn()
+    const mutateConflict = vi.fn<NonNullable<NativeP4GitPorts['mutateConflict']>>().mockImplementation(async () => {
+      f.ports.git.getStatus.mockResolvedValue(after)
+      return { outcome: 'completed', snapshot: after }
+    })
+    const domain = createNativeP4GitDomain({ ...f.ports, mutateConflict, publishConflictSnapshot, mutationsAvailable: () => true })
+    const args = { root: cwd, snapshotId: f.status.snapshotId, stamp: 'dev:ino', revision: 'source-real', confirmed: true, sideEffectsConfirmed: true }
+    await domain.execute('status', {}, f.ctx)
+    await expect(domain.execute('continueOperation', args, f.ctx)).rejects.toThrow('Unresolved')
+    expect(mutateConflict).not.toHaveBeenCalled()
+    await domain.execute('status', {}, f.ctx)
+    await expect(domain.execute('abortOperation', args, f.ctx)).resolves.toEqual({ outcome: 'completed', changed: true, refreshRequired: true })
+    expect(mutateConflict).toHaveBeenCalledWith(cwd, { operation: 'abortOperation', active: 'rebase', args }, expect.any(Function))
+    expect(publishConflictSnapshot).toHaveBeenCalledExactlyOnceWith(after)
+    await expect(domain.execute('abortOperation', { ...args, snapshotId: 'after' }, f.ctx)).rejects.toThrow('review stale')
+    f.ports.git.getStatus.mockResolvedValue(f.status)
+    await domain.execute('status', {}, f.ctx)
+    mutateConflict.mockImplementationOnce(async () => {
+      f.ports.git.getStatus.mockRejectedValueOnce(new Error('post-write status unreadable'))
+      return { outcome: 'completed', snapshot: after }
+    })
+    await expect(domain.execute('abortOperation', args, f.ctx)).resolves.toEqual({ outcome: 'completed-review-unavailable', changed: null, refreshRequired: true })
+    expect(publishConflictSnapshot).toHaveBeenCalledTimes(1)
   })
   it('stays closed without an explicit offline runner capability proof', async () => {
     const { ports, ctx } = fixture()
@@ -168,14 +270,29 @@ describe('native P4 Git owner-bound review domain', () => {
       .mockResolvedValueOnce({ root: cwd, stamp: 'new-inode', revision: 'ignored-registration-changed' })
     await expect(domain.execute('worktrees', {}, ctx)).rejects.toThrow('source changed')
   })
-  it('forwards genuine history cursor and preserves service next revision/offset', async () => {
+  it('pages history from the original graph without reading the changed workspace or review snapshot', async () => {
     const { domain, ctx, ports, page } = fixture()
-    const cursor = { revision: 'refs-real', offset: 200 }
-    const result = await domain.execute('history', { cursor }, ctx)
-    expect(ports.git.getCommitTree).toHaveBeenCalledWith(cwd, cursor)
-    expect(result).toMatchObject({ page })
-    page.revision = 'refs-changed'
+    ports.captureSource.mockRejectedValue(new Error('Ignored build output changed during capture'))
+    ports.git.getStatus.mockRejectedValue(new Error('Dirty status changed'))
+    const cursor = { revision: page.revision, offset: 200 }
+    const history = { root: cwd, stamp: 'commit-tree', revision: page.revision, snapshotId: page.revision, page }
+    await expect(domain.execute('history', { cursor: null }, ctx)).resolves.toEqual(history)
+    await expect(domain.execute('history', { cursor }, ctx)).resolves.toEqual(history)
+    expect(ports.git.getCommitTree.mock.calls).toEqual([[cwd, undefined], [cwd, cursor]])
+    expect(ports.captureSource).not.toHaveBeenCalled()
+    expect(ports.git.getStatus).not.toHaveBeenCalled()
+    page.revision = 'b'.repeat(64)
     await expect(domain.execute('history', { cursor }, ctx)).rejects.toThrow('source changed')
+  })
+  it('rejects history for a different root or a retired selection', async () => {
+    const { domain, ctx, ports, page } = fixture()
+    ports.git.getCommitTree.mockResolvedValueOnce({ ...page, root: '/other' })
+    await expect(domain.execute('history', { cursor: null }, ctx)).rejects.toThrow('source changed')
+    ports.git.getCommitTree.mockImplementationOnce(async () => {
+      ctx.assertCurrent = () => { throw new Error('stale-owner') }
+      return page
+    })
+    await expect(domain.execute('history', { cursor: null }, ctx)).rejects.toThrow('stale-owner')
   })
   it('rejects worktree fallback/registration mismatch and subdirectory roots', async () => {
     const { domain, ctx, ports } = fixture()

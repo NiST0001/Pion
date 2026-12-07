@@ -1,7 +1,7 @@
 //! Plain-text bodies for the scoped command reading dialog.
 use super::Workspace;
 use crate::backend_chat::{Selection, TrustStatus};
-use crate::backend_commands::SessionStats;
+use crate::backend_commands::{CommandOutcome, SessionStats};
 use pion_native_dev::conversation_state::ConversationMode;
 use serde_json::Value;
 use std::fmt::Write as _;
@@ -55,6 +55,19 @@ pub(super) fn session_text(selection: &Selection, stats: &SessionStats) -> Strin
     ), name, id, cwd, path, stats.user_messages, stats.assistant_messages, stats.tool_calls,
         stats.tool_results, stats.total_messages, tokens.input, tokens.output, tokens.cache_read,
         tokens.cache_write, tokens.total, stats.cost)
+}
+
+/// Only a settled command can publish a result or recovery suggestion.
+pub(super) fn outcome_notice(outcome: &CommandOutcome) -> Option<String> {
+    Some(match outcome {
+        CommandOutcome::Name(name) => format!("会话名称：{}", metadata(name)),
+        CommandOutcome::Exported(path) => format!("已导出到：{}", metadata(path)),
+        CommandOutcome::NotSent => "无法执行此命令。".into(),
+        CommandOutcome::Unknown => "请检查实际结果后再执行此命令。".into(),
+        CommandOutcome::Unavailable => "此命令暂不可用。".into(),
+        CommandOutcome::Renamed | CommandOutcome::Compacted => return None,
+        _ => outcome.notice()?.into(),
+    })
 }
 
 fn exact(value: &Value, keys: &[&str]) -> bool {
@@ -136,6 +149,14 @@ pub(crate) fn diagnostics_text(payload: &Value) -> Option<String> {
     Some(text)
 }
 
+#[cfg(test)]
+#[test]
+fn slash_result_copy_distinguishes_output_from_recovery() {
+    assert_eq!(outcome_notice(&CommandOutcome::Name("散步".into())).as_deref(), Some("会话名称：散步"));
+    assert_eq!(outcome_notice(&CommandOutcome::Unknown).as_deref(), Some("请检查实际结果后再执行此命令。"));
+    assert!(outcome_notice(&CommandOutcome::Hotkeys).is_none()); // Rendered in the reading dialog.
+}
+
 impl Workspace {
     pub(super) fn command_diagnostics(&self, selection: &Selection, report: Option<&str>) -> String {
         let sdk = if selection.target.session_path.is_none() { "新会话草稿，尚未落盘" }
@@ -151,12 +172,13 @@ impl Workspace {
             TrustStatus::Untrusted => "未信任",
             TrustStatus::Unavailable => "未确认",
         };
-        let status = if self.chat.send_unknown() || self.chat.stop_unknown() || self.chat.resume_unknown() { "存在结果未确认的操作" }
+        let status = if self.drafts.send_unconfirmed(selection) { "发送结果未确认，请核对会话历史" }
             else if self.chat.busy() { "观察到会话运行中" }
             else if self.chat.can_resume() { "可从侧栏点选会话续聊" }
             else { "暂无运行中标记" };
         let policy = if self.chat.policy_ready() { "已核验" } else { "未确认" };
-        let error = if self.chat.error().is_some() { "存在错误提示" } else { "暂无错误提示" };
+        let mut error = metadata(self.chat.error().unwrap_or("暂无错误记录"));
+        if let Some(failure) = self.slash_modes.failure(selection) { error.push_str(&format!("\n模式请求：{failure}")); }
         format!(concat!(
             "GPUI 连接：就绪\n选择修订：{}\n会话：{}\n模式：{}\n项目信任：{}\n策略快照：{}\n会话状态：{}\n本地错误：{}\n\n",
             "{}\n\n可重新执行 /debug 刷新；此操作不会启动 SDK。",

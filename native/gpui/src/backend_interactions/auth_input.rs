@@ -49,6 +49,11 @@ impl AuthEditor {
 }
 
 impl InteractionPanel {
+    pub(crate) fn auth_composing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.window_input_active(window) && self.auth_editor.as_ref().is_some_and(|editor|
+            editor.input.focus_handle(cx).is_focused(window) && editor.composing(window, cx))
+    }
+
     pub fn clear_auth_text(&mut self, cx: &mut Context<Self>) {
         if let Some(editor) = self.retire_auth_editor() {
             editor.retire(cx);

@@ -2,18 +2,14 @@
 
 use std::ops::Range;
 
-use gpui::{AvailableSpace, Div, KeyDownEvent, MouseButton, Point, Rgba, ScrollHandle, size};
+use gpui::{Div, KeyDownEvent, MouseButton, Point, Rgba, ScrollHandle};
 use pion_native_dev::conversation_state::{desktop_command_name, retired_slash_command};
 
 use super::*;
-use crate::{chat_view::{OverlayGlass, overlay_glass_layer}, glass_window::popup_replay_barrier,
-    slash_catalog::{self, Command, Trigger}};
+use crate::slash_catalog::{self, Command, Trigger};
 
 const LABEL: &str = "斜杠命令 · 仅本地补全";
-const LABEL_HEIGHT: f32 = 30.;
-const ROW_HEIGHT: f32 = 46.;
-const GAP: f32 = 8.;
-const CORNER: f32 = 16.;
+pub(super) const KEY_CONTEXT: &str = "PionSlashActive";
 
 #[derive(Clone, Copy, PartialEq)]
 struct Mounted {
@@ -21,11 +17,51 @@ struct Mounted {
     bounds: Bounds<Pixels>,
 }
 
+impl Mounted {
+    fn measure(generation: u64, viewport: Bounds<Pixels>, clip: Bounds<Pixels>) -> Option<Self> {
+        let bounds = viewport.intersect(&clip);
+        (bounds.size.width > px(0.) && bounds.size.height >= px(CompletionDetail::ROW_HEIGHT))
+            .then_some(Self { generation, bounds })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct VisibleSelection {
+    generation: u64,
+    index: usize,
+    scroll: Point<Pixels>,
+}
+
+impl VisibleSelection {
+    fn measure(&self, row: Bounds<Pixels>, clip: Bounds<Pixels>) -> Option<Self> {
+        let visible = row.intersect(&clip);
+        (visible.size.width > px(0.) && row.size.height > px(0.)
+            && row.top() >= clip.top() && row.bottom() <= clip.bottom()).then_some(*self)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct VisibleRow {
+    generation: u64,
+    scroll: Point<Pixels>,
+    bounds: Bounds<Pixels>,
+}
+
+impl VisibleRow {
+    fn measure(generation: u64, scroll: Point<Pixels>, bounds: Bounds<Pixels>, clip: Bounds<Pixels>) -> Option<Self> {
+        (bounds.size.width > px(0.) && bounds.size.height > px(0.)
+            && bounds.left() >= clip.left() && bounds.right() <= clip.right()
+            && bounds.top() >= clip.top() && bounds.bottom() <= clip.bottom())
+            .then_some(Self { generation, scroll, bounds })
+    }
+}
+
 struct Press {
     mounted: Mounted,
+    row: VisibleRow,
     name: &'static str,
     position: Point<Pixels>,
-    scroll: Point<Pixels>,
+    revision: u64,
 }
 
 #[derive(Default)]
@@ -45,7 +81,7 @@ pub(super) struct SlashState {
     selected: usize,
     scroll: ScrollHandle,
     mounted: Rc<Cell<Option<Mounted>>>,
-    glass: Option<OverlayGlass>,
+    visible_selection: Rc<Cell<Option<VisibleSelection>>>,
     press: Option<Press>,
     held_confirm: Option<Confirm>,
     hovered: Option<&'static str>,
@@ -53,13 +89,32 @@ pub(super) struct SlashState {
 }
 
 impl SlashState {
-    fn invalidate(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
+    fn unmount(&mut self) {
         self.mounted.set(None);
+        self.visible_selection.set(None);
         self.press = None;
         self.hovered = None;
         self.hover_fades.clear();
-        if let Some(glass) = &self.glass { glass.set(None); }
+    }
+
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.unmount();
+    }
+
+    fn mounted(&self) -> Option<Mounted> {
+        self.mounted.get().filter(|mount| mount.generation == self.generation)
+    }
+
+    fn selection_visible(&self) -> bool {
+        self.visible_selection.get() == Some(VisibleSelection {
+            generation: self.generation, index: self.selected, scroll: self.scroll.offset(),
+        })
+    }
+
+    fn pointer_row(&self, witness: Option<VisibleRow>, position: Point<Pixels>) -> Option<VisibleRow> {
+        witness.filter(|row| row.generation == self.generation && row.scroll == self.scroll.offset()
+            && row.bounds.contains(&position))
     }
 
     pub(super) fn dismiss(&mut self) -> bool {
@@ -86,7 +141,7 @@ impl SlashState {
 
 impl ComposerView {
     fn slash_available(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.blocked || self.route.is_none() || !window.is_visible() || !window.is_window_active()
+        if self.blocked || self.model_search.is_some() || self.route.is_none() || !window.is_visible() || !window.is_window_active()
             || cx.has_active_drag() || gpui_base::active_focus_trap(window, cx).is_some()
             || self.editor.saw_preedit { return false; }
         {
@@ -130,8 +185,8 @@ impl ComposerView {
     }
 
     fn valid_slash(&mut self, generation: u64, window: &mut Window, cx: &mut Context<Self>) -> Option<Mounted> {
-        let mounted = self.slash.mounted.get()?;
-        if self.slash.generation != generation || mounted.generation != generation { return None; }
+        let mounted = self.slash.mounted()?;
+        if mounted.generation != generation { return None; }
         if !self.slash_available(window, cx) || self.live_slash(cx) != self.slash.trigger {
             self.sync_slash(false, window, cx);
             return None;
@@ -174,6 +229,10 @@ fn to_utf16(text: &str, bytes: Range<usize>) -> Option<Range<usize>> {
 #[derive(Clone, Copy, PartialEq)]
 enum Confirm { Enter, Tab }
 
+fn typed_command(confirm: Option<Confirm>, draft: &str, backend: bool) -> bool {
+    confirm == Some(Confirm::Enter) && backend && desktop_command_name(draft).is_some()
+}
+
 fn step(selected: usize, count: usize, down: bool) -> usize {
     if down { (selected + 1) % count } else { (selected + count - 1) % count }
 }
@@ -193,11 +252,6 @@ fn row_fill(ink: Rgba, forced: bool, selected: bool, gain: f32) -> Rgba {
 }
 
 impl MainView {
-    pub(crate) fn with_slash_glass(mut self, glass: OverlayGlass) -> Self {
-        self.slash_glass = Some(glass);
-        self
-    }
-
     /// Host capture handler, before topbar shortcuts. Use exact NoAction
     /// reservations for `PionSlashActive && Input` to reach raw key dispatch.
     pub(crate) fn slash_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -209,32 +263,59 @@ impl MainView {
         let key = stroke.key.as_str();
         let confirm = match key { "enter" => Some(Confirm::Enter), "tab" => Some(Confirm::Tab), _ => None };
         if confirm.is_none() && !matches!(key, "escape" | "up" | "down") { return false; }
+        let eligible = self.slash_detail_allowed(window, cx);
+        let requested = self.chat.slash_detail_requested();
+        let settled = eligible && self.chat.slash_detail_interactive();
         let handled = self.composer.update(cx, |view, cx| {
             if !event.is_held { view.slash.held_confirm = None; }
             if event.is_held && confirm.is_some() && view.slash.held_confirm == confirm
                 && view.slash_available(window, cx) { return true; }
-            if view.valid_slash(view.slash.generation, window, cx).is_none() { return false; }
+            if !(eligible || requested) || view.slash.trigger.is_none() || !view.slash_available(window, cx) { return false; }
+            // Exact typed Enter uses the live draft through the normal submit
+            // gate, even before disclosure settles or the rows catch up.
+            if !event.is_held && typed_command(confirm, &view.editor.input.read(cx).value(), view.active_backend_route().is_some()) {
+                view.editor.scroll.cancel();
+                view.submit_editor(event, window, cx);
+                view.slash.held_confirm = confirm;
+                return true;
+            }
+            // Once completion owns the gesture, a transient clip or a resize
+            // before the next layout must not fall through to submit or focus.
+            let mounted = settled && view.slash.mounted().is_some();
+            if view.live_slash(cx) != view.slash.trigger {
+                // A key arriving between a document edit and its layout must
+                // not activate the old row or fall through to normal submit.
+                view.sync_slash(false, window, cx);
+                view.slash.held_confirm = confirm;
+                return true;
+            }
             match key {
-                "up" | "down" if !view.slash.rows.is_empty() => {
+                "up" | "down" if mounted && !view.slash.rows.is_empty() => {
                     view.slash.selected = step(view.slash.selected, view.slash.rows.len(), key == "down");
                     view.slash.scroll.scroll_to_item(view.slash.selected);
                     view.slash.press = None;
                 }
                 "escape" => { view.slash.dismiss(); }
-                _ if confirm.is_some() && !event.is_held && !view.slash.rows.is_empty() => {
-                    let name = view.slash.rows[view.slash.selected].name;
-                    // Enter executes only when the whole draft already names the
-                    // selected command. Tab and completion clicks always fill.
-                    let exact_enter = confirm == Some(Confirm::Enter)
-                        && desktop_command_name(&view.editor.input.read(cx).value()) == Some(name);
-                    if exact_enter && view.active_backend_route().is_some() {
-                        // Keep the exact draft and menu when execution is blocked.
-                        // The button can independently offer Stop during streaming.
-                        if let Some(action @ SenderAction::Command(_)) = view.sender_action(cx)
-                            && view.can_activate_sender(window, cx) {
-                            view.emit_backend_action(action, cx);
+                _ if confirm.is_some() && !event.is_held => {
+                    // No desktop candidate: preserve the editor's normal Enter
+                    // for SDK resource commands, after checking the live token.
+                    if confirm == Some(Confirm::Enter) && view.slash.rows.is_empty() && view.active_backend_route().is_some() {
+                        view.editor.scroll.cancel();
+                        view.submit_editor(event, window, cx);
+                        view.slash.held_confirm = confirm;
+                        return true;
+                    }
+                    if !mounted || view.slash.rows.is_empty() || !view.slash.selection_visible() {
+                        view.slash.held_confirm = confirm;
+                        if mounted && !view.slash.rows.is_empty() {
+                            // Reveal a scrolled-away selection; only a fresh press confirms.
+                            view.slash.scroll.scroll_to_item(view.slash.selected);
+                            cx.notify();
                         }
-                    } else if !view.complete_slash(name, window, cx) { return false; }
+                        return true;
+                    }
+                    let name = view.slash.rows[view.slash.selected].name;
+                    view.complete_slash(name, window, cx);
                     view.slash.held_confirm = confirm;
                 }
                 _ => {} // A held confirmation may never select a row.
@@ -250,30 +331,56 @@ impl MainView {
         handled
     }
 
-    /// Retire input and optical witnesses before opening a host dialog or closing.
+    /// Retire the edit-owned drawer intent without changing the route's
+    /// manual disclosure or any command request owned by the workspace.
     pub(crate) fn dismiss_slash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(glass) = &self.slash_glass { glass.set(None); }
-        if self.composer.update(cx, |view, cx| {
+        let display_changed = self.chat.set_slash_detail(false);
+        let input_changed = self.composer.update(cx, |view, cx| {
             let changed = view.slash.dismiss();
             if changed { cx.notify(); }
             changed
-        }) {
+        });
+        if display_changed || input_changed {
             cx.notify();
             window.refresh();
         }
     }
 
-    pub(super) fn slash_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<SlashOverlay> {
-        if let Some(glass) = &self.slash_glass { glass.set(None); }
+    fn slash_drawer_available(&self, cx: &App) -> bool {
+        !self.panel_open && !(self.chat.backend_drawer_requested(false) && self.chat.command_drawer_present(cx))
+    }
+
+    fn slash_detail_allowed(&self, window: &Window, cx: &App) -> bool {
+        self.slash_drawer_available(cx) && self.status_header(window).is_some_and(|header| {
+            ChatView::slash_detail_fits(self.status_space(self.content_height(window), header))
+        })
+    }
+
+    fn slash_rows_active(&self, window: &Window, cx: &App) -> bool {
+        self.slash_detail_allowed(window, cx) && self.chat.slash_detail_interactive()
+    }
+
+    pub(super) fn slash_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<CompletionDetail> {
+        if !self.slash_drawer_available(cx) {
+            self.dismiss_slash(window, cx);
+            return None;
+        }
+        let eligible = self.slash_detail_allowed(window, cx);
         let forced = self.forced_colors;
         let immediate = forced || cx.reduce_motion();
-        let now = self.started.elapsed().as_secs_f64();
-        let (generation, rows, selected, scroll, mounted, label, animating) = self.composer.update(cx, |view, cx| {
-            view.slash.glass = self.slash_glass.clone();
+        let now = self.picker_frame.0;
+        let (generation, rows, selected, scroll, mounted, visible_selection, label, animating) = self.composer.update(cx, |view, cx| {
             view.sync_slash(false, window, cx);
             let slash = &mut view.slash;
+            if !eligible {
+                // A resize suspends the lane, while the live edit can reopen it
+                // when space returns. Explicit dismissal still disarms it.
+                slash.unmount();
+                return None;
+            }
             slash.trigger.as_ref()?;
-            let mounted = slash.mounted.get().is_some();
+            let mounted = slash.mounted.take().is_some();
+            slash.visible_selection.set(None);
             if !mounted { slash.hovered = None; }
             if immediate || !mounted { slash.hover_fades.clear(); }
             let (mut rows, mut animating) = (Vec::with_capacity(slash.rows.len()), false);
@@ -297,30 +404,40 @@ impl MainView {
                 rows.push((command, gain));
             }
             let label = if view.backend_command_admitted { "斜杠命令" } else { LABEL };
-            Some((slash.generation, rows, slash.selected, slash.scroll.clone(), slash.mounted.clone(), label, animating))
+            Some((slash.generation, rows, slash.selected, slash.scroll.clone(), slash.mounted.clone(),
+                slash.visible_selection.clone(), label, animating))
         })?;
-        let ink = rgb(if forced { 0xffffff } else { 0xe8f4f5 });
-        let soft = rgb(if forced { 0xffffff } else { 0xc1d1d4 });
-        let num_rows = rows.len().max(1);
-        let glass = self.slash_glass.as_ref().filter(|_| !forced);
-        let panel = div().id("slash-panel").relative().size_full().rounded(px(CORNER)).overflow_hidden().occlude()
-            .flex().flex_col().text_color(ink)
-            .when(forced, |panel| panel.bg(rgb(0x000000)).border_1().border_color(ink))
-            .children(glass.map(|glass| overlay_glass_layer(glass, CORNER)))
-            .child(div().h(px(LABEL_HEIGHT)).flex_none().flex().items_center().px(px(14.))
-                .text_size(px(12.)).truncate().child(label))
-            .child(div().id("slash-list").min_h(px(0.)).flex_1().overflow_y_scroll().track_scroll(&scroll)
+        let ink = rgb(if forced { 0xffffff } else { 0xf1e9df });
+        let soft = rgb(if forced { 0xffffff } else { 0xc6baac });
+        let panel = div().id("slash-list").relative().w_full().min_w_0().min_h(px(0.)).flex_1()
+            .overflow_y_scroll().track_scroll(&scroll).text_color(ink)
                 .when(rows.is_empty(), |list| list.child(
-                    div().px(px(14.)).h(px(ROW_HEIGHT)).flex().items_center().text_size(px(14.))
+                    div().px(px(14.)).h(px(CompletionDetail::ROW_HEIGHT)).flex_none().flex().items_center().text_size(px(14.))
                         .text_color(soft).child("没有匹配的命令")))
                 .children(rows.into_iter().enumerate().map(|(i, (Command { name, description, source }, gain))| {
                     let selected = i == selected;
                     let id = (ElementId::from(("slash-row", generation)), name);
-                    div().id(id).h(px(ROW_HEIGHT)).flex_none().flex().flex_col().justify_center()
+                    let row_witness = Rc::new(Cell::new(None));
+                    let down_witness = row_witness.clone();
+                    let click_witness = row_witness.clone();
+                    let selection_witness = selected.then(|| visible_selection.clone());
+                    let row_scroll = scroll.clone();
+                    div().id(id).h(px(CompletionDetail::ROW_HEIGHT)).relative().flex_none().flex().flex_col().justify_center()
                         .mx(px(6.)).px(px(8.)).rounded(px(8.))
+                        .child(canvas(move |bounds, window, _| {
+                            // This row's translated bounds and its inherited list/drawer clip.
+                            let clip = window.content_mask().bounds;
+                            let scroll = row_scroll.offset();
+                            row_witness.set(VisibleRow::measure(generation, scroll, bounds, clip));
+                            if let Some(witness) = &selection_witness {
+                                let selection = VisibleSelection { generation, index: i, scroll };
+                                witness.set(selection.measure(bounds, clip));
+                            }
+                        }, |_, _, _, _| {}).absolute().inset_0())
                         .when(selected || gain > 0., |row| row.bg(row_fill(ink, forced, selected, gain)))
                         .cursor_pointer()
                         .on_hover(cx.listener(move |this, over: &bool, window, cx| {
+                            if *over && !this.slash_rows_active(window, cx) { return; }
                             let changed = this.composer.update(cx, |view, _| {
                                 let slash = &mut view.slash;
                                 if slash.generation != generation || slash.mounted.get().is_none() { return false; }
@@ -335,85 +452,76 @@ impl MainView {
                         }))
                         .capture_any_mouse_down(cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                             window.prevent_default(); // Keep Textarea as the caret and IME owner.
+                            if !this.slash_rows_active(window, cx) { return; }
                             this.composer.update(cx, |view, cx| {
                                 view.slash.press = None;
                                 let mods = event.modifiers;
                                 if event.button != MouseButton::Left || mods.modified() || mods.shift || mods.function { return; }
-                                if let Some(mounted) = view.valid_slash(generation, window, cx) {
-                                    view.slash.press = Some(Press { mounted, name, position: event.position, scroll: view.slash.scroll.offset() });
+                                if let Some(mounted) = view.valid_slash(generation, window, cx)
+                                    && mounted.bounds.contains(&event.position)
+                                    && let Some(row) = view.slash.pointer_row(down_witness.get(), event.position) {
+                                    view.slash.press = Some(Press { mounted, row, name, position: event.position,
+                                        revision: view.editor.revision.get() });
                                 }
                             });
                         }))
                         .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                             let gpui::ClickEvent::Mouse(click) = event else { return; };
-                            if !primary_activation(event) { return; }
+                            if !primary_activation(event) || !this.slash_rows_active(window, cx) { return; }
                             this.composer.update(cx, |view, cx| {
                                 let Some(press) = view.slash.press.take() else { return; };
-                                if press.name != name || press.position != click.down.position || press.scroll != view.slash.scroll.offset()
-                                    || view.valid_slash(generation, window, cx) != Some(press.mounted) { return; }
+                                if press.name != name || press.position != click.down.position
+                                    || press.revision != view.editor.revision.get()
+                                    || view.valid_slash(generation, window, cx) != Some(press.mounted)
+                                    || view.slash.pointer_row(click_witness.get(), click.up.position) != Some(press.row) { return; }
                                 view.complete_slash(name, window, cx);
                             });
                         }))
                         .child(div().flex().items_center().justify_between().gap(px(6.))
-                            .child(div().min_w(px(0.)).truncate().text_size(px(15.))
+                            .child(div().min_w(px(0.)).truncate().text_size(px(15.)).line_height(px(18.))
                                 .when(selected, |title| title.underline()).child(format!("/{name}")))
-                            .child(div().flex_none().text_size(px(11.)).text_color(soft)
+                            .child(div().flex_none().text_size(px(11.)).line_height(px(15.)).text_color(soft)
                                 .child(if source == "pion" { "Pion" } else { "内置" })))
-                        .child(div().truncate().text_size(px(12.)).text_color(soft).child(description))
-                })));
-        let replay_glass = glass.filter(|_| self.oneiron).cloned();
-        Some(SlashOverlay { panel, replay_glass, generation, num_rows, mounted, animating })
+                        .child(div().truncate().text_size(px(12.)).line_height(px(15.)).text_color(soft).child(description))
+                }));
+        // Measure the viewport from outside its translated scroll content,
+        // inside the status drawer's animated clip.
+        let panel = div().relative().flex().w_full().min_w_0().flex_1().min_h(px(0.))
+            .child(canvas(move |bounds, window, _| {
+                let measured = Mounted::measure(generation, bounds, window.content_mask().bounds);
+                mounted.set(measured);
+                if measured.is_some() && animating { window.request_animation_frame(); }
+            }, |_, _, _, _| {}).absolute().inset_0()).child(panel);
+        Some(CompletionDetail { label, panel })
     }
 }
 
-pub(super) struct SlashOverlay {
-    panel: DivWithId,
-    replay_glass: Option<OverlayGlass>,
-    generation: u64,
-    num_rows: usize,
-    mounted: Rc<Cell<Option<Mounted>>>,
-    animating: bool,
+pub(crate) struct CompletionDetail {
+    pub(crate) label: &'static str,
+    pub(crate) panel: Div,
 }
 
-type DivWithId = gpui::Stateful<Div>;
-
-impl SlashOverlay {
-    pub(super) fn prepaint(self, shell: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-        let bounds = shell.and_then(|shell| panel_bounds(shell, window.content_mask().bounds, self.num_rows));
-        self.mounted.set(bounds.map(|bounds| Mounted { generation: self.generation, bounds }));
-        let bounds = bounds?;
-        if self.animating { window.request_animation_frame(); }
-        let exact = |length| AvailableSpace::Definite(length);
-        let panel = self.panel.w(bounds.size.width).h(bounds.size.height);
-        let mut overlay = if let Some(glass) = self.replay_glass {
-            // Close the captured span before painting any part of the panel.
-            // The marker uses the pane mask, outside the panel's own overflow clip.
-            div().relative().w(bounds.size.width).h(bounds.size.height)
-                .child(popup_replay_barrier([&glass], true)).child(panel).into_any_element()
-        } else {
-            panel.into_any_element()
-        };
-        overlay.prepaint_as_root(bounds.origin, size(exact(bounds.size.width), exact(bounds.size.height)), window, cx);
-        Some(overlay)
-    }
-}
-
-fn panel_bounds(shell: Bounds<Pixels>, pane: Bounds<Pixels>, rows: usize) -> Option<Bounds<Pixels>> {
-    let left = shell.left().max(pane.left() + px(GAP));
-    let right = shell.right().min(pane.right() - px(GAP));
-    let width = (right - left).min(px(560.));
-    let bottom = shell.top().min(pane.bottom()) - px(GAP);
-    let available = bottom - pane.top() - px(GAP);
-    let full_rows = ((available.as_f32() - LABEL_HEIGHT - 2.) / ROW_HEIGHT).floor() as usize;
-    let visible = rows.min(6).min(full_rows);
-    if width < px(112.) || visible == 0 { return None; }
-    let height = px(LABEL_HEIGHT + 2. + visible as f32 * ROW_HEIGHT);
-    Some(Bounds { origin: point(left, bottom - height), size: size(width, height) })
+impl CompletionDetail {
+    pub(crate) const ROW_HEIGHT: f32 = 38.;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_typed_command_can_execute_without_waiting_for_completion_rows() {
+        assert!(typed_command(Some(Confirm::Enter), "/new", true));
+        assert!(!typed_command(Some(Confirm::Tab), "/new", true));
+        assert!(!typed_command(Some(Confirm::Enter), "/ne", true));
+        assert!(!typed_command(Some(Confirm::Enter), "/new", false));
+
+        let handler = include_str!("slash_panel.rs").split_once("pub(crate) fn slash_key(").unwrap().1
+            .split_once("pub(crate) fn dismiss_slash(").unwrap().0;
+        let submit = handler.find("view.submit_editor(event, window, cx)").unwrap();
+        assert!(submit < handler.find("let mounted =").unwrap());
+        assert!(!handler.contains("sender_action("));
+    }
 
     #[test]
     fn native_ranges_convert_unicode_indentation_without_touching_suffix() {
@@ -434,15 +542,49 @@ mod tests {
     }
 
     #[test]
-    fn menu_stays_above_shell_and_inside_its_pane() {
-        let pane = Bounds { origin: point(px(92.), px(91.)), size: size(px(450.), px(500.)) };
-        let shell = Bounds { origin: point(px(116.), px(410.)), size: size(px(402.), px(155.)) };
-        let menu = panel_bounds(shell, pane, 31).unwrap();
-        assert_eq!(menu.bottom(), shell.top() - px(GAP));
-        assert_eq!(menu.left(), shell.left());
-        assert!(menu.top() >= pane.top() && menu.right() <= pane.right());
-        let short = Bounds { origin: point(px(92.), px(350.)), ..pane };
-        assert!(panel_bounds(shell, short, 31).is_none());
+    fn confirmation_needs_a_full_clip_and_the_current_selected_row() {
+        let rect = |y, h| Bounds::new(point(px(0.), px(y)), gpui::size(px(40.), px(h)));
+        let viewport = rect(0., 76.);
+        let row = rect(0., 38.);
+        let selection = VisibleSelection { generation: 0, index: 0, scroll: Point::default() };
+        let slash = SlashState::default();
+
+        assert!(Mounted::measure(0, viewport, rect(74., 2.)).is_none());
+        assert!(Mounted::measure(0, viewport, rect(0., 38.)).is_some());
+        assert!(selection.measure(row, rect(38., 38.)).is_none());
+        assert!(selection.measure(row, rect(1., 38.)).is_none());
+        slash.visible_selection.set(selection.measure(row, rect(0., 38.)));
+        assert!(slash.selection_visible());
+        slash.visible_selection.set(Some(VisibleSelection { index: 1, ..selection }));
+        assert!(!slash.selection_visible());
+        slash.visible_selection.set(Some(VisibleSelection { scroll: point(px(0.), px(-38.)), ..selection }));
+        assert!(!slash.selection_visible());
+    }
+
+    #[test]
+    fn pointer_requires_the_full_prepainted_row_at_the_current_scroll_and_generation() {
+        let rect = |y, h| Bounds::new(point(px(0.), px(y)), gpui::size(px(40.), px(h)));
+        let mut slash = SlashState::default();
+        let viewport = rect(0., 76.);
+        let clip = rect(1., 38.);
+        assert!(Mounted::measure(slash.generation, viewport, clip).is_some());
+        let measure = |row, clip| VisibleRow::measure(slash.generation, slash.scroll.offset(), row, clip);
+        let cursor = point(px(10.), px(10.));
+        assert!(slash.pointer_row(measure(rect(0., 38.), clip), cursor).is_none());
+        let second = point(px(10.), px(38.5));
+        assert!(slash.pointer_row(measure(rect(38., 38.), clip), second).is_none());
+        let witness = measure(rect(0., 38.), viewport);
+        assert!(slash.pointer_row(witness, cursor).is_some());
+        assert!(slash.pointer_row(witness, second).is_none());
+        slash.scroll.set_offset(point(px(0.), px(-1.)));
+        assert!(slash.pointer_row(witness, cursor).is_none());
+        slash.scroll.set_offset(Point::default());
+        slash.invalidate();
+        assert!(slash.pointer_row(witness, cursor).is_none());
+    }
+
+    #[test]
+    fn selection_wraps_in_both_directions() {
         assert_eq!(step(0, 6, false), 5);
         assert_eq!(step(5, 6, true), 0);
     }

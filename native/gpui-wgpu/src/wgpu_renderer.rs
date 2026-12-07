@@ -1,6 +1,6 @@
 // Modified for gpui-pre (snapshot of zed@08cbb88): adapt device queues and sRGB detection to wgpu 30.0.1.
 #[cfg(not(target_family = "wasm"))]
-use crate::transcript_glass::{GlassGpu, GlassSpan, source_batches};
+use crate::transcript_glass::{GlassGpu, GlassSpan, replay_batches};
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
@@ -236,7 +236,7 @@ struct InstanceRanges {
 
 #[cfg(not(target_family = "wasm"))]
 impl InstanceRanges {
-    fn include(&mut self, batch: PrimitiveBatch) {
+    fn include(&mut self, batch: &PrimitiveBatch) {
         let (span, range) = match batch {
             PrimitiveBatch::Quads(r) => (&mut self.quads, r),
             PrimitiveBatch::Shadows(r) => (&mut self.shadows, r),
@@ -247,11 +247,26 @@ impl InstanceRanges {
             _ => return,
         };
         if span.start == span.end {
-            *span = range;
+            *span = range.clone();
         } else {
-            debug_assert_eq!(span.end, range.start);
+            // A culled batch can leave a hole. Keep the contiguous upload
+            // spanning the survivors, preserving their scene instance indices.
+            debug_assert!(span.end <= range.start);
             span.end = range.end;
         }
+    }
+}
+
+fn include_batch_texture(ids: &mut SmallVec<[AtlasTextureId; 8]>, batch: &PrimitiveBatch) {
+    match *batch {
+        PrimitiveBatch::MonochromeSprites { texture_id, .. }
+        | PrimitiveBatch::SubpixelSprites { texture_id, .. }
+        | PrimitiveBatch::PolychromeSprites { texture_id, .. } => {
+            if !ids.contains(&texture_id) {
+                ids.push(texture_id);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1882,6 +1897,25 @@ impl WgpuRendererCore {
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
     ) -> Result<()> {
+        let mut scissors = [None; 2];
+        for (slot, crop) in scissors.iter_mut().zip(span.crops()) {
+            *slot = Some(crop.rect());
+        }
+        let mut plan = SmallVec::<[(PrimitiveBatch, u8); 16]>::new();
+        let mut ranges = InstanceRanges::default();
+        let mut texture_ids = SmallVec::<[AtlasTextureId; 8]>::new();
+        let mut has_paths = false;
+        for (batch, mask) in replay_batches(scene, span.barriers, scissors, outline) {
+            ranges.include(&batch);
+            include_batch_texture(&mut texture_ids, &batch);
+            has_paths |= matches!(&batch, PrimitiveBatch::Paths(_));
+            plan.push((batch, mask));
+        }
+        if plan.is_empty() {
+            // Leave the caller's initialized linear wallpaper intact.
+            return Ok(());
+        }
+
         let resources = &mut self.resources;
         if resources.transcript_source_pipelines.as_ref().is_none_or(|(mode, _)| *mode != alpha_mode) {
             let pipelines = Self::create_pipelines(
@@ -1899,22 +1933,16 @@ impl WgpuRendererCore {
         // No pending main-pass allocations here: the host submits this encoder
         // first, then render_frame writes the normal-pass records and submits.
         self.atlas.before_frame();
-        let mut ranges = InstanceRanges::default();
-        let mut has_paths = false;
-        for batch in source_batches(scene, span.barriers) {
-            has_paths |= matches!(&batch, PrimitiveBatch::Paths(_));
-            ranges.include(batch);
-        }
         if has_paths {
             self.ensure_intermediate_textures(size);
         }
         self.prepare_text_outline(outline);
         self.prepare_render_globals(size, alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied,
             !self.target_format.is_srgb());
-        self.prepare_texture_bind_groups(source_batches(scene, span.barriers), false);
+        self.prepare_texture_bind_groups(texture_ids, false);
         self.encode_batches(
-            scene, source_batches(scene, span.barriers), encoder, view, wgpu::LoadOp::Load,
-            Some((span.crop.rect(), ranges)), None,
+            scene, plan.into_iter(), encoder, view, wgpu::LoadOp::Load,
+            Some((scissors, ranges)), None,
         )
     }
 
@@ -1940,9 +1968,13 @@ impl WgpuRendererCore {
         let mut encoder = self.resources.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("main_encoder"),
         });
-        self.prepare_texture_bind_groups(scene.batches(), true);
+        let mut texture_ids = SmallVec::new();
+        for batch in scene.batches() {
+            include_batch_texture(&mut texture_ids, &batch);
+        }
+        self.prepare_texture_bind_groups(texture_ids, true);
         self.encode_batches(
-            scene, scene.batches(), &mut encoder, frame_view, load_op, None,
+            scene, scene.batches().map(|batch| (batch, 1)), &mut encoder, frame_view, load_op, None,
             #[cfg(not(target_family = "wasm"))]
             transcript_glass,
         )?;
@@ -1959,20 +1991,15 @@ impl WgpuRendererCore {
     fn encode_batches(
         &mut self,
         scene: &Scene,
-        batches: impl Iterator<Item = PrimitiveBatch>,
+        batches: impl Iterator<Item = (PrimitiveBatch, u8)>,
         encoder: &mut wgpu::CommandEncoder,
         frame_view: &wgpu::TextureView,
         load_op: wgpu::LoadOp<wgpu::Color>,
-        source: Option<([u32; 4], InstanceRanges)>,
+        source: Option<([Option<[u32; 4]>; 2], InstanceRanges)>,
         #[cfg(not(target_family = "wasm"))] transcript_glass: Option<(&wgpu::Texture, &GlassSpan)>,
     ) -> Result<()> {
         let replay = source.is_some();
-        let scissor = source.as_ref().map(|(rect, _)| *rect);
-        let apply_scissor = |pass: &mut wgpu::RenderPass<'_>| {
-            if let Some([x, y, width, height]) = scissor {
-                pass.set_scissor_rect(x, y, width, height);
-            }
-        };
+        let scissors = source.as_ref().map_or([None; 2], |(rects, _)| *rects);
         let mut instance_offset = 0;
         let instance_bindings = self
             .write_instances(scene, &mut instance_offset, source.as_ref().map(|(_, ranges)| ranges))
@@ -1997,21 +2024,40 @@ impl WgpuRendererCore {
                 &resources.device,
                 &resources.queue,
                 target.format(),
-                &span.crop,
+                span,
                 span.owner.as_ref().unwrap(),
             );
-            (target, &span.crop, span.barriers.into_iter().peekable(), gpu, mask)
+            (target, span, span.barriers.into_iter().peekable(), gpu, mask)
         });
 
         {
             let mut pass = Self::main_pass(encoder, frame_view, load_op);
-            apply_scissor(&mut pass);
-
-            for batch in batches {
-                match batch {
+            for (batch, mask) in batches {
+                // Preserve the source order in each band. Main GPUI uses just
+                // the first, unscissored draw slot for every ordinary batch.
+                let batch_scissors = scissors.into_iter().enumerate().filter_map(move |(i, rect)| {
+                    (mask & (1 << i) != 0).then_some(rect)
+                });
+                let batch = match batch {
+                    PrimitiveBatch::Paths(range) => {
+                        let paths = &scene.paths[range];
+                        if paths.is_empty() { continue; }
+                        drop(pass);
+                        let rasterized = self.draw_paths_to_intermediate(encoder, paths, &mut instance_offset)?;
+                        pass = Self::main_pass(encoder, frame_view, wgpu::LoadOp::Load);
+                        if rasterized {
+                            self.draw_paths_from_intermediate(paths, &mut instance_offset, replay, batch_scissors, &mut pass)?;
+                        }
+                        continue;
+                    }
+                    batch => batch,
+                };
+                for scissor in batch_scissors {
+                    if let Some([x, y, w, h]) = scissor { pass.set_scissor_rect(x, y, w, h); }
+                    match &batch {
                     PrimitiveBatch::Quads(range) => {
                         #[cfg(not(target_family = "wasm"))]
-                        let range = if let Some((target, crop, barriers, gpu, mask)) = &mut glass {
+                        let range = if let Some((target, span, barriers, gpu, masks)) = &mut glass {
                             let mut start = range.start;
                             // GPUI can batch both barriers with ordinary quads. Split only
                             // this instance range; keep the original ordering of all batches.
@@ -2030,22 +2076,24 @@ impl WgpuRendererCore {
                                 // Encode into the same command buffer as GPUI. Later path
                                 // allocations may still grow or fail; no partial frame is
                                 // submitted, and already-bound GPUI ranges survive growth.
-                                gpu.snapshot(encoder, target, crop, end_of_transcript);
+                                for crop in span.crops() { gpu.snapshot(encoder, target, crop, end_of_transcript); }
                                 pass = Self::main_pass(encoder, frame_view, wgpu::LoadOp::Load);
                                 if end_of_transcript {
-                                    gpu.paint(&mut pass, mask, crop, target);
+                                    for (crop, mask) in span.crops().zip(masks.iter().flatten()) {
+                                        gpu.paint(&mut pass, mask, crop, target);
+                                    }
                                 }
                                 start = index + 1;
                             }
                             start..range.end
                         } else {
-                            range
+                            range.clone()
                         };
                         if !range.is_empty() {
                             self.draw_instances(
                                 instance_bindings.quads.as_ref(),
                                 &self.draw_pipelines(replay).quads,
-                                instance_range(range),
+                                instance_range(range.clone()),
                                 &mut pass,
                             );
                         }
@@ -2053,46 +2101,22 @@ impl WgpuRendererCore {
                     PrimitiveBatch::Shadows(range) => self.draw_instances(
                         instance_bindings.shadows.as_ref(),
                         &self.draw_pipelines(replay).shadows,
-                        instance_range(range),
+                        instance_range(range.clone()),
                         &mut pass,
                     ),
-                    PrimitiveBatch::Paths(range) => {
-                        let paths = &scene.paths[range];
-                        if paths.is_empty() {
-                            continue;
-                        }
-
-                        drop(pass);
-                        let rasterized = self.draw_paths_to_intermediate(
-                            encoder,
-                            paths,
-                            &mut instance_offset,
-                        )?;
-
-                        pass = Self::main_pass(encoder, frame_view, wgpu::LoadOp::Load);
-                        apply_scissor(&mut pass);
-
-                        if rasterized {
-                            self.draw_paths_from_intermediate(
-                                paths,
-                                &mut instance_offset,
-                                replay,
-                                &mut pass,
-                            )?;
-                        }
-                    }
+                    PrimitiveBatch::Paths(_) => unreachable!(),
                     PrimitiveBatch::Underlines(range) => self.draw_instances(
                         instance_bindings.underlines.as_ref(),
                         &self.draw_pipelines(replay).underlines,
-                        instance_range(range),
+                        instance_range(range.clone()),
                         &mut pass,
                     ),
                     PrimitiveBatch::MonochromeSprites { texture_id, range } => {
                         self.draw_sprites(
                             instance_bindings.monochrome_sprites.as_ref(),
-                            texture_id,
+                            *texture_id,
                             &self.draw_pipelines(replay).mono_sprites,
-                            instance_range(range),
+                            instance_range(range.clone()),
                             &mut pass,
                         )?;
                     }
@@ -2100,24 +2124,25 @@ impl WgpuRendererCore {
                         let pipelines = self.draw_pipelines(replay);
                         self.draw_sprites(
                             instance_bindings.subpixel_sprites.as_ref(),
-                            texture_id,
+                            *texture_id,
                             pipelines.subpixel_sprites.as_ref().unwrap_or(&pipelines.mono_sprites),
-                            instance_range(range),
+                            instance_range(range.clone()),
                             &mut pass,
                         )?;
                     }
                     PrimitiveBatch::PolychromeSprites { texture_id, range } => {
                         self.draw_sprites(
                             instance_bindings.polychrome_sprites.as_ref(),
-                            texture_id,
+                            *texture_id,
                             &self.draw_pipelines(replay).poly_sprites,
-                            instance_range(range),
+                            instance_range(range.clone()),
                             &mut pass,
                         )?;
                     }
                     // Surfaces are macOS-only for video playback and are not
                     // implemented by the WGPU renderer.
                     PrimitiveBatch::Surfaces(_surfaces) => {}
+                    }
                 }
             }
         }
@@ -2186,20 +2211,7 @@ impl WgpuRendererCore {
             })
     }
 
-    fn prepare_texture_bind_groups(&mut self, batches: impl Iterator<Item = PrimitiveBatch>, prune: bool) {
-        let mut texture_ids = SmallVec::<[AtlasTextureId; 8]>::new();
-        for batch in batches {
-            let texture_id = match batch {
-                PrimitiveBatch::MonochromeSprites { texture_id, .. }
-                | PrimitiveBatch::SubpixelSprites { texture_id, .. }
-                | PrimitiveBatch::PolychromeSprites { texture_id, .. } => texture_id,
-                _ => continue,
-            };
-            if !texture_ids.contains(&texture_id) {
-                texture_ids.push(texture_id);
-            }
-        }
-
+    fn prepare_texture_bind_groups(&mut self, texture_ids: SmallVec<[AtlasTextureId; 8]>, prune: bool) {
         if prune {
             self.resources_mut().atlas_texture_bind_groups
                 .retain(|texture_id, _| texture_ids.contains(texture_id));
@@ -2290,6 +2302,7 @@ impl WgpuRendererCore {
         paths: &[Path<ScaledPixels>],
         instance_offset: &mut u64,
         replay: bool,
+        scissors: impl Iterator<Item = Option<[u32; 4]>>,
         pass: &mut wgpu::RenderPass<'_>,
     ) -> Result<()> {
         let first_path = &paths[0];
@@ -2326,10 +2339,10 @@ impl WgpuRendererCore {
         pass.set_bind_group(0, &self.resources.globals_bind_group, &[]);
         pass.set_bind_group(1, &instances.bind_group, &[]);
         pass.set_bind_group(2, &texture, &[]);
-        pass.draw(
-            0..4,
-            instances.first_instance..instances.first_instance + sprites.len() as u32,
-        );
+        for scissor in scissors {
+            if let Some([x, y, w, h]) = scissor { pass.set_scissor_rect(x, y, w, h); }
+            pass.draw(0..4, instances.first_instance..instances.first_instance + sprites.len() as u32);
+        }
         Ok(())
     }
 

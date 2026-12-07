@@ -247,10 +247,9 @@ impl SidebarView {
             let open = self.dialog_button(modal, SharedString::from(format!("open:{route}")), format!("打开 {}", session.name), cx, {
                 let key = key.clone();
                 move |this, window, cx| {
-                    if !this.archive_target(&key) { return; }
-                    this.select_session_row(&key);
-                    this.shared.borrow_mut().request_chat = true;
-                    this.close_project_dialog(window, cx, true);
+                    if this.archive_target(&key) && this.request_session_chat(&key) {
+                        this.close_project_dialog(window, cx, true);
+                    }
                 }
             }).child("打开");
             let restore = self.dialog_button(modal, SharedString::from(format!("restore:{route}")), format!("恢复 {}", session.name), cx, move |this, window, cx| {

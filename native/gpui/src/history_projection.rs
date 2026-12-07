@@ -447,7 +447,7 @@ pub(crate) fn display_clipped(value: &Value) -> std::result::Result<bool, ()> {
     let mut seen = BTreeSet::new();
     for field in fields {
         let field = field.as_str().ok_or(())?;
-        if !matches!(field, "content" | "text" | "body" | "delta" | "thinking" | "errorMessage" | "snapshotMessage")
+        if !matches!(field, "content" | "text" | "body" | "delta" | "thinking" | "errorMessage" | "snapshotMessage" | "summary")
             || !seen.insert(field) || (field != "thinking" && !value.get(field).is_some_and(Value::is_string)) { return Err(()); }
     }
     Ok(true)
@@ -517,11 +517,22 @@ impl TransferPage {
     pub(crate) fn page(&self) -> &Value { &self.0["page"] }
     pub(crate) fn project(&self, scope: &ChatScope, session_id: &str, revision: Option<&str>, next: u64)
         -> Result<ProjectedHistory> {
-        project_page(scope, session_id, scope.selection, revision, Some(next), 200, PageInput::Transfer(self))
+        project_page(scope, session_id, scope.selection, revision, Some(next), None, PageInput::Transfer(self, false))
+    }
+    pub(crate) fn context(&self) -> Result<bool> {
+        match self.0.get("context") {
+            None => Ok(false),
+            Some(Value::Bool(true)) => Ok(true),
+            _ => Err(ProjectionError::InvalidEnvelope),
+        }
+    }
+    pub(crate) fn project_context(&self, scope: &ChatScope, session_id: &str) -> Result<ProjectedHistory> {
+        let end = integer(&self.page()["total"]).ok_or(ProjectionError::InvalidPage)?;
+        project_page(scope, session_id, scope.selection, None, Some(end), None, PageInput::Transfer(self, true))
     }
 }
 
-enum PageInput<'a> { Direct(&'a Value), Transfer(&'a TransferPage) }
+enum PageInput<'a> { Direct(&'a Value), Transfer(&'a TransferPage, bool) }
 
 /// Explicit cursors require every physical slot. Legacy latest pages may omit a
 /// metadata suffix. The caller owns the request bounds, revision and scope.
@@ -535,12 +546,12 @@ pub fn project_history(
     value: &Value,
 ) -> Result<ProjectedHistory> {
     project_page(expected, expected_session_id, selection_revision, expected_source_revision,
-        expected_before, expected_limit, PageInput::Direct(value))
+        expected_before, Some(expected_limit), PageInput::Direct(value))
 }
 
 fn project_page(
     expected: &ChatScope, expected_session_id: &str, selection_revision: u64,
-    expected_source_revision: Option<&str>, expected_before: Option<u64>, expected_limit: u64,
+    expected_source_revision: Option<&str>, expected_before: Option<u64>, expected_limit: Option<u64>,
     input: PageInput<'_>,
 ) -> Result<ProjectedHistory> {
     if [expected.connection, expected.selection, expected.backend, expected.branch].contains(&0)
@@ -548,13 +559,14 @@ fn project_page(
         || !bounded_string(expected_session_id, 512) || selection_revision == 0 || selection_revision > SAFE_INTEGER
         || expected_source_revision.is_some_and(|s| !bounded_string(s, 512))
         || expected_before.is_some_and(|n| n > SAFE_INTEGER)
-        || !(1..=200).contains(&expected_limit) {
+        || expected_limit.is_some_and(|limit| !(1..=200).contains(&limit)) {
         return Err(ProjectionError::InvalidExpectation);
     }
-    let (value, transfer) = match input {
-        PageInput::Direct(value) => { check_frame_budget(value)?; (value, false) }
-        PageInput::Transfer(bounded) => (&bounded.0, true),
+    let (value, transfer, context) = match input {
+        PageInput::Direct(value) => { check_frame_budget(value)?; (value, false, false) }
+        PageInput::Transfer(bounded, context) => (&bounded.0, true, context),
     };
+    if !transfer && value.get("context").is_some() { return Err(ProjectionError::InvalidEnvelope); }
     let envelope = value.as_object().ok_or(ProjectionError::InvalidEnvelope)?;
     let target = envelope.get("target").and_then(Value::as_object).ok_or(ProjectionError::InvalidEnvelope)?;
     if target.len() != 4 || target.get("cwd").and_then(Value::as_str) != Some(expected.cwd.as_str())
@@ -574,8 +586,8 @@ fn project_page(
     let start = integer(&page["start"]).ok_or(ProjectionError::InvalidPage)?;
     let end = integer(&page["end"]).ok_or(ProjectionError::InvalidPage)?;
     let total = integer(&page["total"]).ok_or(ProjectionError::InvalidPage)?;
-    if start > end || end > total || end - start > expected_limit
-        || entries.len() as u64 > end - start || entries.len() as u64 > expected_limit {
+    if start > end || end > total || entries.len() as u64 > end - start
+        || expected_limit.is_some_and(|limit| end - start > limit) {
         return Err(ProjectionError::InvalidPage);
     }
     if end != expected_before.unwrap_or(total) { return Err(ProjectionError::CursorMismatch); }
@@ -591,7 +603,7 @@ fn project_page(
     if !matches!(page["mode"].as_str(), Some("build" | "plan")) { return Err(ProjectionError::InvalidPage); }
     if page.get("taskSnapshot").is_some_and(|tasks| !tasks.is_array()) { return Err(ProjectionError::InvalidPage); }
     let mut notices = Vec::new();
-    extra_fields(value, &["target", "sourceRevision", "page"], "envelope", None, &mut notices);
+    extra_fields(value, &["target", "sourceRevision", "page", "context"], "envelope", None, &mut notices);
     extra_fields(page, &["entries", "toolResults", "taskSnapshot", "start", "end", "total", "leafId", "mode"], "page", None, &mut notices);
     if !tools.is_empty() { notice(&mut notices, None, Unsupported::ToolResults { count: tools.len() }); }
     if page.get("taskSnapshot").is_some() { notice(&mut notices, None, Unsupported::TaskSnapshot); }
@@ -606,6 +618,7 @@ fn project_page(
     let exact_page = entries.len() as u64 == end - start;
     let mut bytes = 0usize;
     let mut has_tool_images = false;
+    let mut has_context_file_changes = false;
     for (index, raw) in entries.iter().enumerate() {
         // Even non-displayable entries participate in actual-ID collision checks.
         let id = match raw.get("id").and_then(Value::as_str).filter(|s| bounded_string(s, 512)) {
@@ -613,10 +626,16 @@ fn project_page(
             None => { notice(&mut notices, Some(index), Unsupported::MissingEntryId); continue; }
         };
         if !ids.insert(id) { return Err(ProjectionError::DuplicateEntryId); }
-        if exact_page && raw["type"].as_str() == Some("compaction") && raw["timestamp"].is_string()
+        let kind = raw["type"].as_str();
+        if exact_page && (kind == Some("compaction") || kind == Some("branch_summary") && raw["summary"].is_string())
+            && raw["timestamp"].is_string()
             && raw.get("parentId").is_some_and(|parent| parent.is_null() || tool_id(parent).is_some()) {
+            let summary = raw["summary"].as_str().unwrap_or_default();
+            bytes = bytes.checked_add(summary.len()).ok_or(ProjectionError::Budget)?;
+            if summary.len() > 256 * 1024 || bytes > 1024 * 1024 { return Err(ProjectionError::Budget); }
+            let truncated = display_field_clipped(raw, "summary").map_err(|_| ProjectionError::InvalidDisplayReceipt)?;
             projected.push(Entry { id: EntryId::Sdk(id.to_owned()), role: Role::Compaction,
-                text: String::new(), final_body: true, truncated: false });
+                text: summary.to_owned(), final_body: true, truncated });
             continue;
         }
         if raw["type"].as_str() != Some("message") {
@@ -628,14 +647,17 @@ fn project_page(
             Some("user") => Role::User,
             Some("assistant") => Role::Assistant,
             role => {
-                has_tool_images |= role == Some("toolResult") && message.get("_pionToolImages").is_some();
+                if role == Some("toolResult") {
+                    if context { has_context_file_changes |= message.get("_pionFileChange").is_some(); }
+                    else { has_tool_images |= message.get("_pionToolImages").is_some(); }
+                }
                 notice(&mut notices, Some(index), Unsupported::MessageRole);
                 continue;
             }
         };
         // The descriptor is neither a content block nor a live identity hint.
         // Legacy shortened slices lack exact page membership evidence.
-        let images = (role == Role::User && exact_page)
+        let images = (role == Role::User && exact_page && !context)
             .then(|| message.get(history_user_images::FIELD).and_then(|value| image_budget.project(value)))
             .flatten();
         // Usage remains opaque. User SDK clocks enter a separate display table;
@@ -707,18 +729,24 @@ fn project_page(
         if let Some(error) = error { assistant_errors.insert(entry_id.clone(), error); }
         projected.push(Entry { id: entry_id, role, text, final_body, truncated });
     }
-    // The entry loop already checked valid IDs. A transfer still enforces the
-    // per-chunk tool limits and media joins; it projects tool text and file
-    // cards only from the final whole branch, where both ends can be verified.
-    let (tool_calls, ambiguous_tool_calls) = collect_tool_receipts_bounded(entries, true, TOOL_LIMIT, true, !transfer)?;
+    // Full transfers derive tool details and files at the final whole-branch
+    // join. Associate only admitted context entries for the first display;
+    // ordinary chunks only need this pass for eligible chunk-local media.
+    // Transfer counts are bounded by frame bytes, not the legacy page limit.
+    let (tool_calls, ambiguous_tool_calls) = match (transfer, context, has_tool_images) {
+        (false, _, _) => collect_tool_receipts_bounded(entries, true, TOOL_LIMIT, true, true)?,
+        (true, true, _) => collect_tool_receipts_bounded(entries, true, usize::MAX, true, true)?,
+        (true, false, true) => collect_tool_receipts_bounded(entries, true, usize::MAX, true, false)?,
+        _ => (Vec::new(), BTreeSet::new()),
+    };
     // Match the host's user-first allocation with exactly one budget per page.
-    let tool_images = if exact_page && has_tool_images {
+    let tool_images = if exact_page && has_tool_images && !context {
         project_tool_images(entries, &ids, &tool_calls, &ambiguous_tool_calls, &mut image_budget, start > 0)
     } else { BTreeMap::new() };
     let skipped_entries = entries.len() - projected.len();
-    let turn_file_changes = if transfer { Vec::new() } else {
+    let turn_file_changes = if !transfer || has_context_file_changes {
         crate::turn_file_changes::project_history_turns(entries, &projected, end == total && exact_page)
-    };
+    } else { Vec::new() };
     Ok(ProjectedHistory {
         window: HistoryWindow { entries: projected, has_newer: end < total }, times, thinking_summaries, assistant_errors, user_images, tool_images, tool_calls, ambiguous_tool_calls, turn_file_changes,
         cursor: HistoryCursor { start, end, total, leaf_id }, source_revision: revision.to_owned(),
@@ -912,6 +940,19 @@ mod tests {
 
     fn clip(field: &str) -> Value {
         json!({"version":1,"displayOnly":true,"truncated":true,"fields":[field]})
+    }
+    #[test]
+    fn context_summary_clipping_is_explicit_and_validated() {
+        for kind in ["compaction", "branch_summary"] {
+            let mut value = response(json!([{"type":kind,"id":"summary","parentId":null,
+                "timestamp":"1970-01-01T00:00:00Z","summary":"visible prefix","_pionDisplayTruncation":clip("summary")}]));
+            let projected = project(&value).unwrap();
+            assert_eq!(projected.window.entries[0].role, Role::Compaction);
+            assert_eq!(projected.window.entries[0].text, "visible prefix");
+            assert!(projected.window.entries[0].truncated);
+            value["page"]["entries"][0]["_pionDisplayTruncation"]["displayOnly"] = json!(false);
+            assert_eq!(project(&value).unwrap_err(), ProjectionError::InvalidDisplayReceipt);
+        }
     }
     #[test]
     fn display_clips_preserve_finality_and_user_time_without_authoritative_shortening() {

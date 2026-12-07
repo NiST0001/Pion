@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::history_projection::{collect_tool_receipts, root_tool, tool_id, tool_path, tool_detail, tool_summary, ToolCallReceipt, TOOL_LIMIT};
 use crate::tool_activity::{ToolActivityCall, ToolStatus};
 use serde_json::Value;
-use crate::chat_state::{ChatScope, ChatState, Entry, EntryId, Role, ThinkingSummary};
+use crate::chat_state::{ChatScope, ChatState, Entry, EntryId, Frozen, Role, ThinkingSummary};
 use crate::conversation_time::{MessageTime, TurnTiming};
 
 const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -22,8 +22,8 @@ const TEXT_LIMIT: usize = 256 * 1024;
 #[derive(Clone, Debug)]
 pub struct LiveToolReceipts {
     connection: u64, selection: u64, cwd: String, path: String,
-    backend_id: String, revision: u64, entries: Vec<Value>,
-    calls: Vec<ToolCallReceipt>, conflicts: BTreeSet<String>,
+    backend_id: String, revision: u64, entries: Frozen<Vec<Value>>,
+    calls: Frozen<Vec<ToolCallReceipt>>, conflicts: Frozen<BTreeSet<String>>,
 }
 impl LiveToolReceipts {
     pub fn from_state(connection: u64, selection: u64, cwd: &str, path: &str, info: &Value) -> Result<Self> {
@@ -34,7 +34,7 @@ impl LiveToolReceipts {
         let version = revision(&state["revision"]).ok_or(LiveError::InvalidSource)?;
         let events = state["events"].as_array().filter(|v| v.len() <= 2048).ok_or(LiveError::Budget)?;
         let mut next = Self { connection, selection, cwd: cwd.into(), path: path.into(), backend_id: backend.into(),
-            revision: version, entries: Vec::new(), calls: Vec::new(), conflicts: BTreeSet::new() };
+            revision: version, entries: Frozen::default(), calls: Frozen::default(), conflicts: Frozen::default() };
         for event in events { next.append(event)?; }
         Ok(next)
     }
@@ -99,17 +99,17 @@ impl LiveToolReceipts {
         self.entries.push(entry);
         // Optional activity may saturate; preserve the transcript transaction.
         // Exact replays coalesce, but distinct claims to one entry stay ambiguous.
-        if crate::agent_wire::encode(&serde_json::json!(&self.entries)).is_ok()
+        if crate::agent_wire::encode(&serde_json::json!(&*self.entries)).is_ok()
             && let Ok((calls, conflicts)) = collect_tool_receipts(&self.entries, false) {
-            self.calls = calls;
-            self.conflicts = conflicts;
+            self.calls = calls.into();
+            self.conflicts = conflicts.into();
         } else {
             self.entries.pop();
         }
         Ok(())
     }
     pub fn receipts(&self) -> Result<Vec<ToolCallReceipt>> {
-        Ok(self.calls.clone())
+        Ok((*self.calls).clone())
     }
 }
 
@@ -151,11 +151,13 @@ struct Row {
 pub struct LiveProjection {
     scope: ChatScope, backend_id: String, revision: u64,
     hydrated_revision: Option<u64>, serial: u64, display_revision: u64,
-    retired: bool, rows: BTreeMap<RowKey, Row>,
+    // History workers borrow a read-only incarnation; token updates keep
+    // previous bodies and tool tables shared and copy just the affected row.
+    retired: bool, rows: Frozen<BTreeMap<RowKey, Frozen<Row>>>,
     tools: LiveToolReceipts,
-    tool_claims: BTreeMap<RowKey, Vec<ToolCallReceipt>>,
-    conflicting_claims: BTreeSet<String>,
-    execution: BTreeMap<String, Option<Execution>>,
+    tool_claims: Frozen<BTreeMap<RowKey, Vec<ToolCallReceipt>>>,
+    conflicting_claims: Frozen<BTreeSet<String>>,
+    execution: Frozen<BTreeMap<String, Option<Execution>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,9 +242,10 @@ impl LiveProjection {
         if !bounded(&backend_id, 512) { return Err(LiveError::InvalidSource); }
         let tools = LiveToolReceipts { connection: scope.connection, selection: scope.selection, cwd: scope.cwd.clone(),
             path: scope.session_path.clone(), backend_id: backend_id.clone(), revision: 0,
-            entries: Vec::new(), calls: Vec::new(), conflicts: BTreeSet::new() };
+            entries: Frozen::default(), calls: Frozen::default(), conflicts: Frozen::default() };
         Ok(Self { scope, backend_id, revision: 0, hydrated_revision: None, serial: 0,
-            display_revision: 0, retired: false, rows: BTreeMap::new(), tools, tool_claims: BTreeMap::new(), conflicting_claims: BTreeSet::new(), execution: BTreeMap::new() })
+            display_revision: 0, retired: false, rows: Frozen::default(), tools, tool_claims: Frozen::default(),
+            conflicting_claims: Frozen::default(), execution: Frozen::default() })
     }
     pub fn scope(&self) -> &ChatScope { &self.scope }
     pub fn backend_id(&self) -> &str { &self.backend_id }
@@ -254,7 +257,7 @@ impl LiveProjection {
     /// scoped execution event can enrich a call, never introduce an anchor.
     pub fn tool_calls(&self) -> (Vec<(EntryId, ToolCallReceipt)>, BTreeSet<String>) {
         let mut calls = Vec::new();
-        let mut conflicts = self.tools.conflicts.clone();
+        let mut conflicts = (*self.tools.conflicts).clone();
         conflicts.extend(self.conflicting_claims.iter().cloned());
         let mut retained = BTreeMap::<&str, Vec<&ToolCallReceipt>>::new();
         for call in &self.tools.calls {
@@ -391,6 +394,7 @@ impl LiveProjection {
         *self = staged; *display = chat; Ok(out)
     }
     /// Accept a source-verified `SessionInfo` response (not just its liveState).
+    /// Metadata-only State advances source ordering without adopting replay.
     /// Same-revision first hydration is allowed; repeated hydration is a no-op.
     /// Snapshot deltas without per-event identity are associated only with the
     /// immediately preceding actual message_start inside this bounded snapshot.
@@ -399,10 +403,18 @@ impl LiveProjection {
         let version = self.source(scope, display, state)?;
         if info["sessionFile"].as_str() != Some(self.scope.session_path.as_str()) { return Err(LiveError::InvalidSource); }
         if version < self.revision { return Err(LiveError::Stale); }
-        if self.hydrated_revision == Some(version) { return Ok(LiveOutcome::default()); }
+        let omitted = state.get("_pionReplayOmitted");
+        if omitted.is_none() && self.hydrated_revision == Some(version) { return Ok(LiveOutcome::default()); }
         crate::agent_wire::encode(info).map_err(|_| LiveError::Budget)?;
         validate_display_receipts(info)?;
         let events = state["events"].as_array().filter(|e| e.len() <= 2048).ok_or(LiveError::InvalidEvent)?;
+        if let Some(omitted) = omitted {
+            if omitted.as_bool() != Some(true) || !events.is_empty() || state["truncated"].as_bool() != Some(true) {
+                return Err(LiveError::InvalidEvent);
+            }
+            self.revision = version;
+            return Ok(LiveOutcome { truncated: true, ..Default::default() });
+        }
         let mut staged = self.clone(); let mut chat = display.clone();
         let clipped = display_clipped(info)? | display_clipped(state)?;
         let mut out = LiveOutcome { truncated: clipped || state["truncated"].as_bool().unwrap_or(false), ..Default::default() };
@@ -412,8 +424,9 @@ impl LiveProjection {
         // Reconcile against the pre-replay body, within this same verified source
         // and revision transaction, before publishing either projection.
         for (key, old) in &self.rows {
-            if let Some(row) = staged.rows.get_mut(key).filter(|row| row.text_truncated) {
-                if row.text_truncated && old.text.len() > row.text.len() { row.text.clone_from(&old.text); }
+            if staged.rows.get(key).is_some_and(|row| row.text_truncated) {
+                let row = staged.rows.get_mut(key).unwrap();
+                if old.text.len() > row.text.len() { row.text.clone_from(&old.text); }
                 row.final_body |= old.final_body;
                 staged.emit(&mut chat, key, &mut out)?;
             }
@@ -433,7 +446,7 @@ impl LiveProjection {
             live_message_id: match key { RowKey::Message(id) => Some(id.clone()), _ => None },
             sdk_entry_id: None, tool_call_id: match key { RowKey::Tool(id) => Some(id.clone()), _ => None } },
             entry_input_id: None, role, text: String::new(),
-            final_body: false, text_truncated: false, time: MessageTime::default() });
+            final_body: false, text_truncated: false, time: MessageTime::default() }.into());
         Ok(())
     }
     fn emit(&mut self, display: &mut ChatState, key: &RowKey, out: &mut LiveOutcome) -> Result<()> {
@@ -636,13 +649,14 @@ impl LiveProjection {
                     None => None,
                 };
                 let Some(key) = key else { out.unsupported += 1; return Ok(()); };
-                let Some(row) = self.rows.get_mut(&key) else { out.unsupported += 1; return Ok(()); };
+                let Some(row) = self.rows.get(&key) else { out.unsupported += 1; return Ok(()); };
                 if row.role != Role::Assistant || row.final_body { return Ok(()); }
                 let sub = &event["assistantMessageEvent"];
                 match sub["type"].as_str() {
                     Some("text_delta") => {
                         let delta = sub["delta"].as_str().ok_or(LiveError::InvalidEvent)?;
                         if row.text.len().saturating_add(delta.len()) > TEXT_LIMIT { return Err(LiveError::Budget); }
+                        let row = &mut **self.rows.get_mut(&key).unwrap();
                         row.text.push_str(delta);
                         row.text_truncated |= display_clipped(sub)? || event_clipped;
                     },
@@ -761,6 +775,28 @@ mod tests {
     }
     fn accept(projection: &mut LiveProjection, chat: &mut ChatState, version: u64, value: Value) -> Result<LiveOutcome> {
         projection.accept_event(&chat.scope().clone(), chat, &event(version, value))
+    }
+    #[test]
+    fn snapshot_shares_rows_and_tool_tables_until_the_changed_row_is_written() {
+        let (mut p, mut chat) = setup();
+        accept(&mut p, &mut chat, 1, json!({"type":"message_end","message":{"role":"assistant",
+            "_pionLiveMessageId":"prior","content":[{"type":"text","text":"retained"},
+                {"type":"toolCall","id":"call","name":"write"}]}})).unwrap();
+        accept(&mut p, &mut chat, 2, json!({"type":"message_start","message":{"role":"assistant",
+            "_pionLiveMessageId":"current","content":"partial"}})).unwrap();
+        let snapshot = p.clone();
+        let prior = RowKey::Message("prior".into());
+        let current = RowKey::Message("current".into());
+        assert!(std::ptr::eq(&*p.rows, &*snapshot.rows));
+        assert_eq!(snapshot.tool_calls().0.len(), 1);
+        accept(&mut p, &mut chat, 3, json!({"type":"message_update","_pionLiveMessageId":"current",
+            "assistantMessageEvent":{"type":"text_delta","delta":" answer"}})).unwrap();
+        assert!(std::ptr::eq(&*p.rows[&prior], &*snapshot.rows[&prior]));
+        assert!(std::ptr::eq(&*p.tool_claims, &*snapshot.tool_claims));
+        assert!(std::ptr::eq(&*p.tools.calls, &*snapshot.tools.calls));
+        assert!(std::ptr::eq(&*p.execution, &*snapshot.execution));
+        assert_eq!(snapshot.rows[&current].text, "partial");
+        assert_eq!(p.rows[&current].text, "partial answer");
     }
     fn clip(field: &str) -> Value {
         json!({"version":1,"displayOnly":true,"truncated":true,"fields":[field]})
@@ -974,6 +1010,39 @@ mod tests {
         accept(&mut p, &mut chat, 4, json!({"type":"message_update","_pionLiveMessageId":"actual-live","assistantMessageEvent":{"type":"text_delta","delta":" suffix"}})).unwrap();
         assert_eq!(p.accept_session_state(&scope, &mut chat, &info), Err(LiveError::Stale));
         assert_eq!(chat.entries()[0].text, "snapshot suffix");
+    }
+    #[test]
+    fn metadata_only_state_can_be_followed_by_same_revision_replay_once() {
+        let (mut p, mut chat) = setup();
+        let scope = chat.scope().clone();
+        let start = json!({"type":"message_start","message":{"role":"assistant","_pionLiveMessageId":"a","content":[]}});
+        let delta = json!({"type":"message_update","_pionLiveMessageId":"a","assistantMessageEvent":{"type":"text_delta","delta":"draft"}});
+        accept(&mut p, &mut chat, 1, start.clone()).unwrap();
+        accept(&mut p, &mut chat, 2, delta.clone()).unwrap();
+        let key = chat.render_key(&chat.entries()[0].id).unwrap();
+        let metadata = json!({"sessionFile":"/sdk/a.jsonl", "liveState":{
+            "backendId":"actual-backend","revision":3,"cwd":"/work","sessionPath":"/sdk/a.jsonl",
+            "events":[],"truncated":true,"_pionReplayOmitted":true}});
+        assert_eq!(p.accept_session_state(&scope, &mut chat, &metadata).unwrap(),
+            LiveOutcome { truncated: true, ..Default::default() });
+        assert_eq!(p.revision(), 3);
+        assert_eq!(chat.entries().len(), 1);
+        assert_eq!(chat.entries()[0].text, "draft");
+        assert_eq!(accept(&mut p, &mut chat, 2, delta.clone()), Err(LiveError::Stale));
+
+        let mut full = metadata.clone();
+        full["liveState"].as_object_mut().unwrap().remove("_pionReplayOmitted");
+        full["liveState"]["truncated"] = json!(false);
+        full["liveState"]["events"] = json!([start, delta,
+            {"type":"entry_appended","entry":{"type":"message","id":"sdk-a","message":{"role":"assistant","_pionLiveMessageId":"a"}}}
+        ]);
+        assert!(p.accept_session_state(&scope, &mut chat, &full).unwrap().projected > 0);
+        p.accept_session_state(&scope, &mut chat, &metadata).unwrap();
+        assert_eq!(p.accept_session_state(&scope, &mut chat, &full).unwrap(), LiveOutcome::default());
+        assert_eq!(chat.entries().len(), 1);
+        assert_eq!(chat.entries()[0].text, "draft");
+        assert_eq!(chat.entries()[0].id, EntryId::Sdk("sdk-a".into()));
+        assert_eq!(chat.render_key(&chat.entries()[0].id), Some(key));
     }
     #[test]
     fn reselected_same_backend_retains_actual_message_association_and_key() {

@@ -1,6 +1,6 @@
 //! The Oneiron landing projection. It borrows the sidebar catalog and the existing Chat route.
 use super::*;
-use crate::{controls::primary_activation, sidebar::SessionKey, topbar::OneironNav};
+use crate::{controls::primary_activation, sidebar::SessionKey};
 use gpui::{div, rgba, ClickEvent, Div};
 use gpui_base::Button;
 use pion_ui::animation::ScalarTransition;
@@ -11,33 +11,6 @@ pub(super) struct Recents {
 }
 
 impl RootView {
-    pub(super) fn oneiron_navigation(&mut self, nav: OneironNav, window: &mut Window, cx: &mut Context<Self>) {
-        if (nav != OneironNav::Settings && !self.graphics.borrow().oneiron)
-            || self.context_page.is_some() || self.workbench_child_open(cx)
-            || !self.workbench_overlay_clear(window, cx) { return; }
-        if self.settings_open {
-            if nav == OneironNav::Settings {
-                self.graphics.borrow().sidebar.borrow_mut().settings_request = Some(false);
-                cx.notify();
-            }
-            return;
-        }
-        if self.tab_input_blocked(window, cx, true) { return; }
-        if nav == OneironNav::Settings {
-            self.graphics.borrow().sidebar.borrow_mut().settings_request = Some(true);
-        } else {
-            if nav != OneironNav::Home {
-                let bot = nav == OneironNav::Bot;
-                if bot != self.sidebar.read(cx).bot_target()
-                    && !self.sidebar.update(cx, |view, cx| view.toggle_chat_mode(window, cx)) { return; }
-            }
-            self.oneiron_home = nav == OneironNav::Home;
-            self.topbar.update(cx, |view, cx| view.select(TabId::Chat, window, cx));
-        }
-        cx.notify();
-        window.refresh();
-    }
-
     pub(super) fn oneiron_recent_panel(&mut self, enabled: bool, reduced: bool, forced: bool,
         window: &Window, cx: &mut Context<Self>,
     ) -> Option<Div> {

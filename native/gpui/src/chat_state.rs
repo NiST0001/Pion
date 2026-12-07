@@ -1,5 +1,27 @@
 //! Normalized display state, not an SDK parser, execution queue, or authorization owner.
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
+
+// Frozen display data can cross a history worker handoff cheaply. Mutations
+// own their data or copy on the thread that performs the mutation.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Frozen<T>(Arc<T>);
+impl<T> From<T> for Frozen<T> { fn from(value: T) -> Self { Self(Arc::new(value)) } }
+impl<T: Clone> Frozen<T> {
+    pub fn into_inner(self) -> T { Arc::unwrap_or_clone(self.0) }
+}
+impl<T> std::ops::Deref for Frozen<T> {
+    type Target = T;
+    fn deref(&self) -> &T { &self.0 }
+}
+impl<T: Clone> std::ops::DerefMut for Frozen<T> {
+    fn deref_mut(&mut self) -> &mut T { Arc::make_mut(&mut self.0) }
+}
+impl<'a, T> IntoIterator for &'a Frozen<T> where &'a T: IntoIterator {
+    type Item = <&'a T as IntoIterator>::Item;
+    type IntoIter = <&'a T as IntoIterator>::IntoIter;
+    fn into_iter(self) -> Self::IntoIter { (&*self.0).into_iter() }
+}
 use crate::conversation_time::MessageTime;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,10 +126,10 @@ pub enum HistoryError { ReadFailed, InvalidSnapshot }
 
 #[derive(Clone)]
 pub struct ChatState {
-    scope: ChatScope, entries: Vec<Entry>, draft: String, render_keys: BTreeMap<EntryId, u64>,
-    times: BTreeMap<EntryId, MessageTime>,
-    thinking_summaries: BTreeMap<EntryId, ThinkingSummary>,
-    assistant_errors: BTreeMap<EntryId, &'static str>,
+    scope: ChatScope, entries: Frozen<Vec<Entry>>, draft: String, render_keys: Frozen<BTreeMap<EntryId, u64>>,
+    times: Frozen<BTreeMap<EntryId, MessageTime>>,
+    thinking_summaries: Frozen<BTreeMap<EntryId, ThinkingSummary>>,
+    assistant_errors: Frozen<BTreeMap<EntryId, &'static str>>,
     // Local display counters; none of these are SDK entry IDs, clocks or revisions.
     serial: u64, live_revision: u64, live_versions: BTreeMap<EntryId, (u64, u64)>,
     pending: BTreeMap<u64, HistoryTicket>, latest_history: Option<HistoryTicket>,
@@ -119,7 +141,7 @@ pub struct ChatState {
 impl ChatState {
     pub fn new(scope: ChatScope) -> Result<Self, &'static str> {
         if !scope.valid() { return Err("invalid display scope"); }
-        Ok(Self { scope, entries: Vec::new(), draft: String::new(), render_keys: BTreeMap::new(), times: BTreeMap::new(), thinking_summaries: BTreeMap::new(), assistant_errors: BTreeMap::new(), serial: 0, live_revision: 0,
+        Ok(Self { scope, entries: Frozen::default(), draft: String::new(), render_keys: Frozen::default(), times: Frozen::default(), thinking_summaries: Frozen::default(), assistant_errors: Frozen::default(), serial: 0, live_revision: 0,
             live_versions: BTreeMap::new(), pending: BTreeMap::new(), latest_history: None,
             history_loaded: false, history_error: None, has_newer: false, stable_window: None,
             anchor: None, follow: false, gesture: 0, restore: None })
@@ -143,7 +165,7 @@ impl ChatState {
         for (id, detail) in &self.assistant_errors {
             if self.live_versions.contains_key(id) { errors.insert(id.clone(), *detail); }
         }
-        self.assistant_errors = errors;
+        self.assistant_errors = errors.into();
     }
     pub fn thinking_summary(&self, id: &EntryId) -> Option<&ThinkingSummary> { self.thinking_summaries.get(id) }
     pub(crate) fn apply_thinking_summary(&mut self, scope: &ChatScope, id: &EntryId, summary: ThinkingSummary) {
@@ -227,9 +249,9 @@ impl ChatState {
             // Retain the old display, not its live authority or history-success receipt.
             self.live_versions.clear(); self.history_loaded = false;
             // Branch/backend changes retire old display evidence as well.
-            self.times.clear();
-            self.thinking_summaries.clear();
-            self.assistant_errors.clear();
+            self.times = Frozen::default();
+            self.thinking_summaries = Frozen::default();
+            self.assistant_errors = Frozen::default();
         }
         Ok(())
     }
@@ -336,8 +358,8 @@ impl ChatState {
         self.times.retain(|id, _| render_keys.contains_key(id));
         self.thinking_summaries.retain(|id, _| render_keys.contains_key(id));
         self.assistant_errors.retain(|id, _| render_keys.contains_key(id));
-        self.render_keys = render_keys; self.serial = serial;
-        self.entries = merged;
+        self.render_keys = render_keys.into(); self.serial = serial;
+        self.entries = merged.into();
         self.history_committed(ticket, window.has_newer);
         Ok(true)
     }

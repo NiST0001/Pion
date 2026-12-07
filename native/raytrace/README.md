@@ -26,9 +26,13 @@ GPUI 的 GPU 反射开关 `PION_NATIVE_GLASS_REFLECTIONS` 独立于强制色彩�
 
 共用玻璃光学在当前渲染分辨率逐像素求折射，透射 T 保留壁纸 Frost：以单套正权重低通背景金字塔作类高斯重建，零模糊精确读取未模糊背景。倒角透射沿有限实体求界面出射，保留有界 Fresnel 内反射分支；只采样命中有限后壁且无遮挡的出射，吸收与磨砂方差按实际弦长累积，平面快路径保持。最近玻璃的平面和倒角以实际法线共用单一有限面 GGX；按光源真实支持域积分，Fresnel、Smith 和有限可见性用代表源点近似，无页签或斜边附加浅瓣。后方倒影 W 按渲染像素足迹积分倒角覆盖。分离路径仅采样有限且无遮挡的后壁；另支持侧栏→透明接合顶栏或输入框→后壁的一段真实有限穿玻璃弦段，按实际界面进入、退出并计入首个界面响应。遇不透明遮挡、无法认证的交点或多介质路径，该份额为暗。左下直边按有限遮挡边界分割可见份额；粗糙倒影复用背景金字塔，以更窄的正权重角向核心保留随背景运动出现的亮峰，无壁纸亮部提取。接缝、左下断面、动态亮峰及顶栏倒角过渡的实窗观感待验。平面磨砂透射与直视前景灯保持原路径。[接线记录](../../docs/native/gpui-glass-composer.md)的定向读回仅覆盖所属快照。无背景 Bloom、玻璃/UI 全屏 Bloom、跨帧玻璃历史或预热。
 
+按用户确认，Oneiron 顶栏 3003 下沿直边的窄带 W 退出。仅该侧的后壁积分份额省去；实体倒角、SDF／法线、透射 T、Frost、有限灯反射 R、直视灯、其余边、其他玻璃与非 Oneiron 路径保持。无新增参数或遮盖层；像素验证限制与实窗剩余项见[顶栏与 Pi 对照](../../docs/native/history/gpui-topbar-line-pi-open-comparison.md)。
+
 Oneiron 的四枚橙色 Composer 角灯保留原切边端点 XY、宽度和功率。沿 Z 从 3000 实际正面朝原灯面移动两面间距的一半，位移最多 120 logical px。输入框自身正面、切边及外露的下层玻璃共用这四枚有限光源，直视时显示同一灯体；会话卡灯沿用原灯面。
 
-Oneiron 常规对话的悬浮 Composer 覆在滚动消息之上，保留原滚动视口和末端留白，另按实测遮盖高度留滚动净空。`render_into_with_transcript` 临时借用现有 HDR 附件，在实测局部矩形内按原物理分辨率把实际 GPUI 正文绘制段重放到同帧曝光前的线性壁纸上。合成裁剪与矩形外的壁纸组成 3000 的透射源，沿同一 Frost 算法、透射 T 和 F12 涂层，一次 lens、一次 resolve。直视灯和反射保持原路径，Composer 前景控件后绘。GPUI 的两张显示裁剪只按当帧 HDR/guide 的归属与覆盖率移除重复锐利墨迹。无全帧拷贝或 CPU 读回；目标、绘制顺序或预算未获准入时沿普通绘制。布局与验证范围见 [GPUI 接线记录](../../docs/native/gpui-glass-composer.md#当前契约状态与编辑行共用-composer-玻璃)。
+Oneiron 的悬浮 Composer 覆在滚动消息之上，保留原滚动视口和末端留白，另按实测遮盖高度留滚动净空。`render_into_with_local_replays(lower, topbar, paint)` 接收两个可选物理矩形；Lower 的 owner 为 0（Composer 3000）或最前获准 Popup 的 guide ID，Topbar 固定为 3003。宿主先准入 Lower，再以 `admits_topbar_transcript_source(rect, lower)` 核双区几何及预算；Topbar 拒绝时保留已准入的 Lower，Topbar 也可单独准入。旧 `render_into_with_transcript`／`render_into_with_glass_replay` 仍走 Lower。一次回调借用既有 HDR 附件，按物理 scissor 在当帧线性壁纸上重放正文；三张局部裁剪 atlas 的 Topbar 行偏移是 Lower 高度（仅 Topbar 时为 0）。正文按可见归属进入透射 T 和 F12 涂层，一次 lens、一次 resolve。GPUI 按 HDR/guide 与覆盖率移除重复锐利墨迹，前景控件、反射和直视灯保持原路径。无全窗拷贝、CPU 读回或跨帧正文输入。
+
+两区使用各自的 Frost：同一 seed 和逐级 reduce 的 Z 维派发每个已准入且需要磨砂的层。各层只读取本区裁剪及其外的干净壁纸，所有 mip、边界 tap 和过渡两侧均固定在该层。单区磨砂用层 0；双区 Lower 用 0、Topbar 用 1。基础壁纸链仍为一层，W 固定读取该链，零模糊精确旁路。Oneiron 3000 和 3003 无显式模糊值时均为 0.40；局部／全局显式值（含 0）优先，3003 的其他材质字段及非 Oneiron 默认保持。Rust 公共签名与 GPUI 去重 32 B 参数 ABI 保持；Raytrace `LensInput` 保留 16 B base + 32 B 裁剪坐标，`glass_optics.w` 写 Lower/Topbar 位 1/2。Frost seed/reduce 的绑定 3 为 storage array view，reduce 5、lens 7/10 为 sampled array view，局部 atlas 仍用 2D view。布局与验证范围见 [GPUI 接线记录](../../docs/native/gpui-glass-composer.md#当前契约状态与编辑行共用-composer-玻璃)。
 
 模型卡片与思考滑条位于 Composer 内，沿 3000 原重放源。前景菜单、斜杠面板和二级对话框复用上述局部源。每帧至多一个前景重放目标，优先于 Composer；最前玻璃的稳定 ID 与像素覆盖控制源采样及重复锐利墨迹去除，较低玻璃保持原光学栈。浮层自身文字后绘，退场恢复 Composer，沿原裁剪和总图像预算，无新增 pass。灯缓存的已接纳 key 包含前景源准入、owner 与裁剪，轮廓变化重填；同轮廓内正文纹理更新继续复用灯光和。限定 GPU／窗口结果及初始化超时见[交互补齐记录](../../docs/native/history/gpui-workspace-interaction-glass-polish.md)。
 
@@ -95,9 +99,9 @@ F12 三个分类分别持纯 `pion_ui::scroll::SmoothScroll`，显示位置共�
 
 CPU 场景 BVH 使用 median 分割，leaf 至多 4 个 primitive，校验最大深度 64；近端优先、同距 right 优先，保 closest-hit 拾取。面板 GPU 合并同物理 scissor、顶点连续的相邻批次，保混合顺序、裁剪和 atlas。
 
-每套全分辨率帧图像（背景、HDR、反射、guide）为 40 B/渲染像素，另加 `FrostFrame::byte_size` 计入一条半分辨率起始壁纸 Frost mip 链。先校验设备纹理尺寸，再以 checked 算术守 1 GiB 图像准入门；超限报错，不自动降尺度。Composer 正文源单独准入：按磨砂需要增加一条同规格 Frost mip 链；另有局部线性裁剪（8 B/px）和两张显示裁剪（各 4 B/px）。裁剪合计 16 B/px，至多 16 MiB；裁剪与新增 mip 链均计入 1 GiB 门。媒体输入等固定资源、driver、在途资源与 swapchain 另计；此估算不代表实测峰值。
+每套全分辨率帧图像（背景、HDR、反射、guide）为 40 B/渲染像素，另加 `FrostFrame::byte_size` 计入一条半分辨率起始壁纸 Frost mip 链。先校验设备纹理尺寸，再以 checked 算术守 1 GiB 图像准入门；超限报错，不自动降尺度。正文重放按需要计入 0／1／2 层同规格 Frost：以 `FrostFrame::byte_size × 层数` 计费（3840×2160 每层 22,112,160 B，双区两层 44,224,320 B）。局部线性裁剪（8 B/px）和两张显示裁剪（各 4 B/px）仍共用三张 atlas，按 `max(两区宽) × (两区高之和) × 16 B` 计费，合计至多 16 MiB。裁剪与 Frost 层均计入原 1 GiB 门。媒体等固定资源、driver、在途资源与 swapchain 另计。
 
-灯缓存的 GPU 缓冲布局为 `16 + 4 × ceil(宽/8) × ceil(高/8) + 1536 × 已选块数` B：16 B 头，全帧每块 4 B 索引，每个已选块按 64 像素 × 24 B 计。所选块至多覆盖全帧像素的 1/4；缓冲上限 32 MiB，同时受设备缓冲／绑定上限及 1 GiB 余量约束，优先预留壁纸及正文 Frost、16 MiB 裁剪和 32 MiB 底图。可复用已有较大缓冲，按实际分配计费；支持缓存的管线另有 16 B 空绑定头。
+灯缓存的 GPU 缓冲布局为 `16 + 4 × ceil(宽/8) × ceil(高/8) + 1536 × 已选块数` B：16 B 头，全帧每块 4 B 索引，每个已选块按 64 像素 × 24 B 计。所选块至多覆盖全帧像素的 1/4；缓冲上限 32 MiB，同时受设备缓冲／绑定上限及 1 GiB 余量约束，预留壁纸链、两层正文 Frost、16 MiB 裁剪和 32 MiB 底图，覆盖准入后灯缓存增容。可复用已有较大缓冲，按实际分配计费；支持缓存的管线另有 16 B 空绑定头。
 
 `PION_NATIVE_BACKGROUND_REFERENCE=1` 启用固定尺寸、暂停、隐藏玻璃的比较 fixture，常规默认行为保持。显式 `PION_NATIVE_CAPTURE_PPM` 指定绝对新 `.ppm` 路径，`PION_NATIVE_CAPTURE_SIZE=WIDTHxHEIGHT` 可指定预期 buffer 尺寸；仅复制所属 surface 的真实渲染结果，等待实际 GPU 收口，未知时保留资源。此路径独立于剪贴板、系统输入及全屏捕获。截图仅在实际 buffer 尺寸匹配时完成，高 DPI 下的精确尺寸准入与不匹配收口继续待验。
 

@@ -13,8 +13,9 @@ import type { NativeGitWorktreeArgs, NativeGitWorktreeOperation, NativeGitWorktr
  * delete: original Bridge.deleteBranch performs prepare/commit deletion with ownerId,
  * original selection incarnation, full ledger/queue/backend exit and external gate;
  * preserves non-force remove/-d, merged/ignored-clean/unique-commit/root checks.
- * Every helper command must use the host's strict actual-child-close runner; the
- * legacy helper's rejected Promise alone supplies no no-effects/close receipt.
+ * Every helper command uses the host's actual-child-close runner. The lifecycle
+ * owner holds pending helpers/FDs. Pre-helper rejection has no helper receipt;
+ * only a positive receipt can publish confirmed effects.
  */
 export interface NativeWorktreeLifecyclePort {
   terminal: { kind: 'disabled' } | { kind: 'enabled'; assertIdle(cwd: string): void | Promise<void> }
@@ -26,6 +27,9 @@ export interface NativeWorktreeLifecyclePort {
   }): Promise<NativeGitWorktreeResult & { closeReceipt: 'fs-and-child-stdio-closed' }>
 }
 
+/** A returned effects result lacked its required actual-close receipt. */
+export class NativeWorktreeLifecycleCloseUnknown extends Error {}
+
 export async function invokeNativeWorktreeLifecycle(
   port: NativeWorktreeLifecyclePort,
   request: Parameters<NativeWorktreeLifecyclePort['run']>[0]
@@ -35,7 +39,7 @@ export async function invokeNativeWorktreeLifecycle(
   if (port.terminal.kind === 'enabled') await port.terminal.assertIdle(target)
   request.assertCurrent()
   const result = await port.run(request)
-  if (result.closeReceipt !== 'fs-and-child-stdio-closed') throw new Error('Worktree lifecycle close unknown')
+  if (result?.closeReceipt !== 'fs-and-child-stdio-closed') throw new NativeWorktreeLifecycleCloseUnknown('Worktree lifecycle close unknown')
   if (request.operation === 'renameBranch') {
     if (result.operation !== 'renameBranch' || result.cwd !== target || result.branch !== request.args.branch
       || !request.args.newBranch || result.newBranch !== request.args.newBranch || result.refreshRequired !== true

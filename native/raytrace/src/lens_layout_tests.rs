@@ -148,8 +148,9 @@ fn software_layout_round_trip_and_frost_pixels() {
     let dst = image(W/2,H/2,seed_usage);
     let composed_dst = image(W/2,H/2,seed_usage);
     let src_view = src.create_view(&Default::default());
-    let dst_view = dst.create_view(&Default::default());
-    let composed_dst_view = composed_dst.create_view(&Default::default());
+    let array = wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() };
+    let dst_view = dst.create_view(&array);
+    let composed_dst_view = composed_dst.create_view(&array);
     // Offset the crop off the seed lattice on both axes; filtering must cross
     // all its edges using the same full-render-grid phase as the legacy seed.
     let [cx, cy, cw, ch] = [7u32, 3, 9, 5];
@@ -175,10 +176,12 @@ fn software_layout_round_trip_and_frost_pixels() {
     let pipeline = compute_pipeline(&device, &main_layout, &module, "mixed");
     let inputs = bind(&device, &main_layout, vec![data.as_entire_binding(), wgpu::BindingResource::TextureView(&src_view)]);
     let frost = FrostPipelines::new(&device);
-    let uniform = init(bytemuck::bytes_of(&GpuUniforms { viewport: [W,H,0,0], ..Default::default() }),wgpu::BufferUsages::UNIFORM);
-    let lens_input = init(bytemuck::cast_slice(&[0u32,0,0,1,0,0,0,0]),wgpu::BufferUsages::UNIFORM);
-    let crop_input = init(bytemuck::cast_slice(&[0u32,0,0,1,cx,cy,cw,ch]),wgpu::BufferUsages::UNIFORM);
-    let seed = FrostFrame::bind_source(&device,&frost,&uniform,&lens_input,&src_view,&dst_view,&src_view);
+    // The wall seed still reads wallpaper even with the live replay mask and
+    // crop coordinates shared by the composed seed, because it binds no atlas.
+    let uniform = init(bytemuck::bytes_of(&GpuUniforms { viewport: [W,H,0,0],
+        glass_optics: [0.0, 0.0, 0.0, 1.0], ..Default::default() }), wgpu::BufferUsages::UNIFORM);
+    let crop_input = init(bytemuck::cast_slice(&[[0u32,0,0,1],[cx,cy,cw,ch],[0;4]]),wgpu::BufferUsages::UNIFORM);
+    let seed = FrostFrame::bind_source(&device,&frost,&uniform,&crop_input,&src_view,&dst_view,&src_view);
     let composed_seed = FrostFrame::bind_source(&device,&frost,&uniform,&crop_input,&src_view,&composed_dst_view,&crop_view);
     let buffer_len = bytes.len() as u64;
     let seed_bytes = u64::from(H/2)*256;

@@ -1,13 +1,18 @@
+import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AGENT_FRAME_BYTES, serveAgentPipe } from '../../../../src/host/agent-pipe'
+import { AGENT_HELLO, type AgentRequest } from '../../../../src/shared/desktop-protocol/agent'
+import { ProfilePipePeer } from '../../support/profile-pipe-peer'
 import { NativeHistoryReader, NATIVE_HISTORY_RESPONSE_BYTES, type NativeHistorySourceSnapshot } from '../../../../src/host/native/conversation/history-reader'
 import { encodeNativePreviewPng } from '../../../../src/host/native/media/attachment-preview-codec'
-import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
+import { nativeDisplayPayload, NATIVE_DISPLAY_TRUNCATION } from '../../../../src/host/native/conversation/display-payload'
+import { encodeHistoryEnvelope } from '../../../../src/host/native/conversation/history-encoding'
 import { resolveHistoryTools, type HistoryToolLink } from '../../../../src/host/native/conversation/history-file-changes'
-import { historyPublications, historyTransferFingerprints } from '../../../../src/host/native/conversation/history-transfer'
+import { encodedHistoryPages, historyPublications, historyTransferFingerprints } from '../../../../src/host/native/conversation/history-transfer'
 import * as toolProjection from '../../../../src/host/native/conversation/tool-summary'
 import type { NativeHistoryPageParams, NativeHistoryPageResponse } from '../../../../src/shared/desktop-protocol/native-history'
 import { NATIVE_FILE_CHANGE } from '../../../../src/shared/desktop-protocol/native-file-change'
-import { NATIVE_TOOL_OUTPUT } from '../../../../src/shared/desktop-protocol/native-tool-summary'
+import { NATIVE_TOOL_OUTPUT, NATIVE_TOOL_SUMMARY } from '../../../../src/shared/desktop-protocol/native-tool-summary'
 import { NATIVE_TOOL_IMAGES } from '../../../../src/shared/desktop-protocol/native-tool-images'
 import { NATIVE_USER_IMAGES } from '../../../../src/shared/desktop-protocol/native-user-images'
 import { COMPUTER_USE_AGENT_SOURCE_FIELD } from '../../../../src/shared/computer-use-agent'
@@ -25,18 +30,19 @@ const toolResult = (id: string, parentId: string, toolCallId: string, content: u
 })
 const display = (value: NativeHistoryPageResponse) => nativeDisplayPayload(
   { kind: 'response', id: 1, ok: true, value }, 'session.history.page'
-) as { value: { page: { entries: Array<{ message: Record<string, unknown> }> } } }
+) as { value: { page: { entries: Array<{ id: string; message: Record<string, unknown> }> } } }
 const readers: NativeHistoryReader[] = []
 afterEach(async () => { await Promise.all(readers.splice(0).map(reader => reader.shutdown())) })
 function fixture(branch: unknown[], images?: Parameters<NativeHistoryReader['page']>[2]) {
-  const snapshot = { sessionId: target.sessionId, entries: [header, ...branch], branch,
-    leafId: (branch.at(-1) as { id: string } | undefined)?.id ?? null, sourceRevision: 'sdk-source-1' } as NativeHistorySourceSnapshot
+  const snapshot = { sessionId: target.sessionId, entries: [header, ...branch] as Array<NativeHistorySourceSnapshot['entries'][number]>,
+    branch: branch as Array<NativeHistorySourceSnapshot['branch'][number]>, leafId: (branch.at(-1) as { id: string } | undefined)?.id ?? null,
+    sourceRevision: 'sdk-source-1', contextEntries: undefined as NativeHistorySourceSnapshot['contextEntries'] } satisfies NativeHistorySourceSnapshot
   const source = vi.fn(async () => snapshot)
   const reader = new NativeHistoryReader('/unused-injected-sdk-root', source)
   readers.push(reader)
-  const first = (baseRevision: string | null = null, limit = 200, selected = target, liveProbes?: string[]) => reader.page({
+  const first = (baseRevision: string | null = null, limit: number | null = 200, selected = target, liveProbes?: string[], context?: true) => reader.page({
     target: selected, before: null, sourceRevision: null, limit,
-    transfer: { snapshotId: null, offset: 0, baseRevision }, liveProbes
+    transfer: { snapshotId: null, offset: 0, baseRevision }, liveProbes, context
   }, () => {}, images) as Promise<NativeHistoryPageResponse>
   const next = (response: NativeHistoryPageResponse, patch: Partial<NativeHistoryPageParams> = {}, media = images) => reader.page({
     target: response.target, before: null, sourceRevision: response.sourceRevision, limit: 200,
@@ -46,8 +52,229 @@ function fixture(branch: unknown[], images?: Parameters<NativeHistoryReader['pag
   return { reader, snapshot, source, first, next }
 }
 
+// Direct reader cases have no pipe. Supply its success callback explicitly.
+const delivered = (page: NativeHistoryPageResponse) => {
+  expect(page.transfer?.done).toBe(true)
+  historyPublications.get(page)!.publishedLast()
+}
+
+function historyPipe(reader: NativeHistoryReader, onPage?: (page: NativeHistoryPageResponse) => void) {
+  const input = new PassThrough(), output = new PassThrough()
+  const peer = new ProfilePipePeer(output, input, AGENT_FRAME_BYTES)
+  const paths = { userData: '/unused', sdkAgentDir: '/unused', nodeExecutable: '/unused', runtimeEntry: '/unused', readOnly: false }
+  const service = { request: async ({ params }: AgentRequest) => {
+    const page = await reader.page(params as NativeHistoryPageParams, () => {}) as NativeHistoryPageResponse
+    onPage?.(page)
+    return page
+  }, retire: vi.fn(), shutdown: async () => {} }
+  const server = serveAgentPipe(input, output, paths, async () => service as never)
+  void server.catch(() => {})
+  return { output, peer, server,
+    send: (id: number, params: NativeHistoryPageParams) => peer.send({ kind: 'request', id, method: 'session.history.page', params }),
+    async start() {
+      await peer.text(AGENT_HELLO)
+      await peer.next(); await peer.next()
+      await peer.send({ kind: 'desktop-accept', major: 1, minor: 0, families: ['agent', 'control'] })
+      expect(await peer.next()).toMatchObject({ kind: 'ready' })
+    },
+    async stop() {
+      await peer.send({ kind: 'shutdown' })
+      expect(await peer.next()).toMatchObject({ kind: 'stopped' })
+      await server
+    },
+    async close() { output.uncork(); input.destroy(); output.destroy(); await server.catch(() => {}) }
+  }
+}
+
 describe('fixed native history transfer over session.history.page', () => {
-  it('freezes original SDK arrays/content once and completes contiguously through live appends', async () => {
+  it('returns 41 SDK context slots before touching old bodies, then streams the same frozen branch', async () => {
+    const old = row('old', null)
+    const readOldBody = vi.fn(() => 'old text')
+    Object.defineProperty(old.message, 'content', { get: readOldBody })
+    const active = Array.from({ length: 40 }, (_, i) => row(`sdk-${i}`, i === 0 ? old.id : i === 1 ? 'compacted' : `sdk-${i - 1}`,
+      'user', [{ type: 'text', text: 'x'.repeat(2048) }, { type: 'text', text: 'redacted fixture', redacted: true }]))
+    const compaction = { type: 'compaction', id: 'compacted', parentId: active[0]!.id, timestamp: header.timestamp,
+      summary: 'SDK summary', firstKeptEntryId: active[0]!.id, tokensBefore: 128_000, systemMessage: 'private fixture' }
+    const f = fixture([old, active[0]!, compaction, ...active.slice(1)])
+    const pinned = { ...f.snapshot, immutableEntries: true as const,
+      contextEntries: [compaction as NativeHistorySourceSnapshot['branch'][number], ...f.snapshot.branch.filter(entry => entry.id.startsWith('sdk-'))] }
+    f.source.mockResolvedValue(pinned)
+    const preview = await f.first('older-base', null, target, [], true)
+    expect(preview).toMatchObject({ context: true, page: { start: 0, end: 41, total: 41, leafId: 'sdk-39' },
+      transfer: { baseRevision: null, prefix: 0, offset: 0, next: 0, total: 42, done: false } })
+    expect(preview.liveMatches).toBeUndefined()
+    expect(readOldBody).not.toHaveBeenCalled()
+    const wire = JSON.parse(encodeHistoryEnvelope(Number.MAX_SAFE_INTEGER, encodedHistoryPages.get(preview)!.plain).toString())
+    expect(wire.id).toBe(Number.MAX_SAFE_INTEGER)
+    expect(wire.value.page.entries[0]).toEqual({ type: 'compaction', id: compaction.id, parentId: compaction.parentId,
+      timestamp: compaction.timestamp, summary: compaction.summary, firstKeptEntryId: compaction.firstKeptEntryId, tokensBefore: compaction.tokensBefore })
+    expect(JSON.stringify(wire)).not.toMatch(/private fixture|redacted fixture/)
+    f.source.mockResolvedValue({ ...f.snapshot, sourceRevision: 'new-revision' })
+    const complete = await f.next(preview, { limit: null })
+    expect(complete.context).toBeUndefined()
+    expect(complete.sourceRevision).toBe(preview.sourceRevision)
+    expect(complete.transfer).toMatchObject({ snapshotId: preview.transfer!.snapshotId, offset: 0, next: 42, done: true })
+    expect(complete.page.entries.map(entry => entry.id)).toEqual(f.snapshot.branch.map(entry => entry.id))
+    expect(readOldBody).toHaveBeenCalled()
+    expect(f.source).toHaveBeenCalledOnce()
+  })
+
+  it('shows only SDK context summary bodies with physical IDs, text receipts and safe compaction numbers', async () => {
+    const slot = (type: string, id: string, parentId: string) => ({ type, id, parentId, timestamp: header.timestamp })
+    const compact = (id: string, parentId: string, summary: string, tokensBefore: number) => ({
+      ...slot('compaction', id, parentId), summary, firstKeptEntryId: 'user', tokensBefore,
+      details: 'private compaction details', usage: 'private usage', systemMessage: 'private system checkpoint'
+    })
+    const text = '摘要😀'.repeat(8000)
+    const summary = { ...slot('branch_summary', 'summary', 'kept'), summary: text, fromId: 'discarded', details: 'private branch details' }
+    const old = compact('old', 'user', 'obsolete compaction summary', 0)
+    const invalid = compact('invalid', old.id, 'unusable summary', Number.MAX_SAFE_INTEGER + 1)
+    const active = { ...compact('active', summary.id, '压缩上下文'.repeat(1500), Number.MAX_SAFE_INTEGER), firstKeptEntryId: invalid.id }
+    const f = fixture([row('user', null), old, invalid, row('kept', invalid.id), summary, active, row('tail', active.id)])
+    const branch = f.snapshot.branch
+    f.snapshot.contextEntries = [branch[5]!, ...branch.slice(2, 5), branch[6]!]
+    const context = await f.first(null, null, target, undefined, true)
+    const full = await f.next(context, { limit: null })
+    const clipped = { ...slot('branch_summary', summary.id, summary.parentId), summary: '摘要😀'.repeat(6553) + '摘要',
+      [NATIVE_DISPLAY_TRUNCATION]: { version: 1, displayOnly: true, truncated: true, fields: ['summary'] } }
+    for (const result of [context, full]) {
+      const entries = display(result).value.page.entries
+      expect(entries.find(entry => entry.id === summary.id)).toEqual(clipped)
+      expect(entries).toContainEqual({ ...slot('compaction', active.id, active.parentId), summary: active.summary,
+        firstKeptEntryId: invalid.id, tokensBefore: Number.MAX_SAFE_INTEGER })
+      expect(entries).toContainEqual(slot('_pion_omitted', invalid.id, invalid.parentId))
+      expect(JSON.stringify(entries)).not.toMatch(/private |discarded|unusable summary|obsolete compaction summary/)
+    }
+    expect(display(full).value.page.entries[1]).toEqual(slot('compaction', old.id, old.parentId))
+    delivered(full)
+    // The raw branch is unchanged. Losing context membership must invalidate a
+    // delivered prefix that contained the previous summary bodies.
+    f.snapshot.contextEntries = branch.slice(-1)
+    f.snapshot.sourceRevision = 'sdk-source-2'
+    const refreshed = await f.first(full.sourceRevision, null)
+    expect(refreshed.transfer).toMatchObject({ prefix: 0, done: true })
+    expect(display(refreshed).value.page.entries[4]).toEqual(slot('branch_summary', summary.id, summary.parentId))
+    expect(nativeDisplayPayload(summary)).toEqual(slot('branch_summary', summary.id, summary.parentId))
+  })
+
+  it('projects screened tool metadata only for real calls in the admitted context tail', async () => {
+    const assistant = row('a', 'outside', 'assistant', [{ ...toolCall('read-id'), arguments: { path: 'note.txt' } },
+      { type: 'thinking', thinking: 'private reasoning' }, { ...toolCall('redacted-id'), redacted: true }])
+    const result = toolResult('r', assistant.id, 'read-id', [{ type: 'text', text: 'safe preview' }])
+    const widget = toolResult('widget', result.id, 'redacted-id', [{ type: 'text', text: 'private widget payload', widgetKey: 'private key' }])
+    const cua = toolResult('cua', widget.id, 'redacted-id', [{ type: 'image', data: 'private screenshot' }])
+    Object.assign(cua.message, { toolName: 'pion_computer_observe', [COMPUTER_USE_AGENT_SOURCE_FIELD]: { runtimeNonce: 'private nonce' } })
+    const unknown = { type: 'custom_message', id: 'custom', parentId: cua.id, timestamp: header.timestamp,
+      customType: 'unknown', display: true, content: 'private custom body' }
+    const jpeg = vi.fn()
+    const f = fixture([row('outside', null), assistant, result, widget, cua, unknown], { assertSelected: () => {}, jpeg })
+    f.snapshot.contextEntries = f.snapshot.branch.slice(1)
+    const first = await f.first(null, null, target, undefined, true)
+    const entries = display(first).value.page.entries
+    expect(entries[0]!.message.content).toEqual([{ type: 'toolCall', id: 'read-id', name: 'read' }])
+    expect(entries[1]!.message).toMatchObject({ role: 'toolResult', toolCallId: 'read-id', toolName: 'read', isError: false, content: [],
+      [NATIVE_TOOL_SUMMARY]: '输出已省略（1 段文本）', [NATIVE_TOOL_OUTPUT]: { version: 1, text: 'safe preview', omitted: false } })
+    expect(entries.slice(2).every(entry => !entry.message)).toBe(true)
+    expect(JSON.stringify(entries)).not.toMatch(/private |userEntryId|note\.txt|_pionFileChange|_pionToolImages/)
+    expect(jpeg).not.toHaveBeenCalled()
+    const wide = { ...assistant, message: { ...assistant.message, content: [...assistant.message.content as unknown[],
+      ...Array.from({ length: 4 }, () => ({ type: 'text', text: '\u0001'.repeat(64 * 1024) }))] } }
+    const g = fixture([wide, result])
+    g.snapshot.contextEntries = g.snapshot.branch
+    const tail = await g.first(null, null, target, undefined, true)
+    expect(tail.page.start).toBe(1)
+    expect(display(tail).value.page.entries).toEqual([{ type: 'message', id: result.id, parentId: assistant.id, timestamp: result.timestamp }])
+    const background = await g.next(tail, { limit: null })
+    expect(background.page.entries[0]!.id).toBe(assistant.id)
+  })
+
+  it('packs the actual escaped context tail and preserves ordinary text beyond 200 rows and 96 KiB', async () => {
+    const text = 'x'.repeat(2048), dense = '\u0001😀'.repeat(4000)
+    const entries = Array.from({ length: 600 }, (_, i) => row(`sdk-${i}`, i ? `sdk-${i - 1}` : null, 'user', text))
+    const f = fixture(entries)
+    const full = await f.first(null, null)
+    expect(full.page.end).toBeGreaterThan(200)
+    expect(full.transfer?.done).toBe(false)
+    const wire = display(full).value.page.entries
+    expect(wire.every(({ message }) => JSON.stringify(message.content) === JSON.stringify([{ type: 'text', text }]))).toBe(true)
+    expect(Buffer.byteLength(encodedHistoryPages.get(full)!.plain)).toBeGreaterThan(1000 * 1024)
+
+    const g = fixture(entries.slice(0, 100).map((entry, i) => ({ ...entry, message: { ...entry.message,
+      content: i === 99 ? `😀${'x'.repeat(70 * 1024)}` : dense } })))
+    g.snapshot.contextEntries = g.snapshot.branch
+    const preview = await g.first(null, null, target, undefined, true)
+    expect(preview.page.start).toBeGreaterThan(0)
+    expect(preview.page.end).toBe(100)
+    const encoded = encodedHistoryPages.get(preview)!.plain
+    expect(encodeHistoryEnvelope(Number.MAX_SAFE_INTEGER, encoded).byteLength).toBeLessThanOrEqual(AGENT_FRAME_BYTES)
+    expect([...preview.page.entries].map(row => row.id)).toEqual(g.snapshot.branch.slice(preview.page.start).map(row => row.id))
+    const last = (display(preview).value.page.entries.at(-1)!.message.content as Array<Record<string, unknown>>)[0]!
+    expect(last).toEqual({ type: 'text', text: `😀${'x'.repeat(64 * 1024 - 4)}`,
+      [NATIVE_DISPLAY_TRUNCATION]: { version: 1, displayOnly: true, truncated: true, fields: ['text'] } })
+  })
+
+  it('defers generated-image placeholders and bounds pathological multipart text within its row', async () => {
+    const name = 'pion_generate_image'
+    const generated = toolResult('tool', 'assistant', 'job', [{ type: 'text', text: 'private generated result' }])
+    Object.assign(generated.message, { toolName: name, details: { imageGeneration: { version: 2,
+      provider: 'openai-codex', requestedModel: 'gpt-image-2', resolvedModel: null } } })
+    const f = fixture([row('big', null, 'user', Array.from({ length: 5 }, () => ({ type: 'text', text: 'x'.repeat(64 * 1024) }))),
+      row('assistant', 'big', 'assistant', [{ ...toolCall('job'), name }]), generated, row('tail', 'tool')], { assertSelected: () => {} })
+    f.snapshot.contextEntries = f.snapshot.branch
+    const preview = await f.first(null, null, target, undefined, true)
+    expect(JSON.stringify(display(preview))).not.toContain(NATIVE_TOOL_IMAGES)
+    const page = await f.next(preview, { limit: null })
+    const rows = display(page).value.page.entries
+    expect(rows[2]!.message[NATIVE_TOOL_IMAGES]).toEqual({ version: 1, kind: 'generated-unavailable', assistantEntryId: 'assistant' })
+    expect(JSON.stringify(rows)).not.toContain('private generated result')
+    expect((rows[0]!.message.content as unknown[])[4]).toMatchObject({ text: '', [NATIVE_DISPLAY_TRUNCATION]: { fields: ['text'] } })
+    expect(rows[3]!.message.content).toEqual([{ type: 'text', text: 'tail' }])
+    delivered(page)
+    expect((await f.first(page.sourceRevision, null)).transfer).toMatchObject({ baseRevision: page.sourceRevision, prefix: 4 })
+  })
+
+  it('uses edited context bodies and tool dependencies in both display and prefix comparisons', async () => {
+    const user = row('u1', null), assistant = row('a1', user.id, 'assistant', [toolCall('original')])
+    const result = toolResult('r1', assistant.id, 'replacement', [{ type: 'text', text: 'safe tool text' }])
+    const f = fixture([user, assistant, result])
+    const edit = (id: string) => ({ ...f.snapshot.branch[1]!, message: { ...assistant.message,
+      content: [{ type: 'text', text: 'edited text' }, { ...toolCall(id), arguments: { path: 'note.txt' } }] } }) as NativeHistorySourceSnapshot['branch'][number]
+    f.snapshot.contextEntries = [f.snapshot.branch[0]!, edit('replacement'), f.snapshot.branch[2]!]
+    const preview = await f.first(null, null, target, undefined, true)
+    const full = await f.next(preview, { limit: null })
+    expect(display(full).value.page.entries[1]).toEqual(display(preview).value.page.entries[1])
+    expect(display(full).value.page.entries[2]!.message[NATIVE_TOOL_OUTPUT]).toMatchObject({ text: 'safe tool text' })
+    expect(assistant.message.content).toEqual([toolCall('original')])
+    delivered(full)
+    f.snapshot.contextEntries = [f.snapshot.branch[0]!, edit('another-call'), f.snapshot.branch[2]!]
+    const changed = await f.first(full.sourceRevision, null)
+    expect(changed.transfer).toMatchObject({ baseRevision: full.sourceRevision, prefix: 0, done: true })
+    expect(display(changed).value.page.entries[2]!.message).not.toHaveProperty(NATIVE_TOOL_OUTPUT)
+  })
+
+  it.each(['unwritten', 'stale'])('keeps a delivered base after a refresh without context (%s)', async outcome => {
+    const f = fixture([row('u1', null)])
+    const original = await f.first(null, null, target, undefined, true)
+    expect(original.context).toBeUndefined()
+    delivered(original)
+    f.snapshot.sourceRevision = 'failed-revision'
+    f.snapshot.contextEntries = []
+    let current = true
+    const failed = await f.reader.page({ target, before: null, sourceRevision: null, limit: null, context: true,
+      transfer: { snapshotId: null, offset: 0, baseRevision: null } }, () => {
+      if (!current) throw new Error('stale scope')
+    }) as NativeHistoryPageResponse
+    expect(failed.context).toBeUndefined()
+    historyPublications.get(failed)!.canReuse = false
+    if (outcome === 'stale') {
+      current = false
+      delivered(failed)
+    }
+    const retry = await f.first(original.sourceRevision, null)
+    expect(retry.transfer).toMatchObject({ baseRevision: original.sourceRevision, prefix: 1, done: true })
+  })
+
+  it('clones an unmarked injected source and completes contiguously through live appends', async () => {
     const branch = Array.from({ length: 601 }, (_, i) => row(`sdk-${i}`, i ? `sdk-${i - 1}` : null))
     const f = fixture(branch)
     let page = await f.first()
@@ -71,12 +298,51 @@ describe('fixed native history transfer over session.history.page', () => {
     expect(f.source).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['success', 'failure'] as const)('waits for the last write callback before reusing a base (%s)', async mode => {
+    const f = fixture([row('u1', null), row('u2', 'u1')])
+    let finalPage!: NativeHistoryPageResponse
+    const { output, peer, server, send, start, stop, close } = historyPipe(f.reader, page => {
+      if (page.transfer!.done) finalPage = page
+    })
+    try {
+      await start()
+      const params = { target, before: null, sourceRevision: null, limit: 1 }
+      await send(1, { ...params, transfer: { snapshotId: null, offset: 0, baseRevision: null } })
+      const first = (await peer.next()).value as NativeHistoryPageResponse
+      expect(first.transfer).toMatchObject({ next: 1, done: false })
+      output.cork()
+      await send(2, { ...params, sourceRevision: first.sourceRevision,
+        transfer: { snapshotId: first.transfer!.snapshotId, offset: 1, baseRevision: null } })
+      await vi.waitFor(() => { expect(output.writableLength).toBeGreaterThan(0) })
+      expect(finalPage.transfer?.done).toBe(true)
+      const publication = historyPublications.get(finalPage)!
+      expect(publication.canReuse).toBe(true)
+      expect(publication.reusable()).toBe(false)
+      // Leave the queued candidate in place while asking for a new root.
+      expect((await f.first(first.sourceRevision, 1)).transfer).toMatchObject({ baseRevision: null, prefix: 0, done: false })
+      if (mode === 'success') {
+        output.uncork()
+        expect(await peer.next()).toMatchObject({ id: 2, ok: true })
+        await vi.waitFor(() => { expect(publication.reusable()).toBe(true) })
+        expect((await f.first(first.sourceRevision)).transfer).toMatchObject({ baseRevision: first.sourceRevision, prefix: 2, done: true })
+        await stop()
+      } else {
+        output.destroy(new Error('synthetic final write failure'))
+        await expect(server).rejects.toThrow()
+        expect(publication.reusable()).toBe(false)
+        expect((await f.first(first.sourceRevision)).transfer).toMatchObject({ baseRevision: null, prefix: 0, done: true })
+      }
+    } finally { await close() }
+  })
+
   it('supports a zero suffix and starts a new user append at the exact common prefix', async () => {
     const f = fixture([row('u1', null), row('a1', 'u1', 'assistant')])
     const original = await f.first()
+    delivered(original)
     const unchanged = await f.first(original.sourceRevision)
     expect(unchanged.page.entries).toEqual([])
     expect(unchanged.transfer).toMatchObject({ prefix: 2, offset: 2, next: 2, total: 2, done: true })
+    delivered(unchanged)
     f.snapshot.branch.push(row('u2', 'a1') as NativeHistorySourceSnapshot['branch'][number])
     f.snapshot.entries.push(f.snapshot.branch.at(-1)!)
     f.snapshot.leafId = 'u2'
@@ -89,6 +355,7 @@ describe('fixed native history transfer over session.history.page', () => {
   it('compares actual content even when SDK IDs and reported revision are unchanged', async () => {
     const f = fixture([row('u1', null), row('a1', 'u1', 'assistant'), row('u2', 'a1'), row('a2', 'u2', 'assistant')])
     const original = await f.first()
+    delivered(original)
     f.snapshot.branch[3] = row('a2', 'u2', 'assistant', 'corrected final') as NativeHistorySourceSnapshot['branch'][number]
     const changed = await f.first(original.sourceRevision)
     expect(changed.transfer).toMatchObject({ prefix: 2, offset: 2, total: 4 })
@@ -98,6 +365,7 @@ describe('fixed native history transfer over session.history.page', () => {
   it('backtracks for a later timing receipt that changes an earlier user display', async () => {
     const f = fixture([row('u1', null), row('a1', 'u1', 'assistant')])
     const original = await f.first()
+    delivered(original)
     const receipt = { type: 'custom', id: 'timing', parentId: 'a1', timestamp: header.timestamp,
       customType: 'pion-turn-timing', data: { version: 1, userEntryId: 'u1', inputId: 'runtime:1',
         startedAt: 1767225601000, finishedAt: 1767225602000, durationMs: 1000, outcome: 'completed' } }
@@ -112,6 +380,7 @@ describe('fixed native history transfer over session.history.page', () => {
   it('distinguishes absent timing from an explicit rejected timing tombstone', async () => {
     const f = fixture([row('u1', null), row('a1', 'u1', 'assistant'), row('u2', 'a1')])
     const original = await f.first()
+    delivered(original)
     const rejected = { type: 'custom', id: 'bad-timing', parentId: 'u2', timestamp: header.timestamp,
       customType: 'pion-turn-timing', data: { version: 1, userEntryId: 'u1', inputId: 'runtime:1',
         startedAt: 1767225601000, finishedAt: 1767225600000, durationMs: -1000, outcome: 'completed' } }
@@ -131,6 +400,7 @@ describe('fixed native history transfer over session.history.page', () => {
         content: [{ type: 'text', text: 'private original output' }] } }
     const f = fixture([row('u1', null), assistant])
     const original = await f.first()
+    delivered(original)
     f.snapshot.branch.push(result as NativeHistorySourceSnapshot['branch'][number])
     f.snapshot.entries.push(result as NativeHistorySourceSnapshot['entries'][number])
     f.snapshot.sourceRevision = 'tool-source-2'
@@ -180,6 +450,7 @@ describe('fixed native history transfer over session.history.page', () => {
       toolName: 'write', isError: false, content: [{ type: 'text', text: 'private' }] } }
     const f = fixture([row('u1', null), assistant, result, row('u2', 'r1')])
     const original = await f.first()
+    delivered(original)
     expect(display(original).value.page.entries[2]!.message[NATIVE_FILE_CHANGE]).toMatchObject({ userEntryId: 'u1' })
     const duplicate = { ...result, id: 'r2', parentId: 'u2' }
     f.snapshot.branch.push(duplicate as NativeHistorySourceSnapshot['branch'][number])
@@ -207,6 +478,7 @@ describe('fixed native history transfer over session.history.page', () => {
     const entries = display(continuation).value.page.entries
     expect(entries[0]!.message[NATIVE_TOOL_IMAGES]).toEqual(receipt(1))
     expect(entries[1]!.message).not.toHaveProperty(NATIVE_TOOL_IMAGES)
+    delivered(continuation)
     const changed = await f.first(continuation.sourceRevision)
     expect(changed.sourceRevision).toBe(original.sourceRevision)
     expect(changed.transfer).toMatchObject({ prefix: 2, offset: 2, done: true })
@@ -221,14 +493,18 @@ describe('fixed native history transfer over session.history.page', () => {
     const last = await f.next(text, {}, media)
     expect(JSON.stringify(display(last))).not.toContain(NATIVE_USER_IMAGES)
     expect(media.assertSelected).not.toHaveBeenCalled()
+    delivered(last)
     const fresh = (images: Parameters<NativeHistoryReader['page']>[2]) => f.reader.page({ target, before: null,
       sourceRevision: null, limit: 200, transfer: { snapshotId: null, offset: 0, baseRevision: last.sourceRevision }
     }, () => {}, images) as Promise<NativeHistoryPageResponse>
     const selected = await fresh(media)
     expect(selected.transfer).toMatchObject({ baseRevision: null, prefix: 0, next: 2 })
     expect(display(selected).value.page.entries[1]!.message).toHaveProperty(NATIVE_USER_IMAGES)
+    delivered(selected)
     const jpeg = vi.fn(async () => { throw new Error('no derivative') })
-    expect((await fresh({ ...media, jpeg })).transfer).toMatchObject({ baseRevision: null, prefix: 0, next: 2 })
+    const helper = await fresh({ ...media, jpeg })
+    expect(helper.transfer).toMatchObject({ baseRevision: null, prefix: 0, next: 2 })
+    delivered(helper)
     expect(jpeg).toHaveBeenCalledOnce()
     const unselected = await f.first(selected.sourceRevision)
     expect(unselected.transfer).toMatchObject({ baseRevision: null, prefix: 0, next: 2 })
@@ -315,9 +591,57 @@ describe('fixed native history transfer over session.history.page', () => {
     expect(f.source).toHaveBeenCalledTimes(1)
   })
 
-  it('derives each eligible frozen part once across a G1 split, and charges hits to the new block', async () => {
-    // 40 long ID/parent pairs exceed the real G1 metadata budget; either half fits.
-    const ids = Array.from({ length: 40 }, (_, i) => `${'p'.repeat(480)}-${i}`)
+  it('retransmits a row after the peer receives a lossy full transfer of the same revision', async () => {
+    // Each field fits the fixed text budget, but JSON escapes bring the row just under 1 MiB.
+    const content = Array.from({ length: 3 }, () => ({ type: 'text', text: '\u0001'.repeat(58_000) }))
+    const f = fixture([row('head', null), row('dense', 'head', 'user', content), row('tail', 'dense')])
+    const matches = Array.from({ length: 16 }, (_, i) => row(`side-${i}-${'x'.repeat(480)}`, 'head'))
+    f.snapshot.entries.push(...matches as NativeHistorySourceSnapshot['entries'])
+    const probes = matches.map(({ id }) => `sdk:${id}`)
+    const original = await f.first(null, null, target, [])
+    const bytes = encodeHistoryEnvelope(Number.MAX_SAFE_INTEGER, encodedHistoryPages.get(original)!.plain).byteLength
+    expect(bytes).toBeGreaterThan(AGENT_FRAME_BYTES - 5 * 1024)
+    expect(bytes).toBeLessThanOrEqual(AGENT_FRAME_BYTES)
+    expect(display(original).value.page.entries[1]!.message.content).toEqual(content)
+    delivered(original)
+
+    let projected!: NativeHistoryPageResponse
+    const { peer, send, start, stop, close } = historyPipe(f.reader, page => { projected = page })
+    const params = { target, before: null, sourceRevision: null, limit: null, liveProbes: probes }
+    const receive = async (id: number, request: NativeHistoryPageParams) => {
+      await send(id, request)
+      const response = await peer.next()
+      expect(response).toMatchObject({ id, ok: true })
+      return response.value as NativeHistoryPageResponse
+    }
+    const continuation = (page: NativeHistoryPageResponse, limit: number | null, liveProbes: string[]) => ({
+      ...params, sourceRevision: page.sourceRevision, limit, liveProbes,
+      transfer: { snapshotId: page.transfer!.snapshotId, offset: page.transfer!.next, baseRevision: null }
+    })
+    try {
+      await start()
+      const first = await receive(1, { ...params, transfer: { snapshotId: null, offset: 0, baseRevision: null } })
+      expect(first.transfer).toMatchObject({ next: 1, done: false })
+      expect(historyPublications.get(projected)!.canReuse).toBe(true) // The deferred row has yet to be sent.
+      const middle = await receive(2, continuation(first, 1, probes))
+      expect(middle.liveMatches).toEqual(matches.map(({ id }) => ({ entryId: id, position: null })))
+      expect(middle.page.entries).toEqual([
+        { type: '_pion_omitted', id: 'dense', parentId: 'head', timestamp: header.timestamp }
+      ])
+      const last = await receive(3, continuation(middle, null, []))
+      expect(last.sourceRevision).toBe(original.sourceRevision)
+      expect(last.transfer?.done).toBe(true)
+      expect(last.page.entries.map(({ id }) => id)).toEqual(['tail'])
+      const fresh = await receive(4, { ...params, liveProbes: [],
+        transfer: { snapshotId: null, offset: 0, baseRevision: last.sourceRevision } })
+      expect(fresh.transfer).toMatchObject({ baseRevision: null, prefix: 0, done: true })
+      expect(fresh.page.entries[1]!.message!.content).toEqual(content)
+      await stop()
+    } finally { await close() }
+  })
+
+  it('only derives thumbnails for rows admitted by the byte packer', async () => {
+    const ids = Array.from({ length: 40 }, (_, i) => `slot-${i}`)
     const raster = (r: number) => ({ width: 1, height: 1, rgba: Uint8Array.of(r, 33, 44, 255) })
     const png = { type: 'image', mimeType: 'image/png', data: Buffer.from(await encodeNativePreviewPng(raster(10), 0)).toString('base64') }
     const jpg = { type: 'image', mimeType: 'image/jpeg', data: Buffer.from('private jpeg fixture').toString('base64') }
@@ -328,7 +652,7 @@ describe('fixed native history transfer over session.history.page', () => {
       if (i === 19) return row(id, parent, 'assistant', [toolCall('one'), toolCall('two')])
       if (i === 20) return toolResult(id, parent!, 'one', [text, png, png, png, png, png])
       if (i === 21) return toolResult(id, parent!, 'two', [png])
-      return row(id, parent, 'user', 'note')
+      return row(id, parent, 'user', i < 19 ? 'a'.repeat(64 * 1024) : 'note')
     })
     const blue = await encodeNativePreviewPng(raster(10)), red = await encodeNativePreviewPng(raster(200))
     const thumbnail = (bytes: Uint8Array) => ({ mimeType: 'image/png', width: 1, height: 1, data: Buffer.from(bytes).toString('base64') })
@@ -336,21 +660,22 @@ describe('fixed native history transfer over session.history.page', () => {
     const helper = vi.fn(async (bytes: Uint8Array) => Buffer.from(bytes).toString('base64') === jpg.data ? red : blue)
     const f = fixture(branch, { assertSelected: () => { if (!selected) throw new Error('retired') }, jpeg: helper })
     const sources = () => helper.mock.calls.map(([bytes]) => Buffer.from(bytes).toString('base64'))
-    const first = await f.first(null, ids.length)
-    expect(first.transfer).toMatchObject({ offset: 0, next: 20, done: false })
-    expect(first.page.entries.map(entry => entry.id)).toEqual(ids.slice(0, 20))
-    // The rejected trial reached two distinct tool parts beyond the first block.
-    expect(sources()).toEqual([jpg.data, png.data, png.data, png.data])
+    const first = await f.first(null, null)
+    expect(first.transfer).toMatchObject({ offset: 0, done: false })
+    expect(first.page.end).toBeLessThan(19)
+    expect(first.page.entries.map(entry => entry.id)).toEqual(ids.slice(0, first.page.end))
+    // The four-attempt allowance is spent only on the admitted first block.
+    expect(sources()).toEqual([jpg.data, png.data])
     expect(display(first).value.page.entries[0]!.message[NATIVE_USER_IMAGES]).toEqual({ version: 1, omitted: 0,
       items: [{ partIndex: 1, thumbnail: thumbnail(red) }, { partIndex: 2, thumbnail: null }, { partIndex: 3, thumbnail: thumbnail(blue) }] })
 
     // Service dispatch captures fresh guard/helper closures for each request.
     const continuationMedia = { assertSelected: () => {}, jpeg: (bytes: Uint8Array) => helper(bytes) }
-    const last = await f.next(first, {}, continuationMedia)
-    expect(last.transfer).toMatchObject({ offset: 20, next: 40, done: true })
-    expect(last.page.entries.map(entry => entry.id)).toEqual(ids.slice(20))
-    expect(sources().slice(4)).toEqual([png.data, png.data]) // two carried hits, two new pixels
-    const entries = display(last).value.page.entries
+    const last = await f.next(first, { limit: null }, continuationMedia)
+    expect(last.transfer).toMatchObject({ offset: first.page.end, next: 40, done: true })
+    expect(last.page.entries.map(entry => entry.id)).toEqual(ids.slice(first.page.end))
+    expect(sources().slice(2)).toEqual([png.data, png.data, png.data, png.data])
+    const entries = display(last).value.page.entries.slice(20 - first.page.end)
     const inline = { version: 1, kind: 'inline', assistantEntryId: ids[19] }
     expect(entries[0]!.message[NATIVE_TOOL_IMAGES]).toEqual({ ...inline, omitted: 1,
       items: [1, 2, 3, 4].map(partIndex => ({ partIndex, thumbnail: thumbnail(blue) })) })
@@ -358,13 +683,13 @@ describe('fixed native history transfer over session.history.page', () => {
     expect(JSON.stringify(entries)).not.toContain(png.data)
 
     // A fresh transfer with the same source and revision earns each derivative again.
-    const fresh = await f.first(null, ids.length)
-    expect(sources().slice(6)).toEqual([jpg.data, png.data, png.data, png.data])
+    const fresh = await f.first(null, null)
+    expect(sources().slice(6)).toEqual([jpg.data, png.data])
     selected = false
     expect(JSON.stringify(display(first))).not.toContain(NATIVE_USER_IMAGES)
     expect(JSON.stringify(display(last))).not.toContain(NATIVE_TOOL_IMAGES)
     await expect(f.next(fresh, {}, continuationMedia)).rejects.toThrow()
-    expect(helper).toHaveBeenCalledTimes(10)
+    expect(helper).toHaveBeenCalledTimes(8)
   })
 
   it('uses frozen scoped identities with empty probes and rejects both directions of ambiguity', async () => {
@@ -387,6 +712,7 @@ describe('fixed native history transfer over session.history.page', () => {
     expect(next.liveMatches).toEqual([{ entryId: 'u2', position: 2 }, { entryId: 'discarded', position: null },
       { entryId: 'u1', inputId: 'rt:message:ok', position: 0 }])
     expect(f.source).toHaveBeenCalledTimes(1)
+    delivered(next)
     const fresh = await f.first(next.sourceRevision, 1, target, [])
     expect(fresh.liveMatches).toEqual([{ entryId: 'u1', inputId: 'rt:message:changed', position: 0 }])
   })
@@ -406,6 +732,7 @@ describe('fixed native history transfer over session.history.page', () => {
     const display = (value: NativeHistoryPageResponse) =>
       JSON.stringify(nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value }, 'session.history.page'))
     const original = await first(null)
+    delivered(original)
     const serialized = display(original)
     expect(serialized.split(NATIVE_USER_IMAGES)).toHaveLength(3)
     expect(serialized).not.toContain(data)
@@ -415,6 +742,7 @@ describe('fixed native history transfer over session.history.page', () => {
     const edited = await first(original.sourceRevision)
     expect(edited.transfer!.prefix).toBe(1)
     expect(display(edited)).not.toContain(NATIVE_USER_IMAGES)
+    delivered(edited)
     const tainted = { type: 'text' as const, text: 'private source', [COMPUTER_USE_AGENT_SOURCE_FIELD]: true }
     f.snapshot.entries.push({ ...edit, id: 'discarded-taint', parentId: 'u1', replacement: { content: [tainted] } })
     const blocked = await first(edited.sourceRevision)
@@ -446,9 +774,64 @@ describe('fixed native history transfer over session.history.page', () => {
     expect(f.source).toHaveBeenCalledTimes(1)
   })
 
+  it('late A continuation preserves B active offset and completed comparison base', async () => {
+    const f = fixture([row('u1', null), row('u2', 'u1'), row('u3', 'u2')])
+    const b = { ...target, sessionPath: '/sdk-owned/b.jsonl', selectionRevision: 2 }
+    const aFirst = await f.first(null, 1)
+    const bFirst = await f.first(null, 1, b)
+    await expect(f.next(aFirst)).rejects.toThrow()
+    const bLast = await f.next(bFirst)
+    expect(bLast.page.entries.map(entry => entry.id)).toEqual(['u2', 'u3'])
+    delivered(bLast)
+    await expect(f.next(aFirst)).rejects.toThrow()
+    expect((await f.first(bLast.sourceRevision, 1, b)).transfer).toMatchObject({ prefix: 3, done: true })
+  })
+
+  it('checks selection before starting source work and after await, without clearing a newer root', async () => {
+    const branch = [row('u1', null), row('u2', 'u1')]
+    const b = { ...target, sessionPath: '/sdk-owned/b.jsonl', selectionRevision: 2 }
+    const snapshot = { sessionId: target.sessionId, entries: [header, ...branch], branch,
+      leafId: 'u2', sourceRevision: 'sdk-source' } as NativeHistorySourceSnapshot
+    let release!: () => void
+    let entered!: () => void
+    const started = new Promise<void>(resolve => { entered = resolve })
+    const slow = new Promise<void>(resolve => { release = resolve })
+    let active = target.selectionRevision
+    const assertSelected = (selected: typeof target) => () => {
+      if (active !== selected.selectionRevision) throw new Error('selection retired')
+    }
+    const source = vi.fn(async (path: string, check: () => void) => {
+      check()
+      if (path === target.sessionPath) { entered(); await slow }
+      // Return even if the injected source doesn't cooperate after its await.
+      return snapshot
+    })
+    const reader = new NativeHistoryReader('/unused', source)
+    readers.push(reader)
+    const first = (selected: typeof target) => reader.page({ target: selected, before: null, sourceRevision: null, limit: 1,
+      transfer: { snapshotId: null, offset: 0, baseRevision: null } }, () => {}, { assertSelected: assertSelected(selected) })
+    try {
+      const a = first(target)
+      const stale = expect(a).rejects.toThrow()
+      await started
+      active = b.selectionRevision
+      const bFirst = await first(b) as NativeHistoryPageResponse
+      await expect(first(target)).rejects.toThrow()
+      expect(source).toHaveBeenCalledTimes(2)
+      release()
+      await stale
+      const last = await reader.page({ target: b, before: null, sourceRevision: bFirst.sourceRevision, limit: 1,
+        transfer: { snapshotId: bFirst.transfer!.snapshotId, offset: 1, baseRevision: null } }, () => {}, {
+        assertSelected: assertSelected(b)
+      }) as NativeHistoryPageResponse
+      expect(last.transfer).toMatchObject({ next: 2, done: true })
+    } finally { release() }
+  })
+
   it('falls back to full transfer for unknown bases and retires prior selection snapshots', async () => {
     const f = fixture([row('u1', null), row('u2', 'u1')])
     const completed = await f.first()
+    delivered(completed)
     expect((await f.first('missing-base')).transfer!.prefix).toBe(0)
     const active = await f.first(completed.sourceRevision, 1, { ...target, selectionRevision: 2 })
     expect(active.transfer!.prefix).toBe(0)

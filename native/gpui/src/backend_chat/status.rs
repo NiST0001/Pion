@@ -1,4 +1,5 @@
-use super::{BackendChat, ConversationMode, Value};
+use super::{BackendChat, ConversationMode, Response, Value};
+use pion_native_dev::p4_capabilities::{ModeSnapshot, confirms_mode};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct RuntimeStatus {
@@ -47,8 +48,43 @@ impl BackendChat {
 
     pub(crate) fn status_mode(&self) -> Option<ConversationMode> {
         if self.session_path().is_none() { return self.current_mode(); }
-        if self.workbench_plan.values().any(|flight| self.owns_plan_mutation(flight)) { return None; }
-        self.status().and_then(|status| status.mode).or_else(|| self.current_mode())
+        if self.slash_mode_backend().is_none() { return None; }
+        // Keep the last verified display while the setter blocks admission.
+        self.runtime_mode.or_else(|| self.status().and_then(|status| status.mode))
+    }
+
+    pub(crate) fn status_yolo(&self) -> Option<bool> {
+        self.session_path()?;
+        self.slash_mode_backend()?;
+        self.runtime_yolo
+    }
+
+    /// Called with a correlated reply and the existing setter's original params.
+    pub(super) fn adopt_workbench_mode(&mut self, response: &Response, params: &Value) -> bool {
+        let Ok(value) = &response.result else { return false; };
+        let Some(operation @ ("plan.set" | "yolo.set")) = params["operation"].as_str() else { return false; };
+        if value["domain"] != "capabilities" || value["operation"] != operation
+            || value["target"] != params["target"] || value["intentRevision"] != params["intentRevision"] { return false; }
+        let Some(snapshot) = ModeSnapshot::parse(&value["payload"]) else { return false; };
+        if !confirms_mode(operation, &params["args"], &snapshot) || !self.cache_mode_snapshot(&snapshot) { return false; }
+        // Fence a prior State sample without dropping its real wire flight.
+        self.state_ticket = None;
+        true
+    }
+
+    pub(crate) fn adopt_mode_snapshot(&mut self, snapshot: &ModeSnapshot) -> bool {
+        if !snapshot.active || !self.slash_mode_backend().is_some_and(|(id, _)| id == snapshot.backend_id) { return false; }
+        self.cache_mode_snapshot(snapshot)
+    }
+
+    fn cache_mode_snapshot(&mut self, snapshot: &ModeSnapshot) -> bool {
+        let Some(mode) = snapshot.conversation_mode() else { return false; };
+        // A mode read admitted before this result could sample the old value.
+        self.mode_ticket = None;
+        self.runtime_mode = Some(mode);
+        self.runtime_yolo = Some(snapshot.yolo);
+        if let Some(status) = &mut self.runtime_status { status.mode = Some(mode); }
+        true
     }
 
     pub(crate) fn status_model(&self) -> Option<&str> { self.status()?.model.as_deref() }

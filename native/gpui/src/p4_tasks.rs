@@ -160,6 +160,25 @@ impl Default for TaskState {
     }
 }
 impl TaskState {
+    fn live_task_note(&self) -> Option<&'static str> {
+        if !self.task_unknown {
+            None
+        } else if self.tasks.is_some() {
+            Some("既有快照")
+        } else {
+            self.scope.is_some().then_some("任务数据不可用")
+        }
+    }
+
+    fn run_window_note(&self) -> Option<&'static str> {
+        match (self.runs_unknown, self.runs.is_empty()) {
+            (true, false) => Some("既有快照"),
+            (true, true) => self.scope.is_some().then_some("运行数据不可用"),
+            (false, true) => Some("窗口内暂无运行"),
+            (false, false) => None,
+        }
+    }
+
     pub fn scope_valid(scope: &BusinessScope, v: &Value) -> bool {
         let Some(t) = &scope.target else {
             return false;
@@ -666,9 +685,7 @@ impl RustTasksPanel {
         let initial_pending = self.transport.busy();
         self.history = Some(RowHistory { target, title, generation: Rc::new(()), initial_pending, display: TaskState::default() });
         self.reset_history_view();
-        if initial_pending {
-            self.notice = Some("等待上一条读取收口…");
-        } else {
+        if !initial_pending {
             self.refresh_row_history(cx);
         }
         cx.notify();
@@ -916,13 +933,10 @@ impl RustTasksPanel {
         };
         let colors = self.palette.colors();
         let mut group = div().flex().flex_col().flex_shrink_0().gap_1().child(title);
-        if (!history && self.display.task_unknown) || tasks.is_none() {
-            let text = if tasks.is_some() {
-                "既有快照 · 当前状态待确认"
-            } else {
-                "快照待确认"
-            };
-            group = group.child(div().text_color(rgb(colors.muted)).child(text));
+        if !history {
+            group = group.when_some(self.display.live_task_note(), |d, note| {
+                d.child(div().text_color(rgb(colors.muted)).child(note))
+            });
         }
         if let Some(tasks) = tasks {
             let count = tasks.iter().filter(|t| t.state != "deleted").count();
@@ -1011,8 +1025,7 @@ impl Render for RustTasksPanel {
                 .child(control("row-history-refresh", "刷新只读快照", self.palette, available, false)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh_row_history(cx))))
                 .child(control("row-history-close", "返回任务与运行", self.palette, enabled, false)
-                    .on_click(cx.listener(|this, _, _, cx| this.close_row_history(cx))))
-                .when(self.transport.busy(), |d| d.child("读取中…")))
+                    .on_click(cx.listener(|this, _, _, cx| this.close_row_history(cx)))))
                 .when_some(self.notice, |d, notice| d.child(div().text_color(rgb(colors.warm)).child(notice)))
                 .child(div().flex_1().min_h_0().flex().gap_2()
                     .child(task_column(self.palette, colors.surface, cx)
@@ -1048,12 +1061,8 @@ impl Render for RustTasksPanel {
             .flex_col()
             .flex_shrink_0()
             .gap_1()
-            .child("运行 · 当前后端有限窗口");
-        if self.display.runs_unknown {
-            runs = runs.child("运行来源待确认");
-        } else if self.display.runs.is_empty() {
-            runs = runs.child("窗口内暂无运行");
-        }
+            .child("运行 · 当前后端有限窗口")
+            .when_some(self.display.run_window_note(), |d, note| d.child(note));
         for run in &self.display.runs {
             let id = run.id.clone();
             let selection = Selection::Run(id.clone());
@@ -1089,10 +1098,12 @@ impl Render for RustTasksPanel {
             .iter()
             .filter(|c| c.deadline.is_none_or(|d| d > now))
             .collect();
-        if !self.children_current {
-            children = children.child("子会话来源待确认");
-        } else if listed.is_empty() {
-            children = children.child("暂无保留的子会话");
+        if listed.is_empty() {
+            if self.children_current {
+                children = children.child("暂无保留的子会话");
+            }
+        } else if !self.children_current {
+            children = children.child("既有快照");
         }
         for child in listed {
             let child = child.clone();
@@ -1135,8 +1146,7 @@ impl Render for RustTasksPanel {
                 .gap_2()
                 .items_center()
                 .child("任务与运行")
-                .child(refresh)
-                .when(self.transport.busy(), |d| d.child("读取中…")),
+                .child(refresh),
         )
         .when_some(self.notice, |d, notice| {
             d.child(
@@ -1204,7 +1214,7 @@ impl RustTasksPanel {
             }
             None => {}
         }
-        detail.child("选择任务或运行查看详情。")
+        detail
     }
 }
 
