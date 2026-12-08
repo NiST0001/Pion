@@ -2,6 +2,7 @@
 //! glass, or second optical dispatch. Only the source rectangle is copied.
 use super::*;
 use crate::gpu_timings::{GpuFrame, Stage};
+use pion_ui::replay_atlas::{ReplayAtlas, fits_local_budget, local_bytes};
 
 type Replay<'a> = Box<dyn FnOnce(&mut wgpu::CommandEncoder, &wgpu::TextureView) -> Result<(), String> + 'a>;
 
@@ -28,8 +29,6 @@ fn local_rect([x, y, w, h]: [u32; 4], size: (u32, u32)) -> bool {
         && y.checked_add(h).is_some_and(|v| v <= size.1)
 }
 
-fn bytes_for((w, h): (u32, u32)) -> Option<u64> { (u64::from(w) * u64::from(h)).checked_mul(16) }
-
 fn surface_bounds(s: crate::glass_surface::GlassSurface) -> Option<[f32; 4]> {
     let ([x, y], [w, h], _) = s.world_geometry().ok()?;
     Some([x - w, y - h, x + w, y + h])
@@ -47,12 +46,14 @@ pub(super) struct ReplayCrops {
 }
 
 impl ReplayCrops {
-    fn atlas_size(self) -> Option<(u32, u32)> {
-        Some((self.lower[2].max(self.topbar[2]), self.lower[3].checked_add(self.topbar[3])?))
+    fn atlas(self) -> Option<ReplayAtlas> {
+        let size = |rect: [u32; 4]| (rect != [0; 4]).then_some([rect[2], rect[3]]);
+        ReplayAtlas::new(size(self.lower), size(self.topbar))
     }
 
-    fn copies(self) -> impl Iterator<Item = ([u32; 4], u32)> {
-        [(self.lower, 0), (self.topbar, self.lower[3])].into_iter().filter(|(r, _)| r[2] != 0)
+    fn copies(self, atlas: ReplayAtlas) -> impl Iterator<Item = ([u32; 4], u32)> {
+        [(self.lower, atlas.lower_y), (self.topbar, atlas.topbar_y)]
+            .into_iter().filter_map(|(rect, row)| row.map(|y| (rect, y)))
     }
 }
 
@@ -108,7 +109,8 @@ fn replay_frost_band_count_and_image_charge() {
     // while keeping a valid Lower. The three crop images still use 16 B/px.
     let size = (4800, 4800);
     let base = frame_image_bytes(size).unwrap();
-    let fits = |frost: ReplayFrost| base + frost.byte_size(size).unwrap() + 16 * 1024 * 1024 <= FRAME_IMAGE_BUDGET;
+    let fits = |frost: ReplayFrost| base + frost.byte_size(size).unwrap()
+        + pion_ui::replay_atlas::MAX_LOCAL_BYTES <= FRAME_IMAGE_BUDGET;
     assert!(fits(ReplayFrost::Lower));
     assert!(!fits(ReplayFrost::Both));
     assert_eq!(ReplayFrost::Both.byte_size((u32::MAX, u32::MAX)), None);
@@ -213,7 +215,7 @@ impl Renderer {
     }
 
     fn admits_replay_bytes(&self, bytes: u64, frost: ReplayFrost, size: (u32, u32)) -> bool {
-        bytes != 0 && bytes <= 16 * 1024 * 1024
+        fits_local_budget(bytes)
             && frost.layers() <= self.device.limits().max_texture_array_layers
             && frost.byte_size(size).and_then(|s| s.checked_add(bytes))
                 .is_some_and(|b| self.admits_host_frame_image(b))
@@ -244,13 +246,15 @@ impl Renderer {
         if !local_rect(topbar, size) || crop[0] < l || crop[1] < t || crop[2] > r || crop[3] > b + donor
             || disjoint(crop, projected_bounds(bounds, size, 0.0)) { return false; }
         if let Some((rect, owner)) = lower {
-            let Some(bytes) = bytes_for((rect[2], rect[3])) else { return false; };
+            let Some(bytes) = local_bytes([rect[2], rect[3]]) else { return false; };
             if !disjoint(crop, raster_bounds(rect)) || !self.admits_replay(bytes, owner, Some(rect)) { return false; }
         }
         let crops = ReplayCrops { lower: lower.map_or([0; 4], |(rect, _)| rect), topbar };
+        let Some(atlas) = crops.atlas() else { return false; };
+        let [w, h] = atlas.size;
         let frost = self.replay_frost(crops, lower.map_or(0, |(_, owner)| owner));
-        crops.atlas_size().filter(|&(w, h)| w <= size.0 && h <= size.1 && (w, h) != size)
-            .and_then(bytes_for).is_some_and(|bytes| self.admits_replay_bytes(bytes, frost, size))
+        w <= size.0 && h <= size.1 && (w, h) != size
+            && self.admits_replay_bytes(atlas.bytes, frost, size)
     }
 
     /// Same render transaction as render_into. The caller replays only the current
@@ -280,7 +284,7 @@ impl Renderer {
         paint: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::TextureView) -> Result<(), String>,
     ) -> Result<(), String> {
         let ready = if let Some(topbar) = topbar { self.admits_topbar_transcript_source(topbar, lower) }
-            else { lower.is_some_and(|(r, owner)| bytes_for((r[2], r[3]))
+            else { lower.is_some_and(|(r, owner)| local_bytes([r[2], r[3]])
                 .is_some_and(|b| self.admits_replay(b, owner, Some(r)))) };
         if forced_colors || !ready || (target.width(), target.height()) != (self.config.width, self.config.height) {
             return Err("paint source outside the admitted native Oneiron frame".into());
@@ -313,7 +317,9 @@ impl Optics {
         let layers = frost.layers();
         let frame = &mut self.frame;
         let hdr = &frame.hdr_view;
-        let size = crops.atlas_size().expect("admitted replay atlas");
+        let atlas = crops.atlas().ok_or("invalid admitted replay atlas")?;
+        let [width, height] = atlas.size;
+        let size = (width, height);
         let wallpaper = &frame.background_view;
         let cache = frame.lamps.buffer();
         if frame.transcript.as_ref().is_none_or(|s| (s.crop.width(), s.crop.height()) != size || s.lights != self.ui_lights_buffer
@@ -344,13 +350,13 @@ impl Optics {
         fn at(texture: &wgpu::Texture, origin: wgpu::Origin3d) -> wgpu::TexelCopyTextureInfo<'_> {
             wgpu::TexelCopyTextureInfo { origin, ..texture.as_image_copy() }
         }
-        for ([x, y, width, height], _) in crops.copies() {
+        for ([x, y, width, height], _) in crops.copies(atlas) {
             let origin = wgpu::Origin3d { x, y, z: 0 };
             let extent = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
             encoder.copy_texture_to_texture(at(&frame.background_texture, origin), at(&frame.hdr, origin), extent);
         }
         replay(encoder, hdr)?;
-        for ([x, y, width, height], atlas_y) in crops.copies() {
+        for ([x, y, width, height], atlas_y) in crops.copies(atlas) {
             encoder.copy_texture_to_texture(at(&frame.hdr, wgpu::Origin3d { x, y, z: 0 }),
                 at(&source.crop, wgpu::Origin3d { x: 0, y: atlas_y, z: 0 }),
                 wgpu::Extent3d { width, height, depth_or_array_layers: 1 });

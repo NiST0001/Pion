@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[cfg(test)]
-#[path = "p5_plugins_tests.rs"]
+#[path = "plugins_tests.rs"]
 mod tests;
 
 const PAGE: usize = 8;

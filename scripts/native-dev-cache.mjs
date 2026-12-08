@@ -5,8 +5,8 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, ope
   statfsSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { constants as osConstants, homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { buildNativeNode, nativeDevEntryFiles, nativeDevExtraSource,
-  nativeDevOutputName, nativeDevSourceName, nativeNodeOutputs, nativeWorktreeRealpath } from './native-dev-runtime.mjs'
+import { buildNativeNode, nativeDevEntryFiles, nativeDevOutputName,
+  nativeDevSourceName, nativeNodeOutputs, nativeWorktreeRealpath } from './native-dev-runtime.mjs'
 
 const stat = path => lstatSync(path, { bigint: true, throwIfNoEntry: false })
 const id = info => info && `${info.dev}:${info.ino}`
@@ -47,7 +47,7 @@ const toolchain = ['vite', 'esbuild', 'rollup', '@esbuild', '@rollup', 'fdir', '
   'tinyglobby', 'nanoid', 'picocolors', 'source-map-js', 'es-module-lexer']
 const sdk = 'node_modules/@earendil-works/pi-coding-agent'
 const files = ['package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.node.json', 'node_modules/.package-lock.json',
-  'scripts/dev-native.mjs', 'scripts/native-dev-runtime.mjs', 'scripts/native-dev-cache.mjs', 'scripts/apply-sdk-patches.mjs', nativeDevExtraSource,
+  'scripts/dev-native.mjs', 'scripts/native-dev-runtime.mjs', 'scripts/native-dev-cache.mjs', 'scripts/apply-sdk-patches.mjs',
   `${sdk}/package.json`, `${sdk}/dist/config.js`, `${sdk}/dist/modes/rpc/rpc-client.js`, `${sdk}/dist/modes/rpc/rpc-client.d.ts`,
   ...['@earendil-works/pi-ai', 'node-pty', 'typebox'].map(name => `node_modules/${name}/package.json`)]
 

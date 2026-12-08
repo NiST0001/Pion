@@ -294,7 +294,6 @@ impl Workspace {
                 self.media.retire();
                 self.removed = None;
                 self.retire_command_display();
-                self.retire_model_display();
                 self.notice = None;
                 if previous_cwd != self.chat.cwd() {
                     self.rows.clear();

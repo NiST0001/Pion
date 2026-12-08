@@ -64,9 +64,8 @@ import { parseNativeHistoryParams } from '../shared/desktop-protocol/native-hist
 import { NativeHistoryReader } from './native/conversation/history-reader'
 import { scopedHistoryGuards } from './native/conversation/history-transfer'
 import { createLiveToolSummaries } from './native/conversation/tool-summary'
-import { captureCatalogRegistration, captureCatalogWorktree, createNativeWorkspaceService, readCatalogWorktrees } from './native/conversation/workspace'
+import { createNativeWorkspaceService, readCatalogWorktrees } from './native/conversation/workspace'
 import { createNativeProjectCatalog, type CatalogPublication } from './native/conversation/project-catalog'
-import { captureSessionDiscoveryProof } from '../main/agent/session-discovery'
 import { createNativeProjectPicker } from './native/conversation/project-picker'
 import { parseProjectSelection } from '../shared/desktop-protocol/native-project-picker'
 import { createNativeConversationService } from './native/conversation/conversation'
@@ -353,9 +352,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
   const workspace = createNativeWorkspaceService({ projects })
   const projectCatalog = readOnly ? undefined : createNativeProjectCatalog({
     listProjects: () => projects.listGrouped(), readWorktrees: readCatalogWorktrees,
-    listSessions: cwd => bridge.listSidebarMetadata(cwd),
-    captureRegistration: () => captureCatalogRegistration(join(userData, 'projects.json')),
-    captureWorktree: captureCatalogWorktree, captureSession: captureSessionDiscoveryProof
+    listSessions: cwd => bridge.listSidebarMetadata(cwd)
   })
   const assertProjectCatalog = () => {
     owner.assertCurrent()

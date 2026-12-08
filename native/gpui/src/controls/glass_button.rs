@@ -101,8 +101,8 @@ mod tests {
         assert_eq!(button.frame.rotation, std::f32::consts::PI);
         button.hover(true);
         assert_eq!(button.emission_power(false), 0.0);
-        let host = include_str!("../glass_window.rs");
-        assert!(host.contains(concat!("power: control.emission_power(", "self.preferences.forced_colors)")));
+        let frame = include_str!("../glass_window/graphics_frame.rs");
+        assert!(frame.contains(concat!("power: control.emission_power(", "self.preferences.forced_colors)")));
     }
 
     #[test]

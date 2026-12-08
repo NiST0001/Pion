@@ -2,10 +2,11 @@
 use std::{cell::{Cell, RefCell}, rc::Rc, time::Instant};
 
 use gpui::{
-    App, Bounds, Canvas, DispatchPhase, Hitbox, HitboxBehavior, HitboxId, IntoElement,
-    MouseDownEvent, Pixels, Point, ScrollEvent, ScrollHandle, ScrollSource, Size, Styled,
+    App, Bounds, Canvas, DispatchPhase, Div, ElementId, Hitbox, HitboxBehavior, HitboxId,
+    InteractiveElement, IntoElement, MouseDownEvent, ParentElement, Pixels, Point, ScrollEvent,
+    ScrollHandle, ScrollSource, Size, Stateful, StatefulInteractiveElement, Styled,
     TouchDragEvent, Window, WindowId,
-    canvas, px,
+    canvas, div, px,
 };
 use gpui_base::{ScrollbarHandle, input::EditorScrollbarContext};
 use pion_ui::scroll::SmoothScroll;
@@ -336,6 +337,14 @@ impl SmoothScrollHandle {
         self.0.borrow().editor_hitbox.is_some_and(|(id, hitbox)| {
             id == window.window_handle().window_id() && hitbox.should_handle_scroll(window)
         })
+    }
+
+    /// Build the native viewport before appending its scrolled content.
+    /// Bubble dispatch runs front to back: nested content, then this listener,
+    /// then the native Div fallback for packets the smooth adapter declines.
+    pub(crate) fn vertical_viewport(&self, id: impl Into<ElementId>, blocked: bool) -> Stateful<Div> {
+        div().id(id).overflow_y_scroll().track_scroll(&self.native())
+            .child(self.wheel_listener(blocked, |_| None))
     }
 
     /// In a tracked Div, paint as the first child, below nested content but

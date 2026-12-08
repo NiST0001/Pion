@@ -7,11 +7,10 @@ use crate::{activation::primary_activation,
     agent_wire::{BUSINESS_PARAMS_BYTES, GIT_CONFLICT_TEXT_BYTES, git_conflict_path}, theme::NativePalette};
 use gpui::{ClickEvent, Context, Div, ElementId, Entity, EntityInputHandler, Focusable, FontWeight,
     Rgba, ScrollHandle, Subscription, Window, div, prelude::*, px, relative as fraction, rgb, rgba};
-use gpui_base::{Button, input::{InputAccessibility, InputBase, InputEditorStyle, InputEvent, Textarea, TextareaState},
-    motion::{Transition, transition}};
+use gpui_base::{Button, input::{InputAccessibility, InputBase, InputEditorStyle, InputEvent, Textarea, TextareaState}};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, time::Duration};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Group { Conflict, Unstaged, Staged }
@@ -170,6 +169,7 @@ fn operation_allowed(status: &Status, operation: &str) -> bool {
 
 #[derive(Default)]
 pub(super) struct ReviewView {
+    feedback_incarnation: u64,
     file: Option<SelectedFile>,
     conflict: Option<ViewedConflict>,
     editor: Option<ConflictEditor>,
@@ -185,6 +185,7 @@ pub(super) struct ReviewView {
 
 impl ReviewView {
     pub(super) fn clear(&mut self) {
+        self.feedback_incarnation = self.feedback_incarnation.wrapping_add(1);
         self.file = None;
         self.clear_conflict();
         self.retained_preview = None;
@@ -197,6 +198,11 @@ impl ReviewView {
     fn clear_conflict(&mut self) {
         self.conflict = None;
         self.editor = None;
+    }
+    fn select_file(&mut self, file: SelectedFile) {
+        self.feedback_incarnation = self.feedback_incarnation.wrapping_add(1);
+        self.clear_conflict();
+        self.file = Some(file);
     }
     pub(super) fn take_conflict_editor(&mut self, cx: &mut Context<GitPanel>) -> Option<ConflictEditor> {
         let editor = self.editor.take()?;
@@ -376,10 +382,9 @@ impl GitPanel {
         let generation = self.generation;
         let palette = self.palette;
         let contrast = palette == NativePalette::Contrast;
-        let live = window.is_window_active() && window.is_visible() && !cx.has_active_drag();
         let disabled = disabled || !self.review_ready();
         let focus = review_ink(palette, false);
-        let mut b = Button::new(id.clone()).accessibility_label(label)
+        let b = Button::new(id.clone()).accessibility_label(label)
             .disabled(disabled).tab_stop(!disabled).selected(selected)
             .h(px(27.)).min_w_0().px_2().rounded(px(5.)).border_0()
             .text_size(px(12.)).text_color(review_ink(palette, disabled))
@@ -393,20 +398,7 @@ impl GitPanel {
                     && !this.conflict_edit_composing(window, cx)
                 { action(this, window, cx); }
             }));
-        // Match the picker timing, driving only the existing host animation frames.
-        // Disabled/hidden/inactive controls leave the motion path immediately.
-        if disabled || !live || contrast || cx.reduce_motion() {
-            return b.bg(panel_style::hover_tint(0.)).when(selected, |b| b.bg(panel_style::highlight(palette, 0.24)))
-                .when(live && !disabled && !selected, |b| b.hover(move |s| s.bg(panel_style::highlight(palette, 0.16))));
-        }
-        let pointer = window.use_keyed_state((id.clone(), "review-pointer"), cx, |_, _| false);
-        let target = if selected { 0.24 } else if *pointer.read(cx) { 0.16 } else { 0. };
-        let gain = transition((id, "review-hover"), target,
-            Transition::new(Duration::from_millis(if target > 0. { 160 } else { 220 })), window, cx);
-        b = b.bg(panel_style::hover_tint(gain)).on_hover(move |over, _, cx| pointer.update(cx, |previous, cx| {
-            if *previous != *over { *previous = *over; cx.notify(); }
-        }));
-        b
+        panel_style::panel_feedback(b, id, self.review.feedback_incarnation, !disabled, selected, palette, window, cx)
     }
 
     fn select_review_file(&mut self, group: Group, path: &str, side: Option<&'static str>, cx: &mut Context<Self>) {
@@ -424,8 +416,7 @@ impl GitPanel {
             None if group == Group::Conflict => {},
             _ => return,
         }
-        self.review.clear_conflict();
-        self.review.file = Some(next);
+        self.review.select_file(next);
         self.diff = None;
         self.selected_lines.clear();
         self.review.diff_scroll.set_offset(Default::default());
@@ -980,5 +971,5 @@ fn diff_color(palette: NativePalette, added: bool) -> Rgba {
 }
 
 #[cfg(test)]
-#[path = "p4_git_review_tests.rs"]
+#[path = "review_tests.rs"]
 mod tests;

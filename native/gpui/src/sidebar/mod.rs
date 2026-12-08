@@ -666,8 +666,7 @@ impl Render for SidebarView {
                 || (mode == SidebarMode::Sessions && self.session_marks_blocked);
             let cancel = handle.clone();
             region().capture_key_down(move |_: &KeyDownEvent, _, _| cancel.cancel())
-                .child(div().id(id).size_full().overflow_y_scroll().track_scroll(&handle.native())
-                    .child(handle.wheel_listener(blocked, |_| None)).child(content))
+                .child(handle.vertical_viewport(id, blocked).size_full().child(content))
         };
         let session = session_content.map(|content|
             scroll_region("sidebar-sessions-scroll", SidebarMode::Sessions, &self.session_scroll, content));

@@ -74,7 +74,7 @@ describe('native fixed SDK cold model metadata', () => {
     const source = await readFile(new URL('../../../../src/host/native/business/model-catalog.ts', import.meta.url), 'utf8')
     expect(source).not.toMatch(/ModelRuntime\.create|ensureBackend|createAgentSession|\.getAuth\(|\.refreshModels\(|FileModelsStore|auth\.json|builtinProviders\(\)\s*\{/u)
     expect(source).toContain('await checkSdkCatalog(roots, undefined, boundedFile)')
-    expect(source).toContain('validator.Check(parsed)')
+    expect(source).toContain('loadConfig: path => config.ModelConfig.load(path)')
     expect(source).toContain('constants.O_NOFOLLOW')
     expect(source).toContain('unknownCloses.add({ handle, wait })')
     expect(source).toContain("resolveNativeCatalogSdkPaths(typeof __filename === 'string' ? __filename : import.meta.url)")

@@ -269,19 +269,35 @@ describe('AgentBridge queue draft retrieval', () => {
     await h.runStore.shutdown()
   })
 
-  it.each(['text-budget', 'unsupported-image'])('preserves the original queued native payload on %s preflight rejection', async reason => {
+  it('retrieves the exact queued native text beyond the former 12000-character limit without prompting', async () => {
     const h = await harness()
     h.backend.sessionPath = join(h.backend.cwd, 'native-session.jsonl')
-    const run = h.addQueued(reason === 'text-budget' ? 'x'.repeat(12001) : 'original')
-    if (reason === 'unsupported-image') h.runStore.update(run.id, value => {
-      value.prompt.images = [{ type: 'image', mimeType: 'image/webp', data: 'original-image' }]
-    })
+    const text = 'x'.repeat(12001)
+    const run = h.addQueued(text)
+    const snapshot = h.bridge.projectedQueueSnapshot(h.backend)
+    expect(h.bridge.editQueuedMessage({ cwd: h.backend.cwd, sessionFile: h.backend.sessionPath, runId: run.id,
+      backendId: snapshot.queueScope!.backendId, queueRevision: snapshot.queueScope!.revision }, 7)).toEqual({ runId: run.id, text, images: [] })
+    expect(h.backend.localFollowUps).toEqual([])
+    expect(h.prompt).not.toHaveBeenCalled()
+    await h.runStore.shutdown()
+  })
+
+  it.each(['image-count', 'unsupported-image'])('preserves the original queued native payload on %s preflight rejection', async reason => {
+    const h = await harness()
+    h.backend.sessionPath = join(h.backend.cwd, 'native-session.jsonl')
+    const text = 'original'
+    const run = h.addQueued(text)
+    const images = reason === 'image-count'
+      ? Array.from({ length: 33 }, (): ImageContent => ({ type: 'image', mimeType: 'image/png', data: 'aW1hZ2U=' }))
+      : [{ type: 'image' as const, mimeType: 'image/webp', data: 'original-image' }]
+    h.runStore.update(run.id, value => { value.prompt.images = images })
     const snapshot = h.bridge.projectedQueueSnapshot(h.backend)
     expect(() => h.bridge.editQueuedMessage({ cwd: h.backend.cwd, sessionFile: h.backend.sessionPath, runId: run.id,
-      backendId: snapshot.queueScope!.backendId, queueRevision: snapshot.queueScope!.revision }, 7)).toThrow(reason === 'text-budget'
-      ? '正文超出原生编辑预算' : '原生附件编辑暂支持 PNG/JPEG')
+      backendId: snapshot.queueScope!.backendId, queueRevision: snapshot.queueScope!.revision }, 7)).toThrow(reason === 'image-count'
+      ? '图片附件过大' : '原生附件编辑暂支持 PNG/JPEG')
     expect(h.backend.localFollowUps!.map(item => item.runId)).toEqual([run.id])
     expect(h.runStore.get(run.id)?.state).toBe('queued')
+    expect(h.runStore.get(run.id)?.prompt).toEqual({ message: text, images })
     expect(h.prompt).not.toHaveBeenCalled()
     await h.runStore.shutdown()
   })

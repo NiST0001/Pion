@@ -23,12 +23,16 @@ test('launcher delegates its sole window and holds both shutdown barriers', () =
 
 test('window startup preserves the explicit forced-colors choice for both the editor and material', () => {
   const view = source('native/gpui/src/glass_window.rs')
+  const frame = source('native/gpui/src/glass_window/graphics_frame.rs')
   const startup = source('native/gpui/src/glass_window/startup.rs')
-  assert.doesNotMatch(view, /\bpreferences\.forced_colors\s*=(?![=>])/)
+  for (const part of [view, frame, startup, ...['frame_clock', 'replay_layout', 'root_render'].map(name =>
+    source(`native/gpui/src/glass_window/${name}.rs`))]) {
+    assert.doesNotMatch(part, /\bpreferences\.forced_colors\s*=(?![=>])/)
+  }
   assert.match(view, /MainView::new\([^)]*preferences\.forced_colors,/)
-  assert.match(view, /if frame\.phase == FramePhase::Underlay && self\.renderer\.is_none\(\) && self\.error\.is_none\(\) \{\s*self\.build_first_underlay\(frame\)\?;/)
+  assert.match(frame, /if frame\.phase == FramePhase::Underlay && self\.renderer\.is_none\(\) && self\.error\.is_none\(\) \{\s*self\.build_first_underlay\(frame\)\?;/)
   assert.match(startup, /if self\.preferences\.forced_colors \{\s*pollster::block_on\(Renderer::new_shared_forced_colors\([\s\S]*?\} else \{\s*pollster::block_on\(Renderer::new_shared_with_loss\(/)
-  assert.match(view, /if material && !state\.reported_frame \{[\s\S]*?frame\.after_present\(move \|\| startup::after_material_present\(/)
+  assert.match(frame, /if material && !state\.reported_frame \{[\s\S]*?frame\.after_present\(move \|\| startup::after_material_present\(/)
 })
 
 test('old GPUI graphics modules retire while pure effects and window owners remain', () => {

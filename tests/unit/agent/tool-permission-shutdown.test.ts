@@ -161,18 +161,51 @@ describe('tool permission shutdown', () => {
     expect(fs.files.has(extension)).toBe(true)
   })
 
-  it.each(['write', 'close', 'rename'] as const)('preserves source after settled %s failure and drains shutdown', async (failure) => {
+  it.each(['write', 'close', 'rename'] as const)('preserves source after ordinary %s failure and allows an explicit retry', async (failure) => {
     const store = new ToolPermissionStore(() => root)
     const error = new Error(failure)
     if (failure === 'write') fs.onWrite = async () => { throw error }
     if (failure === 'close') fs.onClose = async (_path, mode) => { if (mode === 'wx') throw error }
     if (failure === 'rename') fs.onRename = () => { throw error }
-    await expect(store.setPolicy('/project', { write: 'ask' })).rejects.toThrow(failure)
+    await expect(store.setPolicy('/project', { write: 'ask' })).rejects.toBe(error)
     expect(fs.files.get(source)).toBe(initial)
     expect([...fs.files.keys()].some(path => path.includes('.pion-tool-permissions.json.tmp-'))).toBe(failure === 'close')
-    const stopping = store.shutdown()
-    await stopping
-    expect(store.shutdown()).toBe(stopping)
+    fs.onWrite = async () => {}
+    fs.onClose = async () => {}
+    fs.onRename = () => {}
+    await expect(store.setPolicy('/project', { write: 'ask' })).resolves.toMatchObject({ rules: { write: 'ask' } })
+    await store.shutdown()
+  })
+
+  it('latches explicit closeUnknown and waits for the real leases before rejecting shutdown with the same error', async () => {
+    const store = new ToolPermissionStore(() => root)
+    const first = await store.beginExecution('/project', ['read'], () => {})
+    const second = await store.beginExecution('/project', ['write'], () => {})
+    const failure = Object.assign(new Error('staging close unknown'), { closeUnknown: true })
+    fs.onClose = async (_path, mode) => { if (mode === 'wx') throw failure }
+    try {
+      await expect(store.setPolicy('/project', { write: 'ask' })).rejects.toBe(failure)
+      fs.onClose = async () => {}
+      const opens = fs.opens
+      await expect(store.getPolicy('/project')).rejects.toBe(failure)
+      await expect(store.setPolicy('/project', { write: 'ask' })).rejects.toBe(failure)
+      expect(fs.opens).toBe(opens)
+      expect(fs.files.get(source)).toBe(initial)
+
+      const stopping = store.shutdown()
+      const settled = vi.fn()
+      const observed = stopping.then(settled, settled)
+      expect(store.shutdown()).toBe(stopping)
+      first.release()
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(settled).not.toHaveBeenCalled()
+      second.release()
+      await observed
+      await expect(stopping).rejects.toBe(failure)
+    } finally {
+      first.release()
+      second.release()
+    }
   })
 
   it('holds shutdown and queued operations while the staging FD close is actually pending', async () => {

@@ -98,6 +98,8 @@ GPUI 与独立窗口共用确定性玻璃光学：壁纸和媒体共用玻璃后
 
 ## 目录组织
 
+当前结构与复用收敛：GPUI 设置、工作台、显示／Dock、终端状态和系统回执按 `settings/`、`workbench/`、`layout/`、`terminal/`、`system/` 归组；物理文件退出阶段前缀，旧模块导出和协议身份保持。`glass_window/` 分持帧接线、时钟、重放布局及根绘制，`backend_workspace/` 分持投影、队列、媒体和 owner pump，`chat_view/` 分持历史行生命周期、实高与锚点。设置共用 `settings/panel_style/picker.rs`，审查与下拉共用反馈，普通侧栏共用纵向滚动容器；F12 连续参数共用 `raytrace::control_spec`。GPUI 后端和 Raytrace 共用 `ui::replay_atlas` 的纯布局与局部预算，各守光学准入。Node `main/agent/agent-bridge/` 分持独立投影、来源、命令与检查点；PTY loader 归 `host/native/system/`，脚本只持准备和 CLI。目录旧点击取证退出，冷目录 DTO、媒体 scope 和权限队列沿共享实现。默认后端纯测试独立于显式 `test-support` GPU／字体夹具，生产保系统字体。范围及验证见[结构与复用收敛](docs/native/history/gpui-structure-reuse-cleanup.md)。
+
 - `src/host/` 根层保留组合入口与管道核心；原生适配按 `native/{business,conversation,media,system,migration}/` 归组，复用 main services，导出符号与协议身份保持。`tests/unit/` 和 `tests/native/` 分别跟踪 Node 后端与原生入口回归；旧 renderer 测试只归历史快照。文档从 `docs/README.md` 进入，原生迁移、许可和历史记录集中在 `docs/native/`，历史收据守原快照；当前图形入口和源码职责见 `native/README.md`。
 
 ## 文档入口

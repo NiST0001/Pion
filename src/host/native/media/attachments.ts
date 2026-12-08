@@ -11,6 +11,7 @@ import {
 } from '../../../shared/desktop-protocol/native-attachments'
 import { parseNativeConversationParams, type NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
 import type { ImageInputFileHandle, ImageInputFileStat, ImageInputFileSystem } from '../../../main/agent/image-inputs'
+import { rebindMediaScope, sameScope } from './scope-rebind'
 
 export type NativeAttachmentGuard = () => void
 export type { NativeAttachmentSnapshot } from '../../../shared/desktop-protocol/native-attachments'
@@ -24,8 +25,6 @@ const localFiles: ImageInputFileSystem = {
     return { stat: () => handle.stat({ bigint: true }), read: (bytes, offset, length, position) => handle.read(bytes, offset, length, position), close: () => handle.close() }
   }
 }
-const sameScope = (a: NativeConversationTarget, b: NativeConversationTarget): boolean =>
-  a.cwd === b.cwd && a.sessionPath === b.sessionPath && a.sessionId === b.sessionId
 function fail(): never { throw new Error('Native attachment operation rejected') }
 function target(value: NativeConversationTarget): NativeConversationTarget {
   const checked = parseNativeConversationParams('conversation.select', JSON.stringify({ target: value })).target
@@ -275,22 +274,14 @@ export class NativeAttachmentStore {
   rebindWithRollback(owner: object, from: NativeConversationTarget, to: NativeConversationTarget, guard: NativeAttachmentGuard, ids?: readonly string[]): () => void {
     this.check(owner, guard)
     const source = target(from), actual = target(to)
-    if (source.cwd !== actual.cwd || (source.sessionPath !== null && !sameScope(source, actual))
-      || actual.sessionPath === null || actual.sessionId === null) fail()
-    const moving = ids === undefined
-      ? [...this.entries.values()].filter(entry => sameScope(entry.scope, source))
-      : validateNativeAttachmentIds(ids).map(id => {
-        const entry = this.entries.get(id)
-        if (!entry || (!sameScope(entry.scope, source) && !sameScope(entry.scope, actual))) fail()
-        return entry
-      }).filter(entry => !sameScope(entry.scope, actual))
-    if (!moving.length) return () => {}
-    const existing = [...this.entries.values()].filter(entry => sameScope(entry.scope, actual) && !moving.includes(entry))
-    if (existing.length + moving.length > LIMITS.count || [...existing, ...moving].reduce((n,e) => n + e.encoded, 0) > LIMITS.encodedCharacters) fail()
-    const changes = moving.map(entry => ({ entry, before: entry.scope, after: { ...actual } }))
-    this.check(owner, guard)
-    for (const change of changes) change.entry.scope = change.after
-    return () => { for (const change of changes) change.entry.scope = change.before }
+    return rebindMediaScope(this.entries, source, actual, {
+      selectIds: ids === undefined ? undefined : () => validateNativeAttachmentIds(ids),
+      assertBudget: destination => {
+        if (destination.length > LIMITS.count || destination.reduce((n, entry) => n + entry.encoded, 0) > LIMITS.encodedCharacters) fail()
+      },
+      beforeCommit: () => this.check(owner, guard),
+      fail
+    })
   }
   /** Private persistence port: copy admitted snapshots, never reopen source paths. */
   snapshot(owner: object, ids: unknown, scopeValue: NativeConversationTarget, guard: NativeAttachmentGuard): NativeAttachmentSnapshot[] {

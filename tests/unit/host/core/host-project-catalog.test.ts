@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { appendFile, lstat, mkdir, mkdtemp, open as openFile, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -10,9 +10,15 @@ import { nativeDisplayPayload } from '../../../../src/host/native/conversation/d
 import { createNativeProjectCatalog, type CatalogPublication } from '../../../../src/host/native/conversation/project-catalog'
 import { AgentBridge } from '../../../../src/main/agent/agent-bridge'
 import { sessionDiscoveryDirectory } from '../../../../src/main/agent/session-discovery'
+import * as gitProcess from '../../../../src/main/git/process'
 import { AGENT_HELLO, parseAgentRequest, type AgentRequest } from '../../../../src/shared/desktop-protocol/agent'
 import { NATIVE_PROJECT_CATALOG_WIRE_BYTES, type NativeProjectCatalogItem, type NativeProjectCatalogPage } from '../../../../src/shared/desktop-protocol/native-workspace'
 import { ProfilePipePeer } from '../../support/profile-pipe-peer'
+
+vi.mock('node:fs/promises', async original => {
+  const actual = await original<typeof import('node:fs/promises')>()
+  return { ...actual, open: vi.fn(actual.open), lstat: vi.fn(actual.lstat) }
+})
 
 const request = (generation: number, offset: number, id = 1) => ({
   kind: 'request' as const, method: 'project.catalog' as const, id, params: { generation, offset }
@@ -134,35 +140,33 @@ it('admits one actual read through retirement and quarantines unknown results', 
   expect(() => quarantined.assertClosed()).toThrow('close unknown')
 })
 
-it('authorizes only fully published rows and retires verification on concurrent refresh', async () => {
-  const cwd = resolve('/fixture'), sessionPath = join(cwd, 'saved.jsonl')
-  const target = { cwd, sessionPath, sessionId: 'id', selectionRevision: 1 }
-  let deliver!: (published: boolean) => void, finish!: () => void
-  const pending = new Promise<void>(resolve => { finish = resolve })
-  const commit = vi.fn(() => 'selected')
-  const catalog = createNativeProjectCatalog({
-    listProjects: async () => [record(cwd)], readWorktrees: async () => null,
-    listSessions: async () => [{ path: sessionPath, projectCwd: cwd, id: 'id', timestamp, mtime: 1, preview: '', messageCount: 0 }],
-    captureRegistration: async () => ({ registered: new Set([cwd]), verify: async () => {} }),
-    captureWorktree: async () => () => pending,
-    captureSession: () => async () => {}
-  })
+it('waits for page publication before continuing or refreshing and discards undelivered cursors', async () => {
+  const cwd = resolve('/fixture')
+  const readWorktrees = vi.fn(async () => null)
+  const publish = vi.fn<CatalogPublication>()
+  const catalog = createNativeProjectCatalog({ listProjects: async () => [record(cwd)], readWorktrees, listSessions: async () => [] })
   try {
-    const head = await catalog.request(raw(1, 0), open)
-    const lastPage = await catalog.request(raw(1, head.nextOffset!), open, settle => { deliver = settle })
-    expect(lastPage.nextOffset).toBeNull()
-    await expect(catalog.verifySelection(1, target, open, commit)).rejects.toThrow()
-    deliver(true)
-    const click = catalog.verifySelection(1, target, open, commit)
-    const checked = expect(click).rejects.toThrow('retired')
-    await expect(catalog.verifySelection(1, target, open, commit)).rejects.toThrow()
-    const refresh = await catalog.request(raw(2, 0), open)
-    await catalog.request(raw(2, refresh.nextOffset!), open, settle => settle(false))
-    finish()
-    await checked
-    await expect(catalog.verifySelection(2, target, open, commit)).rejects.toThrow()
-    expect(commit).not.toHaveBeenCalled()
-  } finally { finish(); catalog.retire() }
+    const head = await catalog.request(raw(1, 0), open, publish)
+    const deliverHead = publish.mock.calls[0][0]
+    await expect(catalog.request(raw(1, head.nextOffset!), open)).rejects.toThrow('pending')
+    await expect(catalog.request(raw(2, 0), open)).rejects.toThrow('pending')
+    expect(readWorktrees).not.toHaveBeenCalled()
+    expect(() => catalog.assertClosed()).toThrow('pending')
+
+    deliverHead(true)
+    const last = await catalog.request(raw(1, head.nextOffset!), open, publish)
+    expect(last.nextOffset).toBeNull()
+    deliverHead(false) // A repeated settlement leaves the current page's slot alone.
+    await expect(catalog.request(raw(2, 0), open)).rejects.toThrow('pending')
+    publish.mock.calls[1][0](true)
+    await expect(catalog.request(raw(1, head.nextOffset!), open)).rejects.toThrow('cursor retired')
+
+    const refresh = await catalog.request(raw(2, 0), open, publish)
+    publish.mock.calls[2][0](false)
+    await expect(catalog.request(raw(2, refresh.nextOffset!), open)).rejects.toThrow('cursor retired')
+    expect(readWorktrees).toHaveBeenCalledExactlyOnceWith(cwd, expect.any(Function))
+    expect(() => catalog.assertClosed()).not.toThrow()
+  } finally { catalog.retire() }
 })
 
 async function handshake(peer: ProfilePipePeer) {
@@ -295,9 +299,11 @@ it('selects a cross-project catalog row after append or refresh and keeps the or
     const stale = { phase: 'not-sent', errorCode: 'stale-selection' }
     await expect(select(start)).resolves.toMatchObject(stale)
     await expect(click()).resolves.toMatchObject(stale)
-    await writeFile(projectFile, JSON.stringify({ projects: [record(a)] }))
+    await expect(ask('project.remove', { cwd: b })).resolves.toEqual({ cwd: b, saved: true })
     await catalog(2)
     const later = { ...dest, selectionRevision: 4 }
+    await expect(ask('project.select', { target: { ...later, sessionPath: null, sessionId: null }, viewEpoch }))
+      .rejects.toThrow('Project is not registered')
     await expect(click(later, reopen)).resolves.toEqual({ phase: 'accepted', target: later })
     service.retire()
     await expect(click({ ...dest, selectionRevision: 5 }, later)).rejects.toThrow('Desktop connection retired')
@@ -310,7 +316,7 @@ it('selects a cross-project catalog row after append or refresh and keeps the or
   }
 })
 
-it('keeps browsing healthy Git worktrees after local source loss and accepts legacy catalog select metadata', async () => {
+it('browses Git worktrees without extra registration or worktree probes, even after partial source loss', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'pion-catalog-reopen-')))
   const main = join(root, 'repo'), linked = join(root, 'linked'), lost = join(root, 'lost')
   const nested = join(main, 'client'), plain = join(root, 'plain')
@@ -380,7 +386,20 @@ it('keeps browsing healthy Git worktrees after local source loss and accepts leg
     await save(plain, 'plain', 2)
     await withPipe(async ask => {
       expect(await ask('control.status', { startupProject: true })).toEqual({ startupCwd: plain })
-      await pages(ask, 1)
+      const runGit = vi.spyOn(gitProcess, 'runGitBuffer')
+      vi.mocked(openFile).mockClear()
+      vi.mocked(lstat).mockClear()
+      try {
+        await pages(ask, 1)
+        expect(runGit.mock.calls.filter(([cwd]) => cwd === main).map(([, argv]) => argv)).toEqual([
+          ['rev-parse', '--show-toplevel'], ['worktree', 'list', '--porcelain', '-z']
+        ])
+        expect(vi.mocked(openFile).mock.calls.map(([path]) => path)).toContain(old)
+        expect(vi.mocked(openFile).mock.calls.map(([path]) => path)).not.toContain(projectFile)
+        const inspected = vi.mocked(lstat).mock.calls.map(([path]) => path)
+        expect(inspected).not.toContain(join(main, '.git'))
+        expect(inspected).not.toContain(join(linked, '.git'))
+      } finally { runGit.mockRestore() }
       const rows = await pages(ask, 2) // metadata cache hits for both saved identities
       expect(rows.filter(row => row.kind === 'session' && row.cwd === linked)).toEqual(expect.arrayContaining(
         [old, unversioned].map(path => expect.objectContaining({ path, id: 'same-id', label: '同名会话' }))))

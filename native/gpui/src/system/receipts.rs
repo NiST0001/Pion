@@ -3,10 +3,10 @@
 use std::{cell::Cell, path::PathBuf};
 use crate::business_wire::BusinessScope;
 
-#[path = "p6_system_image.rs"]
+#[path = "clipboard_image.rs"]
 pub(crate) mod clipboard_image;
 #[cfg(test)]
-#[path = "p6_system_tests.rs"]
+#[path = "receipts_tests.rs"]
 mod tests;
 const TEXT_BYTES: usize = 64 * 1024;
 const MAX_TICKET: u64 = 9_007_199_254_740_991;

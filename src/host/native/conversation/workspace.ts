@@ -1,7 +1,5 @@
-import { lstat, open, realpath } from 'node:fs/promises'
-import { constants, type BigIntStats } from 'node:fs'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { parseProjects, type ProjectStore } from '../../../main/projects'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
+import type { ProjectStore } from '../../../main/projects'
 import { parseGitWorktrees, runGit } from '../../../main/git'
 import { runGitBuffer } from '../../../main/git/process'
 import {
@@ -75,17 +73,6 @@ async function readWorktreeRegistry(
 /** Catalog uses the same registry semantics, with actual child/stdio close and
  * an explicit standalone outcome for registered directories outside a
  * worktree root, including ordinary projects inside a parent repository. */
-const catalogCommonDir = new WeakMap<NativeWorkspaceResponses['project.worktrees'], string>()
-const identity = (stat: BigIntStats) => `${stat.dev}:${stat.ino}`
-const stamp = (stat: BigIntStats) => `${identity(stat)}:${stat.mode}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
-const named = (path: string) => lstat(path, { bigint: true })
-async function directoryIdentity(cwd: string): Promise<string> {
-  if (await realpath(cwd) !== cwd) throw new Error('Catalog directory alias')
-  const dir = await named(cwd)
-  if (!dir.isDirectory()) throw new Error('Catalog directory unavailable')
-  return identity(dir)
-}
-
 export async function readCatalogWorktrees(cwd: string, assertCurrent: NativeWorkspaceAssertCurrent) {
   const noRepository = new Error('No Git repository for catalog cwd')
   try {
@@ -115,74 +102,10 @@ export async function readCatalogWorktrees(cwd: string, assertCurrent: NativeWor
       if (child && !isAbsolute(child) && child !== '..' && !child.startsWith(`..${sep}`)) return null
       throw new Error('Requested cwd is not an exact Git worktree root')
     }
-    const registry = await readWorktreeRegistry({ cwd, selectionRevision: 1 }, assertCurrent, git)
-    const output = await owned(assertCurrent, () => git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']))
-    const common = await owned(assertCurrent, async () => {
-      const dir = await realpath(output.replace(process.platform === 'win32' ? /\r?\n$/ : /\n$/, ''))
-      return `${dir}\0${await directoryIdentity(dir)}`
-    })
-    catalogCommonDir.set(registry, common)
-    return registry
+    return await readWorktreeRegistry({ cwd, selectionRevision: 1 }, assertCurrent, git)
   } catch (error) {
     if (error === noRepository) return null
     throw error
-  }
-}
-
-export interface CatalogRegistration {
-  registered: ReadonlySet<string>
-  verify(): Promise<void>
-}
-
-/** Capture disk-backed registration once per generation. The click only checks
- * this file's stamp; it never reruns the global grouped list or project scans. */
-export async function captureCatalogRegistration(file: string): Promise<CatalogRegistration> {
-  const before = await named(file)
-  if (!before.isFile()) throw new Error('Catalog registration unavailable')
-  const expected = stamp(before)
-  const verify = async () => {
-    if (stamp(await named(file)) !== expected) throw new Error('Catalog registration changed')
-  }
-  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-  try {
-    if (stamp(await handle.stat({ bigint: true })) !== expected) throw new Error('Catalog registration changed')
-    const records = parseProjects(JSON.parse(await handle.readFile('utf8')))
-    if (stamp(await handle.stat({ bigint: true })) !== expected) throw new Error('Catalog registration changed')
-    await verify()
-    return { registered: new Set(records.map(record => record.cwd)), verify }
-  } finally { await handle.close() }
-}
-
-/** Freeze only the registry evidence for this exact branch, then recheck at
- * most its own root and the captured registered root on explicit click. */
-export async function captureCatalogWorktree(projectCwd: string, cwd: string,
-  registry: NativeWorkspaceResponses['project.worktrees'] | null, registration: CatalogRegistration, guard: NativeWorkspaceAssertCurrent
-): Promise<((check: NativeWorkspaceAssertCurrent) => Promise<void>) | undefined> {
-  const registered = registration.registered.has(projectCwd) ? projectCwd
-    : registry?.worktrees.find(tree => registration.registered.has(tree.cwd))?.cwd
-  if (!registered || (!registry && projectCwd !== cwd)) return
-  const common = registry && catalogCommonDir.get(registry)
-  if (registry && !common) return
-  const worktreeIdentity = async (root: string) => {
-    const directory = await directoryIdentity(root)
-    if (common === null) return directory
-    const marker = await named(join(root, '.git'))
-    if (!marker.isDirectory() && !marker.isFile()) throw new Error('Catalog worktree marker unavailable')
-    return `${directory}\0${marker.isDirectory() ? identity(marker) : stamp(marker)}`
-  }
-  const initial = await owned(guard, () => worktreeIdentity(cwd))
-  const ownerDirectory = registered === cwd ? initial : await owned(guard, () => worktreeIdentity(registered))
-  return async check => {
-    const verifyRoot = async (root: string, expected: string) => {
-      if (await owned(check, () => worktreeIdentity(root)) !== expected) throw new Error('Catalog worktree changed')
-      const actual = await readCatalogWorktrees(root, check)
-      if (common === null ? actual !== null : !actual || actual.projectCwd !== projectCwd
-        || catalogCommonDir.get(actual) !== common || !actual.worktrees.some(tree => tree.cwd === cwd)
-        || !actual.worktrees.some(tree => tree.cwd === registered)) throw new Error('Catalog Git ownership changed')
-      if (await owned(check, () => worktreeIdentity(root)) !== expected) throw new Error('Catalog worktree changed')
-    }
-    if (registered !== cwd) await verifyRoot(registered, ownerDirectory)
-    await verifyRoot(cwd, initial)
   }
 }
 

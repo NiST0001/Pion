@@ -1,6 +1,6 @@
-//! Project metadata has its own lane; cwd adoption shares the existing editor
-//! receipt, reserved selection, and exact-target commit/recovery path.
-use super::{App, DraftReceipt, Entity, MainView, Method, OwnerEvent, Selection, Value, Window, Workspace};
+//! Project metadata has its own lane; cwd adoption parks the editor and shares
+//! the workbench's reserved selection and exact-target commit/recovery path.
+use super::{App, Entity, MainView, Method, OwnerEvent, Selection, Value, Window, Workspace};
 use pion_native_dev::{conversation_state::ConversationTarget, draft_persistence::new_local_id};
 use serde_json::json;
 use std::{collections::BTreeSet, path::Path};
@@ -20,7 +20,7 @@ struct Flight { ticket: u64, method: Method, op: Operation }
 enum Operation {
     List(u64),
     Mutate(String),
-    Select { source: Selection, draft: DraftReceipt, next: Selection, retired: bool },
+    Select { source: Selection, next: Selection, retired: bool },
 }
 
 impl ProjectPicker {
@@ -93,25 +93,27 @@ impl Workspace {
         let admitted = (|| {
             if self.workbench_destination_pending() { return None; }
             let source = self.chat.selection()?.clone();
-            let draft = self.workbench_draft(&source, source.revision, self.project_picker.exposed, content, window, cx)?;
-            let next = Selection { target: ConversationTarget::new_session(cwd), route: format!("local-draft:{}", new_local_id()?),
-                revision: source.revision.checked_add(1)? };
-            if !next.target.valid() || !self.chat.reserve_workbench_selection(&source, next.revision) { return None; }
-            if !self.project_submit(Method::ProjectSelect, json!({"target":next.target.wire(next.revision),"viewEpoch":self.chat.epoch()}),
-                Operation::Select { source: source.clone(), draft, next: next.clone(), retired: false }) {
-                self.chat.cancel_workbench_reservation(&source, next.revision);
-                return Some(());
+            if !self.workbench_switch_ready(&source, source.revision, self.project_picker.exposed, content, window, cx) { return None; }
+            let revision = source.revision.checked_add(1)?;
+            let next = Selection { target: ConversationTarget::new_session(cwd), route: format!("local-draft:{}", new_local_id()?), revision };
+            if !next.target.valid() || !self.chat.reserve_workbench_selection(&source, revision) { return None; }
+            if !self.project_submit(Method::ProjectSelect, json!({"target":next.target.wire(revision),"viewEpoch":self.chat.epoch()}),
+                Operation::Select { source: source.clone(), next, retired: false }) {
+                self.chat.cancel_workbench_reservation(&source, revision);
             }
             Some(())
         })().is_some();
-        if !admitted { self.project_picker.notice = Some("请先结束输入法组合及草稿操作，并保持当前输入框为空。"); }
+        if !admitted { self.project_picker.notice = Some("项目切换未提交；请结束输入法组合或等待在途操作后重试。原草稿已保留。"); }
         self.dirty = true;
     }
 
     pub(super) fn project_picker_tick(&mut self, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
-        let Some(Flight { op: Operation::Select { source, draft, next, retired: false }, .. }) = &self.project_picker.flight else { return; };
-        if self.workbench_draft(source, next.revision, self.project_picker.exposed, content, window, cx).as_ref() != Some(draft) {
-            if let Some(Flight { op: Operation::Select { retired, .. }, .. }) = &mut self.project_picker.flight { *retired = true; }
+        let Some(Flight { op: Operation::Select { source, next, retired: false }, .. }) = &self.project_picker.flight else { return; };
+        // Lost admission retires publication; the submitted flight still owns its receipt.
+        if !self.workbench_switch_ready(source, next.revision, self.project_picker.exposed, content, window, cx)
+            && let Some(Flight { op: Operation::Select { retired, .. }, .. }) = &mut self.project_picker.flight
+        {
+            *retired = true;
         }
     }
 
@@ -140,7 +142,7 @@ impl Workspace {
                     self.reload_project_registrations();
                 } else { self.project_picker.notice = Some("未确认项目列表更新；请先刷新核对。"); }
             }
-            Operation::Select { source, next, retired, .. } => {
+            Operation::Select { source, next, retired } => {
                 if !retired && value.is_some_and(|v| v["phase"] == "accepted" && v["target"] == next.target.wire(next.revision))
                     && self.finish_workbench_selection(&source, next.clone(), cx).is_ok() {
                     self.project_picker.committed = true;

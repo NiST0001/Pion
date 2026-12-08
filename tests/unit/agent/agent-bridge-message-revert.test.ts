@@ -1,12 +1,14 @@
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { SessionManager, type RpcClient } from '@earendil-works/pi-coding-agent'
 import type { JsonValue } from '@earendil-works/pi-ai'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgentBridge } from '../../../src/main/agent/agent-bridge'
+import type { PendingSessionSourceStat } from '../../../src/main/agent/agent-bridge/session-source'
 import { BackendPool } from '../../../src/main/agent/backend-pool'
+import { LiveSessionProjection } from '../../../src/main/agent/live-session-state'
 import { PendingRequestStore } from '../../../src/main/agent/pending-requests'
 import { SessionDiscovery } from '../../../src/main/agent/session-discovery'
 import { nativePlanModeExtensionSource } from '../../../src/main/agent/plan-mode'
@@ -84,7 +86,7 @@ function appendResult(manager: SessionManager, toolCallId: string, toolName: str
   })
 }
 
-function transcript(root: string, name = 'project') {
+function transcript(root: string, name = 'project', nativeRewind = false) {
   const cwd = join(root, name)
   mkdirSync(cwd)
   const manager = SessionManager.create(cwd)
@@ -106,7 +108,8 @@ function transcript(root: string, name = 'project') {
   const prefix = '  修改 @src/a.ts\r\n<file path="src/a.ts">\n原文\n</file>\n'
   const suffix = '\n尾部\t  '
   const selected = manager.appendMessage({ role: 'user', timestamp: 4,
-    content: [{ type: 'text', text: prefix }, images[0], { type: 'text', text: suffix }, images[1]] })
+    content: nativeRewind ? [{ type: 'text', text: prefix + suffix }, ...images]
+      : [{ type: 'text', text: prefix }, images[0], { type: 'text', text: suffix }, images[1]] })
   const oldMode = manager.appendCustomEntry('plan-mode-state', { enabled: false })
   const oldReply = appendAssistant(manager, 'abandoned reply', [{ id: 'same-read-id', name: 'read' }])
   // Reused call ids make an accidental whole-file tool-result lookup observable.
@@ -187,15 +190,16 @@ function runtime(key: string, cwd: string, path: string) {
   return { backend, client, child, state, stopStarted }
 }
 
-async function fixture() {
-  const root = mkdtempSync(join(tmpdir(), 'pion-bridge-revert-'))
+async function fixture(nativeRewind = false) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'pion-bridge-revert-')))
   roots.push(root)
   // SDK writers and asynchronous sidebar discovery share a fixed fixture root;
   // late scans retain it after the environment stub is restored during cleanup.
   const agentDir = join(root, 'agent-data')
   vi.stubEnv('PI_CODING_AGENT_DIR', agentDir)
-  const session = transcript(root)
+  const session = transcript(root, 'project', nativeRewind)
   const original = runtime('selected-backend', session.cwd, session.request.sessionPath)
+  if (nativeRewind) original.backend.liveState = new LiveSessionProjection()
   const backendPool = new BackendPool()
   pools.push(backendPool)
   backendPool.add(original.backend)
@@ -240,6 +244,7 @@ async function fixture() {
     sessionDiscovery: new SessionDiscovery(() => agentDir),
     desiredModes: new Map<string, AgentMode>([[original.backend.key, 'build']]),
     sessionManagers: new Map<string, SessionManager>(), sessionManagerSignatures: new Map<string, string>(),
+    sessionSourceStats: new Map<string, PendingSessionSourceStat>(),
     unreadSessionPaths: new Set<string>(), yoloSessions: new Set<string>()
   }
   const bridge = Object.assign(Object.create(AgentBridge.prototype), fields) as AgentBridge
@@ -537,7 +542,7 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(h.internals.activeKey).toBe(h.backend.key)
     expect(h.internals.desiredModes.get(h.backend.key)).toBe('plan')
     expect(h.createBackend).toHaveBeenCalledTimes(1)
-    expect(h.createBackend).toHaveBeenCalledWith(h.backend.key, h.cwd, h.request.sessionPath)
+    expect(h.createBackend).toHaveBeenCalledWith(h.backend.key, h.cwd, h.request.sessionPath, undefined, false)
     expect(h.backendPool.get(h.backend.key)).toBe(h.recreated[0].backend)
     expect(h.recreated[0].client.prompt).not.toHaveBeenCalled()
     expect(h.client.stop).toHaveBeenCalledTimes(1)
@@ -842,7 +847,7 @@ describe('AgentBridge conversation-only message revert', () => {
     await h.bridge.start(other.cwd)
     await expect(h.bridge.switchSession(other.request.sessionPath)).resolves.toEqual({ cancelled: false })
     await finishRestart(h)
-    expect(h.createBackend).toHaveBeenCalledExactlyOnceWith(other.request.sessionPath, other.cwd, other.request.sessionPath)
+    expect(h.createBackend).toHaveBeenCalledExactlyOnceWith(other.request.sessionPath, other.cwd, other.request.sessionPath, undefined, false)
     await expect(h.bridge.switchSession(h.request.sessionPath)).rejects.toThrow('重启 Pion')
     expect(h.internals.activeSessionPath).toBe(other.request.sessionPath)
     expect(h.internals.quarantinedSessionPaths).toEqual(new Set([h.request.sessionPath]))
@@ -1279,23 +1284,30 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(h.createBackend).not.toHaveBeenCalled()
   })
 
-  it('native revert waits SDK stop plus actual exit and all stdio close before writer and retains private payload without restart', async () => {
-    const h = await fixture(), hooks = nativeHooks(h), stopped = holdStop(h)
+  it.runIf(process.platform === 'linux')('native revert waits SDK stop plus actual exit and all stdio close before writer and retains private payload without restart', async () => {
+    const h = await fixture(true), hooks = nativeHooks(h), stopped = holdStop(h)
     const before = readFileSync(h.request.sessionPath)
-    const lease = h.bridge.captureNativeSessionIntent(hooks.source, OWNER_ID, hooks.assertCurrent)
-    const outcome = observe(lease.mutate('revert', { entryId: h.selected, expectedLeafId: h.request.expectedLeafId }, hooks))
+    const lease = h.bridge.captureNativeRewindIntent(hooks.source, OWNER_ID, hooks.assertCurrent)
+    const leaf = h.request.expectedLeafId!
+    const prepared = await lease.prepareRevert(h.selected, leaf, hooks.assertCurrent)
+    const outcome = observe(lease.commitRevert(h.selected, leaf,
+      { cwd: h.cwd, prepared, beforeAppend: hooks.beforeMutation }, hooks.assertCurrent))
     await h.stopStarted.promise
     stopped.resolve()
     h.child.exit(false)
-    await Promise.resolve()
+    await new Promise<void>(resolve => setImmediate(resolve))
     expect(hooks.beforeMutation).not.toHaveBeenCalled()
     expect(readFileSync(h.request.sessionPath)).toEqual(before)
     h.child.close()
-    expect(await outcome).toMatchObject({ ok: true })
-    expect(hooks.committed).toHaveBeenCalledWith(h.request.sessionPath)
-    expect(hooks.realTarget).toHaveBeenCalledWith({ cwd: h.cwd, sessionPath: h.request.sessionPath,
-      sessionId: h.request.sessionId }, h.text, h.images)
-    expect(hooks.completed).toHaveBeenCalledTimes(1)
+    const result = await outcome
+    expect(result).toMatchObject({ ok: true, value: { sessionPath: h.request.sessionPath,
+      sessionId: h.request.sessionId, entryId: h.selected, text: h.text, images: h.images } })
+    if (!result.ok) throw result.error
+    const after = readFileSync(h.request.sessionPath)
+    expect(after.subarray(0, before.length)).toEqual(before)
+    expect(after.subarray(before.length).toString('utf8').trim().split('\n')).toHaveLength(1)
+    expect(SessionManager.open(h.request.sessionPath).getLeafId()).toBe(result.value.leafId)
+    expect(hooks.beforeMutation).toHaveBeenCalledTimes(1)
     expect(h.createBackend).not.toHaveBeenCalled()
   })
 

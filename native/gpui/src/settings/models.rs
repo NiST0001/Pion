@@ -1,16 +1,17 @@
 //! Retained P4 model settings. Auth belongs to an independently mounted global
 //! owner/panel; this session-scoped panel never renders or retains auth secrets.
 use std::{cell::Cell, rc::Rc};
-use gpui::{div, prelude::*, px, rgb, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Pixels, Role, ScrollHandle, Subscription, Window};
-use gpui_base::{actions::{Cancel, SelectDown, SelectUp}, input::{InputAccessibility, InputEvent, InputState}, Popup, Select};
+use gpui::{div, prelude::*, px, rgb, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Pixels, Role, Subscription, Window};
+use gpui_base::input::{InputAccessibility, InputEvent, InputState};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use crate::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRequest, BusinessScope}, theme::NativePalette};
 
-#[path = "p4_panel_style.rs"]
+#[path = "panel_style.rs"]
 pub mod panel_style;
+use panel_style::{PanelPicker, PickerChoice, PickerView};
 
-#[path = "p4_panel_controls.rs"]
+#[path = "panel_controls.rs"]
 mod controls;
 
 const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -87,8 +88,7 @@ fn snapshot_cursor(snapshot: &Snapshot) -> Value {
 #[derive(Clone, Copy, PartialEq)]
 #[repr(usize)]
 enum Picker { Model, Thinking, Submodel, Subthinking, Catalog, Provider }
-#[derive(Clone)]
-struct Choice { label: String, value: Value }
+type Choice = PickerChoice<Value>;
 
 fn identity(value: &str, max: usize) -> bool {
     !value.is_empty() && value.encode_utf16().take(max + 1).count() <= max
@@ -166,7 +166,7 @@ pub struct ModelsPanel {
     topbar_inset: Pixels,
     header: Option<Box<dyn Fn() -> gpui::AnyElement>>,
     state: BusinessPanelState, palette: NativePalette, snapshot: Option<Snapshot>,
-    error: Option<&'static str>, menu: Option<Picker>, highlighted: usize, focus: [FocusHandle; 6], menu_scroll: ScrollHandle,
+    error: Option<&'static str>, picker: PanelPicker<Picker>, focus: [FocusHandle; 6],
     catalog_choice: Option<(String, String, String)>,
     staged: Option<(&'static str, Value, String)>,
     pending: Option<BusinessRequest>, stamp: Rc<()>, fresh: bool,
@@ -183,7 +183,7 @@ impl ModelsPanel {
     }
     pub fn new(tickets: Rc<Cell<u64>>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self { provider_settings: false, topbar_inset: px(0.), header: None, state: BusinessPanelState::new("models", tickets), palette: NativePalette::default(), snapshot: None,
-            error: None, menu: None, highlighted: 0, focus: std::array::from_fn(|_| cx.focus_handle()), menu_scroll: ScrollHandle::default(), catalog_choice: None,
+            error: None, picker: PanelPicker::default(), focus: std::array::from_fn(|_| cx.focus_handle()), catalog_choice: None,
             staged: None, pending: None, stamp: Rc::new(()), fresh: false, limits: None }
     }
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
@@ -191,7 +191,7 @@ impl ModelsPanel {
             // Clear display on every owner/selection incarnation, preserving true pending.
             self.staged = None;
             self.stamp = Rc::new(()); self.fresh = false; self.limits = None;
-            self.snapshot = None; self.menu = None; self.catalog_choice = None; self.error = None;
+            self.snapshot = None; self.picker.retire(); self.catalog_choice = None; self.error = None;
             self.state.set_scope(scope); cx.notify();
         }
     }
@@ -278,7 +278,7 @@ impl ModelsPanel {
         cx.notify();
     }
     fn request(&mut self, operation: &str, args: Value, cx: &mut Context<Self>) {
-        self.menu = None;
+        self.picker.retire();
         self.staged = None;
         if operation != "snapshot" && !self.fresh { return; }
         if matches!(operation, "setSubagentDefaults" | "setSubagentSettings")
@@ -290,11 +290,11 @@ impl ModelsPanel {
     }
     fn choose(&mut self, picker: Picker, value: Value, cx: &mut Context<Self>) {
         let Some(snapshot) = &self.snapshot else { return; };
-        if self.state.busy() || !self.fresh || self.menu != Some(picker) { return; }
+        if self.state.busy() || !self.fresh || !self.picker.is_open(picker) { return; }
         if picker == Picker::Catalog {
             if let (Some(provider), Some(id), Some(api)) = (value["provider"].as_str(), value["id"].as_str(), value["api"].as_str()) {
                 if snapshot.catalog.as_ref().is_some_and(|catalog| catalog.models.iter().any(|model| model.provider == provider && model.id == id && model.api == api)) {
-                    self.catalog_choice = Some((provider.into(), id.into(), api.into())); self.menu = None; cx.notify();
+                    self.catalog_choice = Some((provider.into(), id.into(), api.into())); self.picker.retire(); cx.notify();
                 }
             }
             return;
@@ -361,70 +361,13 @@ impl ModelsPanel {
         }
         (values != self.snapshot.as_ref()?.subagents.as_ref()?.limits()).then(|| limits_args(values))
     }
-    fn open_picker(&mut self, kind: Picker, open: bool) {
-        self.menu = open.then_some(kind);
-        if open { self.staged = None; }
-        self.highlighted = 0;
-    }
-    fn picker(&mut self, kind: Picker, id: &'static str, title: String, choices: Vec<Choice>, enabled: bool, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let c = self.palette.colors();
-        let high_contrast = self.palette == NativePalette::Contrast;
-        let open = self.menu == Some(kind) && enabled && self.state.scope().active;
-        // Each Select owns a distinct handle so the cue only marks its trigger.
-        let focus = &self.focus[kind as usize];
-        let focused = enabled && !self.state.busy() && window.is_window_active()
-            && window.last_input_was_keyboard() && focus.is_focused(window);
-        let count = choices.len();
-        let confirm_choices = choices.clone();
-        let stamp = self.stamp.clone();
-        let trigger = panel_style::raised(div().id((id, 0usize)).px_3().py_2(), self.palette, c.surface, 8., cx)
-            .when(high_contrast, |d| d.border_1().border_color(rgb(c.border)))
-            .text_color(rgb(if enabled { c.text } else { c.muted })).child(format!("{} ▾", title))
-            .when(focused, |d| d.underline().text_color(rgb(c.accent)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if enabled && !this.state.busy() && Rc::ptr_eq(&this.stamp, &stamp) { this.open_picker(kind, this.menu != Some(kind)); cx.notify(); }
-            }));
-        let mut popup = Popup::new(id, trigger);
-        if open {
-            let menu = panel_style::raised(div(), self.palette, c.panel, 8., cx);
-            let mut rows = div().id((id, 1usize)).role(Role::ListBox).max_h(px(220.)).overflow_y_scroll().track_scroll(&self.menu_scroll)
-                .p_1().rounded(px(8.))
-                .when(high_contrast, |d| d.border_1().border_color(rgb(c.border)));
-            let mut previous_group = None;
-            for (index, choice) in choices.into_iter().enumerate() {
-                let group = choice.value["provider"].as_str().map(str::to_owned);
-                let heading = if group != previous_group { group.clone() } else { None };
-                previous_group = group;
-                let stamp = self.stamp.clone();
-                let key = gpui::ElementId::from((id, index + 2));
-                let selected = self.highlighted == index;
-                let row = div().id(key.clone()).role(Role::ListBoxOption).aria_selected(selected).px_2().py_1().text_color(rgb(c.text));
-                rows = rows.child(panel_style::picker_row(row, key, selected, self.palette, window, cx)
-                    .when_some(heading, |row, heading| row.child(div().text_size(px(11.)).text_color(rgb(c.muted)).child(heading)))
-                    .child(choice.label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if Rc::ptr_eq(&this.stamp, &stamp) { this.choose(kind, choice.value.clone(), cx); }
-                    })));
-            }
-            popup = popup.content(menu.child(rows));
-        }
-        let entity = cx.entity();
-        let confirm = cx.entity();
-        let stamp = self.stamp.clone();
-        let confirm_stamp = stamp.clone();
-        div().on_action(cx.listener(move |this, _: &SelectDown, _, cx| {
-                if this.menu == Some(kind) && count > 0 { this.highlighted = (this.highlighted + 1) % count; this.menu_scroll.scroll_to_item(this.highlighted); cx.notify(); }
-            })).on_action(cx.listener(move |this, _: &SelectUp, _, cx| {
-                if this.menu == Some(kind) && count > 0 { this.highlighted = (this.highlighted + count - 1) % count; this.menu_scroll.scroll_to_item(this.highlighted); cx.notify(); }
-            })).on_action(cx.listener(move |this, _: &Cancel, _, cx| {
-                if this.menu == Some(kind) { this.menu = None; cx.notify(); }
-            })).child(Select::new(id).open(open).disabled(!enabled || self.state.busy()).focus_handle(focus)
-            .accessibility_label(title)
-            .on_open_change(move |open, _, cx| entity.update(cx, |this, cx| {
-                if Rc::ptr_eq(&this.stamp, &stamp) { this.open_picker(kind, open && enabled && !this.state.busy()); cx.notify(); }
-            })).on_confirm(move |_, cx| confirm.update(cx, |this, cx| {
-                if this.menu == Some(kind) && Rc::ptr_eq(&this.stamp, &confirm_stamp) { if let Some(choice) = confirm_choices.get(this.highlighted) { this.choose(kind, choice.value.clone(), cx); } }
-            })).child(popup)).into_any_element()
+    fn picker(&self, kind: Picker, id: &'static str, title: String, choices: Vec<Choice>, enabled: bool, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.picker.render(PickerView {
+            kind, id, title, choices, enabled, focus: &self.focus[kind as usize], palette: self.palette,
+            group: |value| value["provider"].as_str(),
+        }, move |this| {
+            (this.state.scope().active && this.fresh && !this.state.busy()).then_some(&mut this.picker)
+        }, |this| this.staged = None, move |this, value, cx| this.choose(kind, value, cx), window, cx)
     }
 }
 impl Render for ModelsPanel {
@@ -573,5 +516,5 @@ impl Render for ModelsPanel {
 }
 
 #[cfg(test)]
-#[path = "p4_models_tests.rs"]
+#[path = "models_tests.rs"]
 mod tests;

@@ -1,6 +1,7 @@
 //! Build the first complete frame on the window thread; observe faults on its original device.
-use super::{Control, GraphicsState, Renderer, UnderlayFrame, install_wallpaper, ms, shutdown};
+use super::{Control, GraphicsState, Renderer, frame_clock::install_wallpaper, ms, shutdown};
 use gpui::AsyncApp;
+use gpui_wgpu::UnderlayFrame;
 use std::{cell::RefCell, rc::Weak, sync::Arc, time::Instant};
 
 /// Invoked only after the complete frame's Queue::present returns. No App

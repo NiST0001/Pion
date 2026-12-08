@@ -1,6 +1,9 @@
 use super::*;
 use super::history_scroll_bench::fixture;
-use gpui::{point, size};
+use super::super::{BackendRow, BackendScroll, history_rail};
+use super::super::super::{BackendHistory, ChatView, MergeRowKey, ReadingRestore, ReadingRestoreAnchor, tool_group_view};
+use gpui::{Element, canvas, point, prelude::*, size};
+use std::cell::Cell;
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
     Bounds::new(point(px(x), px(y)), size(px(width), px(height)))

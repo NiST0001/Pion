@@ -1,7 +1,7 @@
 //! The Oneiron landing projection. It borrows the sidebar catalog and the existing Chat route.
 use super::*;
 use crate::{controls::primary_activation, sidebar::SessionKey};
-use gpui::{div, rgba, ClickEvent, Div};
+use gpui::{div, rgb, rgba, ClickEvent, Div};
 use gpui_base::Button;
 use pion_ui::animation::ScalarTransition;
 

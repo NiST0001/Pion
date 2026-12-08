@@ -714,12 +714,9 @@ impl GitPanel {
     }
 }
 
-#[path = "p4_git_history.rs"]
 mod history;
-#[path = "p4_git_history_view.rs"]
 mod history_view;
 use history::ViewedHistory;
-#[path = "p4_git_review.rs"]
 mod review;
 use crate::p4_models::panel_style;
 
@@ -869,7 +866,6 @@ impl Render for GitPanel {
     }
 }
 
-#[path = "p4_git_checks.rs"]
 mod checks;
 use checks::*;
 

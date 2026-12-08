@@ -92,7 +92,6 @@ export const nativeViteEntry = 'node_modules/vite/dist/node/index.js'
 export const nativeDevEntryFiles = Object.freeze(Object.keys(nodeEntries).map(name => `${name}.mjs`))
 export const nativeDevOutputName = name => nativeDevEntryFiles.includes(name) || chunkName.test(name)
 export const nativeDevSourceName = name => !name.startsWith('.') && /\.(?:[cm]?[jt]s|json)$/.test(name)
-export const nativeDevExtraSource = 'scripts/native-node-pty.mjs'
 
 function devSourceGuard(root) {
   const src = join(root, 'src')
@@ -103,7 +102,7 @@ function devSourceGuard(root) {
       const path = relative(src, id)
       const local = isAbsolute(id) && path && !isAbsolute(path) && !path.includes('?') &&
         !path.split(sep).some(name => name.startsWith('.')) && nativeDevSourceName(path)
-      if (!(local || id === join(root, nativeDevExtraSource)) || realpathSync(id) !== id || !lstatIfPresent(id)?.isFile()) {
+      if (!local || realpathSync(id) !== id || !lstatIfPresent(id)?.isFile()) {
         throw new Error(`Unexpected module outside the native dev source boundary: ${id}. Use a regular module under src.`)
       }
       return null

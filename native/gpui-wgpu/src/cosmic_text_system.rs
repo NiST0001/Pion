@@ -1209,13 +1209,40 @@ mod tests {
     use super::*;
 
     #[cfg(feature = "test-support")]
-    use std::{cell::RefCell, rc::Rc};
     use std::{
+        cell::RefCell,
+        path::PathBuf,
+        rc::Rc,
         sync::mpsc,
         thread,
         time::{Duration, Instant},
     };
 
+    // Fixture-backed shaping tests require --features test-support and an
+    // absolute PION_GPUI_WGPU_FONT_FIXTURE_DIR with the original upstream faces
+    // at the paths below. Read the supplied files only when those tests run;
+    // default tests use no font files, and production still uses system fonts.
+    #[cfg(feature = "test-support")]
+    const IBM_PLEX: &str = "ibm-plex-sans/IBMPlexSans-Regular.ttf";
+    #[cfg(feature = "test-support")]
+    const LILEX: &str = "lilex/Lilex-Regular.ttf";
+    #[cfg(feature = "test-support")]
+    const LILEX_BOLD: &str = "lilex/Lilex-Bold.ttf";
+
+    #[cfg(feature = "test-support")]
+    fn font_fixture(relative: &str) -> Result<Cow<'static, [u8]>> {
+        const ROOT: &str = "PION_GPUI_WGPU_FONT_FIXTURE_DIR";
+        let dir = PathBuf::from(
+            std::env::var_os(ROOT).with_context(|| format!("set {ROOT} to the font fixture directory"))?,
+        );
+        anyhow::ensure!(dir.is_absolute(), "{ROOT} must be an absolute directory");
+        let path = dir.join(relative);
+        let bytes = std::fs::read(&path)
+            .with_context(|| format!("read required upstream font fixture {}", path.display()))?;
+        Ok(Cow::Owned(bytes))
+    }
+
+    #[cfg(feature = "test-support")]
     #[test]
     fn all_font_names_tracks_available_families() -> Result<()> {
         let text_system = gpui::TextSystem::new(Arc::new(
@@ -1223,15 +1250,10 @@ mod tests {
         ));
         assert!(text_system.all_font_names().is_empty());
 
-        text_system.add_fonts(vec![Cow::Borrowed(include_bytes!(
-            "../../../assets/fonts/lilex/Lilex-Regular.ttf"
-        ))])?;
+        text_system.add_fonts(vec![font_fixture(LILEX)?])?;
         assert_eq!(text_system.all_font_names(), ["Lilex"]);
 
-        text_system.add_fonts(vec![
-            Cow::Borrowed(IBM_PLEX),
-            Cow::Borrowed(include_bytes!("../../../assets/fonts/lilex/Lilex-Bold.ttf")),
-        ])?;
+        text_system.add_fonts(vec![font_fixture(IBM_PLEX)?, font_fixture(LILEX_BOLD)?])?;
         assert_eq!(text_system.all_font_names(), ["IBM Plex Sans", "Lilex"]);
         Ok(())
     }
@@ -1255,22 +1277,20 @@ mod tests {
         }
     }
 
-    const IBM_PLEX: &[u8] =
-        include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
-    const LILEX: &[u8] = include_bytes!("../../../assets/fonts/lilex/Lilex-Regular.ttf");
-
     /// Every code point of `Bidi_Class=B`, each of which starts a new bidi
     /// paragraph and so can split one line into mixed-direction paragraphs.
     const SEPARATORS: &[char] = &[
         '\u{000a}', '\u{000d}', '\u{001c}', '\u{001d}', '\u{001e}', '\u{0085}', '\u{2029}',
     ];
 
+    #[cfg(feature = "test-support")]
     fn text_system() -> Result<CosmicTextSystem> {
         let text_system = CosmicTextSystem::new_without_system_fonts("IBM Plex Sans");
-        text_system.add_fonts(vec![Cow::Borrowed(IBM_PLEX)])?;
+        text_system.add_fonts(vec![font_fixture(IBM_PLEX)?])?;
         Ok(text_system)
     }
 
+    #[cfg(feature = "test-support")]
     #[test]
     fn cached_font_resolution_does_not_wait_for_cold_lookups() -> Result<()> {
         for family in [".ZedSans", "Missing Font"] {
@@ -1307,11 +1327,12 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "test-support")]
     #[test]
     fn adding_fonts_retries_cached_font_failures() -> Result<()> {
         let platform_text_system = Arc::new(CosmicTextSystem::new_without_system_fonts("Lilex"));
         let text_system = gpui::TextSystem::new(platform_text_system.clone());
-        text_system.add_fonts(vec![Cow::Borrowed(IBM_PLEX)])?;
+        text_system.add_fonts(vec![font_fixture(IBM_PLEX)?])?;
         let original_fallback = platform_text_system.font_id(&gpui::font(".ZedSans"))?;
         let requests = [
             gpui::Font::default(),
@@ -1326,7 +1347,7 @@ mod tests {
             Some(gpui::font(".ZedSans"))
         );
 
-        text_system.add_fonts(vec![Cow::Borrowed(LILEX)])?;
+        text_system.add_fonts(vec![font_fixture(LILEX)?])?;
         for (requested, resolved) in requests.iter().zip([".SystemUIFont", "Lilex", ".ZedMono"]) {
             let installed = platform_text_system.font_id(&gpui::font(resolved))?;
             assert_ne!(installed, original_fallback);
@@ -1335,6 +1356,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "test-support")]
     #[test]
     fn font_properties_describe_the_selected_face() -> Result<()> {
         let text_system = text_system()?;
@@ -1360,6 +1382,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "test-support")]
     fn layout_text(text_system: &CosmicTextSystem, text: &str) -> Result<LineLayout> {
         let font_id = text_system.font_id(&gpui::font("IBM Plex Sans"))?;
         let runs = [FontRun {
@@ -1371,6 +1394,7 @@ mod tests {
 
     /// Mirrors the original crash: mixed-direction text reaching the shaper
     /// through `shape_text`, which only splits lines on `\n`.
+    #[cfg(feature = "test-support")]
     #[test]
     fn shape_text_with_mixed_direction_paragraphs() -> Result<()> {
         let platform_text_system = Arc::new(text_system()?);
@@ -1429,6 +1453,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "test-support")]
     #[test]
     fn combines_missing_glyphs_from_one_grapheme() -> Result<()> {
         let text_system = text_system()?;
@@ -1449,6 +1474,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "test-support")]
     #[test]
     fn adding_fonts_invalidates_cached_line_layouts() -> Result<()> {
         let platform_text_system = Arc::new(text_system()?);
@@ -1470,7 +1496,7 @@ mod tests {
         ));
         let loaded_font_count = platform_text_system.0.read().loaded_fonts.len();
 
-        text_system.add_fonts(vec![Cow::Borrowed(LILEX)])?;
+        text_system.add_fonts(vec![font_fixture(LILEX)?])?;
 
         let refreshed_layout = window_text_system.shape_line(text, gpui::px(14.0), &runs, None);
         assert!(!std::ptr::eq::<LineLayout>(
@@ -1484,6 +1510,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "test-support")]
     #[test]
     fn layout_line_with_mixed_direction_paragraphs() -> Result<()> {
         let text_system = text_system()?;
@@ -1507,6 +1534,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "test-support")]
     #[test]
     fn layout_line_with_separators_at_line_edges() -> Result<()> {
         let text_system = text_system()?;
@@ -1529,6 +1557,7 @@ mod tests {
     /// Glyph indices must stay absolute and positions ordered across segment
     /// boundaries, otherwise cursor placement and hit testing desync. Uses
     /// single-direction text so visual order matches logical order.
+    #[cfg(feature = "test-support")]
     #[test]
     fn layout_line_keeps_indices_and_positions_ordered_across_paragraphs() -> Result<()> {
         let text_system = text_system()?;
@@ -1555,6 +1584,7 @@ mod tests {
 
     /// A font run boundary that does not line up with a paragraph boundary must
     /// still be clipped to the right segments.
+    #[cfg(feature = "test-support")]
     #[test]
     fn layout_line_with_font_run_straddling_a_separator() -> Result<()> {
         let text_system = text_system()?;
@@ -1581,6 +1611,7 @@ mod tests {
 
     /// Lines with no separator take the fast path and must be shaped exactly as
     /// they were before paragraph splitting existed.
+    #[cfg(feature = "test-support")]
     #[test]
     fn layout_line_without_separators_takes_fast_path() -> Result<()> {
         let text_system = text_system()?;
@@ -1604,6 +1635,7 @@ mod tests {
     /// zero-width space) can land a few ulps past the width. When that glyph is a
     /// wrap boundary, the row before it extends past the line's width, and hit
     /// testing in that sliver used to panic (ZED-BW8, ZED-75K, ZED-81Z).
+    #[cfg(feature = "test-support")]
     #[test]
     fn index_for_position_past_line_width() -> Result<()> {
         let text_system = Arc::new(gpui::TextSystem::new(Arc::new(text_system()?)));

@@ -11,6 +11,7 @@ import {
   NATIVE_TEXT_REFERENCE_LIMITS as LIMITS, NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES, parseNativeTextReferenceParams, validateNativeTextReferenceIds,
   type NativeTextReferenceReceipt
 } from '../../../shared/desktop-protocol/native-text-references'
+import { rebindMediaScope, sameScope } from './scope-rebind'
 
 export type NativeTextReferenceGuard = () => void
 /** HOST ONLY: complete frozen reference content, excluded from G1. */
@@ -25,8 +26,6 @@ const localFiles: ImageInputFileSystem = {
   }
 }
 function fail(): never { throw new Error('Native text reference operation rejected') }
-const sameScope = (a: NativeConversationTarget, b: NativeConversationTarget): boolean =>
-  a.cwd === b.cwd && a.sessionPath === b.sessionPath && a.sessionId === b.sessionId
 function target(value: NativeConversationTarget): NativeConversationTarget {
   const result = parseNativeConversationParams('conversation.select', JSON.stringify({ target: value })).target
   if (!isAbsolute(result.cwd) || resolve(result.cwd) !== result.cwd || (result.sessionPath !== null && !isAbsolute(result.sessionPath))) fail()
@@ -176,22 +175,14 @@ export class NativeTextReferenceStore {
   rebindWithRollback(owner: object, from: NativeConversationTarget, to: NativeConversationTarget, guard: NativeTextReferenceGuard, ids?: readonly string[]): () => void {
     this.check(owner, guard)
     const source = target(from), actual = target(to)
-    if (source.cwd !== actual.cwd || (source.sessionPath !== null && !sameScope(source, actual))
-      || actual.sessionPath === null || actual.sessionId === null) fail()
-    const moving = ids === undefined
-      ? [...this.entries.values()].filter(entry => sameScope(entry.scope, source))
-      : validateNativeTextReferenceIds(ids).map(id => {
-        const entry = this.entries.get(id)
-        if (!entry || (!sameScope(entry.scope, source) && !sameScope(entry.scope, actual))) fail()
-        return entry
-      }).filter(entry => !sameScope(entry.scope, actual))
-    if (!moving.length) return () => {}
-    const existing = [...this.entries.values()].filter(entry => sameScope(entry.scope, actual) && !moving.includes(entry))
-    if (existing.length + moving.length > LIMITS.count || [...existing, ...moving].reduce((n, entry) => n + entry.cost, 0) > LIMITS.messageBytes) fail()
-    const changes = moving.map(entry => ({ entry, before: entry.scope, after: { ...actual } }))
-    this.check(owner, guard)
-    for (const change of changes) change.entry.scope = change.after
-    return () => { for (const change of changes) change.entry.scope = change.before }
+    return rebindMediaScope(this.entries, source, actual, {
+      selectIds: ids === undefined ? undefined : () => validateNativeTextReferenceIds(ids),
+      assertBudget: destination => {
+        if (destination.length > LIMITS.count || destination.reduce((n, entry) => n + entry.cost, 0) > LIMITS.messageBytes) fail()
+      },
+      beforeCommit: () => this.check(owner, guard),
+      fail
+    })
   }
   consume(owner: object, ids: unknown, guard: NativeTextReferenceGuard): void {
     this.check(owner, guard)

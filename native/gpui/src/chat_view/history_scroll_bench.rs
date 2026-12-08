@@ -1,4 +1,8 @@
-use super::*;
+use super::BackendHistoryRows;
+use super::super::{BackendRow, ChatGlassFrame, HistoryAnchor, MergeRowIndex, TranscriptRows};
+use gpui::{AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,
+    Pixels, Window, div, prelude::*, px};
+use std::{cell::{Cell, RefCell}, rc::Rc, time::{Duration, Instant}};
 use gpui::{point, size, AppContext, WindowBounds, WindowOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
 

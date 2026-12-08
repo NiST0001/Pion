@@ -8,9 +8,18 @@ import * as nodeModule from 'node:module'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { pathToFileURL } from 'node:url'
-import { nativeModelText, type NativeCatalogModel, type NativeModelCatalogMetadata } from '../../../shared/desktop-protocol/native-p4-models'
+import { nativeModelText, type NativeCatalogModel, type NativeModelCatalogMetadata as WireCatalogMetadata } from '../../../shared/desktop-protocol/native-p4-models'
 import { checkSdkCatalog } from './sdk-catalog-pins.mjs'
-export type { NativeCatalogModel, NativeModelCatalogMetadata } from '../../../shared/desktop-protocol/native-p4-models'
+export type { NativeCatalogModel } from '../../../shared/desktop-protocol/native-p4-models'
+
+type CatalogProvider = Readonly<WireCatalogMetadata['providers'][number]>
+type CatalogModel = Readonly<Omit<NativeCatalogModel, 'cost'>> & { readonly cost: Readonly<NativeCatalogModel['cost']> }
+/** Complete, credential-blind catalog shared in-process before visibility and paging. */
+export interface NativeModelCatalogMetadata {
+  readonly source: WireCatalogMetadata['source']
+  readonly providers: readonly CatalogProvider[]
+  readonly models: readonly CatalogModel[]
+}
 
 const FILE_LIMIT = 8 * 1024 * 1024
 interface Config {
@@ -114,7 +123,7 @@ function field(value: unknown, key: string): unknown {
   if (descriptor && !('value' in descriptor)) throw new Error('Model catalog accessor rejected')
   return descriptor?.value
 }
-function label(value: unknown): string {
+export function nativeCatalogLabel(value: unknown): string {
   if (typeof value !== 'string' || !value.length || value.length > 256 || /[\u0000-\u001f\u007f]/u.test(value)) throw new Error('Invalid catalog label')
   return value
 }
@@ -122,16 +131,42 @@ function number(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new Error('Invalid model catalog number')
   return value
 }
-export function projectNativeCatalogModel(raw: unknown, provider: string): NativeCatalogModel {
-  if (field(raw, 'provider') !== provider) throw new Error('Model catalog provider mismatch')
+function projectCatalogProvider(raw: unknown, id = nativeModelText(field(raw, 'id'), 128)): CatalogProvider {
+  return Object.freeze({ id, name: nativeCatalogLabel(field(raw, 'name')), configured: 'unknown' })
+}
+export function projectNativeCatalogModel(raw: unknown, expectedProvider?: string): CatalogModel {
+  const provider = nativeModelText(field(raw, 'provider'), 128)
+  if (expectedProvider !== undefined && provider !== expectedProvider) throw new Error('Model catalog provider mismatch')
   const api = nativeModelText(field(raw, 'api'), 64)
   const rawCost = field(raw, 'cost')
-  return { provider, id: nativeModelText(field(raw, 'id')), name: label(field(raw, 'name')), api, transport: api,
+  return Object.freeze({ provider, id: nativeModelText(field(raw, 'id')), name: nativeCatalogLabel(field(raw, 'name')), api, transport: api,
     reasoning: field(raw, 'reasoning') === true,
     contextWindow: number(field(raw, 'contextWindow')), maxTokens: number(field(raw, 'maxTokens')),
-    cost: { input: number(field(rawCost, 'input')), output: number(field(rawCost, 'output')),
-      cacheRead: number(field(rawCost, 'cacheRead')), cacheWrite: number(field(rawCost, 'cacheWrite')) } }
+    cost: Object.freeze({ input: number(field(rawCost, 'input')), output: number(field(rawCost, 'output')),
+      cacheRead: number(field(rawCost, 'cacheRead')), cacheWrite: number(field(rawCost, 'cacheWrite')) }) })
 }
+
+// The source string is public metadata, not proof of projection. Only an exact
+// object created here is reusable, and its entire data graph stays frozen.
+const projectedCatalogs = new WeakSet<NativeModelCatalogMetadata>()
+function catalogMetadata(providers: CatalogProvider[], models: CatalogModel[]): NativeModelCatalogMetadata {
+  const value: NativeModelCatalogMetadata = Object.freeze({ source: 'fixed-sdk-builtin-and-models-json',
+    providers: Object.freeze(providers), models: Object.freeze(models) })
+  projectedCatalogs.add(value)
+  return value
+}
+function projectCatalogRows<T>(rows: unknown, project: (row: unknown) => T): T[] {
+  if (!Array.isArray(rows)) throw new Error('Invalid model catalog metadata')
+  const values: T[] = []
+  for (let index = 0; index < rows.length; index++) values.push(project(field(rows, String(index))))
+  return values
+}
+export function adoptNativeCatalogMetadata(raw: NativeModelCatalogMetadata): NativeModelCatalogMetadata {
+  if (projectedCatalogs.has(raw)) return raw
+  return catalogMetadata(projectCatalogRows(field(raw, 'providers'), projectCatalogProvider),
+    projectCatalogRows(field(raw, 'models'), projectNativeCatalogModel))
+}
+
 export function createNativeModelCatalog(options: { agentDir: string; fixedPaths?: NativeCatalogFixedPaths; loadSdk?: () => Promise<NativeCatalogSdk> }) {
   if (!isAbsolute(options.agentDir)) throw new Error('Explicit absolute model catalog root required')
   const fixedPaths = options.fixedPaths === undefined ? undefined : describeNativeCatalogSdkPaths(options.fixedPaths)
@@ -151,8 +186,8 @@ export function createNativeModelCatalog(options: { agentDir: string; fixedPaths
     if (!Array.isArray(bases) || !Array.isArray(configured)) throw new Error('Invalid model providers metadata')
     const byId = new Map(bases.map(base => [nativeModelText(field(base, 'id'), 128), base]))
     if (byId.size !== bases.length) throw new Error('Duplicate catalog provider')
-    const providers: NativeModelCatalogMetadata['providers'] = []
-    const models: NativeCatalogModel[] = []
+    const providers: CatalogProvider[] = []
+    const models: CatalogModel[] = []
     for (const id of new Set([...byId.keys(), ...configured])) {
       nativeModelText(id, 128)
       const definition = config.getProvider(id)
@@ -160,7 +195,7 @@ export function createNativeModelCatalog(options: { agentDir: string; fixedPaths
       if (definition?.oauth === 'radius' && definition.baseUrl) base = sdk.radiusProvider({ id, name: definition.name ?? id, gateway: definition.baseUrl.replace(/\/v1\/?$/u, '') })
       const provider = definition ? sdk.compose(id, base, config) : base
       if (!provider || field(provider, 'id') !== id) throw new Error('Model catalog composition unavailable')
-      providers.push({ id, name: label(field(provider, 'name')), configured: 'unknown' })
+      providers.push(projectCatalogProvider(provider, id))
       const getModels = field(provider, 'getModels')
       if (typeof getModels !== 'function') throw new Error('Model catalog reader unavailable')
       const entries: unknown = getModels.call(provider)
@@ -173,8 +208,7 @@ export function createNativeModelCatalog(options: { agentDir: string; fixedPaths
       }
     }
     assertOpen()
-    const result: NativeModelCatalogMetadata = { source: 'fixed-sdk-builtin-and-models-json', providers, models }
-    return result
+    return catalogMetadata(providers, models)
   }
   return {
     read(): Promise<NativeModelCatalogMetadata> {

@@ -17,9 +17,9 @@ fn button(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, 
         .focus_visible(move |style| style.border_1().border_color(rgb(c.accent)).underline()).child(label)
 }
 
-#[path = "session_drag.rs"]
+#[path = "../session_drag.rs"]
 mod session_drag;
-#[path = "session_takeover.rs"]
+#[path = "../session_takeover.rs"]
 pub mod takeover;
 use session_drag::{DragState, Landing, SessionDrag};
 

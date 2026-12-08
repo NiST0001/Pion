@@ -3,6 +3,7 @@ use bytemuck::{Pod, Zeroable};
 use gpui::{
     Bounds, Hsla, PaintQuad, Pixels, PrimitiveBatch, Quad, ScaledPixels, Scene, TransformationMatrix, Window, fill, px,
 };
+use pion_ui::replay_atlas::{ReplayAtlas, local_bytes};
 use std::rc::Rc;
 
 #[path = "transcript_replay.rs"]
@@ -25,9 +26,6 @@ const FOREGROUND_END: Hsla = Hsla { h: 0.737201, ..BEGIN };
 const TOPBAR_BEGIN: Hsla = Hsla { h: 0.337201, ..BEGIN };
 const TOPBAR_END: Hsla = Hsla { h: 0.837201, ..BEGIN };
 pub(crate) const TOPBAR_OWNER: u32 = 3003;
-const MAX_SCRATCH_BYTES: u64 = 16 * 1024 * 1024;
-// Two 4 B/px display snapshots and one 8 B/px host linear source crop.
-const CROP_BYTES_PER_PIXEL: u64 = 16;
 
 thread_local! {
     static TOPBAR_BODY: std::cell::Cell<Option<(*const Window, Bounds<Pixels>)>> = const { std::cell::Cell::new(None) };
@@ -124,6 +122,7 @@ const _: () = assert!(size_of::<Params>() == 32);
 pub(crate) struct GlassSpan {
     pub crop: GlassCrop,
     pub topbar: Option<GlassCrop>,
+    pub atlas: ReplayAtlas,
     pub barriers: [usize; 2],
     pub attempted: bool,
     pub replay_outline: Option<[u8; crate::text_outline::PARAMS_SIZE]>,
@@ -136,7 +135,7 @@ impl GlassSpan {
     }
 
     pub(crate) fn atlas_extent(&self) -> wgpu::Extent3d {
-        let [width, height] = self.crop.atlas_size(self.topbar.as_ref());
+        let [width, height] = self.atlas.size;
         wgpu::Extent3d { width, height, depth_or_array_layers: 1 }
     }
 }
@@ -207,11 +206,10 @@ impl GlassCrop {
         let far = [right, bottom].map(|v| if centers { center_bound(v) } else { v.ceil() });
         let crop_origin = std::array::from_fn(|i| (near[i] as u32).min(target[i]));
         let [w, h] = std::array::from_fn(|i| (far[i] as u32).min(target[i]).saturating_sub(crop_origin[i]));
-        if w == 0 || h == 0 || [w, h] == target
-            || u64::from(w) * u64::from(h) > MAX_SCRATCH_BYTES / CROP_BYTES_PER_PIXEL
-        {
+        if [w, h] == target {
             return None;
         }
+        local_bytes([w, h])?;
         Some(Self {
             params: Params {
                 crop_origin,
@@ -228,22 +226,20 @@ impl GlassCrop {
         })
     }
 
-    fn atlas_size(&self, second: Option<&Self>) -> [u32; 2] {
-        [second.map_or(self.extent.width, |s| self.extent.width.max(s.extent.width)),
-            self.extent.height + second.map_or(0, |s| s.extent.height)]
-    }
+    fn size(&self) -> [u32; 2] { [self.extent.width, self.extent.height] }
 
-    pub(crate) fn bytes_with(&self, second: Option<&Self>) -> Option<u64> {
-        let [w, h] = self.atlas_size(second);
-        let bytes = u64::from(w) * u64::from(h) * CROP_BYTES_PER_PIXEL;
-        (bytes <= MAX_SCRATCH_BYTES).then_some(bytes)
+    pub(crate) fn atlas(&self, second: Option<&Self>) -> Option<ReplayAtlas> {
+        // A standalone Topbar occupies the first (and only) crop slot in the span.
+        if second.is_none() && self.params.foreground_id == TOPBAR_OWNER {
+            ReplayAtlas::new(None, Some(self.size()))
+        } else {
+            ReplayAtlas::new(Some(self.size()), second.map(Self::size))
+        }
     }
 
     pub(crate) fn is_composer(&self) -> bool { self.params.foreground_id == 0 }
 
-    pub(crate) fn place_after(&mut self, first: &Self) {
-        self.params.atlas_y = first.extent.height;
-    }
+    pub(crate) fn place_at(&mut self, atlas_y: u32) { self.params.atlas_y = atlas_y; }
 
     pub(crate) fn disjoint(&self, other: &Self) -> bool {
         let [x, y, w, h] = self.rect();
@@ -574,10 +570,10 @@ mod tests {
         let composer = GlassCrop::geometry(lower, 1.25, [1000, 800], false, 0).unwrap();
         assert_eq!(bar.rect(), [250, 0, 750, 134]);
         assert!(composer.disjoint(&bar));
-        let atlas = composer.atlas_size(Some(&bar));
-        assert_eq!(atlas, [750, composer.rect()[3] + 134]);
-        assert_eq!(composer.bytes_with(Some(&bar)), Some(u64::from(atlas[0]) * u64::from(atlas[1]) * 16));
-        bar.place_after(&composer);
+        let atlas = composer.atlas(Some(&bar)).unwrap();
+        assert_eq!(atlas.size, [750, composer.rect()[3] + 134]);
+        assert_eq!(atlas.bytes, 750 * u64::from(atlas.size[1]) * 16);
+        bar.place_at(atlas.topbar_y.unwrap());
         assert_eq!(bar.params.atlas_y, composer.rect()[3]);
 
         let quad = |q: PaintQuad| Quad {
@@ -602,7 +598,7 @@ mod tests {
                 assert!(bar.has_ink(&scene, barriers, false));
                 assert!(composer.has_ink(&scene, barriers, false));
                 assert!(source_batches(&scene, barriers).all(|batch| matches!(batch, PrimitiveBatch::Quads(r)
-                    if scene.quads[r].iter().all(|q| q.background.as_solid() == Some(gpui::blue())))));
+                    if scene.quads[r.clone()].iter().all(|q| q.background.as_solid() == Some(gpui::blue())))));
             }
         }
     }
@@ -613,7 +609,7 @@ mod tests {
         let popup = Bounds::new(point(px(8.2), px(8.4)), size(px(20.), px(12.)));
         let crop = GlassCrop::geometry(popup, 1.25, [50, 50], false, 3102).unwrap();
         assert_eq!(crop.rect(), [10, 10, 26, 16]);
-        assert_eq!(crop.bytes_with(None), Some(26 * 16 * 16));
+        assert_eq!(crop.atlas(None).unwrap().bytes, 26 * 16 * 16);
         let quad = |q: PaintQuad, clip: Bounds<Pixels>| Quad {
             order: 0,
             bounds: q.bounds.scale(1.25),
@@ -654,7 +650,7 @@ mod tests {
         };
         let crop = GlassCrop::geometry(glass.bounds, 1., [40, 40], false, 0).unwrap();
         assert_eq!(crop.rect(), [8, 8, 20, 12]);
-        assert_eq!(crop.bytes_with(None), Some(20 * 12 * 16));
+        assert_eq!(crop.atlas(None).unwrap().bytes, 20 * 12 * 16);
         let content_mask = ContentMask {
             bounds: Bounds::new(point(px(0.), px(0.)), size(px(40.), px(40.))).scale(1.),
         };

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { ProviderVisibilityStore } from '../../../../src/main/provider-visibility'
+import { createNativeModelCatalog, type NativeModelCatalogMetadata } from '../../../../src/host/native/business/model-catalog'
 import { createNativeP4ModelsDomain, type NativeP4ModelsLease, type NativeP4ModelsPorts } from '../../../../src/host/native/business/models'
 import type { NativeBusinessContext } from '../../../../src/host/native/business/types'
 import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
@@ -279,17 +280,33 @@ describe('native P4 models explicit existing-service domain', () => {
     const h = harness()
     vi.mocked(h.ports.captureExisting).mockReturnValue(null)
     const providers = Array.from({ length: 16 }, (_, index) => ({ id: `provider-${index}`, name: '界'.repeat(256), configured: 'unknown' as const }))
-    const models = Array.from({ length: 4096 }, (_, index) => ({ provider: providers[index % 16].id, id: `model-${index}`, name: '界'.repeat(256), transport: 'physical-api', api: 'physical-api', reasoning: true,
-      contextWindow: 32000, maxTokens: 4096, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }))
-    h.ports.readCatalog = vi.fn().mockResolvedValue({ source: 'fixed-sdk-builtin-and-models-json', providers, models })
+    const models = Array.from({ length: 4096 }, (_, index) => ({ provider: providers[Math.floor(index / 256)].id, id: `model-${index}`, name: '界'.repeat(256), api: 'physical-api', reasoning: true,
+      contextWindow: 32000, maxTokens: 4096, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }, baseUrl: 'PRIVATE_ENDPOINT' }))
+    const catalog = createNativeModelCatalog({ agentDir: '/explicit/catalog', loadSdk: async () => ({
+      loadConfig: async () => ({ getProviderIds: () => [], getProvider: () => undefined, getError: () => undefined }),
+      builtinProviders: () => providers.map(({ id, name }, i) => ({ id, name, getModels: () => models.slice(i * 256, (i + 1) * 256) })),
+      radiusProvider: () => { throw new Error('unexpected radius provider') },
+      compose: () => { throw new Error('unexpected configured provider') }
+    }) })
+    let produced!: NativeModelCatalogMetadata
+    h.ports.readCatalog = vi.fn(async () => { produced = await catalog.read(); return produced })
+    vi.mocked(h.ports.readSubagentModels).mockImplementation(async () => produced.models)
+    vi.mocked(h.ports.filterVisibleModels!).mockImplementation(async rows => rows.filter(row => row.provider !== 'provider-15'))
     const first = await h.run('snapshot') as NativeP4ModelsSnapshot
+    expect(first.pagination.pageSize).toBeLessThan(NATIVE_P4_MODELS_PAGE_SIZE)
+    expect(first.pagination).toMatchObject({ catalogModelTotal: 4096, subagentModelTotal: 4096, runtimeModelTotal: 0 })
+    expect(first).toMatchObject({ selected: null, availability: 'unavailable', catalogAvailability: 'available' })
+    expect(first.catalog!.models[0]).toMatchObject({ name: models[0].name, transport: 'physical-api', visible: true })
+    expect(first.catalog!.models[0].cost).toBe(produced.models[0].cost)
+    expect(Object.isFrozen(produced.models[0].cost)).toBe(true)
+    expect(JSON.stringify(first)).not.toContain('PRIVATE_ENDPOINT')
     const ids: string[] = []
     let stride = first.pagination.pageSize
     for (let offset = 0; offset < models.length; offset += stride) {
       const page = offset === 0 ? first : await h.run('pageSnapshot', { snapshotId: first.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: offset }) as NativeP4ModelsSnapshot
       stride = page.pagination.pageSize
       const frame = { kind: 'response', id: 1, ok: true, value: { domain: 'models', operation: 'pageSnapshot', target: h.ctx.target, intentRevision: 1, payload: page } }
-      if (offset === 0 || offset === 2048 || offset === models.length - first.pagination.pageSize) {
+      if (offset === 0 || offset + stride >= models.length) {
         expect(nativeDisplayPayload(frame)).toEqual(frame)
         expect(Buffer.byteLength(JSON.stringify(frame))).toBeLessThan(1024 * 1024)
       }
@@ -298,9 +315,11 @@ describe('native P4 models explicit existing-service domain', () => {
     expect(ids).toEqual(models.map(model => model.id))
     const filtered = await h.run('pageSnapshot', { snapshotId: first.pagination.snapshotId, provider: 'provider-15', providerOffset: 8, modelOffset: 248 }) as NativeP4ModelsSnapshot
     expect(filtered.providers).toHaveLength(Math.min(first.pagination.providerTotal - 8, filtered.pagination.pageSize))
-    expect(filtered.catalog!.models.every(model => model.provider === 'provider-15')).toBe(true)
+    expect(filtered.catalog!.models).toHaveLength(8)
+    expect(filtered.catalog!.models.every(model => model.provider === 'provider-15' && model.visible === false)).toBe(true)
     expect(filtered.pagination.modelTotal).toBe(256)
     expect(h.ports.readCatalog).toHaveBeenCalledTimes(1)
+    expect(h.ports.filterVisibleModels).toHaveBeenCalledTimes(1)
     expect(h.lease.read).not.toHaveBeenCalled()
     const args = { snapshotId: first.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: 0 }
     await expect(h.domain.execute('pageSnapshot', args, { ...h.ctx, ownerId: 99 })).rejects.toThrow('owner retired')
@@ -308,6 +327,7 @@ describe('native P4 models explicit existing-service domain', () => {
     await h.run('snapshot')
     await expect(h.run('pageSnapshot', args)).rejects.toThrow('owner retired')
     expect(parseNativeP4ModelsArgs('pageSnapshot', { ...args, modelOffset: 1 }).modelOffset).toBe(1)
+    await catalog.shutdown()
   })
   it('unions the complete cold catalog with materialized runtime identities and keeps runtime-only defaults reachable', async () => {
     const h = harness()
@@ -537,10 +557,11 @@ describe('native P4 models explicit existing-service domain', () => {
     vi.mocked(h.ports.captureExisting).mockReturnValue(null)
     vi.mocked(h.ports.readProviders).mockResolvedValue([{ id: 'cold-provider', name: 'Saved label', visible: false, configured: 'unknown' }])
     vi.mocked(h.ports.readSubagentModels).mockResolvedValue(null)
-    h.ports.readCatalog = vi.fn().mockResolvedValue({ source: 'fixed-sdk-builtin-and-models-json',
-      providers: [{ id: 'cold-provider', name: 'Canonical label', configured: 'unknown' }],
+    const raw = { source: 'fixed-sdk-builtin-and-models-json' as const,
+      providers: [{ id: 'cold-provider', name: 'Canonical label', configured: 'unknown' as const, endpoint: 'PRIVATE' }],
       models: [{ provider: 'cold-provider', id: 'exact-model', name: 'Exact', transport: 'physical-api', api: 'physical-api', reasoning: true,
-        contextWindow: 32000, maxTokens: 4096, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }, secret: 'PRIVATE' }] })
+        contextWindow: 32000, maxTokens: 4096, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, key: 'PRIVATE' }, secret: 'PRIVATE' }] }
+    h.ports.readCatalog = vi.fn().mockResolvedValue(raw)
     expect(h.ports.readCatalog).not.toHaveBeenCalled()
     const result = await h.run('snapshot')
     expect(result).toMatchObject({ availability: 'unavailable', backendId: null, selected: null, catalogAvailability: 'available',
@@ -549,6 +570,10 @@ describe('native P4 models explicit existing-service domain', () => {
       catalog: { models: [{ id: 'exact-model', api: 'physical-api' }] },
       subagentModels: [{ provider: 'cold-provider', id: 'exact-model' }] })
     expect(JSON.stringify(result)).not.toContain('PRIVATE')
+    const name = vi.fn(() => 'unexpected accessor')
+    Object.defineProperty(raw.providers[0], 'name', { get: name })
+    expect(await h.run('snapshot')).toMatchObject({ catalog: null, catalogAvailability: 'unavailable', providersAvailability: 'available' })
+    expect(name).not.toHaveBeenCalled()
     await expect(h.run('setModel', { backendId: 'invented', provider: 'cold-provider', id: 'exact-model', transport: 'physical-api' })).rejects.toThrow('unavailable')
     expect(h.lease.setModel).not.toHaveBeenCalled()
   })

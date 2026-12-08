@@ -1,6 +1,6 @@
 //! Stable, sparse per-element appearance overrides.
 use std::collections::BTreeMap;
-use crate::panel::{Control, PanelEdit, PanelValues};
+use crate::{control_spec, panel::{Control, PanelEdit, PanelValues}};
 use Control::*;
 
 pub const UI_TARGETS: &[(u64, &str)] = &[
@@ -67,12 +67,7 @@ impl UiOverrides {
         if id == 0 || !supported(id, control) { return Err("unsupported target/control".into()); }
         let valid = match control {
             Glass => value == 0.0 || value == 1.0,
-            EdgeWidth => (0.004..=0.070).contains(&value),
-            GlassRed | GlassGreen | GlassBlue | UiRed | UiGreen | UiBlue | Opacity | BackgroundBlur => (0.0..=1.0).contains(&value),
-            ReflectionStrength | UiBrightness | GlassBrightness => (0.0..=4.0).contains(&value),
-            ReflectionRoughness => (0.0..=0.35).contains(&value),
-            GlassDispersion => Control::GLASS_DISPERSION_RANGE.contains(&value),
-            _ => false,
+            _ => control_spec::accepts_continuous(control, value),
         };
         if !value.is_finite() || !valid { return Err("invalid override value".into()); }
         Ok(self.values.entry(id).or_default().insert(control as u32, value) != Some(value))

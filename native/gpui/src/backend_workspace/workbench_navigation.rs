@@ -93,7 +93,7 @@ impl Workspace {
             && !self.reference_preparing() && self.removed.is_none() && !self.panel.read(cx).resolution_pending()
     }
 
-    pub(super) fn workbench_draft(&self, source: &Selection, revision: u64, exposed: bool,
+    fn workbench_draft(&self, source: &Selection, revision: u64, exposed: bool,
         content: &Entity<MainView>, window: &mut Window, cx: &mut App) -> Option<DraftReceipt> {
         if !self.workbench_navigation_ready(source, revision, exposed, window, cx)
             || !self.drafts.editor_ready(source) { return None; }
@@ -117,7 +117,7 @@ impl Workspace {
 
     // Route binding parks the existing editor and its media. Pure navigation
     // does not capture a draft receipt or depend on its journal registration.
-    fn workbench_switch_ready(&self, source: &Selection, revision: u64, exposed: bool,
+    pub(super) fn workbench_switch_ready(&self, source: &Selection, revision: u64, exposed: bool,
         content: &Entity<MainView>, window: &mut Window, cx: &mut App) -> bool {
         self.workbench_navigation_ready(source, revision, exposed, window, cx)
             && !content.update(cx, |view, cx| view.navigation_blocked(window, cx, false)
@@ -321,7 +321,6 @@ impl Workspace {
         self.media.retire();
         self.removed = None;
         self.retire_command_display();
-        self.retire_model_display();
         self.notice = None;
         if switched {
             self.rows.clear();

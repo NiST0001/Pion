@@ -1,9 +1,11 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { CURRENT_SESSION_VERSION, SessionManager, type SessionEntry } from '@earendil-works/pi-coding-agent'
 import { describe, expect, it, vi } from 'vitest'
 import { AgentBridge, projectAgentDisplay } from '../../../src/main/agent/agent-bridge'
+import { projectAgentDisplay as displayProjection } from '../../../src/main/agent/agent-bridge/display-projection'
+import { selectExistingNativeBackend } from '../../../src/main/agent/agent-bridge/session-source'
 import { sessionBranch, sessionTurnTimings, toWireEntry } from '../../../src/main/agent/wire'
 import { scanHistoryBranch } from '../../../src/host/native/conversation/history-branch'
 import { finishHistory } from '../../../src/host/native/conversation/history-work'
@@ -31,6 +33,27 @@ function harness(entries: SessionEntry[], leafId: string) {
   const bridge = Object.assign(Object.create(AgentBridge.prototype), { getActiveEntries, getState }) as AgentBridge
   return { bridge, getActiveEntries, getState }
 }
+
+describe('native existing session selection', () => {
+  it('returns the original exact backend and rejects ambiguity before checking availability', () => {
+    const cwd = resolve('/fixture/project')
+    const sessionPath = join(cwd, 'saved.jsonl')
+    const backend = { cwd, sessionPath }
+    const other = { cwd: resolve('/fixture/other'), sessionPath }
+    const target = { cwd, sessionPath, sessionId: 'saved' }
+    const candidates = vi.fn(() => [other, backend])
+    const available = vi.fn(() => true)
+
+    expect(selectExistingNativeBackend({ cwd, sessionPath: null, sessionId: null }, candidates, available)).toBeNull()
+    expect(candidates).not.toHaveBeenCalled()
+    expect(selectExistingNativeBackend(target, candidates, available)).toBe(backend)
+    expect(available).toHaveBeenCalledExactlyOnceWith(backend)
+    available.mockClear()
+    candidates.mockReturnValueOnce([backend, { ...backend }])
+    expect(() => selectExistingNativeBackend(target, candidates, available)).toThrow('Native conversation backend is retired')
+    expect(available).not.toHaveBeenCalled()
+  })
+})
 
 describe('ordinary SDK history source', () => {
   const path = '/fixture/old-format.jsonl'
@@ -293,6 +316,7 @@ describe('main history timing projection', () => {
       expect(JSON.stringify(value)).not.toContain('programmatic')
       expect(JSON.stringify(value)).toContain('externalPayload')
     }
+    expect(projectAgentDisplay).toBe(displayProjection)
     const projected = projectAgentDisplay({ type: 'tool_execution_end', result, preserved: 'root-field', parentToolCallId: 'root' })
     expect(projected).toMatchObject({ preserved: 'root-field', parentToolCallId: 'root' })
     expect(projected.result.details).toEqual(result.details)

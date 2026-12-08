@@ -5,6 +5,16 @@ fn file(path: &str, staged: bool, unstaged: bool, conflicted: bool) -> FileRow {
 }
 
 #[test]
+fn file_and_side_changes_retire_the_previous_feedback() {
+    let mut view = ReviewView::default();
+    for (incarnation, path, side) in [(1, "a.rs", "unstaged"), (2, "b.rs", "unstaged"), (3, "b.rs", "staged")] {
+        view.select_file(SelectedFile { group: Group::Unstaged, path: path.into(), side: Some(side) });
+        assert_eq!(view.feedback_incarnation, incarnation);
+        assert_eq!(view.file.as_ref().unwrap().path, path);
+    }
+}
+
+#[test]
 fn directories_collapse_only_their_side_and_conflicts_are_separate() {
     let a = file("src/dir/a.rs", true, true, false);
     let b = file("src/b.rs", false, true, false);

@@ -1,6 +1,6 @@
 use super::*;
 use crate::backend_models::ModelSearchKind;
-use gpui::{AnyWindowHandle, Focusable};
+use gpui::{AnyWindowHandle, Focusable, Render};
 use gpui_base::input::{Textarea, TextareaState};
 
 struct FocusPage {

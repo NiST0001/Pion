@@ -5,9 +5,9 @@ use gpui::{div, prelude::*, px, rgb, Context, EventEmitter, Pixels, Window};
 use serde_json::{json, Value};
 use crate::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRequest, BusinessScope},
     p4_models::panel_style, theme::NativePalette};
-#[path = "p4_panel_controls.rs"]
+#[path = "panel_controls.rs"]
 mod controls;
-#[path = "p4_notification_settings.rs"]
+#[path = "notification_settings.rs"]
 mod notification_settings;
 use notification_settings::NotificationSettings;
 use crate::conversation_state::ConversationMode;

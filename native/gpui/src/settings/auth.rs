@@ -175,5 +175,5 @@ impl Transport {
 }
 
 #[cfg(test)]
-#[path = "p4_auth_tests.rs"]
+#[path = "auth_tests.rs"]
 mod tests;

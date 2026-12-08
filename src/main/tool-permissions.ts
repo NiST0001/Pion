@@ -2,7 +2,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readS
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { basename, dirname, join, resolve, sep } from 'node:path'
-import { writeAtomicJson } from './atomic-json-file'
+import { settleJsonQueue, writeAtomicJson } from './atomic-json-file'
 import {
   CODEX_IMAGE_MODEL_OPTIONS, CODEX_IMAGE_QUALITIES, CODEX_IMAGE_REQUEST_ALIAS, IMAGE_GENERATION_TOOL_NAME,
   MAX_IMAGE_REFERENCES, MAX_IMAGE_REFERENCE_PATH_LENGTH, MAX_IMAGE_REFERENCE_PATHS_LENGTH,
@@ -216,7 +216,7 @@ export class ToolPermissionStore {
 
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.writeQueue.then(operation)
-    this.writeQueue = result.then(() => undefined, () => undefined)
+    this.writeQueue = settleJsonQueue(result)
     return result
   }
 
@@ -268,8 +268,12 @@ export class ToolPermissionStore {
   shutdown(): Promise<void> {
     if (!this.shutdownPromise) {
       this.shutdownPromise = Promise.allSettled([...this.pending]).then(async () => {
-        await this.writeQueue
-        await Promise.all([...this.leases.values()].map((lease) => lease.done))
+        try {
+          await this.writeQueue
+        } finally {
+          // A failed policy tail does not end already-admitted execution.
+          await Promise.all([...this.leases.values()].map((lease) => lease.done))
+        }
       })
     }
     return this.shutdownPromise

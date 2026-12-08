@@ -7,6 +7,7 @@ pub mod color;
 pub mod effects;
 pub mod material;
 pub mod ramp;
+pub mod replay_atlas;
 pub mod value_range;
 pub use ramp::{RampInterpolation, RampStop, ScalarRamp, MAX_RAMP_STOPS};
 pub use value_range::ValueRange;

@@ -5,8 +5,6 @@ import {
   NATIVE_PROJECT_CATALOG_LABEL_POINTS, NATIVE_PROJECT_CATALOG_PAGE_ITEMS, NATIVE_PROJECT_CATALOG_WIRE_BYTES,
   parseNativeWorkspaceParams, type NativeProjectCatalogItem, type NativeProjectCatalogPage, type NativeWorkspaceResponses
 } from '../../../shared/desktop-protocol/native-workspace'
-import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
-import type { CatalogRegistration } from './workspace'
 import { NATIVE_DISPLAY_METADATA_BYTES } from './display-payload'
 
 type Guard = () => void
@@ -15,13 +13,8 @@ interface Sources {
   listProjects(): Promise<ProjectMeta[]>
   readWorktrees(cwd: string, guard: Guard): Promise<Worktrees | null>
   listSessions(cwd: string): Promise<SessionMeta[]>
-  captureRegistration?(): Promise<CatalogRegistration>
-  captureWorktree?(projectCwd: string, cwd: string, registry: Worktrees | null, registration: CatalogRegistration, guard: Guard): Promise<((guard: Guard) => Promise<void>) | undefined>
-  captureSession?(session: SessionMeta): (() => Promise<void>) | undefined
 }
 export type CatalogPublication = (settle: (published: boolean) => void) => void
-type RowProof = { worktree: (guard: Guard) => Promise<void>; session: () => Promise<void>; registration: CatalogRegistration }
-const rowKey = (cwd: string, path: string, id: string) => JSON.stringify([cwd, path, id])
 
 const IDLE_MS = 60_000
 const boundary = Symbol('publish before reading another source')
@@ -74,21 +67,17 @@ interface Cursor {
   nextOffset: number
   stream: AsyncGenerator<Item, void>
   carry?: NativeProjectCatalogItem
-  proofs: Map<string, RowProof | undefined>
 }
 
 /** One actual page operation and one progressive snapshot per connection. The
  * project order is captured once; each registry / exact-cwd bucket freezes on
- * first read. Retain only exact click receipts in addition to the streaming
- * cursor. No global display array, rescan or replay on continuation. */
+ * first read. No global display array, rescan or replay on continuation. */
 export function createNativeProjectCatalog(sources: Sources) {
   let cursor: Cursor | undefined
   let idle: ReturnType<typeof setTimeout> | undefined
-  let highWater = 0, pending = false, verifying = false, retired = false
-  let published: Pick<Cursor, 'generation' | 'proofs'> | undefined
+  let highWater = 0, pending = false, retired = false
   let awaitingPublication = false
   let closeUnknown: unknown
-  const rowProofs = new WeakMap<NativeProjectCatalogItem, RowProof>()
 
   const clearIdle = () => { clearTimeout(idle); idle = undefined }
   const discard = () => { clearIdle(); cursor = undefined }
@@ -114,8 +103,6 @@ export function createNativeProjectCatalog(sources: Sources) {
   }
 
   async function* rows(guard: Guard): AsyncGenerator<Item, void> {
-    const result = sources.captureRegistration && await read(guard, sources.captureRegistration)
-    const registration = result?.ok ? result.value : undefined
     const grouped = await read(guard, () => sources.listProjects())
     if (!grouped.ok) throw new Error('Project list unavailable')
     const projects = grouped.value
@@ -143,11 +130,6 @@ export function createNativeProjectCatalog(sources: Sources) {
         worktrees = undefined
         yield { kind: 'topologyUnavailable', cwd }
       }
-      // Preserve the original Git registry evidence, but never use a separate
-      // project's record as the registration anchor for one of these rows.
-      const branchRegistration = registration && worktrees && worktrees.length !== registry?.worktrees.length
-        ? { registered: new Set(worktrees.map(tree => tree.cwd).filter(directory => registration.registered.has(directory))), verify: registration.verify }
-        : registration
       const branches = worktrees ?? [{ cwd, isMain: true, gitBranch: label(name) || label(basename(cwd)) }]
       for (const [branchIndex, tree] of branches.entries()) {
         const directory = tree.cwd
@@ -155,21 +137,13 @@ export function createNativeProjectCatalog(sources: Sources) {
         yield { kind: 'worktree', projectCwd: cwd, cwd: directory,
           name: label(tree.gitBranch) || (tree.isMain ? 'main' : label(basename(directory))) || '未命名' }
         await setImmediate()
-        const capture = sources.captureWorktree
-        const authority = branchRegistration && capture && (registry === null || worktrees)
-          && await read(guard, () => capture(cwd, directory, worktrees ? registry! : null, branchRegistration, () => check(guard)))
         const sessions = await read(guard, () => sources.listSessions(directory))
         let unavailable = !sessions.ok
         if (sessions.ok) {
           for (const session of sessions.value) {
             const item = catalogSession(directory, session)
-            if (item && representable(item)) {
-              const proof = sources.captureSession?.(session)
-              if (registration && authority && authority.ok && authority.value && proof) {
-                rowProofs.set(item, { worktree: authority.value, session: proof, registration })
-              }
-              yield item
-            } else unavailable = true
+            if (item && representable(item)) yield item
+            else unavailable = true
           }
         }
         if (unavailable) yield { kind: 'unavailable', cwd: directory }
@@ -221,9 +195,8 @@ export function createNativeProjectCatalog(sources: Sources) {
       if (pending || awaitingPublication) throw new Error('Project catalog read pending')
       if (offset === 0 && generation > highWater) {
         highWater = generation
-        published = undefined
         discard()
-        cursor = { generation, nextOffset: 0, stream: rows(guard), proofs: new Map() }
+        cursor = { generation, nextOffset: 0, stream: rows(guard) }
       }
       const current = cursor
       if (!current || current.generation !== generation || current.nextOffset !== offset) throw new Error('Project catalog cursor retired')
@@ -232,27 +205,16 @@ export function createNativeProjectCatalog(sources: Sources) {
       try {
         const result = await page(current, offset, guard)
         check(guard)
+        const { nextOffset } = result
         let settled = false
         const settle = (delivered: boolean) => {
-          if (settled) return
+          if (settled || cursor !== current) return
           settled = true
           awaitingPublication = false
-          if (cursor !== current) return
-          if (!delivered) { discard(); return }
-          for (const row of result.items) {
-            if (row.kind !== 'session') continue
-            const key = rowKey(row.cwd, row.path, row.id)
-            // Invalidate duplicate evidence rather than picking an owner.
-            current.proofs.set(key, current.proofs.has(key) ? undefined : rowProofs.get(row))
-          }
-          if (result.nextOffset === null) {
-            published = { generation, proofs: current.proofs }
-            discard()
-          } else {
-            current.nextOffset = result.nextOffset
-            idle = setTimeout(discard, IDLE_MS)
-            idle.unref()
-          }
+          if (!delivered || nextOffset === null) { discard(); return }
+          current.nextOffset = nextOffset
+          idle = setTimeout(discard, IDLE_MS)
+          idle.unref()
         }
         awaitingPublication = true
         if (onPublication) onPublication(settle)
@@ -264,37 +226,10 @@ export function createNativeProjectCatalog(sources: Sources) {
         throw error
       } finally { pending = false }
     },
-    async verifySelection<T>(generation: number, target: NativeConversationTarget, guard: Guard, commit: (check: Guard) => T): Promise<T> {
-      check(guard)
-      const snapshot = published
-      if (verifying || !snapshot || snapshot.generation !== generation || !target.sessionPath || !target.sessionId) {
-        throw new Error('Catalog source unavailable')
-      }
-      const proof = snapshot.proofs.get(rowKey(target.cwd, target.sessionPath, target.sessionId))
-      if (!proof) throw new Error('Catalog row unavailable')
-      const current = () => {
-        check(guard)
-        if (published !== snapshot) throw new Error('Catalog generation retired')
-      }
-      verifying = true
-      try {
-        current()
-        await proof.worktree(current)
-        current()
-        await proof.registration.verify()
-        current()
-        await proof.session()
-        current()
-        return commit(current)
-      } catch (error) {
-        if ((error as { closeUnknown?: boolean } | null)?.closeUnknown === true) closeUnknown = error
-        throw error
-      } finally { verifying = false }
-    },
-    retire() { retired = true; published = undefined; awaitingPublication = false; discard() },
+    retire() { retired = true; awaitingPublication = false; discard() },
     assertClosed() {
       if (closeUnknown) throw closeUnknown
-      if (pending || verifying || awaitingPublication) throw new Error('Project catalog read still pending')
+      if (pending || awaitingPublication) throw new Error('Project catalog read still pending')
     }
   }
 }

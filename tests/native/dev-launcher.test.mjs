@@ -514,12 +514,13 @@ linuxTest('source, manifests, toolchain, branch and additions invalidate the one
   const root = await mkdtemp(join(tmpdir(), 'pion-native-cache-inputs-'))
   try {
     const { launch } = await recordingLauncher(root)
-    const build = await stubBundler(root)
+    const loader = 'src/host/native/system/node-pty-loader.mjs'
+    const build = await stubBundler(root, { guardModule: loader })
     const cache = join(root, 'out/.pion-native-dev-cache')
-    await mkdir(join(root, 'src'))
+    await mkdir(dirname(join(root, loader)), { recursive: true })
     await mkdir(join(root, '.git'))
     for (const [path, bytes] of [
-      ['src/entry.ts', '// a'], ['src/entry.ts', '// b'], ['src/added.ts', '// added'],
+      [loader, '// a'], [loader, '// b'], ['src/added.ts', '// added'],
       ['package.json', '{}'], ['package-lock.json', '{}'], ['.git/HEAD', 'ref: refs/heads/a\n'],
       ['.git/HEAD', 'ref: refs/heads/b\n'], ['node_modules/vite/package.json', '{"type":"module","version":"fixture"}']
     ]) {
@@ -528,6 +529,8 @@ linuxTest('source, manifests, toolchain, branch and additions invalidate the one
       assert.match((await launch()).stderr, /cache hit/)
       assert.deepEqual(await readdir(cache), ['.pion-native-dev-bundle-v1'])
     }
+    await writeFile(join(root, 'scripts/native-node-pty.mjs'), '// CLI-only change')
+    assert.match((await launch()).stderr, /cache hit/)
     assert.equal((await stagedBuilds(root, build)).length, 8)
   } finally { await rm(root, { recursive: true, force: true }) }
 })
@@ -732,6 +735,10 @@ linuxTest('rejects stripped policy exports and residual frontend imports before 
     const { launch, record } = await recordingLauncher(root)
     const buildRecord = await stubBundler(root, { policyExports: ['recordPermissionIntent'] })
     await assert.rejects(launch(), /stripped policy-client exports/)
+    const ptyScript = 'scripts/native-node-pty.mjs'
+    await writeFile(join(root, ptyScript), '// CLI-only fixture')
+    await stubBundler(root, { guardModule: ptyScript })
+    await assert.rejects(launch(), /Unexpected module outside the native dev source boundary: .*scripts\/native-node-pty\.mjs/)
     await mkdir(join(root, 'src'))
     await writeFile(join(root, 'outside-src.ts'), '// fixture\n')
     await symlink('../outside-src.ts', join(root, 'src/linked.ts'))

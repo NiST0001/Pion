@@ -1,0 +1,159 @@
+import { createHash } from 'node:crypto'
+import type { BigIntStats } from 'node:fs'
+import { stat } from 'node:fs/promises'
+import { isAbsolute, resolve } from 'node:path'
+import { SessionManager, type SessionEntry } from '@earendil-works/pi-coding-agent'
+import type { NativeHistorySourceSnapshot } from '../../../host/native/conversation/history-reader'
+import type { AgentMode } from '../../../shared/types'
+
+interface OpenSource {
+  manager: SessionManager
+  signature: string
+}
+
+export interface PendingSessionSourceStat {
+  read: Promise<BigIntStats>
+  waiters: number
+  removed?: true
+  opened?: OpenSource
+}
+
+// Bridge owns the maps and retires sources during session mutations.
+export function openCachedSessionManager(sessionPath: string, managers: Map<string, SessionManager>, signatures: Map<string, string>,
+  assertNotQuarantined: (path: string) => void): SessionManager {
+  const target = resolve(sessionPath)
+  // Even SDK open() can migrate/repair a file; do not treat it as read-only.
+  assertNotQuarantined(target)
+  const cached = managers.get(target)
+  if (cached) return cached
+  const manager = SessionManager.open(target)
+  managers.set(target, manager)
+  signatures.delete(target)
+  return manager
+}
+
+export async function openCurrentSessionSource(sessionPath: string, managers: Map<string, SessionManager>, signatures: Map<string, string>,
+  stats: Map<string, PendingSessionSourceStat>, assertNotQuarantined: (path: string) => void,
+  assertSourceCurrent?: () => void): Promise<OpenSource> {
+  assertSourceCurrent?.()
+  const target = resolve(sessionPath)
+  assertNotQuarantined(target)
+  // Share the actual stat and keep its observation reachable until each
+  // admitted waiter has consumed it, so deletion can retire the observation.
+  let pending = stats.get(target)
+  if (!pending) {
+    pending = { read: stat(target, { bigint: true }), waiters: 0 }
+    stats.set(target, pending)
+  }
+  pending.waiters++
+  try {
+    const file = await pending.read
+    // SDK open can migrate/repair. Recheck owner and deletion immediately before it.
+    assertNotQuarantined(target)
+    assertSourceCurrent?.()
+    if (pending.removed) throw new Error('会话不存在')
+    const cached = managers.get(target)
+    const cachedSignature = signatures.get(target)
+    const opened = pending.opened
+    // Reuse a live waiter's migration only for this exact pre-open observation.
+    if (opened && cached === opened.manager && cachedSignature === opened.signature) return opened
+    const signature = `${file.dev}:${file.ino}:${file.size}:${file.mtimeNs}:${file.ctimeNs}`
+    if (cached && cachedSignature === signature) return { manager: cached, signature }
+    const manager = SessionManager.open(target)
+    assertNotQuarantined(target)
+    assertSourceCurrent?.()
+    if (pending.removed) throw new Error('会话不存在')
+    // Keep the pre-open stamp. SDK migration or an external writer may change
+    // the file during parsing; the next independent read observes that change.
+    managers.set(target, manager)
+    signatures.set(target, signature)
+    pending.opened = { manager, signature }
+    return pending.opened
+  } finally {
+    if (--pending.waiters === 0 && stats.get(target) === pending) stats.delete(target)
+  }
+}
+
+export async function withListedSessionOpen<T extends { manager: SessionManager }>(sessionPath: string, assertCurrent: (() => void) | undefined,
+  assertLoadAllowed: (path: string) => void, openSource: (path: string, guard: () => void) => Promise<T>): Promise<T & { path: string }> {
+  const path = resolve(sessionPath)
+  const guard = () => { assertCurrent?.(); assertLoadAllowed(path) }
+  guard()
+  let source: T
+  try {
+    source = await openSource(path, guard)
+    guard()
+    if (!source.manager.getSessionFile()) throw new Error('会话文件无效')
+  } catch (error) {
+    if (assertCurrent) {
+      assertCurrent()
+      throw error
+    }
+    throw new Error('会话不存在')
+  }
+  return { ...source, path }
+}
+
+export function matchesListedSession(manager: SessionManager, cwd: string, expected: { cwd: string; sessionId: string }): boolean {
+  return manager.getHeader()?.id === expected.sessionId && !!cwd && isAbsolute(cwd) && resolve(cwd) === expected.cwd
+}
+
+interface NativeSessionTarget {
+  cwd: string
+  sessionPath: string | null
+  sessionId: string | null
+}
+
+// This selects from existing candidates only. Availability/ownership stays with
+// the caller; the requested SDK ID is checked against its later state receipt.
+export function selectExistingNativeBackend<T extends { cwd: string; sessionPath?: string }>(
+  target: NativeSessionTarget | null, candidates: () => Iterable<T>, available: (candidate: T) => boolean
+): T | null {
+  if (target === null || (target?.sessionPath === null && target?.sessionId === null)) return null
+  const valid = (value: unknown): value is string => typeof value === 'string'
+    && value.length > 0 && value.length <= 16_000 && !value.includes('\0')
+  if (!target || !valid(target.cwd) || !isAbsolute(target.cwd)
+    || !valid(target.sessionPath) || !isAbsolute(target.sessionPath) || !valid(target.sessionId)
+    || resolve(target.cwd) !== target.cwd || resolve(target.sessionPath) !== target.sessionPath) {
+    throw new Error('Native conversation identity is incomplete')
+  }
+  const matching = [...candidates()].filter(candidate => candidate.cwd === target.cwd
+    && candidate.sessionPath === target.sessionPath)
+  if (matching.length === 0) return null
+  if (matching.length !== 1 || !available(matching[0])) {
+    throw new Error('Native conversation backend is retired')
+  }
+  return matching[0]
+}
+
+export interface SessionBranchMembership {
+  path: string
+  manager: SessionManager
+  count: number
+  leafId: string | null
+  branch: SessionEntry[]
+  mode?: AgentMode
+}
+
+export function captureSessionBranch(prior: SessionBranchMembership | undefined, path: string, manager: SessionManager,
+  leafId: string | null, count: number): SessionBranchMembership {
+  if (prior?.path === path && prior.manager === manager && prior.leafId === leafId && prior.count === count) return prior
+  const branch = manager.getBranch() // SDK returns a fresh membership array; entries are borrowed.
+  Object.freeze(branch)
+  return { path, manager, leafId, count, branch }
+}
+
+export type SessionHistorySnapshot = NativeHistorySourceSnapshot & { readonly contextEntries: readonly SessionEntry[] }
+
+export function captureHistorySnapshot(manager: SessionManager, signature: string, leafId: string | null,
+  captureBranch: () => SessionEntry[]): SessionHistorySnapshot {
+  const header = manager.getHeader()
+  if (!header) throw new Error('会话不存在')
+  // Capture all three memberships synchronously at this exact manager/leaf.
+  // SDK owns compaction ordering; the arrays borrow the original SDK entries.
+  const entries = Object.freeze([header, ...manager.getEntries()])
+  const branch = captureBranch()
+  const contextEntries = Object.freeze(manager.buildContextEntries())
+  return Object.freeze({ sessionId: header.id, entries, branch, contextEntries, leafId, immutableEntries: true as const,
+    sourceRevision: `nh1:${createHash('sha256').update(signature).update('\0').update(JSON.stringify(leafId)).digest('hex')}` })
+}

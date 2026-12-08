@@ -1,0 +1,325 @@
+//! Drives the existing workspace owner and routes receipts in their original order.
+use super::{Workspace, composer_media::RemovedMedia};
+use crate::{
+    backend_chat::{BackendEvent, SendFailure, StopOutcome},
+    backend_drafts::SendAck,
+    composer_view::MainView,
+    draft_catalog::DraftCatalog,
+};
+use gpui::{App, Entity, Window};
+use pion_native_dev::{
+    agent_wire::AgentMethod as Method, conversation_state::SendOutcome, p7_display::Metadata,
+    read_only_owner::OwnerEvent,
+};
+
+impl Workspace {
+    /// This pump does not depend on rendering, including while the window is
+    /// hidden. Use the successful shared-frame receipt only for initial startup.
+    pub fn poll(&mut self, frame_submitted: bool, history_visible: bool, model_visible: bool, history_input_allowed: bool, catalog_input_allowed: bool, tool_images_visible: bool, media_visible: bool, references_allowed: bool, clipboard_visible: bool, content: &Entity<MainView>, window: &mut Window, cx: &mut App) -> (bool, bool) {
+        // Gate the private media lane before handling any queued disclosure or reply.
+        let mut changed = self.chat.set_tool_images_visible(tool_images_visible);
+        if !tool_images_visible {
+            // The parent transcript can skip layout entirely (e.g. a child
+            // takes over), so also retire the private atlas sources here.
+            for image in std::mem::take(&mut self.tool_image_display).into_values().flatten() {
+                let _ = window.drop_image(image);
+            }
+        }
+        for (source, open) in self.tool_image_intents.take() {
+            changed = true;
+            if !open {
+                self.chat.hide_tool_image(&source);
+                self.tool_image_display.remove(&source.key());
+            } else if tool_images_visible && history_input_allowed && window.is_window_active()
+                && self.chat.request_tool_image(&source).is_ok() {
+                self.tool_image_display.entry(source.key()).or_insert(None);
+            }
+        }
+        self.workbench_navigation_tick(content, window, cx);
+        self.project_picker_tick(content, window, cx);
+        self.catalog_navigation_tick(catalog_input_allowed, content, window, cx);
+        if frame_submitted && let Some(paths) = self.paths.take() {
+            let _ = self.owner.borrow_mut().connect(paths);
+            changed = true;
+        }
+        let media_was_busy = self.media.is_busy();
+        let paste_allowed = clipboard_visible && history_input_allowed;
+        let owner_was_joined = self.owner.borrow().close_observed();
+        self.layout_port.pump(&mut self.owner.borrow_mut(), &self.chat.tickets());
+        let events = self.owner.borrow_mut().poll();
+        let mut pending_target = None;
+        // Navigation is a handoff for this poll turn only.
+        self.pending_command_pane = None;
+        self.observe_model_visibility(model_visible);
+        if self.command_reading_visibility.is_some_and(|generation| generation != self.media_dialog.read(cx).reading_generation()) {
+            self.retire_command_display();
+            changed = true;
+        }
+        changed |= self.recheck_slash_intent(history_input_allowed, content, window, cx);
+        changed |= self.poll_history_input(history_input_allowed, content, window, cx);
+        let queue_input_blocked = self.queue_page.is_some()
+            && (!history_visible || !media_visible || self.queue_input_unavailable(content, window, cx));
+        if self.queue_input_blocked != queue_input_blocked {
+            self.queue_input_blocked = queue_input_blocked;
+            changed = true;
+        }
+        if queue_input_blocked && self.queue_actions.scope.is_some() {
+            self.retire_queue_actions();
+            changed = true;
+        }
+        self.recheck_markdown_link(history_input_allowed, content, window, cx);
+        for event in events {
+            self.recheck_markdown_link(history_input_allowed, content, window, cx);
+            self.markdown_link_event(&event);
+            changed |= self.project_catalog.observe(&event);
+            self.catalog_navigation_tick(catalog_input_allowed, content, window, cx);
+            self.catalog_navigation_event(&event, catalog_input_allowed, cx);
+            if self.terminal.update(cx, |pane, cx| pane.owner_event(&event, cx)) { continue; }
+            changed = true;
+            self.workbench_owner_event(&event, content, window, cx);
+            self.project_picker_event(&event, content, window, cx);
+            self.slash_mode_event(&event, history_input_allowed, content, window, cx);
+            // Reuse the startup display.read flight and its ticket/epoch admission.
+            let display_read = self.layout_port.event(&self.owner.borrow(), &event);
+            changed |= display_read;
+            if display_read && let OwnerEvent::Response(response) = &event
+                && response.method == Method::DisplayRead
+                && let Some(metadata) = response.result.as_ref().ok().and_then(|value| Metadata::parse(value).ok())
+                && metadata.ready
+            {
+                self.show_duration = metadata.preferences.show_duration.unwrap_or(true);
+            }
+            self.favorites.event(&mut self.owner.borrow_mut(), &self.chat.tickets(), &event);
+            self.reference_owner_event(&event, references_allowed, content, window, cx);
+            self.auth.owner_event(&event);
+            self.sync_auth_device_code(cx);
+            // Process every retirement even if the descriptor would return
+            // to the same value later in this batch, before the next paint.
+            changed |= self.recheck_auth_text(cx);
+            self.model_owner_event(&event, model_visible);
+            if let Some(outcome) = self.slash_owner_event(&event, history_input_allowed, content, window, cx) {
+                self.finish_command(outcome, content, window, cx);
+            }
+            let current = if media_visible && self.media_active(cx) { self.media_context(content, window, cx) } else { None };
+            changed |= self.update_media_view(media_visible, current.as_ref(), content, window, cx);
+            self.check_rich_paste(paste_allowed, content, window, cx);
+            if let Some(output) = self.media.on_event(self.chat.epoch(), &event, current.as_ref()) {
+                self.adopt_media_event(output, paste_allowed, content, window, cx);
+            }
+            self.reading.wire_event(self.chat.epoch(), &event);
+            if let Some(result) = self.draft_catalog.handle_event(self.chat.epoch(), &event) {
+                match result {
+                    Ok(routes) if self.draft_catalog.cwd() == self.chat.cwd() => self.recovered_drafts = Some(routes),
+                    Err(_) if self.draft_catalog.cwd() == self.chat.cwd() => self.notice = Some("草稿列表未载入 · 已有草稿保留"),
+                    _ => {},
+                }
+            }
+            if let Some(output) = self.drafts.handle_event(self.chat.epoch(), &event) {
+                self.adopt_draft_event(output, content, window, history_visible || catalog_input_allowed, cx);
+            }
+            if let OwnerEvent::Response(response) = &event
+                && matches!(response.method, Method::HistoryPage | Method::HistoryIndex)
+            {
+                let root = self.chat.history_root_ticket(response.ticket);
+                self.guard_history_completion(root, response.method == Method::HistoryIndex,
+                    history_visible, history_input_allowed, content, cx);
+            }
+            pending_target = self.pending_jump_receipt(&event).or(pending_target);
+            let discovering_workspace = !self.chat.has_workspace();
+            let output = self.chat.handle_event_with_sidebar_open(event, self.pending_sidebar_open.is_some());
+            if discovering_workspace && self.chat.has_workspace() {
+                self.draft_catalog = DraftCatalog::new(self.chat.epoch(), self.chat.cwd().to_owned());
+            }
+            if !matches!(&output, Some(BackendEvent::QueueEditFinished { .. }))
+                && self.queue_edit_capture.as_ref().is_some_and(|c| {
+                    self.queue_scope(cx) != Some(c.scope) || !self.chat.queue_edit_source_current()
+                })
+            {
+                self.queue_edit_capture = None;
+            }
+            // Retire invalid captures even when several receipts arrive before the next paint.
+            self.recheck_queue_actions();
+            self.recheck_session_menu_selection();
+            if let Some(output) = output {
+                self.update_panel(cx);
+                match output {
+                    BackendEvent::Owner(event) => {
+                        if matches!(&event, OwnerEvent::Closed { .. }) {
+                            self.page.clear();
+                            self.reset_history_navigation();
+                            self.placement = None;
+                        }
+                        self.panel_event(event, cx);
+                    }
+                    BackendEvent::HistoryIndexFinished { ticket, accepted, current } => {
+                        self.finish_history_completion(ticket, true, accepted, current, history_visible, content, cx);
+                    }
+                    BackendEvent::HistoryFinished { ticket, accepted, current } => {
+                        self.finish_history_completion(ticket, false, accepted, current, history_visible, content, cx);
+                    }
+                    BackendEvent::QueueEditFinished { ticket, publish } => {
+                        if self.queue_edit_capture.as_ref().is_some_and(|c| c.ticket == ticket)
+                            && let Some(capture) = self.queue_edit_capture.take()
+                            && publish && history_visible && media_visible && self.queue_scope(cx) == Some(capture.scope)
+                            && !self.queue_input_unavailable(content, window, cx)
+                        {
+                            self.restore_queue_edit(ticket, &capture.draft, content, window, cx);
+                        }
+                    }
+                    BackendEvent::SendFinished { route, receipt, outcome, failure, current, allocated_backend } => {
+                        let editor = content.update(cx, |view, cx| view.completed_backend_draft_receipt(&route, window, cx));
+                        let ack = self.settle_send_draft(&route, &receipt, &outcome, allocated_backend.as_deref(), editor.as_ref());
+                        if current {
+                            if matches!(outcome, SendOutcome::NotSent) && failure == Some(SendFailure::ModelUnavailable) {
+                                self.model_recovery = self.chat.selection().filter(|s| s.route == route
+                                    && s.revision == receipt.selection && s.target == receipt.target).cloned();
+                            }
+                            self.notice = match (outcome, ack) {
+                                (SendOutcome::Unknown, _) | (_, SendAck::Unknown) =>
+                                    Some("发送结果未确认，原草稿已保留。请先核对会话历史，避免重复发送。"),
+                                (_, SendAck::NotOurs) => Some("草稿回执待确认 · 原稿已保留"),
+                                (SendOutcome::Accepted(_), _) => None,
+                                (SendOutcome::NotSent, _) => Some(failure.map_or("消息未发出，草稿已保留。", |reason| reason.notice())),
+                            };
+                        }
+                    }
+                    BackendEvent::StopFinished { outcome, current: true } => {
+                        self.notice = match outcome {
+                            StopOutcome::Accepted => None,
+                            StopOutcome::NotSent => Some("无法停止本轮。"),
+                            StopOutcome::Unknown => Some("若会话仍在运行，可再次停止。"),
+                        };
+                    }
+                    _ => {},
+                }
+            }
+        }
+        if let Some((selection, _, ticket)) = self.unread_selection.as_ref() {
+            if self.chat.selection() != Some(selection) { self.unread_selection = None; }
+            else if self.active && history_visible && window.is_window_active()
+                && (!self.chat.interactive() || selection.target.cwd != self.chat.cwd() || self.chat.draft_selection_ready())
+                && self.chat.history().is_some_and(|history| history.completed_read_ticket() == Some(*ticket))
+                && let Some((_, receipt, _)) = self.unread_selection.take() {
+                changed |= self.unread.read(receipt);
+            }
+        }
+        if let Some((selection, jump, result)) = pending_target
+            && history_input_allowed && selection == self.chat.selection_revision()
+            && !self.queue_input_unavailable(content, window, cx)
+        {
+            if self.admits_pending_jump(&jump, cx) && result.is_ok_and(|value|
+                self.chat.select_pending_target(&jump.scope.cwd, &jump.scope.path, &value).is_ok()) {
+                self.retire_inline_references(cx);
+                self.reading.retire(&mut self.chat);
+                self.media.retire();
+                self.removed = None;
+                self.retire_command_display();
+                self.update_panel(cx);
+                self.notice = None;
+            } else {
+                self.notice = Some("待处理会话已结束或身份未核验。");
+            }
+        }
+        changed |= self.advance_draft_authority_renewal();
+        self.reconcile_draft_authority_renewal();
+        if self.model_scope.is_some() && self.model_scope.as_ref() != self.model_selection().or_else(|| self.parked_model_selection()) {
+            self.retire_model_display();
+            changed = true;
+        }
+        if self.model_recovery.as_ref() != self.chat.selection() { self.model_recovery = None; }
+        if self.owner.borrow().close_observed() {
+            if !owner_was_joined {
+                self.auth.owner_joined();
+                changed = true;
+            }
+            self.media.owner_joined();
+            self.references.owner_joined();
+            self.reference_request = None;
+            self.commands.owner_joined();
+            self.models.owner_joined();
+        }
+        // Gesture/scope checks apply to logical roots, including work that
+        // completed after the last wire chunk and before this host frame.
+        for (ticket, index) in self.chat.history_read_roots() {
+            self.guard_history_completion(ticket, index, history_visible, history_input_allowed, content, cx);
+        }
+        if let Some(output) = self.chat.advance_history_load() {
+            match output {
+                BackendEvent::HistoryFinished { ticket, accepted, current } =>
+                    self.finish_history_completion(ticket, false, accepted, current, history_visible, content, cx),
+                BackendEvent::HistoryIndexFinished { ticket, accepted, current } =>
+                    self.finish_history_completion(ticket, true, accepted, current, history_visible, content, cx),
+                _ => {},
+            }
+            changed = true;
+        }
+        let queue_draft = self.queue_scope(cx).and_then(|_| self.queue_edit_draft(content, cx));
+        changed |= self.queue_actions.set_edit_draft(queue_draft);
+        changed |= self.recheck_auth_text(cx);
+        changed |= self.settle_accepted_drafts(content, window, cx);
+        changed |= self.draft_cycle(content, window, cx, history_visible);
+        if history_visible && !self.rewind_holds_selection() && !self.workbench_preclose_pending()
+            && !self.chat.selection().is_some_and(|s| self.drafts.discarding(&s.target.cwd, &s.route)) {
+            changed |= self.chat.advance_draft_start();
+        }
+        // A queued click already passed the original drawer input/IME path.
+        // Exact slash parameters still need the shown input path before adopting a choice.
+        let exact_input = self.model_command.is_some() && model_visible && history_input_allowed
+            && !content.update(cx, |view, cx| view.navigation_blocked(window, cx, false));
+        if !(model_visible && self.parked_model_selection().is_some()) {
+            changed |= self.advance_models(model_visible, exact_input);
+        }
+        if let Some(selection) = self.model_command.as_ref().map(|intent| intent.selection.clone())
+            && self.chat.selection() == Some(&selection) && self.models.take_applied_parameter(&selection)
+        {
+            let intent = self.model_command.take().unwrap();
+            content.update(cx, |view, cx| view.clear_backend_command(&intent.selection.route, &intent.draft, window, cx));
+            changed = true;
+        }
+        let current = if media_visible && self.media_active(cx) { self.media_context(content, window, cx) } else { None };
+        changed |= self.update_media_view(media_visible, current.as_ref(), content, window, cx);
+        if let Some(removed) = self.removed.as_ref() {
+            let current = current.as_ref().filter(|c| c.selection == removed.context.selection);
+            if current.is_none() || self.drafts.error(&removed.context.selection).is_some() {
+                // Keep the Node snapshot if authority or durable publication is uncertain.
+                self.removed = None;
+                changed = true;
+            } else if let Some(c) = current.filter(|c| c.draft.revision >= removed.context.draft.revision
+                && self.drafts.saved_exact(&c.selection, &c.draft))
+            {
+                let RemovedMedia { kind, id, .. } = self.removed.take().unwrap();
+                let _ = self.media.release(c.clone(), kind, &id);
+                changed = true;
+            }
+        }
+        self.check_rich_paste(paste_allowed, content, window, cx);
+        let output = self.media.drive(&mut self.owner.borrow_mut(), &self.chat.tickets(), current.as_ref());
+        if let Some(output) = output { self.adopt_media_event(output, paste_allowed, content, window, cx); changed = true; }
+        changed |= media_was_busy && !self.media.is_busy();
+        changed |= self.project_catalog.tick(&mut self.owner.borrow_mut(), &self.chat.tickets(), self.active && self.chat.interactive());
+        if self.active && self.chat.interactive() && self.chat.has_workspace() {
+            let tickets = self.chat.tickets();
+            if self.draft_catalog.tick(&mut self.owner.borrow_mut(), &tickets).is_err() {
+                self.notice = Some("草稿列表未载入 · 已有草稿保留");
+                changed = true;
+            }
+        }
+        if history_input_allowed && window.is_window_active() { changed |= self.chat.advance_row_open(); }
+        changed |= self.reading.tick(&mut self.chat, content, history_visible, cx);
+        changed |= self.prefetch_history_index(history_input_allowed && window.is_window_active(), content, cx);
+        self.advance_slash_mode(history_input_allowed, content, window, cx);
+        self.sync_inline_references(references_allowed, false, content, window, cx);
+        changed |= self.recheck_slash_intent(history_input_allowed, content, window, cx);
+        self.dirty |= changed;
+        // Use the exact selected target even when chat itself is unmounted.
+        // The terminal service independently rechecks cwd membership.
+        let scope = self.chat.selection().filter(|s| s.revision == self.chat.selection_revision())
+            .map(|s| (s.revision, s.target.cwd.clone()));
+        self.terminal.update(cx, |pane, cx| {
+            pane.set_scope(scope, window, cx);
+            pane.poll(&mut self.owner.borrow_mut(), &self.chat.tickets(), cx);
+        });
+        let keep = self.paths.is_some() || self.owner.borrow().is_pending();
+        (keep, changed)
+    }
+}

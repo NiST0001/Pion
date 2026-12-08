@@ -1,8 +1,8 @@
 //! Read-only task, run and child-session projections and their workbench panel.
-#[path = "child_session_view.rs"]
+#[path = "../child_session_view.rs"]
 pub mod child_session_view;
 #[cfg(test)]
-#[path = "p4_tasks_tests.rs"]
+#[path = "tasks_tests.rs"]
 mod tests;
 
 use crate::{

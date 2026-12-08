@@ -7,6 +7,7 @@ mod ui_style;
 pub mod interaction;
 pub mod panel;
 pub mod appearance;
+mod control_spec;
 mod panel_layout;
 pub mod ramps;
 mod capture;

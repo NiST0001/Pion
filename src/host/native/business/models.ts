@@ -8,7 +8,7 @@ import type { NativeP4AuthController } from './auth'
 import { nativeBusinessLane } from './registry'
 import { nativeDisplayPayload } from '../conversation/display-payload'
 import type { NativeP4AuthState, NativeP4DeviceCodeReveal } from '../../../shared/desktop-protocol/native-p4-auth'
-import { projectNativeCatalogModel, type NativeModelCatalogMetadata } from './model-catalog'
+import { adoptNativeCatalogMetadata, nativeCatalogLabel, type NativeModelCatalogMetadata } from './model-catalog'
 
 /** Captured existing backend/client lease. Never adapt active-session setters here.
  * Every method checks the captured target/client and retains its original Promise.
@@ -31,8 +31,8 @@ export interface NativeP4ModelsLease {
  */
 export interface NativeP4ModelsPorts {
   captureExisting(target: NativeConversationTarget, context: NativeBusinessContext): NativeP4ModelsLease | null
-  /** Explicit Models snapshot only. Composition supplies the fixed-root reader;
-   * constructor/status/selection never call it. Reader lifecycle belongs to host. */
+  /** Explicit Models reads only; the host owns the fixed-root reader lifecycle.
+   * Its immutable DTO is reused; replacement adapters go through projection. */
   readCatalog?(): Promise<NativeModelCatalogMetadata | null>
   readProviders(): Promise<readonly NativeP4Provider[] | null>
   /** Bind the profile's existing ProviderVisibilityStore.filterModels. Optional
@@ -47,29 +47,34 @@ export interface NativeP4ModelsPorts {
 }
 const cleanModel = (model: NativeP4ModelIdentity): NativeP4ModelIdentity => ({ provider: nativeModelText(model.provider, 128), id: nativeModelText(model.id), transport: nativeModelText(model.transport, 64) })
 const modelKey = ({ provider, id, transport }: NativeP4ModelIdentity) => JSON.stringify([provider, id, transport])
-function label(value: unknown): string {
-  if (typeof value !== 'string' || !value.length || value.length > 256 || /[\u0000-\u001f\u007f]/u.test(value)) throw new Error('Invalid model label')
-  return value
+type ModelPair = Pick<NativeP4ModelIdentity, 'provider' | 'id'>
+
+/** Validate the materialized port once, without executing metadata getters. */
+function projectSubagentModels(source: readonly ModelPair[] | undefined): ModelPair[] {
+  if (source === undefined) return []
+  if (!Array.isArray(source)) throw new Error('Invalid subagent models metadata')
+  const models: ModelPair[] = []
+  for (let index = 0; index < source.length; index++) {
+    const entry = Object.getOwnPropertyDescriptor(source, String(index))
+    if (!entry || !('value' in entry) || !entry.value || typeof entry.value !== 'object' || Array.isArray(entry.value)) throw new Error('Invalid subagent model metadata')
+    const provider = Object.getOwnPropertyDescriptor(entry.value, 'provider')
+    const id = Object.getOwnPropertyDescriptor(entry.value, 'id')
+    if (!provider || !('value' in provider) || !id || !('value' in id)) throw new Error('Invalid subagent model metadata')
+    models.push({ provider: nativeModelText(provider.value, 128), id: nativeModelText(id.value) })
+  }
+  return models
 }
 
-/** Catalog rows precede already-materialized runtime rows. Only exact provider/id
- * pairs deduplicate; inspect data properties without executing metadata getters. */
-function subagentModelUnion(...sources: unknown[]): { provider: string; id: string }[] {
-  const models: { provider: string; id: string }[] = []
+/** Catalog rows precede already-materialized runtime rows; deduplicate exact pairs. */
+function subagentModelUnion(catalog: readonly ModelPair[] | undefined, materialized: readonly ModelPair[] | null): ModelPair[] {
+  const models: ModelPair[] = []
   const seen = new Map<string, Set<string>>()
-  for (const source of sources) {
-    if (source === null || source === undefined) continue
-    if (!Array.isArray(source)) throw new Error('Invalid subagent models metadata')
-    for (let index = 0; index < source.length; index++) {
-      const entry = Object.getOwnPropertyDescriptor(source, String(index))
-      if (!entry || !('value' in entry) || !entry.value || typeof entry.value !== 'object' || Array.isArray(entry.value)) throw new Error('Invalid subagent model metadata')
-      const provider = Object.getOwnPropertyDescriptor(entry.value, 'provider')
-      const id = Object.getOwnPropertyDescriptor(entry.value, 'id')
-      if (!provider || !('value' in provider) || !id || !('value' in id)) throw new Error('Invalid subagent model metadata')
-      const model = { provider: nativeModelText(provider.value, 128), id: nativeModelText(id.value) }
-      const ids = seen.get(model.provider) ?? new Set<string>()
-      if (ids.has(model.id)) continue
-      ids.add(model.id); seen.set(model.provider, ids); models.push(model)
+  for (const source of [catalog, materialized]) {
+    if (!source) continue
+    for (const { provider, id } of source) {
+      const ids = seen.get(provider) ?? new Set<string>()
+      if (ids.has(id)) continue
+      ids.add(id); seen.set(provider, ids); models.push({ provider, id })
     }
   }
   return models
@@ -101,26 +106,24 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
     assertCurrent()
     return value
   }
-  const readCatalog = (assertCurrent: () => void) => optional(async (): Promise<NativeModelCatalogMetadata | null> => {
-    const raw = ports.readCatalog ? await ports.readCatalog() : null
-    return raw ? {
-      source: 'fixed-sdk-builtin-and-models-json',
-      providers: raw.providers.map(provider => ({ id: nativeModelText(provider.id, 128), name: label(provider.name), configured: 'unknown' })),
-      models: raw.models.map(model => projectNativeCatalogModel(model, nativeModelText(model.provider, 128)))
-    } : null
+  const readCatalog = (assertCurrent: () => void) => optional(async () => {
+    const raw = await ports.readCatalog?.()
+    return raw ? adoptNativeCatalogMetadata(raw) : null
   }, assertCurrent)
-  const readSubagentModels = (assertCurrent: () => void) => optional(async () => {
+  const readSubagentModels = (assertCurrent: () => void, catalog?: NativeModelCatalogMetadata | null) => optional(async () => {
     const source = await ports.readSubagentModels()
-    return source === null ? null : subagentModelUnion(source)
+    // The host may return the exact same catalog array when no runtime is present.
+    if (source === null || (catalog && source === catalog.models)) return null
+    return projectSubagentModels(source)
   }, assertCurrent)
-  type FullSnapshot = Omit<NativeP4ModelsSnapshot, 'pagination'>
-  let saved: { id: string; owner: number; target: string; value: FullSnapshot } | null = null
+  type FullSnapshot = Omit<NativeP4ModelsSnapshot, 'pagination' | 'catalog'> & { catalog: NativeModelCatalogMetadata | null }
+  let saved: { id: string; owner: number; target: string; value: FullSnapshot; catalogVisibleKeys: ReadonlySet<string> | null } | null = null
   function page(context: NativeBusinessContext, args: { snapshotId: string; provider: string | null; providerOffset: number; modelOffset: number }, source = saved): NativeP4ModelsSnapshot {
     assertOpen(context)
     if (!source || source.id !== args.snapshotId || source.owner !== context.ownerId || source.target !== JSON.stringify(context.target)) throw new Error('Models page owner retired')
     const full = source.value
     if (args.provider !== null && !full.providers.some(provider => provider.id === args.provider)) throw new Error('Models page provider unavailable')
-    const filter = <T extends { provider: string }>(items: T[]): T[] => args.provider === null ? items : items.filter(item => item.provider === args.provider)
+    const filter = <T extends { provider: string }>(items: readonly T[]): readonly T[] => args.provider === null ? items : items.filter(item => item.provider === args.provider)
     const catalogModels = filter(full.catalog?.models ?? [])
     const models = filter(full.models), subagentModels = filter(full.subagentModels)
     const modelTotal = Math.max(catalogModels.length, models.length, subagentModels.length)
@@ -128,11 +131,15 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
     // A shared accepted stride keeps all three independently ordered model arrays
     // on the same cursor. Test the actual G1 projection, including its envelope;
     // identities are carried whole and the transport limits remain unchanged.
+    const catalogRows = catalogModels.slice(args.modelOffset, args.modelOffset + NATIVE_P4_MODELS_PAGE_SIZE)
+    const catalogPage = full.availability === 'available' ? catalogRows : catalogRows.map(model => ({ ...model,
+      visible: source.catalogVisibleKeys?.has(modelKey(model)) ?? false }))
     for (let pageSize = NATIVE_P4_MODELS_PAGE_SIZE; pageSize >= 1; pageSize--) {
-      const take = <T>(items: T[], offset: number): T[] => items.slice(offset, offset + pageSize)
+      const take = <T>(items: readonly T[], offset: number): T[] => items.slice(offset, offset + pageSize)
       const providers = take(full.providers, args.providerOffset)
       const result: NativeP4ModelsSnapshot = { ...full, providers, models: take(models, args.modelOffset), subagentModels: take(subagentModels, args.modelOffset),
-        catalog: full.catalog ? { ...full.catalog, providers: providers.map(({ id, name }) => ({ id, name, configured: 'unknown' })), models: take(catalogModels, args.modelOffset) } : null,
+        catalog: full.catalog ? { ...full.catalog, providers: providers.map(({ id, name }) => ({ id, name, configured: 'unknown' })),
+          models: catalogPage.slice(0, pageSize) } : null,
         pagination: { ...args, providerTotal: full.providers.length, modelTotal, catalogModelTotal: catalogModels.length, runtimeModelTotal: models.length, subagentModelTotal: subagentModels.length, pageSize } }
       try {
         nativeDisplayPayload({ kind: 'response', id: Number.MAX_SAFE_INTEGER, ok: true, value: {
@@ -148,7 +155,7 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
     const full = saved!.value
     const provider = cursor.provider === null || full.providers.some(item => item.id === cursor.provider) ? cursor.provider : null
     const providerOffset = cursor.providerOffset < full.providers.length ? cursor.providerOffset : 0
-    const count = (items: { provider: string }[]) => provider === null ? items.length : items.filter(item => item.provider === provider).length
+    const count = (items: readonly { provider: string }[]) => provider === null ? items.length : items.filter(item => item.provider === provider).length
     const total = Math.max(count(full.models), count(full.catalog?.models ?? []), count(full.subagentModels))
     return page(context, { snapshotId: refreshed.pagination.snapshotId, provider, providerOffset, modelOffset: cursor.modelOffset < total ? cursor.modelOffset : 0 })
   }
@@ -162,12 +169,11 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
     const catalog = await readCatalog(assertCurrent)
     const providerSnapshot = await optional(async () => (await ports.readProviders())?.map(p => {
       if (typeof p.visible !== 'boolean' || (typeof p.configured !== 'boolean' && p.configured !== 'unknown')) throw new Error('Invalid provider metadata')
-      return { id: nativeModelText(p.id, 128), name: label(p.name), visible: p.visible, configured: p.configured }
+      return { id: nativeModelText(p.id, 128), name: nativeCatalogLabel(p.name), visible: p.visible, configured: p.configured }
     }) ?? null, assertCurrent)
     const providers = projectProviders(catalog, providerSnapshot)
     const subagents = await optional(async () => validateSubagentSettings(await ports.subagents.get()), assertCurrent)
-    const subagentSnapshot = await readSubagentModels(assertCurrent)
-    const subagentModels = subagentModelUnion(catalog?.models, subagentSnapshot)
+    const subagentSnapshot = await readSubagentModels(assertCurrent, catalog)
     // Keep SDK order, multiplicity and authority. The profile filter only
     // decorates card visibility; neither the catalog nor provider labels can
     // substitute for it. Names are optional metadata from the captured SDK.
@@ -177,26 +183,25 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
     })
     const cardModels = runtime ? runtimeModels : catalog?.models ?? []
     const visibleKeys = cardModels.length && ports.filterVisibleModels ? await optional(async () => {
-      const shown = await ports.filterVisibleModels!(cardModels.map(model => ({ ...model })))
+      const shown = await ports.filterVisibleModels!(runtime ? runtimeModels.map(model => ({ ...model })) : [...cardModels])
       if (!Array.isArray(shown)) throw new Error('Invalid visible models metadata')
       return new Set(shown.map(model => modelKey(cleanModel(model))))
     }, assertCurrent) : null
     const value: FullSnapshot = {
       availability: runtime ? 'available' : 'unavailable', backendId: lease ? nativeModelText(lease.backendId) : null,
-      catalogAvailability: catalog ? 'available' : 'unavailable',
-      catalog: !runtime && catalog ? { ...catalog, models: catalog.models.map(model => ({ ...model,
-        visible: visibleKeys?.has(modelKey(model)) ?? false })) } : catalog,
+      catalogAvailability: catalog ? 'available' : 'unavailable', catalog,
       providersAvailability: providerSnapshot !== null ? 'available' : 'unavailable',
       subagentModelsAvailability: catalog || subagentSnapshot !== null ? 'available' : 'unavailable',
       providers,
       models: runtimeModels.map(model => ({ ...model, visible: visibleKeys?.has(modelKey(model)) ?? false })),
-      subagentModels: subagentModels.map(m => ({ provider: nativeModelText(m.provider, 128), id: nativeModelText(m.id) })),
+      subagentModels: subagentModelUnion(catalog?.models, subagentSnapshot),
       thinkingLevels,
       selected: runtime?.selected ? cleanModel(runtime.selected) : null, thinking: runtime?.thinking ? nativeModelText(runtime.thinking, 64) : null,
       // Global challenges never enter a session-scoped model snapshot.
       subagents, authentication: ports.auth ? 'available' : 'unsupported'
     }
-    const next = { id: randomUUID(), owner: context.ownerId, target: JSON.stringify(context.target), value }
+    const next = { id: randomUUID(), owner: context.ownerId, target: JSON.stringify(context.target), value,
+      catalogVisibleKeys: runtime ? null : visibleKeys }
     const first = page(context, { snapshotId: next.id, provider: null, providerOffset: 0, modelOffset: 0 }, next)
     saved = next
     return first
@@ -309,7 +314,8 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
       if (model) {
         const available = await readSubagentModels(assertCurrent)
         const catalog = await readCatalog(assertCurrent)
-        if (!subagentModelUnion(catalog?.models, available).some(item => item.provider === model.provider && item.id === model.id)) throw new Error('Subagent model unavailable')
+        const matches = (item: ModelPair) => item.provider === model.provider && item.id === model.id
+        if (!catalog?.models.some(matches) && !available?.some(matches)) throw new Error('Subagent model unavailable')
       }
       const patch = { defaultModel: model, defaultThinkingLevel: args.thinking as SubagentSettings['defaultThinkingLevel'] }
       assertCurrent()

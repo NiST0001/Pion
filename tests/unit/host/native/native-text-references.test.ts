@@ -185,15 +185,19 @@ describe('private native text references', () => {
     const image = { type: 'image' as const, mimeType: 'image/png', data: makeStaticPng().toString('base64') }
     const [photo] = attachments.importImages(owner, target, 'draft', [image], guard)
     const actual = { ...target, sessionPath: resolve(cwd, 'allocated.jsonl'), sessionId: 'allocated' }
+    const [boundPhoto] = attachments.importImages(owner, actual, 'bound', [image], guard)
+    const { reference: boundReference } = await references.prepare(owner, raw({ target: actual, path: 'bound.txt' }), guard)
     let checks = 0
     const check = vi.fn(() => { if (++checks === 5) throw new Error('retired') })
     expect(() => rebindNativeInputScopes(attachments, references, owner, target, actual, check, {
-      attachmentIds: [photo.id], referenceIds: [selected.reference.id]
+      attachmentIds: [boundPhoto.id, photo.id], referenceIds: [selected.reference.id, boundReference.id]
     })).toThrow('retired')
     expect(check).toHaveBeenCalledTimes(5)
     expect(attachments.resolve(owner, [photo.id], [target], guard)).toEqual([image])
     expect(references.resolve(owner, [selected.reference.id], [target], guard, '')).toContain('@selected.txt')
-    expect(files.open).toHaveBeenCalledOnce()
+    expect(attachments.resolve(owner, [boundPhoto.id], [actual], guard)).toEqual([image])
+    expect(references.resolve(owner, [boundReference.id], [actual], guard, '')).toContain('@bound.txt')
+    expect(files.open).toHaveBeenCalledTimes(2)
     await references.shutdown(); await attachments.shutdown()
   })
   it.each(['selected.txt', 'linked-parent/selected.txt'])('reads resolved %s while retaining the selected project-relative reference', async path => {

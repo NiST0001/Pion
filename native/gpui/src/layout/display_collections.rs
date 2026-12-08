@@ -1,6 +1,6 @@
 //! Frozen display collections. The caller supplies the live restore receipt at every adoption.
 #[cfg(test)]
-#[path = "p7_display_collections_tests.rs"]
+#[path = "display_collections_tests.rs"]
 mod tests;
 use std::collections::HashSet;
 use serde_json::{json, Value};

@@ -1,11 +1,10 @@
 //! P4 global SDK-estimate aggregates. The host owns full-history collection and
 //! lineage deduplication; this panel never sums the 30-day chart into a total.
 use std::{cell::Cell, rc::Rc};
-use gpui::{div, prelude::*, px, rgb, Context, EventEmitter, FocusHandle, Pixels, Role, ScrollHandle, Window};
-use gpui_base::{actions::{Cancel, SelectDown, SelectUp}, Popup, Select};
+use gpui::{div, prelude::*, px, rgb, Context, EventEmitter, FocusHandle, Pixels, ScrollHandle, Window};
 use serde_json::{json, Value};
 use crate::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRequest, BusinessScope},
-    p4_models::panel_style, theme::NativePalette};
+    p4_models::panel_style::{self, PanelPicker, PickerChoice, PickerView}, theme::NativePalette};
 
 fn panel_button(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, palette: NativePalette) -> gpui_base::Button {
     let label = label.into();
@@ -26,14 +25,13 @@ const PAGE_SIZE: usize = 20;
 #[derive(Clone, Copy, PartialEq)]
 #[repr(usize)]
 enum Picker { Year, Month, Date, StartDay, Provider, Model }
-#[derive(Clone)]
-struct Choice { label: String, value: Value }
+type Choice = PickerChoice<Value>;
 pub struct UsagePanel {
     state: BusinessPanelState, palette: NativePalette, snapshot: Option<Rc<Value>>,
     query: Value, background: Option<bool>, error: Option<&'static str>, preference_available: bool,
     queued_refresh: bool, flight: Option<(u64, Option<Value>, bool)>, pages: [usize; 3], scrolls: [ScrollHandle; 3],
     provider: Option<Value>, model: Option<Value>,
-    menu: Option<Picker>, highlighted: usize, focus: [FocusHandle; 6], menu_scroll: ScrollHandle,
+    picker: PanelPicker<Picker>, focus: [FocusHandle; 6],
     topbar_inset: Pixels,
 }
 impl EventEmitter<BusinessRequest> for UsagePanel {}
@@ -43,7 +41,7 @@ impl UsagePanel {
         Self { state: BusinessPanelState::new("usage", tickets), palette: NativePalette::default(),
             snapshot: None, query: json!({}), background: None, error: None, preference_available: false,
             queued_refresh: false, flight: None, pages: [0; 3], scrolls: Default::default(), provider: None, model: None,
-            menu: None, highlighted: 0, focus: std::array::from_fn(|_| cx.focus_handle()), menu_scroll: ScrollHandle::default(),
+            picker: PanelPicker::default(), focus: std::array::from_fn(|_| cx.focus_handle()),
             topbar_inset: px(0.) }
     }
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
@@ -55,7 +53,7 @@ impl UsagePanel {
             self.pages = [0; 3]; self.provider = None; self.model = None;
         }
         let opening = scope.active && (owner_changed || !self.state.scope().active);
-        self.menu = None; self.queued_refresh = false;
+        self.picker.retire(); self.queued_refresh = false;
         if let Some((_, _, current)) = &mut self.flight { *current = false; }
         self.background = None; self.preference_available = false;
         self.state.set_scope(scope);
@@ -102,7 +100,7 @@ impl UsagePanel {
                     let old_revision = self.snapshot.as_ref().and_then(|s| s["revision"].as_u64()).unwrap_or(0);
                     if v["revision"].as_u64().unwrap_or(0) >= old_revision {
                         if self.snapshot.as_ref().map(|old| &old["period"]) != Some(&v["period"]) { self.pages = [0; 3]; }
-                        self.snapshot = Some(Rc::new(v.clone())); self.menu = None; self.error = None;
+                        self.snapshot = Some(Rc::new(v.clone())); self.picker.retire(); self.error = None;
                     }
                     else { self.error = Some("旧修订已忽略，保留上次成功快照。"); }
                 } else { self.error = Some("统计回执无效，保留上次成功快照。"); }
@@ -137,8 +135,8 @@ impl UsagePanel {
     }
     pub fn owner_closed(&mut self, epoch: u64, cx: &mut Context<Self>) { self.closed(epoch, cx); }
     fn choose(&mut self, kind: Picker, value: Value, cx: &mut Context<Self>) {
-        if !self.state.scope().active || self.menu != Some(kind) { return; }
-        self.menu = None;
+        if !self.state.scope().active || !self.picker.is_open(kind) { return; }
+        self.picker.retire();
         match kind {
             Picker::StartDay if !self.state.busy() => self.request("setStartDay", json!({"startDay":value}), cx),
             Picker::StartDay => {},
@@ -152,48 +150,15 @@ impl UsagePanel {
         }
         cx.notify();
     }
-    fn picker(&mut self, kind: Picker, id: &'static str, title: String, choices: Vec<Choice>, enabled: bool, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let c = self.palette.colors();
-        let high_contrast = self.palette == NativePalette::Contrast;
-        let open = self.menu == Some(kind) && enabled && self.state.scope().active;
-        let focus = &self.focus[kind as usize];
-        let focused = enabled && self.state.scope().active && window.is_window_active()
-            && window.last_input_was_keyboard() && focus.is_focused(window);
-        let count = choices.len(); let confirm_choices = choices.clone();
-        let trigger = panel_style::raised(div().id((id, 0usize)).px_3().py_2(), self.palette, c.surface, CARD_RADIUS, cx)
-            .when(high_contrast, |d| d.border_1().border_color(rgb(c.border)))
-            .text_color(rgb(if enabled { c.text } else { c.muted })).child(format!("{title} ▾"))
-            .when(focused, |d| d.underline().text_color(rgb(c.accent)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if enabled && this.state.scope().active { this.menu = if this.menu == Some(kind) { None } else { Some(kind) }; this.highlighted = 0; cx.notify(); }
-            }));
-        let mut popup = Popup::new(id, trigger);
-        if open {
-            let menu = panel_style::raised(div(), self.palette, c.panel, CARD_RADIUS, cx);
-            let mut rows = div().id((id, 1usize)).role(Role::ListBox).max_h(px(220.)).overflow_y_scroll().track_scroll(&self.menu_scroll)
-                .p_1().rounded(px(CARD_RADIUS))
-                .when(high_contrast, |d| d.border_1().border_color(rgb(c.border)));
-            for (index, choice) in choices.into_iter().enumerate() {
-                let key = gpui::ElementId::from((id, index + 2));
-                let selected = self.highlighted == index;
-                let row = div().id(key.clone()).role(Role::ListBoxOption).aria_selected(selected).px_2().py_1().text_color(rgb(c.text));
-                rows = rows.child(panel_style::picker_row(row, key, selected, self.palette, window, cx).child(choice.label)
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose(kind, choice.value.clone(), cx))));
-            }
-            popup = popup.content(menu.child(rows));
-        }
-        let entity = cx.entity(); let confirm = cx.entity();
-        div().on_action(cx.listener(move |this, _: &SelectDown, _, cx| {
-            if this.menu == Some(kind) && count > 0 { this.highlighted = (this.highlighted + 1) % count; this.menu_scroll.scroll_to_item(this.highlighted); cx.notify(); }
-        })).on_action(cx.listener(move |this, _: &SelectUp, _, cx| {
-            if this.menu == Some(kind) && count > 0 { this.highlighted = (this.highlighted + count - 1) % count; this.menu_scroll.scroll_to_item(this.highlighted); cx.notify(); }
-        })).on_action(cx.listener(move |this, _: &Cancel, _, cx| { if this.menu == Some(kind) { this.menu = None; cx.notify(); } }))
-            .child(Select::new(id).open(open).disabled(!enabled || !self.state.scope().active).focus_handle(focus).accessibility_label(title)
-            .on_open_change(move |open, _, cx| entity.update(cx, |this, cx| {
-                this.menu = if open && enabled && this.state.scope().active { Some(kind) } else { None }; this.highlighted = 0; cx.notify();
-            })).on_confirm(move |_, cx| confirm.update(cx, |this, cx| {
-                if this.menu == Some(kind) { if let Some(choice) = confirm_choices.get(this.highlighted) { this.choose(kind, choice.value.clone(), cx); } }
-            })).child(popup)).into_any_element()
+    fn picker(&self, kind: Picker, id: &'static str, title: String, choices: Vec<Choice>, enabled: bool, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.picker.render(PickerView {
+            kind, id, title, choices, enabled, focus: &self.focus[kind as usize], palette: self.palette,
+            group: |_| None,
+        }, move |this| {
+            // Period and distribution filters stay usable during an overview request.
+            (this.state.scope().active && (kind != Picker::StartDay || (!this.state.busy() && this.preference_available)))
+                .then_some(&mut this.picker)
+        }, |_| {}, move |this, value, cx| this.choose(kind, value, cx), window, cx)
     }
     fn distribution(&mut self, index: usize, key: &'static str, title: &str, v: &Value, cx: &mut Context<Self>) -> gpui::AnyElement {
         let mut rows: Vec<_> = v[key].as_array().into_iter().flatten().filter(|row| key != "byModel"

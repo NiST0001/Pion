@@ -112,14 +112,17 @@ impl UnderlayFrame<'_> {
                 else { a < own[0] && own[1] < b };
             if span.topbar.is_some() || !ordered || !crop.disjoint(&span.crop)
                 || !span.barriers.into_iter().all(|i| crop.covers(&self.scene.quads[i]))
-                || !crop.has_ink(self.scene, span.barriers, title_glow)
-                || !admit(rect, span.crop.bytes_with(Some(&crop))?) { return None; }
-            crop.place_after(&span.crop);
+                || !crop.has_ink(self.scene, span.barriers, title_glow) { return None; }
+            let atlas = span.crop.atlas(Some(&crop))?;
+            if !admit(rect, atlas.bytes) { return None; }
+            crop.place_at(atlas.topbar_y?);
+            span.atlas = atlas;
             span.topbar = Some(crop);
         } else {
-            if !crop.has_ink(self.scene, own, title_glow) || !admit(rect, crop.bytes_with(None)?) { return None; }
+            let atlas = crop.atlas(None)?;
+            if !crop.has_ink(self.scene, own, title_glow) || !admit(rect, atlas.bytes) { return None; }
             *self.transcript_glass = Some(GlassSpan {
-                crop, topbar: None, barriers: own, attempted: false, replay_outline: None, owner: None,
+                crop, topbar: None, atlas, barriers: own, attempted: false, replay_outline: None, owner: None,
             });
         }
         Some(rect)
@@ -136,11 +139,12 @@ impl UnderlayFrame<'_> {
         }
         let crop = GlassCrop::new(glass.bounds, scale, self.target, foreground_id)?;
         let barriers = crop.barriers(self.scene)?;
+        let atlas = crop.atlas(None)?;
         if !crop.has_ink(self.scene, barriers, self.text_outline.is_some_and(|o| o.title_glow.is_some()))
-            || !admit(crop.bytes_with(None)?) { return None; }
+            || !admit(atlas.bytes) { return None; }
         let rect = crop.rect();
         *self.transcript_glass = Some(GlassSpan {
-            crop, topbar: None, barriers, attempted: false, replay_outline: None, owner: None,
+            crop, topbar: None, atlas, barriers, attempted: false, replay_outline: None, owner: None,
         });
         Some(rect)
     }

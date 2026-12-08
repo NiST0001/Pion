@@ -112,6 +112,9 @@ default-features = false
 [dependencies.parking_lot]
 version = "0.12.1"
 
+[dependencies.pion-ui]
+path = "../ui"
+
 [dependencies.profiling]
 version = "1"
 

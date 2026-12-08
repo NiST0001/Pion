@@ -12,6 +12,8 @@
 
 `sidebar::SidebarMotion` 为 Bot、会话、设置三种模式提供四方向序列姿态：先降亮、逐项反向蓄力、飞出，再从对向飞入；在途方向捕获，最新目标排队，stagger 总时长有界，减少动效直接落定。仅返回 offset/opacity/emission/scale/interactive；项目与会话身份、选择状态、布局及本体注册由宿主持有。
 
+`replay_atlas::ReplayAtlas` 提供物理像素 Lower／Topbar 两带的纯布局、行偏移及局部字节预算，供 GPUI 后端和 Raytrace 共用；运算检查尺寸溢出，按最大带宽计入空白列，维持 16 B/px、16 MiB 上限。光学归属、Frost 与整帧图像准入由各宿主继续持有。
+
 纯组合示例见 [`examples/scene.rs`](examples/scene.rs)，材质示例见 [`examples/materials.rs`](examples/materials.rs)。库只产生数据，系统字体、参数面板和 GPU 所有权均归光追宿主。
 
 源码采用 [MIT](LICENSE)，独立分发须保留版权与许可声明。

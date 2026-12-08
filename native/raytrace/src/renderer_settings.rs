@@ -1,6 +1,6 @@
 //! Settings ownership and sparse inheritance; GPU resources remain with Renderer.
 use super::*;
-use crate::{appearance::{self, SettingsSnapshot, UiOverrides, UI_TARGETS}, panel::{Control, PanelEdit, PanelValues}, ui_material::UiLight};
+use crate::{appearance::{self, SettingsSnapshot, UiOverrides, UI_TARGETS}, control_spec, panel::{Control, PanelEdit, PanelValues}, ui_material::UiLight};
 use std::borrow::Cow;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -291,15 +291,11 @@ fn validate_global(edit: PanelEdit) -> Result<(),String> {
     let x=edit.value;
     let valid = match edit.control {
         Paused|AntiAlias|Glass => x==0.0||x==1.0,
-        CurveBrightness|ReflectionStrength|UiBrightness|GlassBrightness => (0.0..=4.0).contains(&x),
+        CurveBrightness => (0.0..=4.0).contains(&x),
         CurveWidth|ParticleSize => (0.25..=4.0).contains(&x),
         CurveSaturation|ParticleSaturation => (0.0..=2.0).contains(&x),
-        ParticleBrightness => (0.0..=6.0).contains(&x), MotionSpeed => (0.0..=3.0).contains(&x),
-        AaStrength|GlassRed|GlassGreen|GlassBlue|UiRed|UiGreen|UiBlue|Opacity|BackgroundBlur => (0.0..=1.0).contains(&x),
-        GlassDispersion => Control::GLASS_DISPERSION_RANGE.contains(&x),
-        AaThreshold => (0.01..=0.25).contains(&x), AaRadius => (0.5..=2.0).contains(&x),
-        EdgeWidth => (0.004..=0.070).contains(&x), ReflectionRoughness => (0.0..=0.35).contains(&x),
-        Sharpen => (0.0..=10.0).contains(&x), Exposure => (-6.0..=6.0).contains(&x), _ => false,
+        ParticleBrightness => (0.0..=6.0).contains(&x),
+        _ => control_spec::accepts_continuous(edit.control, x),
     };
     if valid {Ok(())} else {Err(format!("invalid saved {}",edit.control.key()))}
 }
@@ -542,17 +538,36 @@ mod tests {
     }
 
     #[test]
-    fn saved_display_and_optical_controls_enforce_bounds() {
-        assert!(validate_global(PanelEdit::scalar(Control::AntiAlias, 0.5)).is_err());
-        for (control, min, max) in [
-            (Control::AaStrength, 0.0, 1.0), (Control::AaThreshold, 0.01, 0.25), (Control::AaRadius, 0.5, 2.0),
-            (Control::Sharpen, 0.0, 10.0), (Control::ReflectionRoughness, 0.0, 0.35),
+    fn saved_controls_share_slider_bounds_without_snapping() {
+        use Control::*;
+        assert!(validate_global(PanelEdit::scalar(AntiAlias, 0.5)).is_err());
+        let mut overrides = UiOverrides::default();
+        let global = PanelValues::default();
+        for (control, min, max, off_step, target) in [
+            (AaStrength, 0.0, 1.0, 0.723, None),
+            (AaThreshold, 0.01, 0.25, 0.0625, None),
+            (AaRadius, 0.5, 2.0, 0.53, None),
+            (Sharpen, 0.0, 10.0, 0.373, None),
+            (EdgeWidth, 0.004, 0.070, 0.0203, Some(3000)),
+            (ReflectionRoughness, 0.0, 0.35, 0.123, Some(3000)),
+            (GlassDispersion, 0.0, 1.0, 0.123, Some(3000)),
+            (UiBlue, 0.0, 1.0, 0.345, Some(100)),
         ] {
-            for value in [min, max] {
-                assert!(validate_global(PanelEdit::scalar(control, value)).is_ok());
+            let range = control_spec::slider_range(control).unwrap();
+            assert_eq!((range.min, range.max), (min, max), "{control:?}");
+            assert_ne!(range.constrain(off_step), Some(off_step), "{control:?}");
+            for value in [min, max, off_step] {
+                assert!(validate_global(PanelEdit::scalar(control, value)).is_ok(), "{control:?}: {value}");
+                if let Some(id) = target {
+                    overrides.set(id, control, value).unwrap();
+                    assert_eq!(overrides.resolve(id, &global).get(control).to_bits(), value.to_bits());
+                }
             }
-            for value in [min - 0.01, max + 0.01, f32::NAN] {
-                assert!(validate_global(PanelEdit::scalar(control, value)).is_err());
+            for value in [min - 0.01, max + 0.01, f32::NAN, f32::INFINITY] {
+                assert!(validate_global(PanelEdit::scalar(control, value)).is_err(), "{control:?}: {value}");
+                if let Some(id) = target {
+                    assert!(overrides.set(id, control, value).is_err(), "{control:?}: {value}");
+                }
             }
         }
     }

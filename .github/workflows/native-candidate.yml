@@ -99,6 +99,8 @@ jobs:
         run: cargo check --locked --all-targets --manifest-path native/gpui/Cargo.toml
       - name: Locked Rust all-target tests (no GUI launch)
         run: cargo test --locked --all-targets --manifest-path native/gpui/Cargo.toml
+      - name: Locked maintained backend pure tests (no GPU or font fixtures)
+        run: cargo test --locked --manifest-path native/gpui/Cargo.toml -p gpui-pre-wgpu --lib
 
   supplied-candidate:
     if: inputs.authorize_ci_dependencies && inputs.candidate_artifact != '' && inputs.candidate_run_id != ''

@@ -159,5 +159,5 @@ impl OuterRestore {
     }
 }
 #[cfg(test)]
-#[path = "p7_display_tests.rs"]
+#[path = "display_tests.rs"]
 mod tests;

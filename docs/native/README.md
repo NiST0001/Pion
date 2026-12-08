@@ -7,6 +7,7 @@
 - [光追说明](../../native/raytrace/README.md)：背景光栅、玻璃局部光追及同 surface F12 面板。
 - [本地输入框接线](gpui-glass-composer.md)：现成 GPUI 输入组件、可复用光追玻璃底板与同帧合成。
 - [背景迭代记录](../gpui-ui-background-reset.md)：图形实现与所属快照收据。
+- [结构与复用收敛](history/gpui-structure-reuse-cleanup.md)：目录旧链清理、共享接线、历史布局拆分及定向验证。
 - [开发约定](../../AGENTS.md)与当前源码给出最新状态。日常启动连接 Node 业务 sidecar；仅显式诊断预览使用本地草稿、保持业务关闭。
 
 ## 迁移和验收

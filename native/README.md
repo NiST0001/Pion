@@ -13,7 +13,7 @@
 | [`computer-use/`](computer-use/README.md) | 独立受控的 Linux Wayland 系统 helper，负责获准的捕获与显式输入路径；其权限和生命周期独立于光追窗口。 |
 | [`licenses/`](licenses/README.md) | 原生依赖及素材许可来源、通知和审查账本归档；发行仍须核对实际构件。 |
 
-依赖方向为 `gpui → raytrace → ui`；`gpui` 也直接依赖 `ui`。实际声明见各目录 `Cargo.toml`。统一入口 [`scripts/dev-native.mjs`](../scripts/dev-native.mjs) 调用 `gpui` wrapper；原 Node 诊断、业务 owner 和关闭屏障保留，当前窗口绘制背景、玻璃输入框/附件/侧栏/顶栏与 F12；纯动效归 `ui::animation`，GPUI `controls/` 与 `system/` 分持控件适配和仅本地文件选择请求，局部 UI 发光沿 `raytrace::ui_material` 进入确定性有限灯反射；GPUI 提供现成输入/IME，光追沿同一设备和 surface 合成。详见[输入框接线](../docs/native/gpui-glass-composer.md)。
+依赖方向为 `gpui → raytrace → ui`；`gpui` 与 `gpui-wgpu` 也直接依赖 `ui`，共同使用纯数值的局部重放 atlas 布局与预算。实际声明见各目录 `Cargo.toml`。统一入口 [`scripts/dev-native.mjs`](../scripts/dev-native.mjs) 调用 `gpui` wrapper；原 Node 诊断、业务 owner 和关闭屏障保留，当前窗口绘制背景、玻璃输入框/附件/侧栏/顶栏与 F12；纯动效归 `ui::animation`，GPUI `controls/` 与 `system/` 分持控件适配和仅本地文件选择请求，局部 UI 发光沿 `raytrace::ui_material` 进入确定性有限灯反射；GPUI 提供现成输入/IME，光追沿同一设备和 surface 合成。详见[输入框接线](../docs/native/gpui-glass-composer.md)。
 
 当前外观与帧图像准入见[渲染说明](raytrace/README.md)；历史 GPU 测量、预览与实际硬件证据按快照另记于[输入框接线](../docs/native/gpui-glass-composer.md)。
 
@@ -23,6 +23,10 @@
 
 普通交互会话先显示 Pi 当前上下文的单帧尾窗，原 GPUI 后台执行器经 guardian 补齐完整分支；完整缓存、索引、图片和未读进度在根传输终点原子采用。接线与验证见[Pi 当前上下文首显](../docs/native/history/gpui-pi-context-first-history.md)；编辑器作用域、旧传输收口和异步关闭见[大会话切换与打开](../docs/native/history/gpui-large-history-switch-performance.md)。实际窗口耗时仍单独验收。
 
-聊天的实测玻璃、裁剪和预绘制帧发布集中在 [`gpui/src/chat_view/glass_frame.rs`](gpui/src/chat_view/glass_frame.rs)，由 `chat_view` 复用于气泡、历史跳转短条与浮层。
+聊天的实测玻璃、裁剪和预绘制帧发布集中在 [`gpui/src/chat_view/glass_frame.rs`](gpui/src/chat_view/glass_frame.rs)，由 `chat_view` 复用于气泡、历史跳转短条与浮层。历史行 Entity 与元素生命周期归 [`history_rows.rs`](gpui/src/chat_view/history_rows.rs)，实高缓存、锚点及预热几何归其 [`measurements.rs`](gpui/src/chat_view/measurements.rs) 子模块；设置下拉接线归 [`settings/panel_style/picker.rs`](gpui/src/settings/panel_style/picker.rs)，继续使用现成 Select／Popup。
+
+当前应用源码按功能归组：`gpui/src/settings/` 持模型、认证、能力、用量及插件页，`workbench/` 持 Git、会话、任务与验证，`layout/` 持显示和 Dock，`terminal/` 持终端状态，`system/` 持系统回执和文件选择。物理文件省去阶段前缀，库导出和协议身份保持兼容。
+
+`glass_window/` 分持帧接线、宿主时钟、重放布局与根绘制；`backend_workspace/` 分持聊天投影、队列操作、媒体和 owner pump，原 owner 留在各根模块。Node 的 `main/agent/agent-bridge/` 分持显示／历史／会话投影、来源、命令与检查点；PTY 共用 `host/native/system/node-pty-loader.mjs`，脚本仅持准备与 CLI。实现和验证见[结构与复用收敛](../docs/native/history/gpui-structure-reuse-cleanup.md)。
 
 开发、退役与交付边界见 [GPUI 切换台账](../docs/native/gpui-transition-ledger.md)；更多原生文档见 [原生文档索引](../docs/native/README.md)；光追背景历史及所属快照见 [背景记录](../docs/gpui-ui-background-reset.md)。

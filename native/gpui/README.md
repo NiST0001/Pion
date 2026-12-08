@@ -6,6 +6,16 @@
 
 [`src/lib.rs`](src/lib.rs) 保留协议、所有权、业务纯数据模型与原生适配，包含会话和历史投影、主题、认证状态、终端状态、显示与停靠布局、剪贴板等模块；这些库的保留与当前窗口的业务绘制分开。`Cargo.toml` 同时依赖 [`raytrace`](../raytrace/Cargo.toml) 和纯计算库 [`ui`](../ui/README.md)，后者也由 raytrace 使用。
 
+## 当前源码组织
+
+- `settings/`：认证、模型、能力、用量、通知和插件；`panel_style/picker.rs` 共用 Select／Popup 接线，`panel_style.rs` 共用审查与下拉的反馈。
+- `workbench/`：Git、会话、任务、验证；`system/`、`terminal/`、`layout/` 分持系统回执、终端状态和显示／Dock。旧阶段模块名仅在入口接线中兼容保留，物理文件按职责命名。
+- `glass_window/`：`graphics_frame`、`frame_clock`、`replay_layout`、`root_render` 分持同设备帧、时钟、同帧布局与根绘制。
+- `backend_workspace/`：`chat_projection`、`queue_interaction`、`composer_media`、`owner_pump` 分持正文、队列、媒体与原回执分派；根模块继续持同一 Workspace owner。
+- `chat_view/`：历史行生命周期、实高／锚点／预热及实测玻璃；`controls/scroll.rs` 共用普通纵向滚动容器接线。
+
+当前结构和定向验证见[收敛记录](../../docs/native/history/gpui-structure-reuse-cleanup.md)，下文的历史诊断说明与旧收据保持原范围。
+
 `src/composer_view.rs` 保持内存草稿，文本发送仅在显式交互模式开放；预览的附件按钮通过 `src/system/file_picker.rs` 私有持真实系统选择请求并仅保存本地路径，实际 receiver 收口前保 owner/退出屏障。`src/controls/icons.rs` 统一纯白几何十字/发送箭头；稳定按钮槽的 `ButtonGeometry` 一次实测共用中心/姿态，图标与玻璃同源且命中框固定，实际 framebuffer/scale 保分数 DPI 对齐。`src/controls/` 复用纯 `ui::animation` 保附件 hover 轻放大/90° 旋转与几何居中十字，移除按压/快击压扁；附件 HDR core 仅真实 picker 选择期启用，常态/hover/归位期功率0而白十字继续显示；选择期转180°并保持、选择或取消立即关光并归0，unknown 冻结原 owner与光源状态；减少动效/forced-colors 静态；`src/glass_window.rs` 按实际布局映射玻璃，借用 GPUI 的设备、队列和 target，不另建可见窗口。`../gpui-wgpu/` 保留固定上游与 Apache-2.0 来源，补同帧回调与 atlas 黑描边；设备与原窗口关闭屏障独立于业务 owner。细节及历史验证见[输入框接线](../../docs/native/gpui-glass-composer.md)。
 
 业务入口由 `src/backend_workspace.rs` 接既有私有 sidecar。普通开发启动复用 Pion profile 与 SDK 根并启用交互；内部二进制手动覆盖须提供[四项显式绝对业务路径](../../docs/development.md#当前玻璃工作区显式业务入口)，额外 `--interactive` 开放文本发送、流式回复、停止及所属会话权限/提问卡片。普通交互入口向 GPUI 与业务 sidecar 继承完整宿主环境，再覆盖所属 profile/SDK/内部路径；诊断入口保最小白名单，显式只读入口保原隔离边界。Linux 用户明确激活的外链与 OAuth 默认沿系统 `xdg-open`，无需额外开关，可用 `PION_NATIVE_EXTERNAL_OPENER` 显式覆盖，保原 operation/owner 与实际 helper 收尾。

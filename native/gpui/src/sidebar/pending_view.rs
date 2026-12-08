@@ -192,9 +192,8 @@ impl SidebarView {
 }
 
 fn footer_scroll(id: &'static str, top: f32, scroll: &SmoothScrollHandle) -> Stateful<Div> {
-    div().id(id).flex().flex_col().gap(px(2.)).p(px(4.))
-        .max_h(px((top - 46.).min(250.))).overflow_y_scroll().track_scroll(&scroll.native())
-        .child(scroll.wheel_listener(false, |_| None))
+    scroll.vertical_viewport(id, false).flex().flex_col().gap(px(2.)).p(px(4.))
+        .max_h(px((top - 46.).min(250.)))
 }
 
 fn footer_row(title: &str, meta: &str) -> Div {

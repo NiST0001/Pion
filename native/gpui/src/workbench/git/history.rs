@@ -330,5 +330,5 @@ impl Graph {
 }
 
 #[cfg(test)]
-#[path = "p4_git_history_tests.rs"]
+#[path = "history_tests.rs"]
 mod tests;

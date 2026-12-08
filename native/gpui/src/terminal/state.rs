@@ -5,7 +5,7 @@ use serde::Deserialize;
 use crate::terminal_grid::ReplayGrid;
 
 #[cfg(test)]
-#[path = "p6_terminal_tests.rs"]
+#[path = "state_tests.rs"]
 mod tests;
 
 pub(super) const MAX_DATA: usize = 16 * 1024;

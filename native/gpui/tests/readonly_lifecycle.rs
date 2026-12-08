@@ -33,7 +33,9 @@ fn start(mode: &str) -> Case {
     let runtime = root.join(format!("{mode}.mjs"));
     fs::write(&runtime, "// mode label only; never executed\n").unwrap();
     let client = ReadOnlyClient::spawn(ReadOnlyPaths {
-        node, entry, user_data: profile.clone(), sdk_agent_dir: sdk, runtime_entry: runtime, catalog_coding_root: None, catalog_ai_root: None, preview_executable: None, external_opener: None,
+        node, entry, user_data: profile.clone(), sdk_agent_dir: sdk, runtime_entry: runtime,
+        catalog_coding_root: None, catalog_ai_root: None, preview_executable: None,
+        external_opener: None, node_pty_root: None, notification_executable: None,
     }, EPOCH).expect("explicit fixture spawn admission");
     Case { client, root, profile }
 }

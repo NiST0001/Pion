@@ -1,7 +1,7 @@
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { link, mkdir, open, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises'
-import { constants as fsConstants, type BigIntStats } from 'node:fs'
+import { constants as fsConstants } from 'node:fs'
 import type { AgentHostServices, AgentHostWindow } from '../../host/agent-host'
 import type { AgentRuntimeFactory } from '../../host/agent-runtime'
 import type { NativeP4ModeLease } from '../../host/native/business/capabilities'
@@ -14,7 +14,7 @@ import type { NativeP4ModelsLease } from '../../host/native/business/models'
 import type { NativeConversationTarget } from '../../shared/desktop-protocol/native-conversation'
 import type { NativeRuntimeDiagnostics } from '../../shared/desktop-protocol/native-command-diagnostics'
 import { projectRuntimeStderr, unavailableStderr } from './native-diagnostics'
-import { nativeModelDisplayName, nativeModelText, nativeThinkingLevels, type NativeP4ModelIdentity } from '../../shared/desktop-protocol/native-p4-models'
+import { nativeModelText, nativeThinkingLevels, type NativeP4ModelIdentity } from '../../shared/desktop-protocol/native-p4-models'
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai'
 import { attachPolicyOwnerPipe } from '../../host/policy-pipe'
 import type { Duplex } from 'node:stream'
@@ -32,15 +32,8 @@ import { DEFAULT_SUBAGENTS_ENABLED } from '../../shared/subagents'
 import { IPC_EVENTS } from '../../shared/ipc'
 import type { McpStatusSnapshot, McpStatusTarget } from '../../shared/mcp'
 import type { PiChangelog, SessionCommandInfo, SessionCommandTarget } from '../../shared/slash-command-protocol'
-import {
-  publishSessionCommandExport,
-  readPiChangelog,
-  SESSION_COMMAND_TEXT_MAX_BYTES,
-  SessionCommandFileStateUnknownError,
-  sessionCommandExportPath,
-  sessionCommandJsonl,
-  writeSessionCommandJsonl
-} from './slash-command-files'
+import { readPiChangelog, sessionCommandExportPath } from './slash-command-files'
+import { copySessionAssistantText, exportOwnedSession, readSessionCommandInfo } from './agent-bridge/session-commands'
 import {
   ProjectTrustStore,
   RpcClient,
@@ -83,20 +76,11 @@ import type {
   WireEntry,
   WireMessage
 } from '../../shared/types'
-import { messageText, messageThinking, messageToolCalls, messageTimestamp, QueuedMessageTargetError } from '../../shared/types'
-import {
-  deriveSessionTaskRuns,
-  taskHistorySnapshotFromEntry,
-  taskHistorySnapshotFromResult
-} from '../../shared/task-history'
-import type { SessionTaskHistoryEvent } from '../../shared/task-history'
+import { messageText, QueuedMessageTargetError } from '../../shared/types'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createWorktreeBranch, listBranchInfos, renameGitBranch, type NativeWorktreeHooks } from '../git'
-import {
-  createGitRunCheckpoint,
-  inspectGitRunCheckpoint,
-  rollbackGitRunCheckpoint
-} from '../checkpoints'
+import { rollbackGitRunCheckpoint } from '../checkpoints'
+import { ensureRunCheckpoint, refreshRunCheckpoint, rollbackRunCheckpoint } from './agent-bridge/run-checkpoints'
 import { pionRuntimePath } from '../pi-runtime'
 import type {
   RunOperation,
@@ -155,16 +139,15 @@ import type { ProviderVisibilityStore } from '../provider-visibility'
 import { ProviderAuthService } from '../provider-auth'
 import { loadAgentCapabilities } from './capabilities'
 import { restoreSessionModelPreference } from './session-preferences'
+import { sessionBranch, sessionMode, toTreeNodeLite } from './wire'
+import { projectAgentDisplay } from './agent-bridge/display-projection'
+import { projectForkMessages, projectHistoryEntries, projectHistoryIndex, projectHistoryPage, projectSessionTaskHistory } from './agent-bridge/history-projection'
 import {
-  filterToolResults,
-  sessionBranch,
-  sessionMode,
-  sessionTasks,
-  sessionTurnTimings,
-  toTreeNodeLite,
-  toWireEntry,
-  toolCallIds
-} from './wire'
+  captureHistorySnapshot, captureSessionBranch, matchesListedSession, openCachedSessionManager, openCurrentSessionSource,
+  selectExistingNativeBackend, withListedSessionOpen,
+  type PendingSessionSourceStat, type SessionBranchMembership, type SessionHistorySnapshot
+} from './agent-bridge/session-source'
+import { projectNativeModelCatalogue, projectNativeModelIdentity, projectNativeSessionControls, projectPersistedSessionInfo, projectRuntimeSessionInfo } from './agent-bridge/session-info-projection'
 
 import {
   BUILTIN_SLASH_COMMANDS,
@@ -206,94 +189,14 @@ import {
   promptPreview
 } from './utils'
 
-import { transferSnapshotThinkingSummary } from '../../shared/responses-display-summary'
 import { NATIVE_USER_APPEND_ENTRY, NATIVE_USER_APPEND_ENV, nativeUserAppendStart } from '../../host/native/conversation/history-live-evidence'
-import type { NativeHistorySourceSnapshot } from '../../host/native/conversation/history-reader'
 
 // Reviewed with the pinned 1.4.0 adapter: spawn and process assignment precede
 // the first await. Only that exact entry can attest a null, never-created child.
 const PINNED_RPC_START = RpcClient.prototype.start
 const HISTORY_STOP_WAIT_MS = 5_000
 
-/** Keep SDK envelopes intact. Only message/tool-result display payloads are
- * copied and bounded; their programmatic structuredContent stays in the SDK. */
-export function projectAgentDisplay<T>(input: T): T {
-  let nodes = 8192, remaining = 32 * 1024 * 1024, clipped = 0
-  const copy = (value: unknown, content: boolean, depth: number): unknown => {
-    if (--nodes < 0 || depth > 16 || remaining <= 0) { clipped++; return undefined }
-    if (typeof value === 'string') {
-      const max = content ? 24 * 1024 * 1024 : 1024 * 1024
-      const size = Buffer.byteLength(value)
-      if (size > max || size > remaining) { clipped++; return '[输出过长，显示已省略]' }
-      remaining -= size
-      return value
-    }
-    if (value === null || typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value)) return value
-    if (!value || typeof value !== 'object') return undefined
-    if (Array.isArray(value)) {
-      if (value.length > 4096) clipped++
-      const result: unknown[] = []
-      for (let index = 0; index < Math.min(value.length, 4096); index++) {
-        if (nodes <= 0 || remaining <= 0) { clipped++; break }
-        const projected = copy(value[index], content, depth + 1)
-        if (projected !== undefined) result.push(projected)
-      }
-      return result
-    }
-    const result: Record<string, unknown> = {}
-    const keys = Object.keys(value)
-    if (keys.length > 4096) clipped++
-    for (const key of keys.slice(0, 4096)) {
-      if (key === 'structuredContent' || key === '__proto__' || key.length > 512) continue
-      const before = clipped
-      const projected = copy((value as Record<string, unknown>)[key], content && ['type', 'text', 'thinking', 'data'].includes(key), depth + 1)
-      if (projected !== undefined) result[key] = projected
-      else if (content && clipped !== before) return undefined // Omit an incomplete content part as a whole.
-    }
-    return result
-  }
-  const payload = (value: unknown): unknown => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return value
-    const { structuredContent: _structuredContent, ...result } = value as Record<string, unknown>
-    const before = clipped
-    for (const key of ['content', 'details']) {
-      if (Object.hasOwn(result, key)) {
-        const source = result[key]
-        result[key] = copy(source, key === 'content', 0)
-        if (key === 'content') transferSnapshotThinkingSummary(source, result[key])
-      }
-    }
-    if (clipped !== before) {
-      // Compare this SDK message with its own projection, including text after
-      // large tool arguments. Empty final fields remain authoritative.
-      const text = messageText(value as WireMessage)
-      const thinking = messageThinking(value as WireMessage)
-      result._pionLiveTruncatedFields = [
-        ...(text && text !== messageText(result as WireMessage) ? ['text'] : []),
-        ...(thinking && thinking !== messageThinking(result as WireMessage) ? ['thinking'] : []),
-        'error', 'diff', 'outputText', 'subagentBatch'
-      ]
-    }
-    return result
-  }
-  const event = input as Record<string, unknown> | null
-  if (!event || typeof event !== 'object' || Array.isArray(event)) return input
-  const result = { ...event }
-  if (event.type === 'tool_execution_end' && event.result) result.result = payload(event.result)
-  if (event.type === 'tool_execution_update' && event.partialResult) result.partialResult = payload(event.partialResult)
-  if (event.type === 'message' || event.type === 'message_start' || event.type === 'message_update' || event.type === 'message_end') {
-    if (event.message) result.message = payload(event.message)
-  }
-  if (event.type === 'turn_end' && Array.isArray(event.toolResults)) result.toolResults = event.toolResults.map(payload)
-  if (event.type === 'agent_end' && Array.isArray(event.messages)) result.messages = event.messages.map(payload)
-  if (event.type === 'entry_appended' && event.entry) result.entry = projectAgentDisplay(event.entry)
-  if (event.type === 'message_update' && event.assistantMessageEvent && typeof event.assistantMessageEvent === 'object') {
-    const delta = { ...event.assistantMessageEvent as Record<string, unknown> }
-    for (const key of ['partial', 'message', 'error']) if (delta[key]) delta[key] = payload(delta[key])
-    result.assistantMessageEvent = delta
-  }
-  return result as T
-}
+export { projectAgentDisplay } from './agent-bridge/display-projection'
 
 /**
  * Owns the per-session pi agent RPC subprocesses.
@@ -2504,92 +2407,16 @@ export class AgentBridge {
     if (this.activeKey === backend.key) this.pushRunCheckpoint()
   }
 
-  /** Create the run checkpoint on first write, at most once per run. */
   private ensureRunCheckpoint(backend: BackendRecord): Promise<void> {
-    const runId = backend.activeRunId ?? backend.pendingRunIds.at(-1)
-    if (backend.checkpoint && backend.checkpointRunId === runId) return Promise.resolve()
-    if (backend.checkpointCreatePromise) return backend.checkpointCreatePromise
-    const promise = (async (): Promise<void> => {
-      await this.prepareRunCheckpoint(backend)
-      backend.checkpointRunId = runId
-      if (runId && backend.checkpoint) {
-        const checkpoint = { ...backend.checkpoint, state: 'ready' as const }
-        this.runStore.update(runId, (run) => {
-          run.checkpoint = checkpoint
-        })
-      }
-    })()
-    backend.checkpointCreatePromise = promise
-    const release = () => {
-      if (backend.checkpointCreatePromise === promise) backend.checkpointCreatePromise = undefined
-      this.scheduleCapabilityApplications()
-    }
-    void promise.then(release, release)
-    return promise
-  }
-
-  private async prepareRunCheckpoint(backend: BackendRecord): Promise<void> {
-    if (backend.checkpointRefreshPromise) await backend.checkpointRefreshPromise.catch(() => null)
-    backend.checkpointRunId = undefined
-    try {
-      const checkpoint = await createGitRunCheckpoint(backend.cwd)
-      backend.checkpoint = checkpoint
-      backend.checkpointStatus = {
-        id: checkpoint.id,
-        cwd: checkpoint.cwd,
-        createdAt: checkpoint.createdAt,
-        state: 'ready',
-        hasChanges: false,
-        changedFileCount: 0
-      }
-    } catch (error) {
-      backend.checkpoint = undefined
-      backend.checkpointStatus = {
-        id: randomUUID(),
-        cwd: backend.cwd,
-        createdAt: Date.now(),
-        state: 'unavailable',
-        hasChanges: false,
-        changedFileCount: 0,
-        error: error instanceof Error ? error.message : String(error)
-      }
-    }
-    if (this.activeKey === backend.key) this.pushRunCheckpoint()
+    return ensureRunCheckpoint(backend, this.runStore, () => {
+      if (this.activeKey === backend.key) this.pushRunCheckpoint()
+    }, () => this.scheduleCapabilityApplications())
   }
 
   private refreshRunCheckpoint(backend: BackendRecord): Promise<RunCheckpointStatus | null> {
-    if (backend.checkpointRefreshPromise) return backend.checkpointRefreshPromise
-    const promise = (async (): Promise<RunCheckpointStatus | null> => {
-      const checkpoint = backend.checkpoint
-      const status = backend.checkpointStatus
-      if (!checkpoint || !status || status.state !== 'ready') return status ?? null
-      try {
-        const inspection = await inspectGitRunCheckpoint(checkpoint)
-        backend.checkpointStatus = { ...status, ...inspection, error: undefined }
-      } catch (error) {
-        backend.checkpointStatus = {
-          ...status,
-          state: 'unavailable',
-          hasChanges: false,
-          changedFileCount: 0,
-          error: error instanceof Error ? error.message : String(error)
-        }
-      }
+    return refreshRunCheckpoint(backend, () => {
       if (this.activeKey === backend.key) this.pushRunCheckpoint()
-      return backend.checkpointStatus
-    })()
-    backend.checkpointRefreshPromise = promise
-    void promise.then(
-      () => {
-        if (backend.checkpointRefreshPromise === promise) backend.checkpointRefreshPromise = undefined
-        this.scheduleCapabilityApplications()
-      },
-      () => {
-        if (backend.checkpointRefreshPromise === promise) backend.checkpointRefreshPromise = undefined
-        this.scheduleCapabilityApplications()
-      }
-    )
-    return promise
+    }, () => this.scheduleCapabilityApplications())
   }
 
   async getRunCheckpoint(): Promise<RunCheckpointStatus | null> {
@@ -2601,31 +2428,7 @@ export class AgentBridge {
   }
 
   async rollbackRunCheckpoint(): Promise<RunCheckpointStatus> {
-    const backend = this.getActiveBackend()
-    const checkpoint = backend?.checkpoint
-    const status = backend?.checkpointStatus
-    if (!backend || !checkpoint || !status) throw new Error('当前会话没有可恢复的运行检查点')
-    if (status.state !== 'ready') {
-      throw new Error(status.error || '当前运行检查点不可用')
-    }
-    const state = await backend.client.getState()
-    if (state.isStreaming) throw new Error('Agent 运行期间不能恢复检查点，请先等待完成或中止运行')
-
-    await rollbackGitRunCheckpoint(checkpoint)
-    backend.checkpointStatus = {
-      ...status,
-      state: 'rolled-back',
-      hasChanges: false,
-      changedFileCount: 0,
-      error: undefined
-    }
-    if (backend.checkpointRunId) {
-      this.runStore.update(backend.checkpointRunId, (run) => {
-        if (run.checkpoint) run.checkpoint.state = 'rolled-back'
-      })
-    }
-    this.pushRunCheckpoint()
-    return backend.checkpointStatus
+    return rollbackRunCheckpoint(this.getActiveBackend(), this.runStore, () => this.pushRunCheckpoint())
   }
 
   getProjectTrust(cwd: string): ProjectTrustInfo {
@@ -5417,15 +5220,8 @@ export class AgentBridge {
   }
 
   private openSessionManager(sessionPath: string): SessionManager {
-    const target = resolve(sessionPath)
-    // Even SDK open() can migrate/repair a file; do not treat it as read-only.
-    this.assertSessionNotQuarantined(target)
-    const cached = this.sessionManagers.get(target)
-    if (cached) return cached
-    const manager = SessionManager.open(target)
-    this.sessionManagers.set(target, manager)
-    this.sessionManagerSignatures.delete(target)
-    return manager
+    return openCachedSessionManager(sessionPath, this.sessionManagers, this.sessionManagerSignatures,
+      path => this.assertSessionNotQuarantined(path))
   }
 
   /**
@@ -5433,51 +5229,11 @@ export class AgentBridge {
    * Session switching previously reparsed the same large file for validation,
    * the newest page, and the history index in immediate succession.
    */
-  private readonly sessionSourceStats = new Map<string, {
-    read: Promise<BigIntStats>
-    waiters: number
-    removed?: true
-    opened?: { manager: SessionManager; signature: string }
-  }>()
+  private readonly sessionSourceStats = new Map<string, PendingSessionSourceStat>()
 
-  private async openCurrentSessionSource(sessionPath: string, assertSourceCurrent?: () => void) {
-    assertSourceCurrent?.()
-    const target = resolve(sessionPath)
-    this.assertSessionNotQuarantined(target)
-    // Share the actual stat and keep its observation reachable until each
-    // admitted waiter has consumed it, so deletion can retire the observation.
-    let pending = this.sessionSourceStats.get(target)
-    if (!pending) {
-      pending = { read: stat(target, { bigint: true }), waiters: 0 }
-      this.sessionSourceStats.set(target, pending)
-    }
-    pending.waiters++
-    try {
-      const file = await pending.read
-      // SDK open can migrate/repair. Recheck owner and deletion immediately before it.
-      this.assertSessionNotQuarantined(target)
-      assertSourceCurrent?.()
-      if (pending.removed) throw new Error('会话不存在')
-      const cached = this.sessionManagers.get(target)
-      const cachedSignature = this.sessionManagerSignatures.get(target)
-      const opened = pending.opened
-      // Reuse a live waiter's migration only for this exact pre-open observation.
-      if (opened && cached === opened.manager && cachedSignature === opened.signature) return opened
-      const signature = `${file.dev}:${file.ino}:${file.size}:${file.mtimeNs}:${file.ctimeNs}`
-      if (cached && cachedSignature === signature) return { manager: cached, signature }
-      const manager = SessionManager.open(target)
-      this.assertSessionNotQuarantined(target)
-      assertSourceCurrent?.()
-      if (pending.removed) throw new Error('会话不存在')
-      // Keep the pre-open stamp. SDK migration or an external writer may change
-      // the file during parsing; the next independent read observes that change.
-      this.sessionManagers.set(target, manager)
-      this.sessionManagerSignatures.set(target, signature)
-      pending.opened = { manager, signature }
-      return pending.opened
-    } finally {
-      if (--pending.waiters === 0 && this.sessionSourceStats.get(target) === pending) this.sessionSourceStats.delete(target)
-    }
+  private openCurrentSessionSource(sessionPath: string, assertSourceCurrent?: () => void) {
+    return openCurrentSessionSource(sessionPath, this.sessionManagers, this.sessionManagerSignatures,
+      this.sessionSourceStats, path => this.assertSessionNotQuarantined(path), assertSourceCurrent)
   }
 
   private async openCurrentSessionManager(sessionPath: string, assertSourceCurrent?: () => void): Promise<SessionManager> {
@@ -6344,7 +6100,7 @@ export class AgentBridge {
     guard?.()
     if (generation !== this.sessionSelectionGeneration) return
     const cwd = manager.getCwd()
-    if (native && (manager.getHeader()?.id !== native.sessionId || !cwd || !isAbsolute(cwd) || resolve(cwd) !== native.cwd)) {
+    if (native && !matchesListedSession(manager, cwd, native)) {
       throw new Error('Native conversation history identity changed')
     }
     if (!native && this.unreadSessionPaths.delete(target)) this.pushUnreadSessions()
@@ -6352,20 +6108,15 @@ export class AgentBridge {
     return { target, generation }
   }
 
-  private branchMembership?: { path: string; manager: SessionManager; count: number; leafId: string | null;
-    branch: SessionEntry[]; mode?: AgentMode }
+  private branchMembership?: SessionBranchMembership
 
-  private captureSessionBranch(path: string, manager: SessionManager, leafId = manager.getLeafId(), count = manager.getEntryCount()): NonNullable<AgentBridge['branchMembership']> {
-    const prior = this.branchMembership
-    if (prior?.path === path && prior.manager === manager && prior.leafId === leafId && prior.count === count) return prior
-    const branch = manager.getBranch() // SDK returns a fresh membership array; entries are borrowed.
-    Object.freeze(branch)
-    return this.branchMembership = { path, manager, leafId, count, branch }
+  private captureSessionBranch(path: string, manager: SessionManager, leafId = manager.getLeafId(), count = manager.getEntryCount()): SessionBranchMembership {
+    return this.branchMembership = captureSessionBranch(this.branchMembership, path, manager, leafId, count)
   }
 
   private historyMembership?: {
     path: string; manager: SessionManager; signature: string; count: number; leafId: string | null
-    snapshot: NativeHistorySourceSnapshot & { readonly contextEntries: readonly SessionEntry[] }
+    snapshot: SessionHistorySnapshot
   }
 
   private forgetRemovedSessionSource(path: string): void {
@@ -6380,7 +6131,7 @@ export class AgentBridge {
 
   /** Private Node history seam: the ordinary cached SDK manager owns parsing,
    * migration and branch selection. No runtime/client is started by this read. */
-  async getSessionHistorySnapshot(sessionPath: string, assertCurrent?: () => void): Promise<NativeHistorySourceSnapshot & { readonly contextEntries: readonly SessionEntry[] }> {
+  async getSessionHistorySnapshot(sessionPath: string, assertCurrent?: () => void): Promise<SessionHistorySnapshot> {
     const assertOpen = () => { if (this.hostServicesClosing) throw new Error('Agent 宿主正在关闭') }
     assertOpen()
     const { manager, signature, path } = await this.withListedSessionOpen(sessionPath, assertCurrent,
@@ -6398,16 +6149,8 @@ export class AgentBridge {
     const prior = this.historyMembership
     if (prior?.path === path && prior.manager === manager && prior.signature === signature
       && prior.count === count && prior.leafId === leafId) return prior.snapshot
-    const header = manager.getHeader()
-    if (!header) throw new Error('会话不存在')
-    // Capture all three memberships synchronously at this exact manager/leaf.
-    // SDK owns compaction ordering (and its internal membership scan); the
-    // returned entries share SDK objects, including original context-edit targets.
-    const entries = Object.freeze([header, ...manager.getEntries()])
-    const { branch } = this.captureSessionBranch(path, manager, leafId, count)
-    const contextEntries = Object.freeze(manager.buildContextEntries())
-    const snapshot = Object.freeze({ sessionId: header.id, entries, branch, contextEntries, leafId, immutableEntries: true as const,
-      sourceRevision: `nh1:${createHash('sha256').update(signature).update('\0').update(JSON.stringify(leafId)).digest('hex')}` })
+    const snapshot = captureHistorySnapshot(manager, signature, leafId,
+      () => this.captureSessionBranch(path, manager, leafId, count).branch)
     this.historyMembership = { path, manager, signature, count, leafId, snapshot }
     return snapshot
   }
@@ -6427,24 +6170,9 @@ export class AgentBridge {
     }))
   }
 
-  private async withListedSessionOpen<T extends { manager: SessionManager }>(sessionPath: string, assertCurrent: (() => void) | undefined,
+  private withListedSessionOpen<T extends { manager: SessionManager }>(sessionPath: string, assertCurrent: (() => void) | undefined,
     openSource: (path: string, guard: () => void) => Promise<T>): Promise<T & { path: string }> {
-    const path = resolve(sessionPath)
-    const guard = () => { assertCurrent?.(); this.assertSessionLoadAllowed(path) }
-    guard()
-    let source: T
-    try {
-      source = await openSource(path, guard)
-      guard()
-      if (!source.manager.getSessionFile()) throw new Error('会话文件无效')
-    } catch (error) {
-      if (assertCurrent) {
-        assertCurrent()
-        throw error
-      }
-      throw new Error('会话不存在')
-    }
-    return { ...source, path }
+    return withListedSessionOpen(sessionPath, assertCurrent, path => this.assertSessionLoadAllowed(path), openSource)
   }
 
   private async interruptBackendRuns(backend: BackendRecord, message: string): Promise<void> {
@@ -6580,11 +6308,7 @@ export class AgentBridge {
   async getSessionForkMessages(sessionPath: string): Promise<ForkMessageOption[]> {
     const target = await this.resolveListedSession(sessionPath)
     const manager = this.openSessionManager(target)
-    return manager.getEntries().flatMap((entry) => {
-      if (entry.type !== 'message' || entry.message.role !== 'user') return []
-      const text = messageText(entry.message as unknown as WireMessage)
-      return text ? [{ entryId: entry.id, text }] : []
-    })
+    return projectForkMessages(manager.getEntries())
   }
 
   async forkSession(
@@ -6652,10 +6376,7 @@ export class AgentBridge {
   async getEntries(): Promise<{ entries: WireEntry[]; leafId: string | null } | null> {
     const result = await this.getActiveEntries()
     if (!result) return null
-    let branch: SessionEntry[] = []
-    try { branch = sessionBranch(result.entries, result.leafId) } catch { /* Legacy full-tree reads retain unknown timing when ancestry is incomplete. */ }
-    const timings = sessionTurnTimings(branch)
-    return { entries: result.entries.map(entry => projectAgentDisplay(toWireEntry(stripComputerUseAgentImages(entry), timings.get(entry.id)))), leafId: result.leafId }
+    return projectHistoryEntries(result)
   }
 
   async getHistoryIndex(sessionPath?: string): Promise<SessionHistoryIndex | null> {
@@ -6667,43 +6388,7 @@ export class AgentBridge {
       const manager = source?.manager ?? await this.openCurrentSessionManager(target)
       this.assertSessionLoadAllowed(target)
       const { branch: entries, leafId } = this.captureSessionBranch(target, manager)
-      let ordinal = 0
-      let pendingResponse = -1
-      const landmarks: SessionHistoryIndex['landmarks'] = []
-      entries.forEach((entry, entryIndex) => {
-        if (entry.type !== 'message') return
-        if (entry.message.role === 'user') {
-          ordinal += 1
-          const snippet = messageText(entry.message as unknown as WireMessage)
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 180)
-          landmarks.push({
-            entryId: entry.id,
-            entryIndex,
-            ordinal,
-            snippet: snippet || '(空消息)',
-            messageTimestamp: messageTimestamp(entry.message as unknown as WireMessage),
-            timestamp: String(entry.timestamp)
-          })
-          pendingResponse = landmarks.length - 1
-          return
-        }
-        if (entry.message.role !== 'assistant' || pendingResponse < 0) return
-        const responseSnippet = messageText(entry.message as unknown as WireMessage)
-          .replace(/\s+/g, ' ')
-          .trim()
-          .slice(0, 220)
-        if (!responseSnippet) return
-        landmarks[pendingResponse] = { ...landmarks[pendingResponse], responseSnippet }
-        pendingResponse = -1
-      })
-      return {
-        sessionPath: resolve(target),
-        leafId,
-        totalEntries: entries.length,
-        landmarks
-      }
+      return projectHistoryIndex(target, entries, leafId)
     } catch {
       return null
     }
@@ -6712,32 +6397,7 @@ export class AgentBridge {
   async getSessionTaskHistory(sessionPath: string): Promise<SessionTaskRun[]> {
     const target = await this.resolveListedSession(sessionPath)
     const manager = await this.openCurrentSessionManager(target)
-    const events: SessionTaskHistoryEvent[] = []
-
-    for (const entry of manager.getBranch()) {
-      const customSnapshot = taskHistorySnapshotFromEntry(entry)
-      if (customSnapshot !== undefined) {
-        events.push({ kind: 'snapshot', ...customSnapshot })
-        continue
-      }
-      if (entry.type !== 'message') continue
-      if (entry.message.role === 'user') {
-        events.push({
-          kind: 'user',
-          key: entry.id,
-          entryId: entry.id,
-          prompt: messageText(entry.message as unknown as WireMessage),
-          timestamp: String(entry.timestamp)
-        })
-        continue
-      }
-      if (entry.message.role !== 'toolResult') continue
-      const message = entry.message as unknown as { toolName?: unknown }
-      const snapshot = taskHistorySnapshotFromResult(message.toolName, message)
-      if (snapshot !== undefined) events.push({ kind: 'snapshot', ...snapshot })
-    }
-
-    return deriveSessionTaskRuns(events)
+    return projectSessionTaskHistory(manager.getBranch())
   }
 
   async getEntriesPage(
@@ -6747,53 +6407,7 @@ export class AgentBridge {
   ): Promise<SessionEntriesPage | null> {
     const result = await this.getActiveEntries(sessionPath)
     if (!result) return null
-    result.entries = sessionBranch(result.entries, result.leafId)
-    const timings = sessionTurnTimings(result.entries)
-
-    const total = result.entries.length
-    const end = typeof before === 'number' && Number.isFinite(before)
-      ? Math.min(Math.max(Math.trunc(before), 0), total)
-      : total
-    const pageSize = Math.min(Math.max(Math.trunc(limit) || 160, 1), 240)
-    let sliceEnd = end
-    if (before === undefined) {
-      // Only the implicit latest window omits a non-displayable tail. Cursor
-      // positions remain physical branch-entry offsets: end still covers that
-      // tail, so omitted metadata does not look like another forward page.
-      while (sliceEnd > 0) {
-        const entry = result.entries[sliceEnd - 1]
-        if (entry.type === 'compaction' && typeof entry.summary === 'string') break
-        if (entry.type === 'message') {
-          const message = entry.message as unknown as WireMessage
-          if (message.role === 'user') break
-          if (message.role === 'assistant') {
-            const error = message.stopReason === 'error'
-              || (message.stopReason === undefined && typeof message.errorMessage === 'string'
-                && message.errorMessage.trim() !== ''
-                && !/^request (?:was )?aborted[.!]?$/i.test(message.errorMessage.trim()))
-            const rootCall = messageToolCalls(message).some((call) =>
-              typeof call.id === 'string' && typeof call.name === 'string'
-              && typeof (call as unknown as Record<string, unknown>).parentToolCallId !== 'string')
-            if (messageText(message) !== '' || messageThinking(message) !== '' || error || rootCall) break
-          }
-        }
-        sliceEnd--
-      }
-    }
-    const start = Math.max(0, sliceEnd - pageSize)
-    const entries = result.entries.slice(start, sliceEnd)
-    const toolResults = filterToolResults(result.entries, toolCallIds(entries))
-
-    return {
-      entries: entries.map(entry => projectAgentDisplay(toWireEntry(stripComputerUseAgentImages(entry), timings.get(entry.id)))),
-      toolResults: toolResults.map(entry => projectAgentDisplay(toWireEntry(stripComputerUseAgentImages(entry)))),
-      start,
-      end,
-      total,
-      leafId: result.leafId,
-      mode: sessionMode(result.entries),
-      taskSnapshot: sessionTasks(result.entries, result.leafId)
-    }
+    return projectHistoryPage(result, before, limit)
   }
 
   async getTree(): Promise<PushedTree | null> {
@@ -7296,11 +6910,6 @@ export class AgentBridge {
       if (!ownsBackend()) throw new Error('Native model target retired')
     }
     assertLease()
-    // RpcClient's narrow ModelInfo declaration omits api/name; the actual SDK
-    // catalogue carries it. Missing runtime evidence fails closed here.
-    const identity = (model: { provider: string; id: string }): NativeP4ModelIdentity => ({
-      provider: nativeModelText(model.provider, 128), id: nativeModelText(model.id), transport: nativeModelText('api' in model ? model.api : undefined, 64)
-    })
     const assertIdentity = (state: { sessionId?: string; sessionFile?: string }) => {
       if (state.sessionId !== sessionId || state.sessionFile !== path) throw new Error('Native model identity unverified')
     }
@@ -7313,11 +6922,8 @@ export class AgentBridge {
       const levels = state.model && typeof state.model.reasoning === 'boolean'
         ? getSupportedThinkingLevels(state.model) : await client.getAvailableThinkingLevels()
       assertLease()
-      const models = catalogue.map(model => {
-        const name = nativeModelDisplayName('name' in model ? model.name : undefined)
-        return { ...identity(model), ...(name === undefined ? {} : { name }), reasoning: model.reasoning === true }
-      })
-      const selected = state.model ? identity(state.model) : null
+      const models = projectNativeModelCatalogue(catalogue)
+      const selected = state.model ? projectNativeModelIdentity(state.model) : null
       this.nativeExistingModelSnapshot = { assertCurrent: assertLease, models: models.map(({ provider, id }) => ({ provider, id })) }
       return { models, selected, thinkingLevels: nativeThinkingLevels(levels), thinking: state.thinkingLevel ?? null }
     }
@@ -7938,73 +7544,14 @@ export class AgentBridge {
     nativeGuard()
     const scope = this.captureSessionCommand(target, ownerId)
     const check = () => { nativeGuard(); scope.assertOwned() }
-    return this.withSessionCommandRead('info', async () => {
-      check()
-      const state = await scope.client.getState()
-      check(); scope.assertState(state)
-      const stats = await scope.client.getSessionStats()
-      check()
-      if (!stats || stats.sessionId !== scope.sessionId || stats.sessionFile !== state.sessionFile) {
-        throw new Error('SDK 会话统计身份已变化')
-      }
-      const counts = [stats.userMessages, stats.assistantMessages, stats.toolCalls, stats.toolResults,
-        stats.totalMessages, stats.tokens?.input, stats.tokens?.output, stats.tokens?.cacheRead,
-        stats.tokens?.cacheWrite, stats.tokens?.total]
-      if (counts.some((value) => !Number.isSafeInteger(value) || value < 0)
-        || typeof stats.cost !== 'number' || !Number.isFinite(stats.cost) || stats.cost < 0) {
-        throw new Error('SDK 会话统计缺失或无效，未以零值替代')
-      }
-      const current = await scope.client.getState()
-      check(); scope.assertState(current)
-      if (current.sessionFile !== state.sessionFile) throw new Error('SDK 会话身份已变化')
-      if (current.sessionName !== undefined && (typeof current.sessionName !== 'string'
-        || current.sessionName.length > 4096)) throw new Error('SDK 会话名称无效或过长')
-      return { cwd: scope.cwd, sessionId: scope.sessionId,
-        ...(current.sessionFile !== undefined ? { sessionPath: current.sessionFile } : {}),
-        ...(current.sessionName !== undefined ? { sessionName: current.sessionName } : {}),
-        stats: { userMessages: stats.userMessages, assistantMessages: stats.assistantMessages,
-          toolCalls: stats.toolCalls, toolResults: stats.toolResults, totalMessages: stats.totalMessages,
-          tokens: { input: stats.tokens.input, output: stats.tokens.output, cacheRead: stats.tokens.cacheRead,
-            cacheWrite: stats.tokens.cacheWrite, total: stats.tokens.total }, cost: stats.cost } }
-    })
+    return this.withSessionCommandRead('info', () => readSessionCommandInfo(scope, check))
   }
 
   async copyLastAssistantText(target: SessionCommandTarget, ownerId: number, nativeGuard: () => void = () => {}): Promise<boolean> {
     nativeGuard()
     const scope = this.captureSessionCommand(target, ownerId)
     const check = () => { nativeGuard(); scope.assertOwned() }
-    return this.withSessionCommandRead('copy', async () => {
-      check()
-      const state = await scope.client.getState()
-      check(); scope.assertState(state)
-      const text = await scope.client.getLastAssistantText()
-      check()
-      // SDK 1.0.4 can omit text despite the RPC declaration's null contract.
-      if (text != null && (typeof text !== 'string' || text.length > SESSION_COMMAND_TEXT_MAX_BYTES
-        || Buffer.byteLength(text, 'utf8') > SESSION_COMMAND_TEXT_MAX_BYTES)) throw new Error('助手正文无效或超过复制上限')
-      const host = this.requireHost()
-      let lastReplySource: object | undefined
-      if (text && host.nativeScopedEvents) {
-        if (Buffer.byteLength(text, 'utf8') > 64 * 1024) throw new Error('助手正文超过原生复制上限')
-        const messages = await scope.client.getMessages()
-        check()
-        const last = messages.slice().reverse().find(message => message.role === 'assistant'
-          && !(message.stopReason === 'aborted' && message.content.length === 0))
-        if (!last || last.role !== 'assistant'
-          || last.content.filter(part => part.type === 'text').map(part => part.text).join('').trim() !== text) {
-          throw new Error('SDK 最后助手来源已变化')
-        }
-        lastReplySource = last
-      }
-      const current = await scope.client.getState()
-      check(); scope.assertState(current)
-      if (current.sessionFile !== state.sessionFile) throw new Error('SDK 会话身份已变化')
-      if (!text) return false
-      check()
-      if (lastReplySource) await host.writeClipboardText(text, { lastReplySource, context: scope, assertCurrent: check })
-      else await host.writeClipboardText(text)
-      return true
-    })
+    return this.withSessionCommandRead('copy', () => copySessionAssistantText(scope, check, () => this.requireHost()))
   }
 
   async getPiChangelog(ownerId: number): Promise<PiChangelog> {
@@ -8052,84 +7599,14 @@ export class AgentBridge {
     // Do not use historyMutation: this writer is alive and every SDK event,
     // permission, usage and independent run must still be processed.
     backend.sessionExportPending = true
-    const assertState = (state: Awaited<ReturnType<RpcClient['getState']>>) => {
-      scope.assertState(state)
-      assertIdle()
-      if (state.isStreaming !== false || state.isCompacting !== false || state.pendingMessageCount !== 0) {
-        throw new Error('SDK 会话仍在执行或状态未知，未导出')
-      }
-    }
-    try {
-      const state = await scope.client.getState()
-      assertState(state)
-      let content: string | undefined
-      if (destination.toLowerCase().endsWith('.jsonl')) {
-        const history = await scope.client.getEntries()
-        assertIdle()
-        const current = await scope.client.getState()
-        assertState(current)
-        if (current.sessionFile !== state.sessionFile) throw new Error('SDK 会话身份已变化')
-        content = sessionCommandJsonl(scope.cwd, scope.sessionId, history)
-      } else {
-        if (!state.sessionFile || !Number.isSafeInteger(state.messageCount) || state.messageCount < 0
-          || !(await pathExists(state.sessionFile))) {
-          // SDK allocates a path before the first message is persisted. This is a
-          // known preflight failure, not an unknown export RPC or file writer.
-          throw new Error('当前会话没有已落盘的消息，无法导出 HTML')
-        }
-        assertIdle()
-        if (state.messageCount === 0) {
-          // getState counts the active branch, but HTML exports the entire tree.
-          // Check only this ambiguous case; never load/start a different backend.
-          const history = await scope.client.getEntries()
-          assertIdle()
-          if (!history || !Array.isArray(history.entries) || history.entries.length > 100_000) {
-            throw new Error('会话树数据无效或超过 HTML 导出上限')
-          }
-          const current = await scope.client.getState()
-          assertState(current)
-          if (current.sessionFile !== state.sessionFile) throw new Error('SDK 会话身份已变化')
-          if (!history.entries.some((entry) => entry?.type === 'message')) {
-            throw new Error('当前会话没有已落盘的消息，无法导出 HTML')
-          }
-        }
-      }
-      assertIdle()
-      return await publishSessionCommandExport(destination, async (scratchPath) => {
-        assertIdle()
-        if (content !== undefined) {
-          await writeSessionCommandJsonl(scratchPath, content, assertIdle)
-        } else {
-          let result: Awaited<ReturnType<RpcClient['exportHtml']>>
-          const requestId = observeCapabilityRpcRejections(scope.client)
-          try {
-            result = await scope.client.exportHtml(scratchPath)
-          } catch (error) {
-            if (knownCapabilityRpcRejection(scope.client, error, { command: 'export_html', requestId })) throw error
-            // Lost ACKs, timeouts and broken pipes leave the private writer
-            // unknown; keep its scratch and isolate subsequent exports.
-            throw new SessionCommandFileStateUnknownError('SDK 未确认 HTML 导出完成；保留私有恢复目录，重启后再导出')
-          }
-          assertIdle()
-          if (!result || result.path !== scratchPath) throw new Error('SDK 未确认指定的私有导出路径')
-          const current = await scope.client.getState()
-          assertState(current)
-          if (current.sessionFile !== state.sessionFile) throw new Error('SDK 会话身份已变化')
-        }
-        assertIdle()
-      }, assertIdle)
-    } catch (error) {
-      if (error instanceof SessionCommandFileStateUnknownError) this.sessionCommandFilesUnknown = true
-      throw error
-    } finally {
-      // Every publicly exposed Promise is now settled. An unknown scratch
-      // writer/FD stays isolated in the export subsystem; it is not a history
-      // writer and must not swallow events or permanently pause message queues.
+    return exportOwnedSession(scope, destination, assertIdle, () => { this.sessionCommandFilesUnknown = true }, () => {
+      // An unknown scratch writer/FD stays isolated in the export subsystem;
+      // the actual export Promise has settled and the session can proceed.
       backend.sessionExportPending = false
       this.sessionCommandExportInFlight = false
       this.scheduleCapabilityApplications()
       if (this.backendStillOwned(backend) && backend.queueAutoReady === true) this.dispatchNextLocalFollowUp(backend)
-    }
+    })
   }
 
   async renameSession(name: string, sessionPath?: string, nativeIntent?: {
@@ -8519,21 +7996,7 @@ export class AgentBridge {
     target: { cwd: string; sessionPath: string | null; sessionId: string | null } | null,
     available: (backend: BackendRecord) => boolean = backend => this.nativeBackendAvailable(backend)
   ): BackendRecord | null {
-    if (target === null || (target?.sessionPath === null && target?.sessionId === null)) return null
-    const valid = (value: unknown): value is string => typeof value === 'string'
-      && value.length > 0 && value.length <= 16_000 && !value.includes('\0')
-    if (!target || !valid(target.cwd) || !isAbsolute(target.cwd)
-      || !valid(target.sessionPath) || !isAbsolute(target.sessionPath) || !valid(target.sessionId)
-      || resolve(target.cwd) !== target.cwd || resolve(target.sessionPath) !== target.sessionPath) {
-      throw new Error('Native conversation identity is incomplete')
-    }
-    const candidates = [...this.backendPool.values()].filter(backend => backend.cwd === target.cwd
-      && backend.sessionPath === target.sessionPath)
-    if (candidates.length === 0) return null
-    if (candidates.length !== 1 || !available(candidates[0])) {
-      throw new Error('Native conversation backend is retired')
-    }
-    return candidates[0]
+    return selectExistingNativeBackend(target, () => this.backendPool.values(), available)
   }
 
   /** Resolve one explicit pending click against the original private request.
@@ -8702,22 +8165,7 @@ export class AgentBridge {
     const manager = await this.openCurrentSessionManager(sessionPath)
     const context = manager.buildSessionContext()
     const preference = this.sessionModelPreferences?.getSessionModel(sessionPath)
-    const model = context.messages.length === 0
-      ? preference ?? context.model
-      : context.model ?? preference
-    return {
-      provider: model?.provider,
-      model: model?.modelId,
-      modelId: model?.modelId,
-      thinkingLevel: context.thinkingLevel,
-      isStreaming: false,
-      isCompacting: false,
-      sessionFile: manager.getSessionFile(),
-      sessionId: manager.getSessionId(),
-      sessionName: manager.getSessionName(),
-      messageCount: context.messages.length,
-      pendingMessageCount: 0
-    }
+    return projectPersistedSessionInfo(manager, context, preference)
   }
 
   private overlayBackendSessionInfo(backend: BackendRecord, info: SessionInfo): SessionInfo {
@@ -8819,22 +8267,7 @@ export class AgentBridge {
     const mode = backend.modePrimed
     const active = this.getActiveBackend() === backend && this.activeCwd === backend.cwd
       && this.activeSessionPath === backend.sessionPath
-    // Use the get_state model and the same pure resolver as the SDK's
-    // get_available_thinking_levels handler.
-    // No catalogue, credentials, additional RPC, or provider request is needed.
-    const model = state.model
-    try {
-      const selected = model ? {
-        provider: nativeModelText(model.provider, 128), id: nativeModelText(model.id),
-        transport: nativeModelText('api' in model ? model.api : undefined, 64),
-      } : null
-      const levels = selected && model && typeof model.reasoning === 'boolean'
-        ? getSupportedThinkingLevels(model) : []
-      const thinking = state.thinkingLevel && levels.includes(state.thinkingLevel) ? state.thinkingLevel : null
-      return { mode: mode === 'build' || mode === 'plan' ? mode : null, active, selected, levels, thinking }
-    } catch {
-      return { mode: mode === 'build' || mode === 'plan' ? mode : null, active, selected: null, levels: [], thinking: null }
-    }
+    return projectNativeSessionControls(mode, active, state)
   }
 
   private async querySessionInfo(backend: BackendRecord): Promise<SessionInfo | null> {
@@ -8853,25 +8286,11 @@ export class AgentBridge {
     // application intermediate or an A → B → A replacement at the same path.
     if (!this.sessionInfoScopeOwned(backend, scope) || backend.capability?.applyPromise || backend.capability?.quarantined
       || revision !== this.historyRevision || sessionPath !== backend.sessionPath) return null
-    const model = state.model
     const lifecycleChanged = lifecycle !== this.dispatchLifecycle(backend).generation
       || busy !== backend.busy || compacting !== backend.compacting
     const info: SessionInfo = {
       ...(this.host?.nativeScopedEvents === true ? { nativeControls: this.nativeSessionControls(backend, state) } : {}),
-      provider: model?.provider,
-      model: model?.name ?? model?.id,
-      modelId: model?.id,
-      thinkingLevel: state.thinkingLevel,
-      isStreaming: lifecycleChanged ? backend.busy : state.isStreaming || backend.busy,
-      isCompacting: lifecycleChanged ? backend.compacting : state.isCompacting || backend.compacting,
-      sessionFile: state.sessionFile,
-      sessionId: state.sessionId,
-      sessionName: state.sessionName,
-      autoCompactionEnabled: state.autoCompactionEnabled,
-      steeringMode: state.steeringMode,
-      followUpMode: state.followUpMode,
-      messageCount: state.messageCount,
-      pendingMessageCount: state.pendingMessageCount,
+      ...projectRuntimeSessionInfo(state, backend.busy, backend.compacting, lifecycleChanged),
       queuedMessages: this.projectedQueueSnapshot(backend),
       liveState: backend.liveState?.snapshot(backend.cwd, backend.sessionPath)
     }

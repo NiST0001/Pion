@@ -1,5 +1,6 @@
 //! Instance-local F12 panel model. Rendering and event ownership stay with the host.
-use pion_ui::{ValueRange, ScalarRamp, animation::Disclosure, scroll::SmoothScroll};
+use pion_ui::{ScalarRamp, animation::Disclosure, scroll::SmoothScroll};
+use crate::control_spec::{GLASS_DISPERSION, slider_range as range};
 use crate::ramps::{RampSet, RampTarget};
 use crate::panel_layout::{Category, CATEGORIES, SECTION_COUNT, sections};
 
@@ -48,7 +49,7 @@ impl PanelEdit {
 }
 impl Control {
     /// Unitless slider strength. The GPU receives the derived IOR half-spread.
-    pub const GLASS_DISPERSION_RANGE: std::ops::RangeInclusive<f32> = 0.0..=1.0;
+    pub const GLASS_DISPERSION_RANGE: std::ops::RangeInclusive<f32> = GLASS_DISPERSION.min..=GLASS_DISPERSION.max;
     pub(crate) const THEMED_GLASS: [(Self, f32); 9] = [(Self::GlassRed, 0.18), (Self::GlassGreen, 0.17),
         (Self::GlassBlue, 0.155), (Self::Opacity, 0.64), (Self::ReflectionStrength, 0.14),
         (Self::ReflectionRoughness, 0.18), (Self::GlassBrightness, 0.90), (Self::BackgroundBlur, 0.40),
@@ -110,25 +111,6 @@ fn viewport(size: (u32, u32)) -> Rect {
     let top = header_height(size);
     let footer = FOOTER.min(p.height * 0.15);
     Rect { x: p.x, y: top, width: p.width, height: (p.height - top - footer).max(0.0) }
-}
-fn range(c: Control) -> Option<ValueRange> {
-    let (min, max, step) = match c {
-        Control::UiBrightness | Control::GlassBrightness => (0.0, 4.0, 0.05),
-        Control::MotionSpeed => (0.0, 3.0, 0.05),
-        Control::AaStrength => (0.0, 1.0, 0.05),
-        Control::AaThreshold => (0.01, 0.25, 0.005),
-        Control::AaRadius => (0.5, 2.0, 0.1),
-        Control::EdgeWidth => (0.004, 0.070, 0.001),
-        Control::GlassRed | Control::GlassGreen | Control::GlassBlue | Control::UiRed | Control::UiGreen | Control::UiBlue => (0.0, 1.0, 1.0 / 255.0),
-        Control::Opacity => (0.0, 1.0, 0.01),
-        Control::Sharpen => (0.0, 10.0, 0.05),
-        Control::ReflectionStrength => (0.0, 4.0, 0.01),
-        Control::ReflectionRoughness => (0.0, 0.35, 0.01),
-        Control::BackgroundBlur => (0.0, 1.0, 0.01),
-        Control::GlassDispersion => (*Control::GLASS_DISPERSION_RANGE.start(), *Control::GLASS_DISPERSION_RANGE.end(), 0.01),
-        Control::Exposure => (-6.0, 6.0, 0.1),
-        _ => return None,
-    }; Some(ValueRange { min, max, step })
 }
 fn slider(c: Control) -> bool { range(c).is_some() }
 fn label(c: Control) -> &'static str { match c {
