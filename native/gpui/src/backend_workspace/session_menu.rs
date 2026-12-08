@@ -187,7 +187,7 @@ impl Workspace {
             || self.local_draft_discarded(cwd, route) || !self.chat.can_discard_local_draft(cwd, route)
             || (current && (self.workbench_preclose_pending() || self.pending_jump.is_some() || self.project_picker.selecting()
                 || self.media_active(cx) || self.reference_preparing() || self.removed.is_some()
-                || self.commands.pending() || self.models.pending() || self.slash_modes.busy()))
+                || self.commands.pending() || self.slash_modes.busy()))
             || (content.read(cx).backend_draft_entity(route, cx).is_some()
                 && content.update(cx, |view, cx| view.completed_backend_draft_receipt(route, window, cx)).is_none())
         {

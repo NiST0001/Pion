@@ -1,25 +1,58 @@
 //! One frozen history stream on the existing executor and guardian. The UI
-//! receives a context preview and one final result, never a per-chunk baton.
+//! can receive Context, one complete early rail, and Done. No per-chunk baton.
 use super::{HistoryLive, HistoryWorkDone, HistoryWorkMessage, Method, Response, SAFE_INTEGER};
 use pion_native_dev::agent_client::{HistoryReadPort, HistoryReadResponse, HistoryWakeNotifier};
 use serde_json::Value;
 use std::{future::Future, sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::Sender}};
 
+type Reply = Result<HistoryReadResponse, &'static str>;
+
 pub(super) async fn drive(browser: HistoryLive, response: Response, anchor: Option<String>, root: u64,
     port: HistoryReadPort, retired: Arc<AtomicBool>, wake: Option<HistoryWakeNotifier>, send: Sender<HistoryWorkMessage>) {
-    drive_with(browser, response, anchor, root, &retired, wake, send,
-        |params| port.read_page_until_retired(params, retired.clone())).await;
+    drive_reads(browser, response, anchor, root, &retired, wake, send,
+        |params| port.read_page_until_retired(params, retired.clone()),
+        |params| port.read_index_until_retired(params, retired.clone())).await;
 }
 
-pub(super) async fn drive_with<F: Future<Output = Result<HistoryReadResponse, &'static str>>>(
+#[cfg(test)]
+pub(super) async fn drive_with<F: Future<Output = Reply>>(
+    browser: HistoryLive, response: Response, anchor: Option<String>, root: u64, retired: &AtomicBool,
+    wake: Option<HistoryWakeNotifier>, send: Sender<HistoryWorkMessage>, read_page: impl FnMut(Value) -> F,
+) {
+    drive_reads(browser, response, anchor, root, retired, wake, send,
+        read_page, |_| std::future::ready(Err("no fixture index"))).await;
+}
+
+async fn drive_reads<P: Future<Output = Reply>, I: Future<Output = Reply>>(
     mut browser: HistoryLive, response: Response, anchor: Option<String>, root: u64, retired: &AtomicBool,
-    wake: Option<HistoryWakeNotifier>, send: Sender<HistoryWorkMessage>, mut read_page: impl FnMut(Value) -> F,
+    wake: Option<HistoryWakeNotifier>, send: Sender<HistoryWorkMessage>,
+    mut read_page: impl FnMut(Value) -> P, mut read_index: impl FnMut(Value) -> I,
 ) {
     let epoch = response.connection_epoch;
     let (mut accepted, mut commit) = browser.receive_work(response, anchor.as_deref());
     if commit.as_ref().is_some_and(|commit| commit.context) {
         if send.send(HistoryWorkMessage::Context(browser.context_publication())).is_err() { return; }
         if let Some(wake) = &wake { wake.notify(); }
+        if let Some(mut read) = browser.context_index_read(root) {
+            while !retired.load(Ordering::Acquire) {
+                // The guardian drains a committed G1 ID even when display is retired.
+                let reply = read_index(read.params()).await;
+                if retired.load(Ordering::Acquire) { break; }
+                let Some(value) = reply.ok().filter(|reply| reply.connection_epoch == epoch)
+                    .and_then(|reply| reply.result.ok()) else { break; };
+                match read.append(&value) {
+                    Ok(Some(index)) => {
+                        if retired.load(Ordering::Acquire) { break; }
+                        if send.send(HistoryWorkMessage::Index(index)).is_err() { return; }
+                        if let Some(wake) = &wake { wake.notify(); }
+                        break;
+                    }
+                    Ok(None) => (),
+                    Err(_) => break,
+                }
+            }
+            // A failed optional rail read never mutates the full transfer or retries.
+        }
     }
     while !accepted && browser.continuation_root() == Some(root) {
         if retired.load(Ordering::Acquire) {

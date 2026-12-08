@@ -46,7 +46,7 @@ impl Workspace {
     }
 
     fn resume_navigation_clear(&self) -> bool {
-        !self.slash_modes.busy() && !self.commands.pending() && !self.models.pending() && !self.chat.mutation_pending()
+        !self.slash_modes.busy() && !self.commands.pending() && !self.chat.mutation_pending()
             && !self.media.is_busy() && !self.reference_preparing() && self.removed.is_none()
             && self.pending_jump.is_none() && !self.workbench_destination_pending()
     }

@@ -19,7 +19,8 @@ export function scopedHistoryGuards(scope: () => void): (source: () => void) => 
   }
 }
 
-/** Private evidence for a fixed projection, including pages with no image slots.
+/** Private evidence for a fixed projection. Body chunks share a transfer
+ * witness; each frozen index reply owns a separate scope-only witness.
  * Keep only scope checks here: never a reader, projection, codec or SDK entry. */
 export class HistoryPublication {
   canReuse = true
@@ -66,6 +67,7 @@ export const historyPublications = new WeakMap<object, HistoryPublication>()
 
 /** Reader-only JSON; neither SDK entries nor untrusted response flags grant this fast path. */
 export const encodedHistoryPages = new WeakMap<object, { plain: string; withImages?: string; last: boolean }>()
+export const encodedHistoryIndexes = new WeakMap<object, { plain: string }>()
 
 const fingerprint = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 

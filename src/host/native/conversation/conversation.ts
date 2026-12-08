@@ -55,7 +55,7 @@ export interface NativeConversationDependencies {
   attachmentsAccepted?(ids: string[], actual: NativeConversationTarget): void
 }
 type ModelRecovery = { target: NativeExistingConversationTarget; backendId: string; staged?: true; discard?: () => Promise<void> }
-type Selection = { intent: NativeConversationTarget; bound?: NativeConversationTarget; modelRecovery?: ModelRecovery; generation: number; diagnostics?: NativeConversationDiagnostic[] }
+type Selection = { intent: NativeConversationTarget; bound?: NativeConversationTarget; modelRecovery?: ModelRecovery; generation: number; instanceCheck?: () => void; diagnostics?: NativeConversationDiagnostic[] }
 class Rejected extends Error {
   constructor(readonly code: NativeConversationErrorCode) { super(code) }
 }
@@ -549,6 +549,15 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
     modelBackendId(target: NativeConversationTarget): string | null {
       owner()
       return recoveryFor(selected, normalize(target))?.backendId ?? null
+    },
+    /** Host-only selection identity, independent of Stop's preparation generation.
+     * Reuse the witness across history pages; callers still own source validation. */
+    assertSelectionInstance(target: NativeConversationTarget): () => void {
+      const selection = match(normalize(target))
+      return selection.instanceCheck ??= () => {
+        owner()
+        if (selected !== selection) throw new Rejected('stale-selection')
+      }
     },
     /** Host-only scope guards; never expose these as G1 methods or start a backend. */
     assertSelected(target: NativeConversationTarget): () => void {

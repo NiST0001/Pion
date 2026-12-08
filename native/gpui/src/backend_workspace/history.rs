@@ -44,36 +44,41 @@ impl PageGuard {
 
 impl HistoryNavigation {
     fn synchronize(&mut self, selection: u64, active: bool) -> bool {
-        let next = active.then_some(selection);
-        if self.selection == next { return false; }
-        self.selection = next;
-        self.index_attempt = None;
-        self.active = None;
-        self.cache.get_mut().take();
-        self.jump.borrow_mut().take();
-        // Keep the in-flight ticket until its real completion; no late adoption.
-        true
+        let mut changed = self.selection != Some(selection);
+        if changed {
+            self.selection = Some(selection);
+            self.index_attempt = None;
+            self.cache.get_mut().take();
+        }
+        if changed || !active {
+            changed |= self.active.take().is_some();
+            changed |= self.jump.borrow_mut().take().is_some();
+        }
+        // Input pauses retire movement, while the same document keeps its rail.
+        // The original owner still retains any real request until settlement.
+        changed
     }
 
     pub(super) fn rail(&self, browser: &HistoryBrowser, selection: u64) -> Option<history_rail::Projection> {
-        if self.selection != Some(selection) || !browser.loaded() { return None; }
+        if self.selection != Some(selection) || !(browser.loaded() || browser.is_context_preview()) { return None; }
+        let current = browser.index_ticket().zip(browser.index());
+        let (ticket, index, source_pending) = match current {
+            Some((ticket, index)) => (ticket, index, false),
+            None => { let (ticket, index) = browser.retained_index_ticket().zip(browser.retained_index())?;
+                (ticket, index, true) }
+        };
         let mut cache = self.cache.borrow_mut();
-        let (active, busy) = if let Some((ticket, index)) = browser.index_ticket().zip(browser.index()) {
-            if index.landmarks.len() < 2 { cache.take(); return None; }
-            if cache.as_ref().is_none_or(|old| old.ticket != ticket) {
-                let display_ticket = cache.as_ref().filter(|old| browser.last_complete_reused()
-                    && Arc::ptr_eq(&old.index.landmarks, &index.landmarks)).map_or(ticket, |old| old.display_ticket);
-                // Even verified display reuse receives a fresh activation ticket.
-                *cache = Some(RailIndex { ticket, display_ticket, index: Arc::new(index.clone()) });
-            }
-            let active = self.active.as_ref().filter(|(t, _)| *t == ticket)
-                .map_or(history_rail::ActiveEntry::Pending, |(_, active)| active.clone());
-            (active, browser.pending() && !browser.is_complete_mode())
-        } else if browser.is_complete_mode() && browser.completed_read_ticket() == Some(cache.as_ref()?.ticket) {
-            // The same selected document remains displayed while its complete
-            // source is re-certified. The cached index serves the rail alone.
-            (history_rail::ActiveEntry::SourcePending, true)
-        } else { return None; };
+        if index.landmarks.len() < 2 { cache.take(); return None; }
+        if cache.as_ref().is_none_or(|old| old.ticket != ticket || !Arc::ptr_eq(&old.index.landmarks, &index.landmarks)) {
+            let display_ticket = cache.as_ref().filter(|old| old.ticket == ticket || (browser.last_complete_reused()
+                && Arc::ptr_eq(&old.index.landmarks, &index.landmarks))).map_or(ticket, |old| old.display_ticket);
+            *cache = Some(RailIndex { ticket, display_ticket, index: Arc::new(index.clone()) });
+        }
+        let active = if source_pending { history_rail::ActiveEntry::SourcePending } else {
+            self.active.as_ref().filter(|(t, _)| *t == ticket)
+                .map_or(history_rail::ActiveEntry::Pending, |(_, active)| active.clone())
+        };
+        let busy = source_pending || (browser.pending() && !browser.is_complete_mode());
         let RailIndex { ticket, display_ticket, index } = cache.as_ref()?;
         Some(history_rail::Projection { selection, ticket: *ticket, display_ticket: *display_ticket,
             index: index.clone(), active, busy, jump: self.jump.clone() })
@@ -156,11 +161,11 @@ impl Workspace {
             // A stale layout/scroll sample is distinct from a measured viewport
             // without an anchor. Wait for measurement when SDK rows exist.
             let has_sdk_rows = self.chat.history().is_some_and(|history| history.entries().iter().any(|entry|
-                matches!(&entry.id, EntryId::Sdk(_)) && (matches!(entry.role, Role::User | Role::Compaction)
+                matches!(&entry.id, EntryId::Sdk(_)) && (entry.role == Role::User
                     || !entry.text.is_empty() || history.thinking_summary(&entry.id).is_some()
                     || history.assistant_error(&entry.id).is_some()
                     || history.tool_activity_groups().iter().any(|group| group.assistant_id == entry.id))));
-            if has_sdk_rows && view.history_reading_measurement(&route).is_none() { return false; }
+            if has_sdk_rows && !view.history_layout_measured(&route) { return false; }
             // An empty/status-only measured viewport has no SDK row to preserve.
             // Spend the same one-shot source refresh on Latest without inventing
             // a user anchor or a bottom-follow intent. Keep its existing offset.
@@ -176,10 +181,10 @@ impl Workspace {
         true
     }
 
-    fn jump_from_rail(&mut self, intent: history_rail::Jump, view: &MainView) -> Result<u64, &'static str> {
+    fn jump_from_rail(&mut self, intent: history_rail::Jump, view: &MainView) -> Result<bool, &'static str> {
         let selection = self.chat.selection_revision();
         let route = self.chat.route().ok_or("no history route")?.to_owned();
-        let browser = self.chat.history().filter(|b| b.loaded()).ok_or("no history page")?;
+        let browser = self.chat.history().filter(|b| b.loaded() || b.has_early_index()).ok_or("no history page")?;
         if self.history_navigation.selection != Some(selection)
             || intent.selection != selection || browser.index_ticket() != Some(intent.ticket)
             || (browser.pending() && !browser.is_complete_mode()) || self.placement.is_some()
@@ -189,17 +194,25 @@ impl Workspace {
         }
         let viewport = view.history_viewport(&route).ok_or("history viewport missing")?;
         let complete = browser.is_complete_mode();
-        let entry_id = intent.entry_id;
+        let wait_for_body = complete && !browser.loaded() && !browser.context_user_anchor(&intent.entry_id);
+        if wait_for_body && !browser.pending() { return Err("history target unavailable"); }
         self.reading.cancel_restore(&mut self.chat);
+        if wait_for_body {
+            // The complete index is ready before the body. Keep only the last
+            // explicit click, under its original ticket and reading gesture.
+            *self.history_navigation.jump.borrow_mut() = Some(intent);
+            return Ok(false);
+        }
+        let entry_id = intent.entry_id;
         if complete {
             self.placement = Some(PageFlight { route, selection, viewport: Some(viewport),
                 placement: HistoryPlacement::Jump { entry_id }, guard: PageGuard::Jump(intent.gesture) });
-            return Ok(intent.ticket);
+            return Ok(true);
         }
         let ticket = self.chat.read_history(HistoryAction::Jump { entry_id: entry_id.clone() }, Some(&entry_id))?;
         self.page.insert(ticket, PageFlight { route, selection, viewport: Some(viewport),
             placement: HistoryPlacement::Jump { entry_id }, guard: PageGuard::Jump(intent.gesture) });
-        Ok(ticket)
+        Ok(true)
     }
 
     /// Called by the existing owner pump. Only a consumed user event can
@@ -215,8 +228,8 @@ impl Workspace {
         }
         let jump = self.history_navigation.jump.borrow_mut().take();
         if let Some(jump) = jump && allowed && self.active && window.is_window_active()
-            && self.jump_from_rail(jump, view).is_ok() {
-            return true;
+            && let Ok(placed) = self.jump_from_rail(jump, view) {
+            return changed || placed;
         }
         let route = self.chat.route();
         let browser = self.chat.history();
@@ -285,4 +298,8 @@ impl Workspace {
 
     pub(super) fn reset_history_navigation(&mut self) { self.history_navigation = HistoryNavigation::default(); }
 }
+
+#[cfg(test)]
+#[path = "history_tests.rs"]
+mod history_tests;
 

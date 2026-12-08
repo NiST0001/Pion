@@ -11,6 +11,8 @@ import { AGENT_METHODS, parseAgentRequest } from '../../../../src/shared/desktop
 import { AGENT_READ_ONLY_METHODS } from '../../../../src/host/agent-read-only'
 import { historyPublications } from '../../../../src/host/native/conversation/history-transfer'
 import type { NativeHistoryReader, NativeHistorySource, NativeHistorySourceSnapshot } from '../../../../src/host/native/conversation/history-reader'
+import type { NativeHistoryPageResponse } from '../../../../src/shared/desktop-protocol/native-history'
+import type { NativeP4SessionMutationReceipt } from '../../../../src/shared/desktop-protocol/native-p4-sessions'
 
 const reader = vi.hoisted(() => ({ construct: vi.fn(), page: vi.fn(), index: vi.fn(), selectSdkSource: vi.fn(), retire: vi.fn(), shutdown: vi.fn() }))
 vi.mock('../../../../src/host/native/conversation/history-reader', () => ({ NativeHistoryReader: class {
@@ -30,6 +32,7 @@ const services: AgentService[] = []
 const target = { cwd: '/exact/worktree', sessionPath: '/exact/sdk/sessions/session.jsonl', sessionId: 'real-session', selectionRevision: 7 }
 const pageParams = { target, before: 4, limit: 2, sourceRevision: 'opaque-source' }
 const indexParams = { target, sourceRevision: null }
+const pinnedIndex = { target, sourceRevision: 'opaque-source', snapshotId: 'history-12345678-1234-1234-1234-123456789abc' }
 const deferred = <T>() => {
   let resolve!: (value: T) => void
   const promise = new Promise<T>(accept => { resolve = accept })
@@ -57,6 +60,8 @@ it('strictly validates history parameters while preserving ordinary G1 methods',
   const frame = (method: string, params: unknown) => JSON.stringify({ kind: 'request', id: 1, method, params })
   expect(parseAgentRequest(frame('session.history.page', pageParams)).params).toEqual(pageParams)
   expect(parseAgentRequest(frame('session.history.index', indexParams)).params).toEqual(indexParams)
+  expect(parseAgentRequest(frame('session.history.index', pinnedIndex)).params).toEqual(pinnedIndex)
+  expect(() => parseAgentRequest(frame('session.history.index', { ...pinnedIndex, sourceRevision: null }))).toThrow()
   expect(() => parseAgentRequest(frame('session.history.page', { ...pageParams, limit: 201 }))).toThrow()
   expect(() => parseAgentRequest(frame('session.history.index', { ...indexParams, backendId: 'forged' }))).toThrow()
   expect(() => parseAgentRequest(frame('session.history.index', { ...indexParams, target: { ...target, selectionRevision: 0 } }))).toThrow()
@@ -84,6 +89,8 @@ it('lazily binds the fixed root and forwards the exact target/page/index without
   expect(reader.construct).toHaveBeenCalledWith(expect.stringMatching(/\/fixed-sdk$/))
   expect(reader.page).toHaveBeenCalledWith(pageParams, expect.any(Function), undefined)
   expect(reader.index).toHaveBeenCalledWith(indexParams, expect.any(Function))
+  await expect(service.request({ kind: 'request', id: 5, method: 'session.history.index', params: pinnedIndex })).resolves.toBe(indexResult)
+  expect(reader.index).toHaveBeenLastCalledWith(pinnedIndex, reader.index.mock.calls[0]![1])
   await expect(lstat(paths.nodeExecutable)).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
@@ -99,15 +106,23 @@ it('keeps one selected guard across complete chunks and forwards it before SDK o
     for (const id of [2, 3]) await service.request({ kind: 'request', id, method: 'session.history.page', params })
     const guard = reader.page.mock.calls[0]![1] as () => void
     expect(reader.page.mock.calls[1]![1]).toBe(guard)
+    reader.index.mockResolvedValue({})
+    await service.request({ kind: 'request', id: 4, method: 'session.history.index', params: pinnedIndex })
+    expect(reader.index).toHaveBeenCalledWith(pinnedIndex, guard)
     expect(() => guard()).not.toThrow()
     const readSource = reader.construct.mock.calls[0]![1] as (path: string, check: () => void) => Promise<unknown>
     await expect(readSource(target.sessionPath, guard)).resolves.toBe(snapshot)
     expect(source).toHaveBeenCalledWith(target.sessionPath, guard)
-    await service.request({ kind: 'request', id: 4, method: 'conversation.select',
+    await service.request({ kind: 'request', id: 5, method: 'conversation.select',
       params: { target: { ...target, selectionRevision: target.selectionRevision + 1 } } })
     expect(() => guard()).toThrow()
-    await expect(service.request({ kind: 'request', id: 5, method: 'session.history.page', params })).rejects.toThrow()
+    await expect(service.request({ kind: 'request', id: 6, method: 'session.history.page', params })).rejects.toThrow()
+    await expect(service.request({ kind: 'request', id: 7, method: 'session.history.index', params: pinnedIndex })).rejects.toThrow()
     expect(reader.page).toHaveBeenCalledTimes(2)
+    expect(reader.index).toHaveBeenCalledTimes(1)
+    await service.request({ kind: 'request', id: 8, method: 'session.history.index', params: indexParams })
+    expect(reader.index).toHaveBeenCalledTimes(2) // legacy owner-scoped text read
+    expect(reader.index.mock.calls[1]![1]).not.toBe(guard)
   } finally { source.mockRestore() }
 })
 
@@ -118,10 +133,129 @@ async function useActualReader() {
   reader.construct.mockImplementation((root: string, source: NativeHistorySource) => { actual = new ActualReader(root, source) })
   reader.selectSdkSource.mockImplementation((...args: Parameters<NativeHistoryReader['selectSdkSource']>) => actual.selectSdkSource(...args))
   reader.page.mockImplementation((...args: Parameters<NativeHistoryReader['page']>) => actual.page(...args))
+  reader.index.mockImplementation((...args: Parameters<NativeHistoryReader['index']>) => actual.index(...args))
   reader.retire.mockImplementation(() => actual.retire())
   reader.shutdown.mockImplementation(() => actual.shutdown())
   return () => actual
 }
+
+async function frozenHistory() {
+  const getReader = await useActualReader()
+  const { service } = await fixture(false)
+  const branch = Object.freeze(['root', 'leaf'].map<NativeHistorySourceSnapshot['branch'][number]>((id, i) => ({
+    type: 'message', id, parentId: i ? 'root' : null, timestamp: '2026-01-01T00:00:00.000Z',
+    message: { role: 'user', content: id, timestamp: 1 + i }
+  })))
+  const source = vi.spyOn(AgentBridge.prototype, 'getSessionHistorySnapshot').mockResolvedValue(Object.freeze({
+    sessionId: target.sessionId, entries: branch, branch, contextEntries: Object.freeze(branch.slice(-1)),
+    leafId: 'leaf', sourceRevision: 'private-frozen', immutableEntries: true
+  }))
+  let id = 0
+  const request = (method: Parameters<AgentService['request']>[0]['method'], params: unknown) =>
+    service.request({ kind: 'request', id: ++id, method, params })
+  const viewEpoch = 1
+  const select = (scope = target) => request('conversation.select', { target: scope, viewEpoch })
+  await expect(select()).resolves.toMatchObject({ phase: 'accepted' })
+  const context = await request('session.history.page', { target, before: null, limit: null, sourceRevision: null,
+    context: true, transfer: { snapshotId: null, offset: 0, baseRevision: null } }) as NativeHistoryPageResponse
+  expect(context).toMatchObject({ context: true, transfer: { total: 2, done: false }, page: { entries: [{ id: 'leaf' }] } })
+  const { sourceRevision, transfer } = context
+  const pinned = { target, sourceRevision, snapshotId: transfer!.snapshotId }
+
+  // Hold projection inside the actual reader after Context has pinned the branch.
+  const actual = getReader() as unknown as Record<'contextById' | 'fingerprints', (...args: unknown[]) => Promise<unknown>>
+  const hold = (step: keyof typeof actual) => {
+    const entered = deferred<void>(), release = deferred<void>()
+    const original = actual[step].bind(actual)
+    vi.spyOn(actual, step).mockImplementationOnce(async (...args) => {
+      entered.resolve()
+      await release.promise
+      return original(...args)
+    })
+    return { entered: entered.promise, release: release.resolve }
+  }
+  const heldIndex = hold('contextById'), heldBody = hold('fingerprints')
+  const index = request('session.history.index', pinned)
+  const readBody = (offset: number, limit: number | null) => request('session.history.page', { target, before: null, limit, sourceRevision,
+    transfer: { snapshotId: pinned.snapshotId, offset, baseRevision: null } }) as Promise<NativeHistoryPageResponse>
+  const body = readBody(0, 1)
+  const reached = (entered: Promise<void>, work: Promise<unknown>) => Promise.race([entered,
+    work.then(() => { throw new Error('History settled before the held projection') })])
+  const drain = () => { heldIndex.release(); heldBody.release(); return Promise.allSettled([index, body]) }
+  try { await Promise.all([reached(heldIndex.entered, index), reached(heldBody.entered, body)]) }
+  catch (error) { await drain(); throw error }
+  return { service, request, select, viewEpoch, context, pinned, index, readBody, body, heldIndex, heldBody, drain, source }
+}
+
+it.each(['accepted', 'preparation-failed'] as const)('keeps the frozen index and body live across an explicit Stop (%s)', async outcome => {
+  const h = await frozenHistory()
+  const state = vi.spyOn(AgentBridge.prototype, 'getNativeConversationState').mockResolvedValue({
+    sessionId: target.sessionId, sessionFile: target.sessionPath, isStreaming: true, messageCount: 2,
+    liveState: { backendId: 'offline-backend', cwd: target.cwd, sessionPath: target.sessionPath, revision: 1, events: [] }
+  })
+  if (outcome === 'preparation-failed') state.mockRejectedValueOnce(new Error('Fixture state read failed'))
+  const abort = vi.spyOn(AgentBridge.prototype, 'abortNativeConversation').mockResolvedValue(undefined)
+  try {
+    await expect(h.request('conversation.abort', { target })).resolves.toMatchObject(outcome === 'accepted'
+      ? { target, phase: 'accepted' } : { target, phase: 'not-sent', errorCode: outcome })
+    expect(state).toHaveBeenCalledExactlyOnceWith(target)
+    if (outcome === 'accepted') expect(abort).toHaveBeenCalledExactlyOnceWith(target, 'offline-backend')
+    else expect(abort).not.toHaveBeenCalled()
+    expect(() => historyPublications.get(h.context)!.current()).not.toThrow()
+    h.heldIndex.release()
+    const index = await h.index as object
+    expect(index).toMatchObject({ target, sourceRevision: h.pinned.sourceRevision, index: { leafId: 'leaf', totalEntries: 2,
+      landmarks: [{ entryId: 'root' }, { entryId: 'leaf' }] } })
+    const indexPublication = historyPublications.get(index)!
+    expect(indexPublication).not.toBe(historyPublications.get(h.context))
+    h.heldBody.release()
+    const body = await h.body
+    expect(body).toMatchObject({ target, sourceRevision: h.pinned.sourceRevision,
+      transfer: { snapshotId: h.pinned.snapshotId, next: 1, total: 2, done: false }, page: { entries: [{ id: 'root' }] } })
+    const last = await h.readBody(body.transfer!.next, null)
+    expect(last).toMatchObject({ target, sourceRevision: h.pinned.sourceRevision,
+      transfer: { snapshotId: h.pinned.snapshotId, next: 2, total: 2, done: true }, page: { entries: [{ id: 'leaf' }] } })
+    expect(() => indexPublication.current()).not.toThrow()
+    const bodyPublication = historyPublications.get(last)!
+    bodyPublication.publishedLast()
+    expect(bodyPublication.reusable()).toBe(true)
+    const guard = reader.page.mock.calls[0]![1]
+    expect(reader.index.mock.calls[0]![1]).toBe(guard)
+    expect(reader.page.mock.calls.map(call => call[1])).toEqual([guard, guard, guard])
+    expect(h.source).toHaveBeenCalledOnce()
+  } finally { await h.drain() }
+})
+
+it.each(['A → B → A', 'effect.take', 'document close'] as const)('rejects late frozen index and body after %s', async retirement => {
+  const h = await frozenHistory()
+  try {
+    if (retirement === 'A → B → A') {
+      await expect(h.select({ ...target, sessionPath: '/exact/sdk/sessions/b.jsonl', sessionId: 'b',
+        selectionRevision: target.selectionRevision + 1 })).resolves.toMatchObject({ phase: 'accepted' })
+      await expect(h.select({ ...target, selectionRevision: target.selectionRevision + 2 })).resolves.toMatchObject({ phase: 'accepted' })
+    } else if (retirement === 'effect.take') {
+      // Stub the Bridge's deletion receipt only; the real effect path adopts the empty draft.
+      vi.spyOn(AgentBridge.prototype, 'listSessions').mockResolvedValue([{ projectCwd: target.cwd, path: target.sessionPath,
+        id: target.sessionId, timestamp: '2026-01-01T00:00:00.000Z', mtime: 0, messageCount: 2, preview: '' }])
+      vi.spyOn(AgentBridge.prototype, 'captureNativeSessionIntent').mockImplementation((_target, _owner, guard) => {
+        guard()
+        return { forkPoints: vi.fn(), rename: vi.fn(), mutate: async (_operation, _intent, hooks) => {
+          hooks.beforeMutation(); hooks.committed(); hooks.newDraft?.(target.cwd); hooks.completed()
+        } }
+      })
+      const selection = { selectionEpoch: h.viewEpoch, selectionIntent: target.selectionRevision }
+      const { payload } = await h.request('business.request', { domain: 'sessions', operation: 'delete', target, intentRevision: 1,
+        args: { ...selection, confirmed: true } }) as { payload: NativeP4SessionMutationReceipt }
+      expect(payload).toMatchObject({ phase: 'accepted', effect: { kind: 'new-draft' } })
+      const { effectId, adoptedTarget } = payload.effect!
+      await expect(h.request('business.request', { domain: 'sessions', operation: 'effect.take', target, intentRevision: 2,
+        args: { ...selection, effectId, target: adoptedTarget, viewEpoch: h.viewEpoch, rootEmpty: true, draftRevision: 0 } }))
+        .resolves.toMatchObject({ payload: { phase: 'taken', target: adoptedTarget } })
+    } else h.service.notifyNativeDocumentClosed()
+    expect(() => historyPublications.get(h.context)!.current()).toThrow()
+    expect((await h.drain()).map(result => result.status)).toEqual(['rejected', 'rejected'])
+  } finally { await h.drain() }
+})
 
 it('releases the actual SDK tree and baseline on A → empty draft → delete A, and keeps B warm when deleting other A', async () => {
   const getReader = await useActualReader()

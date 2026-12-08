@@ -41,6 +41,22 @@ describe('native history parameter schema (unregistered)', () => {
     }
   })
 
+  it('accepts an optional index snapshot UUID only with a non-null source revision', () => {
+    const snapshotId = 'history-12345678-1234-1234-1234-123456789abc'
+    const frozen = { target, sourceRevision: 'opaque receipt', snapshotId }
+    expect(parseIndex(frozen)).toEqual(frozen)
+    expect(parseIndex({ ...frozen, cursor: 10, limit: 20 })).toEqual({ ...frozen, cursor: 10, limit: 20 })
+    expect(parseIndex({ target, sourceRevision: null })).not.toHaveProperty('snapshotId')
+    expect(() => parseIndex({ ...frozen, sourceRevision: null })).toThrow()
+    for (const snapshotId of [null, '', 1, [], {}, 'sdk-id', 'history-'.padEnd(44, '0'),
+      frozen.snapshotId.toUpperCase(), `${frozen.snapshotId}\n`, `${frozen.snapshotId}\0`, `${frozen.snapshotId}a`]) {
+      expect(() => parseIndex({ ...frozen, snapshotId })).toThrow()
+    }
+    expect(() => parsePage({ ...page, sourceRevision: frozen.sourceRevision, snapshotId })).toThrow()
+    expect(() => parseNativeHistoryParams('session.history.index', JSON.stringify(frozen)
+      .replace('"snapshotId":', `"snapshotId":"${snapshotId}","snapshotId":`))).toThrow()
+  })
+
   it('accepts fresh exact anchors alongside live probes and rejects pinned or positional anchors', () => {
     for (const anchorEntryId of ['sdk-entry', 'x'.repeat(512)]) {
       const anchored = { ...page, anchorEntryId, liveProbes: ['sdk:entry', 'input:message'] }

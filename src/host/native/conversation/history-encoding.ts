@@ -1,12 +1,12 @@
-import type { NativeHistoryPageResponse } from '../../../shared/desktop-protocol/native-history'
+import type { NativeHistoryIndexResponse, NativeHistoryPageResponse } from '../../../shared/desktop-protocol/native-history'
 import { NATIVE_TOOL_IMAGES } from '../../../shared/desktop-protocol/native-tool-images'
 import { NATIVE_USER_IMAGES, NATIVE_USER_IMAGE_LIMITS } from '../../../shared/desktop-protocol/native-user-images'
 import { NATIVE_FILE_CHANGE } from '../../../shared/desktop-protocol/native-file-change'
 import { NATIVE_TOOL_OUTPUT, NATIVE_TOOL_SUMMARY } from '../../../shared/desktop-protocol/native-tool-summary'
 import type { WireEntry } from '../../../shared/types'
-import { NATIVE_DISPLAY_METADATA_BYTES, NATIVE_DISPLAY_NODES, projectHistoryRow } from './display-payload'
+import { nativeDisplayPayload, NATIVE_DISPLAY_METADATA_BYTES, NATIVE_DISPLAY_NODES, projectHistoryRow } from './display-payload'
 import { FILE_CHANGE_WIRE_BYTES, fileChangeForToolResult } from './history-file-changes'
-import { encodedHistoryPages } from './history-transfer'
+import { encodedHistoryIndexes, encodedHistoryPages } from './history-transfer'
 import { historyImages } from './history-user-images'
 import type { historyToolSummary } from './tool-summary'
 
@@ -140,6 +140,15 @@ export function registerEncodedHistoryPage(response: NativeHistoryPageResponse, 
   }
   encodedHistoryPages.set(response, { plain: json, withImages, last: response.transfer?.done === true })
   return !capture || withImages !== undefined
+}
+
+/** Charge the same G1 metadata projection (including the envelope). Keep the
+ * admitted JSON for the pipe to wrap with its actual request ID. */
+export function registerEncodedHistoryIndex(response: NativeHistoryIndexResponse): void {
+  const projected = nativeDisplayPayload({ kind: 'response', id: Number.MAX_SAFE_INTEGER, ok: true, value: response }) as { value: unknown }
+  const plain = JSON.stringify(projected.value)
+  if (bytes(plain) + envelopeBytes > frameBytes - 16 * 1024) throw new Error('Native history index frame budget exceeded')
+  encodedHistoryIndexes.set(response, { plain })
 }
 
 /** A private record of a Reader projection; the pipe supplies the dispatch ID

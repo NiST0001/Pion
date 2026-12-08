@@ -1,5 +1,7 @@
 # GPUI 会话首显：Pi 当前上下文先显示
 
+> 本页为 `534bd0b` 所属快照。用户后续要求移除摘要展示，并批准同源轻索引先行；当前行为见[跳转条接续](gpui-early-history-rail.md)，下述旧收据保原范围。
+
 用户已授权 #33：普通交互会话先显示 Pi 当前上下文，完整分支在后台补齐。用户已验收 Oneiron 顶栏白线，保持原 3003 下沿直边窄带 W 调整；本轮无新视觉改动。此前[顶栏与 Pi 对照](gpui-topbar-line-pi-open-comparison.md)的像素失败收据与[大会话切换](gpui-large-history-switch-performance.md)的旧性能收据各守原范围。
 
 ## Node 取源与传输

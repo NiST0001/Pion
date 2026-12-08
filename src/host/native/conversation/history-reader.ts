@@ -13,10 +13,9 @@ import { parseNativeHistoryParams } from '../../../shared/desktop-protocol/nativ
 import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
 import { historyLiveEvidence, scanHistoryLiveEvidence, type HistoryLiveIndex } from './history-live-evidence'
 import { HistoryPublication, historyPublications, scanHistoryFingerprints, scanHistoryPrefix, scopedHistoryGuards } from './history-transfer'
-import { encodeHistoryRow, historyFrameBudget, NATIVE_HISTORY_RESPONSE_BYTES, registerEncodedHistoryPage, type EncodedHistoryRow } from './history-encoding'
+import { encodeHistoryRow, historyFrameBudget, NATIVE_HISTORY_RESPONSE_BYTES, registerEncodedHistoryIndex, registerEncodedHistoryPage, type EncodedHistoryRow } from './history-encoding'
 import { scanHistoryBranch, type HistoryAncestry } from './history-branch'
 import { batchHistory, historyCheckpoint, historyTurn, type HistoryCheckpoint } from './history-work'
-import { nativeDisplayPayload } from './display-payload'
 import { assistantErrorKind, historyAssistantErrors } from './assistant-error'
 import { attachHistoryUserImages, scanHistoryImageBlock, type HistoryImageSource, type HistoryJpegEncoder } from './history-user-images'
 import type { HistoryAssistantImagePrivacy } from './history-tool-images'
@@ -26,7 +25,7 @@ import type {
   NativeHistoryIndexParams, NativeHistoryIndexResponse, NativeHistoryPageParams,
   NativeHistoryPageResponse, NativeHistoryResponses, NativeHistoryTarget
 } from '../../../shared/desktop-protocol/native-history'
-import type { HistoryLandmark, WireContentPart, WireEntry, WireMessage, WireTextPart } from '../../../shared/types'
+import type { HistoryLandmark, WireContentPart, WireEntry, WireMessage } from '../../../shared/types'
 import { captureSnapshotThinkingSummary } from '../../../shared/responses-display-summary'
 
 export type { NativeHistoryPageParams, NativeHistoryPageResponse, NativeHistoryIndexParams, NativeHistoryIndexResponse }
@@ -86,26 +85,18 @@ function verifiedEntries(bytes: Buffer, target: NativeHistoryTarget,
   return entries as unknown as FileEntry[]
 }
 
-const summaryEntry = (entry: SessionEntry) => entry.type === 'compaction' || entry.type === 'branch_summary'
 const historySlot = ({ type, id, parentId, timestamp }: SessionEntry): WireEntry => ({ type, id, parentId, timestamp })
+const widget = (payload: object) => 'widgetKey' in payload || 'widgetLines' in payload
+const redacted = (payload: object) => 'redacted' in payload && payload.redacted === true
 
-function visible(entry: SessionEntry, timing?: TurnTiming | null, displaySummary = false, showContextSummary = false,
-  context = false): WireEntry {
-  // Every physical branch slot survives projection; opaque payloads stay local.
+function visible(entry: SessionEntry, timing?: TurnTiming | null, displaySummary = false, context = false): WireEntry {
+  // Every physical branch slot survives projection. Compaction and branch
+  // summaries remain typed boundaries, with their bodies kept in the SDK.
   const slot = historySlot(entry)
-  if (summaryEntry(entry)) {
-    if (!showContextSummary || privateToolDisplay(entry) || ('redacted' in entry && entry.redacted === true)) return slot
-    if (typeof entry.summary !== 'string') return { ...slot, type: '_pion_omitted' }
-    if (entry.type === 'branch_summary') return { ...slot, summary: entry.summary }
-    if (!identity(entry.firstKeptEntryId) || !Number.isSafeInteger(entry.tokensBefore) || entry.tokensBefore < 0) {
-      return { ...slot, type: '_pion_omitted' }
-    }
-    return { ...slot, summary: entry.summary, firstKeptEntryId: entry.firstKeptEntryId, tokensBefore: entry.tokensBefore }
-  }
   if (entry.type !== 'message') return slot
   const original = entry.message
   // Check the original before ComputerUse sanitization drops private markers.
-  if ('widgetKey' in original || 'widgetLines' in original || ('redacted' in original && original.redacted === true)
+  if (widget(original) || redacted(original)
     || (context && original.role === 'toolResult' && (privateToolDisplay(original) || privateToolDisplay(original.details)))) return slot
   const message = stripComputerUseAgentImages(original)
   if (message.role !== 'user' && message.role !== 'assistant' && message.role !== 'toolResult') return slot
@@ -119,9 +110,9 @@ function visible(entry: SessionEntry, timing?: TurnTiming | null, displaySummary
   else if (Array.isArray(message.content)) {
     for (const part of message.content) {
       if (!record(part) || !text(part.type)) return fail()
-      if ('widgetKey' in part || 'widgetLines' in part) return slot
-      if (context && original.role === 'toolResult' && (part.redacted === true || privateToolDisplay(part))) return slot
-      if (part.redacted === true) continue
+      if (widget(part)) return slot
+      if (context && original.role === 'toolResult' && (redacted(part) || privateToolDisplay(part))) return slot
+      if (redacted(part)) continue
       if (part.type === 'text') {
         if (typeof part.text !== 'string') return fail()
         if (showText) {
@@ -154,23 +145,36 @@ function visible(entry: SessionEntry, timing?: TurnTiming | null, displaySummary
   }
   return { ...slot, message: projected }
 }
-function messageSnippet(entry: WireEntry): string {
-  let snippet = ''
-  const parts = (entry.message?.content ?? []) as WireTextPart[]
-  for (const [index, part] of parts.entries()) {
-    if (index) {
-      if (snippet.length === 160) break
-      snippet += '\n'
-    }
-    for (const point of part.text ?? '') {
-      if (snippet.length + point.length > 160) return snippet
+function userSnippet(message: { content: unknown }): string {
+  // Same user-text privacy as visible(), without projecting rows, media or
+  // tool/ComputerUse payloads. A late widget part hides the whole message.
+  if (widget(message) || redacted(message)) return ''
+  let snippet = '', hasText = false, full = false
+  const append = (value: string) => {
+    if (full || snippet.length === 160) return
+    if (hasText) snippet += '\n'
+    hasText = true
+    for (const point of value) {
+      if (snippet.length + point.length > 160) { full = true; break }
       snippet += point === '\0' ? '\uFFFD' : point
     }
   }
+  const content = message.content
+  if (typeof content === 'string') append(content)
+  else if (Array.isArray(content)) {
+    for (const part of content) {
+      if (!record(part) || !text(part.type)) return fail()
+      if (widget(part)) return ''
+      if (redacted(part) || part.type !== 'text') continue
+      const value = part.text
+      if (typeof value !== 'string') return fail()
+      append(value)
+    }
+  } else return fail()
   return snippet
 }
 function budget<T>(response: T): T {
-  // Legacy index/task metadata still goes through the generic pipe serializer.
+  // Task metadata still goes through the generic pipe serializer.
   if (Buffer.byteLength(JSON.stringify(response), 'utf8') > NATIVE_HISTORY_RESPONSE_BYTES - 16 * 1024) return fail()
   return response
 }
@@ -183,6 +187,7 @@ interface Snapshot {
   displayEdits?: ReadonlySet<string>
   displayToolIds?: ReadonlySet<string>
   landmarks?: HistoryLandmark[]
+  indexChunkHint?: number
   ancestry?: HistoryAncestry
   tools?: ReadonlyMap<string, HistoryToolLink>
   imageSource?: HistoryImageSource
@@ -235,6 +240,10 @@ function historyGuard(check: () => void, assertSelected?: () => void): () => voi
   return assertSelected ? () => { check(); assertSelected() } : check
 }
 
+function historyIndexGuard(state: { current: boolean }, check: () => void, selected: () => void): () => void {
+  return () => { check(); selected(); if (!state.current) fail() }
+}
+
 const historyKey = (target: NativeConversationTarget) => JSON.stringify([target.cwd, target.sessionPath, target.sessionId, target.selectionRevision])
 
 function readerGuards(life: { retired: boolean; closeUnknown: boolean }) {
@@ -274,7 +283,7 @@ export class NativeHistoryReader {
   private cachedSnapshot: CachedSnapshot | undefined
   private cachedSdkSnapshot?: { source: NativeHistorySourceSnapshot; key: string; snapshot: Snapshot }
   // Undefined is standalone/legacy mode; null is a real choice with no file.
-  private sdkSelectionKey?: string | null
+  private sdkSelection: { key: string | null | undefined; current: boolean } = { key: undefined, current: true }
   private transfer: HistoryTransfer | undefined
   private completion: HistoryCompletion = {}
   private transferRequest?: { key: string }
@@ -288,8 +297,9 @@ export class NativeHistoryReader {
   selectSdkSource(target: NativeConversationTarget | null): void {
     if (!this.source || this.life.retired) return
     const key = target?.sessionPath && target.sessionId ? historyKey(target) : null
-    if (key === this.sdkSelectionKey) return
-    this.sdkSelectionKey = key
+    if (key === this.sdkSelection.key) return
+    this.sdkSelection.current = false
+    this.sdkSelection = { key, current: true }
     if (this.cachedSdkSnapshot?.key !== key) this.cachedSdkSnapshot = undefined
     if (this.transfer?.key !== key) this.transfer = undefined
     this.completion = {}
@@ -297,7 +307,7 @@ export class NativeHistoryReader {
   }
 
   private canKeepSdkSource(key: string): boolean {
-    return this.sdkSelectionKey === undefined || this.sdkSelectionKey === key
+    return this.sdkSelection.key === undefined || this.sdkSelection.key === key
   }
 
   retire(): void {
@@ -433,9 +443,6 @@ export class NativeHistoryReader {
     transfer?: HistoryTransfer, anchor?: number, publicationCheck = check, context = false) {
     const checkpoint = historyCheckpoint(check)
     const branch = context ? snapshot.contextEntries! : await this.displayBranch(snapshot, check, checkpoint)
-    // Pi's preview is already the exact membership and order. The full
-    // archive only exposes boundary text at IDs retained in that context.
-    const contextById = context ? undefined : snapshot.contextById
     const total = branch.length
     const derived = context ? undefined : await this.derive(snapshot, !!images, check, checkpoint)
     const liveIndex = !derived || p.liveProbes === undefined ? undefined : snapshot.liveIndex ?? await batchHistory(
@@ -461,7 +468,7 @@ export class NativeHistoryReader {
     const project = (index: number) => {
       if (!context && transfer?.pendingRow?.index === index) return transfer.pendingRow.row
       const entry = branch[index]!
-      const row = visible(entry, derived?.timings.get(entry.id), true, context || contextById?.get(entry.id) === entry, context)
+      const row = visible(entry, derived?.timings.get(entry.id), true, context)
       const link = derived?.tools.get(entry.id)
       const summary = row.message?.role === 'toolResult' && link ? historyToolSummary(link, p.target.cwd) : undefined
       try {
@@ -613,17 +620,10 @@ export class NativeHistoryReader {
   private async fingerprints(snapshot: Snapshot, mode: MediaMode, check: () => void, checkpoint: HistoryCheckpoint) {
     const kind = mode === 'text' ? 'text' : 'media'
     const branch = await this.displayBranch(snapshot, check, checkpoint)
-    const { positions, timings, tools, imageSource } = await this.derive(snapshot, kind === 'media', check, checkpoint)
+    const { timings, tools, imageSource } = await this.derive(snapshot, kind === 'media', check, checkpoint)
     const cache = snapshot.fingerprints ??= {}
     if (!cache[kind]) {
       const fingerprints = await batchHistory(scanHistoryFingerprints(branch, timings, tools, imageSource), checkpoint)
-      // The same raw boundary can gain or lose its displayed summary when a
-      // later compaction changes membership. Retire any stale reused prefix.
-      for (const entry of snapshot.contextById?.values() ?? []) {
-        const pause = checkpoint(); if (pause) await pause
-        const position = positions.get(entry.id)
-        if (summaryEntry(entry) && position !== undefined && branch[position] === entry) fingerprints[position] += ':context'
-      }
       check()
       cache[kind] ??= fingerprints
     }
@@ -657,33 +657,46 @@ export class NativeHistoryReader {
   index(params: NativeHistoryIndexParams, assertCurrent: () => void): Promise<NativeHistoryResponses['session.history.index']> {
     return this.run(async check => {
       const p = parseNativeHistoryParams('session.history.index', JSON.stringify(params))
-      const snapshot = await this.snapshot(p.target, check)
-      check()
+      const transfer = p.snapshotId === undefined ? undefined : this.transfer
+      if (p.snapshotId !== undefined && (!transfer || transfer.key !== historyKey(p.target)
+        || transfer.id !== p.snapshotId || transfer.snapshot.sourceRevision !== p.sourceRevision)) return fail()
+      // During projection verify the active transfer. After projection the
+      // index only needs its original scope; the body can finish independently.
+      const selected = transfer ? historyIndexGuard(this.sdkSelection, check, transfer.assertCurrent) : check
+      const current = transfer ? () => {
+        selected()
+        if (this.transfer !== transfer) fail()
+      } : check
+      current()
+      const snapshot = transfer?.snapshot ?? await this.snapshot(p.target, current)
+      current()
       if (p.sourceRevision !== null && p.sourceRevision !== snapshot.sourceRevision) {
         return { target: p.target, sourceInvalidated: true as const }
       }
       const landmarks: HistoryLandmark[] = snapshot.landmarks ?? []
-      const checkpoint = historyCheckpoint(check)
+      const checkpoint = historyCheckpoint(current)
       if (!snapshot.landmarks) {
-        const context = await this.contextById(snapshot, check, checkpoint)
+        const context = await this.contextById(snapshot, current, checkpoint)
         for (const [entryIndex, raw] of snapshot.branch.entries()) {
           const pause = checkpoint(); if (pause) await pause
           const entry = context?.get(raw.id) ?? raw
           if (entry.type !== 'message' || entry.message.role !== 'user') continue
-          const projected = visible(entry)
           // Image-only user entries still have real landmarks, with no image data.
+          const snippet = userSnippet(entry.message)
           const timestamp: unknown = entry.message.timestamp
           if (timestamp !== undefined && !clock(timestamp)) return fail()
           landmarks.push({ entryId: entry.id, entryIndex, ordinal: landmarks.length + 1,
-            snippet: messageSnippet(projected), timestamp: entry.timestamp,
+            snippet, timestamp: entry.timestamp,
             ...(timestamp === undefined ? {} : { messageTimestamp: timestamp }) })
         }
       }
-      check()
-      snapshot.landmarks = landmarks
+      current()
+      snapshot.landmarks ??= landmarks
       const start = p.cursor ?? 0
       if (start > landmarks.length) return fail()
-      let end = Math.min(landmarks.length, start + (p.limit ?? 4096))
+      const limit = p.limit ?? 4096
+      let end = Math.min(landmarks.length, start + Math.min(limit, snapshot.indexChunkHint ?? limit))
+      let halved = false
       // Each G1 frame is bounded; the complete private index has no count cap.
       // The index's fixed fields survive projection, so charge only the larger
       // display envelope (snippets share G1 metadata budgets).
@@ -693,16 +706,25 @@ export class NativeHistoryReader {
             totalEntries: snapshot.branch.length, landmarks: landmarks.slice(start, end) },
           indexPage: { start, end, total: landmarks.length } }
         try {
-          budget(nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value: response }))
-          check()
-          return response
+          registerEncodedHistoryIndex(response)
         } catch {
           if (end - start <= 1) return fail()
           end = start + Math.floor((end - start) / 2)
-          check()
+          halved = true
+          current()
           await historyTurn()
-          check()
+          current()
+          continue
         }
+        current()
+        // A short remainder or caller limit alone says nothing about the budget.
+        if (halved) snapshot.indexChunkHint = Math.min(snapshot.indexChunkHint ?? limit, end - start)
+        if (transfer) {
+          const publication = new HistoryPublication()
+          publication.accept(selected)
+          historyPublications.set(response, publication)
+        }
+        return response
       }
     }, assertCurrent)
   }

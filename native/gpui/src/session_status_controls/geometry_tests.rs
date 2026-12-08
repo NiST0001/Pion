@@ -27,7 +27,7 @@ impl Render for Header {
         let actions = self.actions.clone();
         self.buttons.set([None; BUTTONS.len()]);
         let buttons = self.buttons.clone();
-        let controls = row(&self.controls, GENERATION, &Feedback::default(), true, self.forced, false,
+        let controls = row(&self.controls, &[GENERATION; CONTROL_COUNT], &Feedback::default(), true, self.forced, false,
             move |id, action, enabled| {
                 let StatusAction::Session(control, GENERATION) = action else {
                     panic!("unexpected session button action: {action:?}");

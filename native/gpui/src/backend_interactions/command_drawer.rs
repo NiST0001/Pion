@@ -10,6 +10,9 @@ pub(crate) const MODEL_KEYS: &str = "PionModelDrawer";
 pub(super) const MODEL_CARD_RADIUS: f32 = 10.;
 const MODEL_CARD_HEIGHT: f32 = 50.;
 const MODEL_CARD_GAP: f32 = 6.;
+const PICKER_HEADING_HEIGHT: f32 = 28.;
+const PICKER_GAP: f32 = 6.;
+const COMMAND_PADDING: f32 = 8.;
 
 pub(super) fn picker_ink(palette: NativePalette) -> Rgba {
     rgb(if palette == NativePalette::Contrast { palette.colors().text }
@@ -92,6 +95,13 @@ impl CommandDrawer {
 pub(crate) struct PickerSurface;
 
 impl PickerSurface {
+    /// In the fully expanded viewport, the heading precedes the first card
+    /// (or slider). The card itself takes input only inside its prepaint clip.
+    pub(crate) fn first_control_top(window: &Window) -> f32 {
+        [COMMAND_PADDING, PICKER_HEADING_HEIGHT, PICKER_GAP].into_iter()
+            .map(|part| window.pixel_snap(px(part)).as_f32()).sum()
+    }
+
     pub(crate) fn present(panel: &Entity<InteractionPanel>, cx: &App) -> bool {
         panel.read(cx).controls.as_ref().is_some_and(WorkspaceControls::picker_open)
     }
@@ -270,8 +280,8 @@ fn picker(label: &str, palette: NativePalette, choices: AnyElement,
     actions: impl IntoIterator<Item = AnyElement>, slider: Option<SliderPaint>,
 ) -> Div {
     let (title, error) = label.split_once('\n').map_or((label, None), |(title, error)| (title, Some(error)));
-    div().min_w_0().w_full().flex().flex_col().gap(px(6.)).text_color(picker_ink(palette))
-        .child(div().min_w_0().h(px(28.)).flex_none().flex().items_center().gap_2()
+    div().min_w_0().w_full().flex().flex_col().gap(px(PICKER_GAP)).text_color(picker_ink(palette))
+        .child(div().min_w_0().h(px(PICKER_HEADING_HEIGHT)).flex_none().flex().items_center().gap_2()
             .child(div().min_w_0().truncate().text_size(px(16.)).line_height(px(22.))
                 .font_weight(FontWeight::SEMIBOLD).child(title.to_owned()))
             // An invalid explicit parameter uses the spare header width.
@@ -307,7 +317,7 @@ impl Body {
         let heading = |label: String| div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(label);
         let row = |buttons: Vec<AnyElement>| div().min_w_0().flex().flex_wrap().gap_2().children(buttons);
         // The host supplies the glass and the native scroll viewport.
-        let mut body = div().w_full().min_w_0().flex().flex_col().gap_2().p_2()
+        let mut body = div().w_full().min_w_0().flex().flex_col().gap_2().p(px(COMMAND_PADDING))
             .text_size(px(12.)).text_color(rgb(c.text));
         if !history_recovery.is_empty() {
             body = body.child(div().id("backend-history-recovery").min_w_0().flex().flex_col().gap_1()

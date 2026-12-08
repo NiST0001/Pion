@@ -143,22 +143,25 @@ impl HistoryReadPort {
     /// Dropping this future after enqueue only abandons delivery. A committed
     /// page holds its pending slot until the guardian sees the real reply.
     pub async fn read_page(&self,params:Value)->Result<HistoryReadResponse,&'static str> {
-        self.queue_page(params,None).await
+        self.queue_read(AgentMethod::HistoryPage,params,None).await
     }
     /// Check the root's display retirement up to guardian admission. Once
     /// admitted, keep awaiting the original G1 reply even after retirement.
     pub async fn read_page_until_retired(&self,params:Value,retired:Arc<AtomicBool>)->Result<HistoryReadResponse,&'static str> {
-        self.queue_page(params,Some(retired)).await
+        self.queue_read(AgentMethod::HistoryPage,params,Some(retired)).await
     }
-    async fn queue_page(&self,params:Value,retired:Option<Arc<AtomicBool>>)->Result<HistoryReadResponse,&'static str> {
+    pub async fn read_index_until_retired(&self,params:Value,retired:Arc<AtomicBool>)->Result<HistoryReadResponse,&'static str> {
+        self.queue_read(AgentMethod::HistoryIndex,params,Some(retired)).await
+    }
+    async fn queue_read(&self,method:AgentMethod,params:Value,retired:Option<Arc<AtomicBool>>)->Result<HistoryReadResponse,&'static str> {
         let rx={
             let lane=self.lane.upgrade().ok_or("owner client unavailable")?;
             if lane.closing.load(Ordering::SeqCst) {return Err("connection retiring");}
-            validate_request(self.mode,AgentMethod::HistoryPage,&params)?;
+            validate_request(self.mode,method,&params)?;
             if history_retired(retired.as_deref()) {return Err("history read retired");}
-            let slot=PendingSlot::reserve(&lane.pending,AgentMethod::HistoryPage)?;
+            let slot=PendingSlot::reserve(&lane.pending,method)?;
             let (tx,rx)=async_util::unbounded();
-            lane.enqueue(CommandEntry::History {params,retired,reply:PrivateHistoryReply {tx,slot}})?;
+            lane.enqueue(CommandEntry::History {params,retired,reply:PrivateHistoryReply {method,tx,slot}})?;
             rx
         };
         rx.recv().await.map_err(|_|"history response unverified")?
@@ -170,14 +173,14 @@ fn history_retired(retired:Option<&AtomicBool>)->bool {
 // Session needs a nonzero ticket. The private reply belongs to the real G1 ID;
 // this fixed placeholder stays within the guardian.
 const HISTORY_WIRE_TICKET:u64=u64::MAX;
-struct PrivateHistoryReply {tx:Sender<Result<HistoryReadResponse,&'static str>>,slot:PendingSlot}
+struct PrivateHistoryReply {method:AgentMethod,tx:Sender<Result<HistoryReadResponse,&'static str>>,slot:PendingSlot}
 impl PrivateHistoryReply {
     fn admit(mut self,wire:&mut Session,params:Value,retired:Option<&AtomicBool>)->Option<(u64,Vec<u8>,Self)> {
         if history_retired(retired) {
             self.settle(Err("history read retired"));
             return None;
         }
-        match wire.read(AgentMethod::HistoryPage,params,HISTORY_WIRE_TICKET) {
+        match wire.read(self.method,params,HISTORY_WIRE_TICKET) {
             Ok((id,frame))=>{self.slot.commit();Some((id,frame,self))},
             Err(code)=>{self.settle(Err(code));None},
         }
@@ -185,7 +188,7 @@ impl PrivateHistoryReply {
     // Moving the sole sender makes this async_util mailbox single-shot. Release
     // before waking the worker so the next page sees the returned budget slot.
     fn settle(self,result:Result<HistoryReadResponse,&'static str>) {
-        let Self {tx,mut slot}=self;
+        let Self {tx,mut slot,..}=self;
         slot.release_on_drop=true;drop(slot);
         let _=tx.try_send(result);
     }
@@ -591,7 +594,7 @@ fn supervise(child:&mut Child,epoch:u64,pid:u32,commands:Receiver<CommandEntry>,
                 Ok(Incoming::Stopped)=>{stopped=true;writer_tx.take();},
                 Ok(Incoming::Response(response))=>{
                     if let Some(reply)=history_pending.remove(&response.id) {
-                        if response.connection_epoch!=epoch || response.method!=AgentMethod::HistoryPage
+                        if response.connection_epoch!=epoch || response.method!=reply.method
                             || response.ticket!=HISTORY_WIRE_TICKET {bad=true;continue;}
                         reply.settle(Ok(HistoryReadResponse {connection_epoch:response.connection_epoch,
                             id:response.id,result:response.result}));

@@ -89,7 +89,7 @@ impl Workspace {
         exposed && window.is_visible() && window.is_window_active() && !cx.has_active_drag()
             && self.active && self.chat.workbench_source(source, revision)
             && self.pending_jump.is_none() && !self.drafts.is_pending() && !self.drafts.transaction_pending()
-            && !self.commands.pending() && !self.models.pending() && !self.media_active(cx)
+            && !self.commands.pending() && !self.media_active(cx)
             && !self.reference_preparing() && self.removed.is_none() && !self.panel.read(cx).resolution_pending()
     }
 

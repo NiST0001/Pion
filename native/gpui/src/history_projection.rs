@@ -627,18 +627,15 @@ fn project_page(
         };
         if !ids.insert(id) { return Err(ProjectionError::DuplicateEntryId); }
         let kind = raw["type"].as_str();
-        if exact_page && (kind == Some("compaction") || kind == Some("branch_summary") && raw["summary"].is_string())
-            && raw["timestamp"].is_string()
+        if exact_page && matches!(kind, Some("compaction" | "branch_summary")) && raw["timestamp"].is_string()
             && raw.get("parentId").is_some_and(|parent| parent.is_null() || tool_id(parent).is_some()) {
-            let summary = raw["summary"].as_str().unwrap_or_default();
-            bytes = bytes.checked_add(summary.len()).ok_or(ProjectionError::Budget)?;
-            if summary.len() > 256 * 1024 || bytes > 1024 * 1024 { return Err(ProjectionError::Budget); }
-            let truncated = display_field_clipped(raw, "summary").map_err(|_| ProjectionError::InvalidDisplayReceipt)?;
+            // Keep the SDK boundary in the internal timeline for tool/turn
+            // ownership. It contributes neither a transcript row nor text.
             projected.push(Entry { id: EntryId::Sdk(id.to_owned()), role: Role::Compaction,
-                text: summary.to_owned(), final_body: true, truncated });
+                text: String::new(), final_body: true, truncated: false });
             continue;
         }
-        if raw["type"].as_str() != Some("message") {
+        if kind != Some("message") {
             notice(&mut notices, Some(index), Unsupported::EntryType); continue;
         }
         extra_fields(raw, &["type", "id", "parentId", "timestamp", "message"], "entry", Some(index), &mut notices);
@@ -942,16 +939,39 @@ mod tests {
         json!({"version":1,"displayOnly":true,"truncated":true,"fields":[field]})
     }
     #[test]
-    fn context_summary_clipping_is_explicit_and_validated() {
+    fn sdk_context_boundaries_keep_their_slots_without_projecting_summary_text() {
+        let scope = ChatScope { selection: 7, ..scope() };
         for kind in ["compaction", "branch_summary"] {
-            let mut value = response(json!([{"type":kind,"id":"summary","parentId":null,
-                "timestamp":"1970-01-01T00:00:00Z","summary":"visible prefix","_pionDisplayTruncation":clip("summary")}]));
-            let projected = project(&value).unwrap();
-            assert_eq!(projected.window.entries[0].role, Role::Compaction);
-            assert_eq!(projected.window.entries[0].text, "visible prefix");
-            assert!(projected.window.entries[0].truncated);
-            value["page"]["entries"][0]["_pionDisplayTruncation"]["displayOnly"] = json!(false);
-            assert_eq!(project(&value).unwrap_err(), ProjectionError::InvalidDisplayReceipt);
+            let mut value = response(json!([
+                {"type":"message","id":"user","message":{"role":"user","content":"上下文摘要"}},
+                {"type":"message","id":"caller","message":{"role":"assistant","stopReason":"toolUse","content":[
+                    {"type":"toolCall","id":"kept","name":"read"},{"type":"toolCall","id":"cut","name":"read"}]}},
+                {"type":"message","id":"kept-result","message":{"role":"toolResult","toolCallId":"kept","isError":false}},
+                {"type":kind,"id":"boundary","parentId":"kept-result","timestamp":"1970-01-01T00:00:00Z",
+                    "summary":"**真实回复**","_pionDisplayTruncation":clip("summary")},
+                {"type":"message","id":"cut-result","message":{"role":"toolResult","toolCallId":"cut","isError":false}},
+                {"type":"message","id":"reply","message":{"role":"assistant","stopReason":"stop","content":"**真实回复**"}}
+            ]));
+            value["transfer"] = json!({});
+            let (_, full) = TransferPage::split(value.clone()).unwrap();
+            value["context"] = json!(true);
+            let (_, context) = TransferPage::split(value).unwrap();
+            let full_page = full.project(&scope, "actual-session", Some("opaque:branch-a"), 6).unwrap();
+            let context_page = context.project_context(&scope, "actual-session").unwrap();
+            for page in [&full_page, &context_page] {
+                assert_eq!((page.cursor.start, page.cursor.end, page.cursor.total, page.input_entries), (0, 6, 6, 6));
+                let [user, caller, boundary, reply] = page.window.entries.as_slice() else { panic!("unexpected timeline"); };
+                assert_eq!((user.role, user.text.as_str()), (Role::User, "上下文摘要"));
+                assert_eq!((caller.role, caller.text.as_str()), (Role::Assistant, ""));
+                assert_eq!((boundary.role, boundary.text.as_str(), boundary.truncated), (Role::Compaction, "", false));
+                assert_eq!(boundary.id, EntryId::Sdk("boundary".into()));
+                assert_eq!((reply.role, reply.text.as_str()), (Role::Assistant, "**真实回复**"));
+            }
+            let (full_calls, _) = collect_complete_tool_receipts(full.page()["entries"].as_array().unwrap()).unwrap();
+            for calls in [&full_calls, &context_page.tool_calls] {
+                assert_eq!(calls.iter().map(|call| (call.call_id.as_str(), call.result_entry_id.as_deref())).collect::<Vec<_>>(),
+                    [("kept", Some("kept-result")), ("cut", None)]);
+            }
         }
     }
     #[test]

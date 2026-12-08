@@ -11,7 +11,7 @@ use std::{
 
 use pion_native_dev::{
     agent_wire::AgentMode,
-    business_wire::{BusinessPanelState, BusinessScope},
+    business_wire::{BusinessPanelState, BusinessRequest, BusinessScope},
     read_only_owner::{OwnerEvent, OwnerState, ReadOnlyOwner},
 };
 use serde_json::{Value, json};
@@ -23,7 +23,10 @@ const PAGE_SIZE: usize = 32;
 const STALE: &str = "模型选择控件已失效。";
 const BUSY: &str = "正在等待上一次模型操作收口。";
 const NOT_SENT: &str = "模型请求未发出。";
+const APPLY_NOT_SENT: &str = "模型变更请求未发出。";
 const READ_FAILED: &str = "模型元数据读取失败，可手动刷新。";
+const CATALOG_ONLY: &str = "会话模型暂不可用 · 仅浏览模型目录";
+const NO_MODEL_RUNTIME: &str = "会话模型暂不可用";
 const APPLY_FAILED: &str = "未取得模型变更结果。";
 const MODEL_PARAMETER_NOT_APPLIED: &str = "模型命令未应用：没有唯一的精确匹配。";
 const THINKING_PARAMETER_NOT_APPLIED: &str = "思考等级不在候选中。";
@@ -244,14 +247,15 @@ impl Page {
             ("unavailable", Value::Null) => None,
             _ => return None,
         };
-        let models = rows(&value["models"], runtime_total, model_offset, stride)?;
-        match (value["catalogAvailability"].as_str()?, value.get("catalog")?) {
+        let runtime_models = rows(&value["models"], runtime_total, model_offset, stride)?;
+        let catalog = match (value["catalogAvailability"].as_str()?, value.get("catalog")?) {
             ("available", c) if c["source"] == "fixed-sdk-builtin-and-models-json" => {
-                rows(&c["models"], catalog_total, model_offset, stride)?;
+                Some(rows(&c["models"], catalog_total, model_offset, stride)?)
             }
-            ("unavailable", Value::Null) if catalog_total == 0 => (),
+            ("unavailable", Value::Null) if catalog_total == 0 => None,
             _ => return None,
         };
+        let models = if backend.is_some() { runtime_models } else { catalog.unwrap_or_default() };
         if let Some(submodels) = value.get("subagentModels") {
             let rows = submodels.as_array()?;
             if rows.len() != subagent_total.saturating_sub(model_offset).min(stride)
@@ -279,7 +283,8 @@ impl Page {
 
     fn next_offset(&self) -> Option<usize> {
         let offset = self.offset.checked_add(self.stride)?;
-        (offset < self.runtime_total).then_some(offset)
+        let total = if self.backend.is_some() { self.runtime_total } else { self.catalog_total };
+        (offset < total).then_some(offset)
     }
 
     fn model_label(&self, model: &Model) -> String {
@@ -330,7 +335,8 @@ struct Display {
     selection: Selection,
     navigation: CommandNavigation,
     page: Option<Page>,
-    // Keep display indices stable while a replacement runtime snapshot pages in.
+    // Unfinished paging from a requested snapshot; keep display indices stable
+    // while the replacement pages in.
     loading: Option<Page>,
     runtime: Option<Rc<Page>>,
     // Last presented candidates and read values for this backend.
@@ -342,8 +348,9 @@ struct Display {
     publish_incrementally: bool,
     notice: &'static str,
     reply_error: Option<String>,
-    refresh_prepared: bool,
-    allow_recovery: bool,
+    // A read owed to this opening, independent of Chat start/resume.
+    snapshot_requested: bool,
+    folded: bool,
     exact_parameter_consumed: bool,
     exact_parameter: Option<ExactParameter>,
     search: Option<ModelSearch>,
@@ -364,6 +371,26 @@ impl Display {
         self.loading.as_ref().or(self.page.as_ref())
     }
 
+    fn request_directory(&mut self) {
+        if self.catalog_requested { return; }
+        self.catalog_requested = true;
+        // A Thinking snapshot already includes the first model page.
+        if let Some(page) = self.runtime.as_ref().filter(|page| page.next_offset().is_some()) {
+            self.loading = Some((**page).clone());
+        }
+    }
+
+    fn request_not_sent(&mut self, read: bool) {
+        self.notice = if read { NOT_SENT } else { APPLY_NOT_SENT };
+        self.reply_error = None;
+        if read {
+            self.loading = None;
+        }
+        if !matches!(self.exact_parameter, Some(ExactParameter::Applied)) {
+            self.exact_parameter = None;
+        }
+    }
+
     fn publish_page(&mut self, latest: &Rc<Page>, publish_models: bool) {
         if publish_models {
             let mut page = latest.as_ref().clone();
@@ -375,19 +402,22 @@ impl Display {
             self.shown = Some(latest.clone());
             self.refresh_thinking_candidates(&latest.id);
         } else {
-            self.publish_thinking(latest, &latest.id);
+            self.publish_values(latest, &latest.id);
         }
     }
 
-    fn publish_thinking(&mut self, latest: &Page, snapshot: &str) {
+    fn publish_values(&mut self, latest: &Page, snapshot: &str) {
         if let Some((page, shown)) = self.page.as_mut().zip(self.shown.as_mut())
-            && (shown.levels != latest.levels || shown.thinking != latest.thinking)
+            && shown.backend == latest.backend
+            && (shown.selected != latest.selected || shown.thinking != latest.thinking || shown.levels != latest.levels)
         {
-            // Every runtime page carries the full thinking metadata. It can
-            // settle even while replacement model rows are still paging in.
+            // Current values are independent of replacement model rows.
             let shown = Rc::make_mut(shown);
-            page.levels = stable_rows(std::mem::take(&mut page.levels), latest.levels.clone());
-            shown.levels.clone_from(&latest.levels);
+            if shown.levels != latest.levels {
+                page.levels = stable_rows(std::mem::take(&mut page.levels), latest.levels.clone());
+                shown.levels.clone_from(&latest.levels);
+            }
+            shown.selected.clone_from(&latest.selected);
             shown.thinking.clone_from(&latest.thinking);
         }
         self.refresh_thinking_candidates(snapshot);
@@ -431,7 +461,7 @@ impl Display {
     /// Stable display rows may include retired models, so they only supply the
     /// final action index after an exact runtime match has been established.
     fn take_exact_parameter_action(&mut self, backend: &str) -> Option<ModelAction> {
-        if self.exact_parameter_consumed || self.refresh_prepared {
+        if self.exact_parameter_consumed || self.snapshot_requested {
             return None;
         }
         let runtime = self.runtime.as_ref()?;
@@ -481,45 +511,42 @@ impl Display {
         }
     }
 
-    fn accepts_backend(&self, page: &Page, prepared: Option<&Prepared>) -> bool {
-        if let Some(prepared) = prepared { return page.backend.as_ref() == Some(&prepared.backend); }
-        if let Some(backend) = self.shown.as_ref().and_then(|page| page.backend.as_ref()) {
-            return page.backend.as_ref() == Some(backend);
-        }
-        self.selection.target.session_path.is_some() || self.allow_recovery || page.backend.is_none()
-    }
 }
 
-pub(crate) struct PreparedModelStatus {
+pub(crate) struct ModelRuntimeStatus {
     pub model: Option<String>,
     pub thinking: Option<String>,
     levels: Vec<String>,
 }
-impl PreparedModelStatus {
+impl ModelRuntimeStatus {
     pub(crate) fn can_choose_thinking(&self) -> bool {
         self.model.is_some() && self.levels.iter().any(|level| Some(level) != self.thinking.as_ref())
     }
 
     fn from_page(page: &Page) -> Self {
         Self { model: page.selected.as_ref().map(Model::label),
-            thinking: page.thinking.clone().filter(|level| page.levels.contains(level)), levels: page.levels.clone() }
+            thinking: page.thinking.clone(), levels: page.levels.clone() }
     }
 }
 
-struct Prepared {
+struct Runtime {
     selection: Selection,
-    backend: String,
-    sampled: bool,
-    status: Option<PreparedModelStatus>,
+    // Optional, independently observed backend identity from Chat.
+    observed: Option<String>,
+    // Backend identity and values returned by the Models service.
+    status: Option<(String, ModelRuntimeStatus)>,
 }
 
 enum Flight {
+    // The first thinking-only read can also supply a Model opening's first page.
     Status,
     Snapshot,
     Page(usize),
     Apply(Apply),
 }
 impl Flight {
+    fn reads(&self) -> bool { !matches!(self, Self::Apply(_)) }
+
     fn request(&self, display: &Display) -> Option<(&'static str, Value)> {
         Some(match self {
             Self::Status | Self::Snapshot => ("snapshot", json!({})),
@@ -550,87 +577,173 @@ pub struct BackendModels {
     owner: Rc<RefCell<ReadOnlyOwner>>,
     epoch: u64,
     wire: BusinessPanelState,
-    flight: Option<(u64, Flight)>,
+    flight: Option<(BusinessRequest, Flight)>,
+    // A current allocation may rehome the display while the original wire scope drains.
+    flight_handoff: Option<String>,
     display: Option<Display>,
-    prepared: Option<Prepared>,
+    runtime: Option<Runtime>,
     token: u64,
 }
 impl BackendModels {
     pub fn new(owner: Rc<RefCell<ReadOnlyOwner>>, tickets: Rc<Cell<u64>>) -> Self {
         let epoch = owner.borrow().connection_epoch();
-        Self { owner, epoch, wire: BusinessPanelState::new("models", tickets), flight: None, display: None, prepared: None, token: 0 }
+        Self { owner, epoch, wire: BusinessPanelState::new("models", tickets), flight: None, flight_handoff: None,
+            display: None, runtime: None, token: 0 }
     }
 
     pub fn pending(&self) -> bool { self.wire.busy() }
+
+    /// Chat revisions are unique across routes in this owner, including the null-to-bound change.
+    pub(crate) fn pending_at(&self, revision: u64) -> bool {
+        self.flight.as_ref().is_some_and(|(request, _)| request.params["target"]["selectionRevision"].as_u64() == Some(revision))
+    }
+
+    /// Called only for a verified Send allocation or its confirmed journal renewal.
+    /// Rehome matching data, leaving the original request envelope and pending slot intact.
+    pub(crate) fn handoff_selection(&mut self, from: &Selection, to: &Selection, backend: &str, observed: Option<&str>) -> bool {
+        let same_backend = |id: Option<&str>| id.is_none_or(|id| id == backend);
+        let display = self.display.as_ref();
+        let runtime = self.runtime.as_ref();
+        if from.route != to.route || from.target.cwd != to.target.cwd || to.target.session_path.is_none()
+            || !(if from.target.session_path.is_none() { from.revision == to.revision }
+                else { from.target == to.target && from.revision < to.revision })
+            || (display.is_none() && runtime.is_none()) || !same_backend(observed)
+            || display.is_some_and(|d| &d.selection != from
+                || [&d.runtime, &d.shown].iter().any(|page| !same_backend(page.as_ref().and_then(|p| p.backend.as_deref()))))
+            || runtime.is_some_and(|r| &r.selection != from || !same_backend(r.observed.as_deref())
+                || !same_backend(r.status.as_ref().map(|(id, _)| id.as_str())))
+            || matches!(self.current_flight(), Some(Flight::Apply(apply)) if apply.backend != backend)
+        { return false; }
+        if let Some(runtime) = &mut self.runtime {
+            runtime.selection.clone_from(to);
+            runtime.observed = observed.map(str::to_owned);
+        }
+        let carrying_flight = self.current_flight().is_some();
+        if let Some(display) = &mut self.display {
+            display.selection.clone_from(to);
+            display.queued = display.queued.take().filter(|choice| choice.backend == backend);
+            if carrying_flight {
+                self.flight_handoff = Some(backend.to_owned());
+            } else {
+                self.rebase_wire();
+            }
+        }
+        true
+    }
+
+    fn rebase_wire(&mut self) {
+        let Some(display) = &mut self.display else { return; };
+        self.wire.set_scope(picker_scope(self.epoch, &display.selection));
+        // Page cursors are owned by Node's original wire target; the shown rows stay put.
+        display.snapshot_requested |= display.loading.take().is_some()
+            || display.runtime.as_ref().is_some_and(|page| page.next_offset().is_some())
+            || display.shown.as_ref().is_some_and(|page| page.backend.is_none());
+    }
 
     /// Only a submitted write owns selection; reads still drain in the wire slot.
     pub(crate) fn apply_pending(&self) -> bool {
         matches!(&self.flight, Some((_, Flight::Apply(_))))
     }
 
-    pub(crate) fn prepared_status(&self, selection: &Selection, backend: &str) -> Option<&PreparedModelStatus> {
-        self.prepared.as_ref().filter(|p| &p.selection == selection && p.backend == backend)?.status.as_ref()
+    pub(crate) fn runtime_status(&self, selection: &Selection, observed: Option<&str>) -> Option<&ModelRuntimeStatus> {
+        let (backend, status) = self.runtime.as_ref().filter(|r| &r.selection == selection)?.status.as_ref()?;
+        observed.is_none_or(|id| id == backend).then_some(status)
     }
 
-    /// Retire the old projection without releasing its in-flight request.
-    pub(crate) fn observe_prepared(&mut self, current: Option<&Selection>, backend: Option<&str>) -> bool {
-        self.observe_selection(current);
-        let next = current.zip(backend);
-        let old = self.prepared.as_ref().map(|p| (&p.selection, p.backend.as_str()));
-        if old == next { return false; }
-        self.prepared = next.map(|(selection, backend)| Prepared {
-            selection: selection.clone(), backend: backend.to_owned(), sampled: false, status: None,
-        });
+    pub(crate) fn choice_backend(&self, selection: &Selection) -> Option<&str> {
+        self.display.as_ref().filter(|d| !d.folded && &d.selection == selection)?.shown.as_ref()?.backend.as_deref()
+    }
+
+    /// A real change of producer invalidates rows and unsent choices, while
+    /// the original request still drains in the wire slot.
+    pub(crate) fn observe_runtime(&mut self, current: Option<&Selection>, backend: Option<&str>) -> bool {
+        let changed = self.observe_selection(current);
+        let Some(selection) = current else { return changed; };
+        let runtime = self.runtime.get_or_insert_with(|| Runtime { selection: selection.clone(), observed: None, status: None });
+        if runtime.observed.as_deref() == backend { return changed; }
+        runtime.observed = backend.map(str::to_owned);
+        if backend.is_some() && (runtime.status.as_ref().is_some_and(|(id, _)| Some(id.as_str()) == backend)
+            || self.flight_handoff.as_deref() == backend) {
+            return true;
+        }
+        self.flight_handoff = None;
+        runtime.status = None;
+        if self.display.as_ref().is_some_and(|d| d.folded) { self.retire_display(); }
         if let Some(display) = self.display.as_mut() {
+            display.snapshot_requested = true;
             display.loading = None;
             display.runtime = None;
             display.shown = None;
             display.thinking_candidates = None;
             display.queued = None;
+            display.notice = "";
+            display.reply_error = None;
             self.token = self.token.saturating_add(1);
-            display.refresh_prepared = self.prepared.is_some();
-            if !matches!(display.exact_parameter, Some(ExactParameter::Applied)) { display.exact_parameter = None; }
+            // Neither staged nor unresolved exact choices carry over to a new producer.
+            display.exact_parameter = None;
+            display.exact_parameter_consumed = true;
             let scope = self.wire.scope().clone();
-            self.wire.set_scope(BusinessScope { active: false, ..scope.clone() });
-            self.wire.set_scope(scope);
-        } else {
-            let mut scope = self.wire.scope().clone();
-            scope.active = false;
-            self.wire.set_scope(scope);
+            self.wire.set_scope(BusinessScope { active: false, ..scope });
+            self.wire.set_scope(picker_scope(self.epoch, selection));
         }
         true
     }
 
-    pub(crate) fn sync_prepared(&mut self, current: Option<&Selection>, backend: Option<&str>, admitted: bool) -> bool {
-        let changed = self.observe_prepared(current, backend);
-        if !admitted || self.pending() || self.ready().is_err() { return changed; }
-        let had_queued = self.display.as_ref().is_some_and(|d| d.queued.is_some());
-        if let Some(flight) = self.take_queued_flight() {
+    pub(crate) fn advance(&mut self, read_admitted: bool, write_admitted: bool) -> bool {
+        if !(read_admitted || write_admitted) || self.ready().is_err() { return false; }
+        let (flight, took_queued) = self.take_admitted_flight(read_admitted, write_admitted);
+        if let Some(flight) = flight {
             let _ = self.dispatch(flight);
-        } else if self.display.as_ref().is_some_and(|d| d.refresh_prepared) {
-            let _ = self.dispatch(Flight::Snapshot);
-        } else if self.display.is_none() && let Some(p) = self.prepared.as_mut().filter(|p| !p.sampled) {
-            p.sampled = true;
-            self.wire.set_scope(picker_scope(self.epoch, &p.selection));
-            let _ = self.send(Flight::Status, "snapshot", json!({}));
-        } else { return changed || had_queued; }
-        true
+            return true;
+        }
+        took_queued
     }
 
-    pub(crate) fn runtime_failed(&mut self, selection: &Selection, error: &'static str) -> bool {
-        let Some(display) = self.display.as_mut().filter(|display| &display.selection == selection) else { return false; };
-        let changed = display.notice != error || display.refresh_prepared;
-        display.notice = error;
-        display.refresh_prepared = false;
-        if !matches!(display.exact_parameter, Some(ExactParameter::Applied)) { display.exact_parameter = None; }
-        changed
+    fn take_admitted_flight(&mut self, read_admitted: bool, write_admitted: bool) -> (Option<Flight>, bool) {
+        if self.pending() { return (None, false); }
+        let took_queued = write_admitted && self.display.as_ref().is_some_and(|d| d.queued.is_some());
+        let write = if took_queued { self.take_queued_flight() } else { None };
+        let next = write.or_else(|| if read_admitted { self.opening_read() } else { None });
+        (next, took_queued)
+    }
+
+    fn opening_read(&self) -> Option<Flight> {
+        let display = self.display.as_ref().filter(|d| !d.folded)?;
+        if self.pending() { return None; }
+        if display.snapshot_requested {
+            return Some(if display.catalog_requested { Flight::Snapshot } else { Flight::Status });
+        }
+        // Only an accepted prefix can schedule a continuation. A failed page
+        // drops this cursor, leaving any shown candidates in place.
+        Some(Flight::Page(display.loading.as_ref()?.next_offset()?))
+    }
+
+    fn current_flight(&self) -> Option<&Flight> {
+        let (request, flight) = self.flight.as_ref()?;
+        self.wire.can_dispatch(request).then_some(flight)
     }
 
     pub fn retire_display(&mut self) {
-        if self.display.take().is_none() { return; }
+        self.display = None;
+        self.flight_handoff = None;
         let mut scope = self.wire.scope().clone();
         scope.active = false;
         self.wire.set_scope(scope);
+    }
+
+    /// Fold the current opening and discard its unsent choice. Keep any
+    /// same-scope read/setter and its verified data available for a quick reopen.
+    pub(crate) fn close_picker(&mut self) {
+        if self.current_flight().is_some() && let Some(display) = &mut self.display {
+            display.folded = true;
+            display.queued = None;
+            display.search = None;
+            display.completed_search = None;
+            display.exact_parameter = None;
+            display.snapshot_requested = false;
+        } else {
+            self.retire_display();
+        }
     }
 
     /// Call only after the original owner's joined outcome (never a timeout).
@@ -638,13 +751,18 @@ impl BackendModels {
         self.retire_display();
         self.wire.owner_closed(self.epoch);
         self.flight = None;
-        self.prepared = None;
+        self.runtime = None;
         self.epoch = 0;
     }
 
-    pub fn open(&mut self, selection: &Selection, navigation: CommandNavigation, allow_recovery: bool, wait_for_start: bool) -> Result<(), &'static str> {
-        self.observe_selection(Some(selection));
-        if self.pending() { return Err(BUSY); }
+    /// Open the projection even when the lane is busy. Reuse same-scope data;
+    /// any needed read waits for settlement. Workspace still owns action admission.
+    pub fn open(&mut self, selection: &Selection, navigation: CommandNavigation) -> Result<(), &'static str> {
+        self.ready()?;
+        self.open_display(selection, navigation)
+    }
+
+    fn open_display(&mut self, selection: &Selection, navigation: CommandNavigation) -> Result<(), &'static str> {
         let target = &selection.target;
         if selection.route.is_empty() || !(1..=SAFE_INTEGER).contains(&selection.revision)
             || !target.valid() || !Path::new(&target.cwd).is_absolute()
@@ -652,19 +770,48 @@ impl BackendModels {
         {
             return Err(STALE);
         }
-        self.ready()?;
+        self.observe_selection(Some(selection));
+        if self.flight_handoff.is_none() { self.wire.set_scope(picker_scope(self.epoch, selection)); }
+        if self.reuse_picker(selection, &navigation) { return Ok(()); }
         self.advance_token()?;
-        self.wire.set_scope(picker_scope(self.epoch, selection));
-        let kind = match &navigation {
-            CommandNavigation::Model { .. } => ModelSearchKind::Model,
-            CommandNavigation::Thinking { .. } => ModelSearchKind::Thinking,
+        let reading = self.current_flight().is_some_and(Flight::reads);
+        let attaching_status = self.display.is_none() && matches!(self.current_flight(), Some(Flight::Status));
+        let (kind, exact) = match &navigation {
+            CommandNavigation::Model { provider_id } => (ModelSearchKind::Model, provider_id.is_some()),
+            CommandNavigation::Thinking { level } => (ModelSearchKind::Thinking, level.is_some()),
         };
-        let search = Some(ModelSearch { opening: self.token, kind });
-        self.display = Some(Display { selection: selection.clone(), navigation, page: None, loading: None, runtime: None, shown: None, thinking_candidates: None, queued: None, publish_incrementally: false, notice: "", reply_error: None, refresh_prepared: wait_for_start, allow_recovery, exact_parameter_consumed: false, exact_parameter: None, search, completed_search: None, catalog_requested: kind == ModelSearchKind::Model });
-        // This opening owns the Refresh entry even if its first read could
-        // not be dispatched. Dispatch keeps that failure in the model lane.
-        if !wait_for_start { let _ = self.dispatch(Flight::Snapshot); }
+        let display = self.display.get_or_insert_with(|| Display {
+            selection: selection.clone(), navigation: CommandNavigation::Model { provider_id: None },
+            page: None, loading: None, runtime: None, shown: None, thinking_candidates: None,
+            queued: None, publish_incrementally: false, notice: "", reply_error: None,
+            snapshot_requested: false, folded: false,
+            exact_parameter_consumed: false, exact_parameter: None, search: None,
+            completed_search: None, catalog_requested: false,
+        });
+        display.navigation = navigation;
+        display.search = Some(ModelSearch { opening: self.token, kind });
+        display.completed_search = None;
+        display.folded = false;
+        display.exact_parameter_consumed = false;
+        display.exact_parameter = None;
+        if matches!(display.notice, MODEL_PARAMETER_NOT_APPLIED | THINKING_PARAMETER_NOT_APPLIED) {
+            display.notice = "";
+        }
+        if kind == ModelSearchKind::Model { display.request_directory(); }
+        let missing_exact_rows = exact && display.loading.is_none() && display.runtime.as_ref().is_none_or(|page|
+            kind == ModelSearchKind::Model && page.backend.is_some() && page.models.len() != page.runtime_total);
+        display.snapshot_requested |= attaching_status || (!reading && (display.shown.is_none() || missing_exact_rows));
+        if display.shown.as_ref().is_some_and(|page| page.backend.is_none()) { display.exact_parameter_consumed = true; }
+        // A retired flight still owns the lane; the pump reads after settlement.
+        // An attached status can satisfy the read if its result verifies.
+        self.dispatch_opening_read();
         Ok(())
+    }
+
+    fn dispatch_opening_read(&mut self) {
+        if self.display.as_ref().is_some_and(|d| d.queued.is_none())
+            && let Some(read) = self.opening_read()
+        { let _ = self.dispatch(read); }
     }
 
     fn reusable_kind(&self, selection: &Selection, navigation: &CommandNavigation) -> Option<ModelSearchKind> {
@@ -677,18 +824,10 @@ impl BackendModels {
         let search = display.search?;
         if matches!(display.navigation, CommandNavigation::Model { provider_id: Some(_) }
             | CommandNavigation::Thinking { level: Some(_) }) { return None; }
-        let reading_first = display.refresh_prepared || matches!(self.flight.as_ref(), Some((_, Flight::Snapshot)));
-        // Reopening after a cold read/start failure is itself an explicit retry.
-        if !reading_first && !self.pending() && !self.choices_enabled() { return None; }
-        if search.kind == kind { return Some(kind); }
-        // A first model browse may need its own directory read when idle.
-        // During settlement, the existing picker keeps the lane and its intent.
-        if kind == ModelSearchKind::Model && !display.catalog_requested && !reading_first
-            && !self.pending() && display.queued.is_none()
-            && display.runtime.as_ref().is_none_or(|page| page.models.len() != page.runtime_total) {
-            return None;
-        }
-        self.token.checked_add(1).map(|_| kind)
+        // Explicit reopening can retry a failed first read. Verified cold
+        // pages are reusable, just like runtime pages.
+        if !display.snapshot_requested && !self.pending() && display.shown.is_none() { return None; }
+        if search.kind == kind { Some(kind) } else { self.token.checked_add(1).map(|_| kind) }
     }
 
     /// Admission for the status button's local presentation path. Workspace
@@ -697,16 +836,22 @@ impl BackendModels {
         self.reusable_kind(selection, navigation).is_some()
     }
 
-    /// Reuse the current projection without preparing a runtime, replacing the
-    /// wire scope or dispatching. An explicit first Model opening may still
-    /// need the original directory path if only thinking metadata was fetched.
+    /// Reproject without preparing a runtime or dispatching. If the requested
+    /// directory is still missing, register a read for the admitted owner pump.
     pub(crate) fn reuse_picker(&mut self, selection: &Selection, navigation: &CommandNavigation) -> bool {
         let Some(kind) = self.reusable_kind(selection, navigation) else { return false; };
         let Some(display) = self.display.as_mut() else { return false; };
+        if kind == ModelSearchKind::Model {
+            display.request_directory();
+            // A failed continuation may have retired its snapshot ID.
+            // Only another explicit opening (or Refresh) retries it.
+            if display.loading.is_none() && matches!(display.notice, READ_FAILED | NOT_SENT)
+                && display.runtime.as_ref().is_some_and(|page| page.next_offset().is_some())
+            { display.snapshot_requested = true; }
+        }
         if display.search.is_some_and(|search| search.kind == kind) { return true; }
         let Some(token) = self.token.checked_add(1) else { return false; };
         self.token = token;
-        display.catalog_requested |= kind == ModelSearchKind::Model;
         display.navigation = match kind {
             ModelSearchKind::Model => CommandNavigation::Model { provider_id: None },
             ModelSearchKind::Thinking => CommandNavigation::Thinking { level: None },
@@ -717,16 +862,16 @@ impl BackendModels {
         true
     }
 
-    /// Workspace calls this after preparing the current backend and processing
+    /// Workspace calls this after observing the current backend and processing
     /// model receipts, then forwards the returned pair to its normal activation
     /// path. A match is consumed before activation, including a current-value
     /// no-op; later pages, stream receipts and failed writes never replay it.
-    pub(crate) fn take_exact_parameter_action(&mut self, selection: &Selection, backend: &str) -> Option<(u64, ModelAction)> {
+    pub(crate) fn take_exact_parameter_action(&mut self, selection: &Selection) -> Option<(u64, ModelAction)> {
         self.observe_selection(Some(selection));
         if self.pending() { return None; }
         self.ready().ok()?;
-        self.prepared.as_ref().filter(|prepared| &prepared.selection == selection && prepared.backend == backend)?;
-        let action = self.display.as_mut()?.take_exact_parameter_action(backend)?;
+        let backend = self.choice_backend(selection)?.to_owned();
+        let action = self.display.as_mut()?.take_exact_parameter_action(&backend)?;
         Some((self.token, action))
     }
 
@@ -742,9 +887,9 @@ impl BackendModels {
 
     pub fn act(&mut self, selection: &Selection, token: u64, action: ModelAction) -> Result<(), &'static str> {
         self.observe_selection(Some(selection));
-        if token != self.token || self.display.is_none() { return Err(STALE); }
+        if token != self.token || self.display.as_ref().is_none_or(|d| d.folded) { return Err(STALE); }
         if action == ModelAction::Close {
-            self.retire_display();
+            self.close_picker();
             return Ok(());
         }
         if matches!(action, ModelAction::Current(_)) {
@@ -800,7 +945,7 @@ impl BackendModels {
             return Some(flight);
         }
         if let Flight::Apply(apply) = flight {
-            let already_called = matches!(&self.flight, Some((_, Flight::Apply(active))) if active == &apply);
+            let already_called = matches!(self.current_flight(), Some(Flight::Apply(active)) if active == &apply);
             self.display.as_mut()?.queued = (!already_called).then_some(apply);
         }
         None
@@ -817,35 +962,35 @@ impl BackendModels {
 
     pub(crate) fn thinking_scale(&self) -> Option<ThinkingScale> {
         let display = self.display.as_ref()?;
-        if !matches!(display.navigation, CommandNavigation::Thinking { .. }) { return None; }
+        if display.folded || !matches!(display.navigation, CommandNavigation::Thinking { .. }) { return None; }
         let shown = display.shown.as_ref()?;
         let backend = shown.backend.as_ref()?;
         let (snapshot, levels) = display.thinking_candidates.as_ref()?;
         let current = levels.iter().position(|(_, level)| shown.thinking.as_ref() == Some(level));
         let desired = display.queued.as_ref().and_then(|apply| apply.thinking_for(backend))
-            .or_else(|| match &self.flight {
-                Some((_, Flight::Apply(apply))) => apply.thinking_for(backend),
+            .or_else(|| match self.current_flight() {
+                Some(Flight::Apply(apply)) => apply.thinking_for(backend),
                 _ => None,
             }).and_then(|wanted| levels.iter().position(|(_, level)| level == wanted));
         Some(ThinkingScale { token: self.token, snapshot: snapshot.clone(), levels: levels.clone(), current, desired })
     }
 
     pub(crate) fn choices_enabled(&self) -> bool {
-        self.display.as_ref().and_then(|d| d.shown.as_ref()).is_some_and(|page| page.backend.is_some())
+        self.display.as_ref().filter(|d| !d.folded).and_then(|d| d.shown.as_ref()).is_some_and(|page| page.backend.is_some())
     }
 
     pub fn controls(&self) -> Option<(String, Vec<(u64, ModelAction, String)>)> {
         let display = self.display.as_ref()?;
-        if display.completed_search.is_some() { return None; }
+        if display.folded || display.completed_search.is_some() { return None; }
         let title = match &display.navigation {
+            CommandNavigation::Model { .. } if display.shown.as_ref().is_some_and(|page| page.backend.is_none()) => "本地模型目录 · 只读",
             CommandNavigation::Model { .. } => "选择会话模型",
             CommandNavigation::Thinking { .. } => "选择思考等级",
         };
-        // Operation diagnostics stay in the model lane. Only an explicit
-        // parameter checked against the current runtime gets inline text.
         let problem = match display.notice {
             MODEL_PARAMETER_NOT_APPLIED => Some("未找到唯一匹配的模型"),
             THINKING_PARAMETER_NOT_APPLIED => Some("此思考等级不可用"),
+            NOT_SENT | APPLY_NOT_SENT | READ_FAILED | APPLY_FAILED => Some(display.notice),
             _ => None,
         };
         let mut actions = Vec::new();
@@ -856,9 +1001,9 @@ impl BackendModels {
             match &display.navigation {
                 CommandNavigation::Model { .. } => {
                     let visible: HashSet<_> = shown.models.iter().filter(|model| model.visible).collect();
-                    let can_replace = display.queued.is_some() || matches!(&self.flight, Some((_, Flight::Apply(Apply {
+                    let can_replace = display.queued.is_some() || matches!(self.current_flight(), Some(Flight::Apply(Apply {
                         choice: Choice::Model(_), ..
-                    }))));
+                    })));
                     for (index, model) in page.models.iter().enumerate() {
                         let Some(&model) = visible.get(model) else { continue; };
                         let action = if !can_replace && shown.selected.as_ref() == Some(model) { ModelAction::Current(index) }
@@ -877,7 +1022,14 @@ impl BackendModels {
                 }
             }
         }
-        let text = problem.map_or_else(|| title.to_owned(), |problem| format!("{title}\n{problem}"));
+        let mut text = title.to_owned();
+        let availability = display.shown.as_ref().filter(|page| page.backend.is_none())
+            .and_then(|page| matches!(display.navigation, CommandNavigation::Model { .. })
+                .then_some(if page.catalog_total > 0 { CATALOG_ONLY } else { NO_MODEL_RUNTIME }));
+        if let Some(detail) = problem.or(availability) {
+            text.push('\n');
+            text.push_str(detail);
+        }
         Some((text, actions))
     }
 
@@ -886,57 +1038,61 @@ impl BackendModels {
     /// pre-write rejection, or owner completion releases the transport lane.
     pub fn owner_event(&mut self, event: &OwnerEvent, current: Option<&Selection>) {
         self.observe_selection(current);
+        self.receive_event(event);
+        if !self.pending() && self.flight_handoff.take().is_some() { self.rebase_wire(); }
+    }
+
+    fn receive_event(&mut self, event: &OwnerEvent) {
         match event {
             OwnerEvent::Closed { epoch } if *epoch == self.epoch => self.owner_joined(),
             OwnerEvent::Fault { epoch, .. } if *epoch == self.epoch => {
                 self.retire_display();
-                self.prepared = None;
+                self.runtime = None;
             }
-            OwnerEvent::Rejected { ticket } if self.flight.as_ref().is_some_and(|(t, _)| t == ticket) => {
+            OwnerEvent::Rejected { ticket } if self.flight.as_ref().is_some_and(|(r, _)| r.ticket == *ticket) => {
+                let current = self.current_flight().is_some();
                 self.wire.rejected(*ticket);
-                self.flight = None;
-                if let Some(display) = &mut self.display {
-                    display.notice = NOT_SENT;
-                    if !matches!(display.exact_parameter, Some(ExactParameter::Applied)) { display.exact_parameter = None; }
+                let Some((_, flight)) = self.flight.take() else { return; };
+                if !current { return; }
+                if self.display.as_ref().is_some_and(|d| d.folded) {
+                    self.retire_display();
+                } else if let Some(display) = &mut self.display {
+                    display.request_not_sent(flight.reads());
                 }
             }
             OwnerEvent::Response(response) => {
                 let Some(reply) = self.wire.receive(response) else { return; };
                 let Some((_, flight)) = self.flight.take() else { return; };
                 if !reply.current { return; }
-                if matches!(flight, Flight::Status) {
-                    if let Some(prepared) = &mut self.prepared {
-                        prepared.status = (!reply.error).then(|| Page::parse(&reply.payload)).flatten()
-                            .filter(|page| page.offset == 0 && page.backend.as_ref() == Some(&prepared.backend))
-                            .as_ref().map(PreparedModelStatus::from_page);
-                    }
-                    return;
-                }
-                let Some(display) = &mut self.display else { return; };
-                let prepared = self.prepared.as_mut().filter(|p| p.selection == display.selection);
+                let handoff_backend = self.flight_handoff.clone();
+                let folded = self.display.as_ref().is_some_and(|d| d.folded);
+                let mut parked = if folded { self.display.take() } else { None };
+                if folded { self.retire_display(); }
+                let Some(display) = self.display.as_mut().or(parked.as_mut()) else { return; };
+                let runtime = self.runtime.get_or_insert_with(|| Runtime {
+                    selection: display.selection.clone(), observed: None, status: None,
+                });
+                let observed = runtime.observed.as_deref();
+                // A cold page may carry directory rows, never a runtime confirmation.
+                let cold_read = flight.reads() && runtime.status.is_none()
+                    && display.shown.as_ref().is_none_or(|page| page.backend.is_none());
+                let backend_matches = |page: &Page| match page.backend.as_deref() {
+                    Some(id) => handoff_backend.as_deref().is_none_or(|expected| expected == id)
+                        && observed.is_none_or(|expected| expected == id),
+                    None => handoff_backend.is_none() || cold_read,
+                };
                 let mut page = (!reply.error).then(|| Page::parse(&reply.payload)).flatten()
-                    .filter(|page| flight.accepts(display, page) && display.accepts_backend(page, prepared.as_deref()));
+                    .filter(|page| flight.accepts(display, page) && backend_matches(page));
                 if let Flight::Apply(apply) = &flight {
                     // Node returns a snapshot. Consume the setter's own read
                     // values independently of optional catalog/pagination data.
                     let partial = (!reply.error && page.is_none()).then(|| {
                         let latest = display.runtime.as_deref().or(display.shown.as_deref())?;
                         apply.read_values(&reply.payload, latest)
-                    }).flatten().filter(|page| display.accepts_backend(page, prepared.as_deref()));
+                    }).flatten().filter(backend_matches);
                     if let Some(result) = page.as_ref().or(partial.as_ref()) {
-                        if let Some(shown) = display.shown.as_mut().filter(|p| p.backend == result.backend) {
-                            if page.is_some() {
-                                let shown = Rc::make_mut(shown);
-                                shown.selected.clone_from(&result.selected);
-                                shown.thinking.clone_from(&result.thinking);
-                            } else if let Some(selected) = Model::parse(&reply.payload["selected"]) {
-                                Rc::make_mut(shown).selected = Some(selected);
-                            }
-                        }
-                        if let Some(prepared) = prepared {
-                            prepared.sampled = true;
-                            prepared.status = Some(PreparedModelStatus::from_page(result));
-                        }
+                        runtime.status = result.backend.as_ref().map(|id| (id.clone(), ModelRuntimeStatus::from_page(result)));
+                        if folded { return; }
                         // Only an actual matching value may clear a slash draft.
                         if apply.confirmed_by(result) && (page.is_some() || apply.has_read_value(&reply.payload)) {
                             display.accept_parameter_apply(&flight);
@@ -950,21 +1106,27 @@ impl BackendModels {
                             // Only the verified runtime fields advance; the partial
                             // receipt supplies no model rows or pagination cursor.
                             let snapshot = identity(&reply.payload["pagination"]["snapshotId"], 256).unwrap_or(&runtime.id);
-                            display.publish_thinking(&runtime, snapshot);
+                            display.publish_values(&runtime, snapshot);
                             display.runtime = Some(Rc::new(runtime));
-                            display.loading = None;
+                            display.snapshot_requested |= display.loading.take().is_some();
                             display.notice = "";
                             display.reply_error = None;
                             return;
                         }
                     }
-                } else if let Some(prepared) = prepared {
-                    if matches!(flight, Flight::Snapshot) {
-                        prepared.sampled = true;
-                        if let Some(page) = &page { prepared.status = Some(PreparedModelStatus::from_page(page)); }
-                    }
+                } else if let Some(page) = &page {
+                    runtime.status = page.backend.as_ref().map(|id| (id.clone(), ModelRuntimeStatus::from_page(page)));
                 }
+                if folded { return; }
                 if let Some(mut page) = page.take() {
+                    display.snapshot_requested = false;
+                    if display.shown.as_ref().is_some_and(|old| old.backend != page.backend) {
+                        display.queued = None;
+                        display.thinking_candidates = None;
+                        display.exact_parameter_consumed = true;
+                        self.token = self.token.saturating_add(1);
+                    }
+                    if page.backend.is_none() { display.exact_parameter_consumed = true; }
                     if matches!(flight, Flight::Page(_))
                         && let Some(old) = display.loading.take() {
                         let mut models = old.models;
@@ -978,24 +1140,17 @@ impl BackendModels {
                     let page = Rc::new(page);
                     display.runtime = Some(page.clone());
                     display.publish_page(&page, display.publish_incrementally || next.is_none());
-                    if display.queued.as_ref().is_some_and(|apply| !apply.needs_dispatch(&page)) {
-                        // A withdrawn or already confirmed choice leaves the next slot for paging.
-                        display.queued = None;
-                    }
-                    if let Some(offset) = next {
-                        display.loading = Some((*page).clone());
-                        // Give a newer explicit choice the next wire slot.
-                        if display.queued.is_none() { let _ = self.dispatch(Flight::Page(offset)); }
-                    } else {
-                        display.loading = None;
+                    display.loading = next.map(|_| (*page).clone());
+                    // A successful continuation cannot acknowledge a failed setter.
+                    if !flight.reads() || (next.is_none() && !matches!(display.notice, APPLY_FAILED | APPLY_NOT_SENT)) {
                         display.notice = "";
                         display.reply_error = None;
                     }
                 } else {
+                    if !flight.reads() { display.snapshot_requested |= display.loading.is_some(); }
                     display.loading = None;
-                    display.refresh_prepared = false;
                     if !matches!(display.exact_parameter, Some(ExactParameter::Applied)) { display.exact_parameter = None; }
-                    display.notice = if matches!(flight, Flight::Apply(_)) { APPLY_FAILED } else { READ_FAILED };
+                    display.notice = if flight.reads() { READ_FAILED } else { APPLY_FAILED };
                     display.reply_error = response.result.as_ref().err().cloned();
                 }
             }
@@ -1003,8 +1158,12 @@ impl BackendModels {
         }
     }
 
-    fn observe_selection(&mut self, current: Option<&Selection>) {
-        if self.display.as_ref().is_some_and(|d| current != Some(&d.selection)) { self.retire_display(); }
+    fn observe_selection(&mut self, current: Option<&Selection>) -> bool {
+        let old_display = self.display.as_ref().is_some_and(|d| current != Some(&d.selection));
+        let old_runtime = self.runtime.as_ref().is_some_and(|r| current != Some(&r.selection));
+        if old_display || old_runtime { self.retire_display(); }
+        if old_runtime { self.runtime = None; }
+        old_display || old_runtime
     }
 
     fn advance_token(&mut self) -> Result<(), &'static str> {
@@ -1023,17 +1182,16 @@ impl BackendModels {
     fn dispatch(&mut self, flight: Flight) -> Result<(), &'static str> {
         let display = self.display.as_mut().ok_or(STALE)?;
         let (operation, args) = flight.request(display).ok_or(STALE)?;
-        if matches!(flight, Flight::Snapshot) {
+        if matches!(flight, Flight::Snapshot | Flight::Status) {
             display.loading = None;
             display.runtime = None;
-            display.refresh_prepared = false;
+            display.snapshot_requested = false;
             if !matches!(display.exact_parameter, Some(ExactParameter::Applied)) { display.exact_parameter = None; }
         }
+        let read = flight.reads();
+        // A pre-write rejection leaves any existing paging cursor usable.
         if let Err(error) = self.send(flight, operation, args) {
-            if let Some(display) = &mut self.display {
-                display.notice = error;
-                if matches!(display.exact_parameter, Some(ExactParameter::Applying { .. })) { display.exact_parameter = None; }
-            }
+            if let Some(display) = &mut self.display { display.request_not_sent(read); }
             return Err(error);
         }
         Ok(())
@@ -1041,12 +1199,13 @@ impl BackendModels {
 
     fn send(&mut self, flight: Flight, operation: &str, args: Value) -> Result<(), &'static str> {
         let request = self.wire.request(operation, args).ok_or(NOT_SENT)?;
-        let ticket = request.ticket;
-        if !self.wire.can_dispatch(&request) || self.owner.borrow_mut().request(request.method, request.params, ticket).is_err() {
-            self.wire.rejected(ticket);
+        if !self.wire.can_dispatch(&request)
+            || self.owner.borrow_mut().request(request.method, request.params.clone(), request.ticket).is_err()
+        {
+            self.wire.rejected(request.ticket);
             return Err(NOT_SENT);
         }
-        self.flight = Some((ticket, flight));
+        self.flight = Some((request, flight));
         Ok(())
     }
 }
@@ -1079,7 +1238,7 @@ mod tests {
             target: ConversationTarget { cwd: "/project".into(), session_path: Some("/project/a.jsonl".into()), session_id: Some("a".into()) } };
         picker.wire.set_scope(picker_scope(8, &selection));
         let catalog_requested = matches!(navigation, CommandNavigation::Model { .. });
-        picker.display = Some(Display { selection: selection.clone(), navigation, page: None, loading: None, runtime: None, shown: None, thinking_candidates: None, queued: None, publish_incrementally: false, notice: "", reply_error: None, refresh_prepared: false, allow_recovery: false, exact_parameter_consumed: false, exact_parameter: None, search: None, completed_search: None, catalog_requested });
+        picker.display = Some(Display { selection: selection.clone(), navigation, page: None, loading: None, runtime: None, shown: None, thinking_candidates: None, queued: None, publish_incrementally: false, notice: "", reply_error: None, snapshot_requested: false, folded: false, exact_parameter_consumed: false, exact_parameter: None, search: None, completed_search: None, catalog_requested });
         picker.advance_token().unwrap();
         (picker, selection)
     }
@@ -1087,10 +1246,16 @@ mod tests {
     // Use the production business envelope and receipt state without spawning
     // an owner process. Only the transport admission is simulated.
     fn admit(picker: &mut BackendModels, flight: Flight, payload: Value) -> Response {
-        let (op, args) = flight.request(picker.display.as_ref().unwrap()).unwrap();
+        let (op, args) = match flight {
+            Flight::Status => ("snapshot", json!({})),
+            _ => flight.request(picker.display.as_ref().unwrap()).unwrap(),
+        };
+        if matches!(flight, Flight::Snapshot | Flight::Status)
+            && let Some(display) = &mut picker.display
+        { display.snapshot_requested = false; }
         let request = picker.wire.request(op, args).unwrap();
         assert!(picker.wire.can_dispatch(&request));
-        picker.flight = Some((request.ticket, flight));
+        picker.flight = Some((request.clone(), flight));
         let mut result = request.params;
         result.as_object_mut().unwrap().remove("args");
         result["payload"] = payload;
@@ -1143,11 +1308,11 @@ mod tests {
     }
 
     #[test]
-    fn exact_parameter_waits_for_prepare_backend_and_complete_candidates() {
+    fn exact_parameter_waits_for_matching_backend_and_complete_candidates() {
         let mut display = exact_display(CommandNavigation::Model { provider_id: Some("p/family/one".into()) }, runtime_page());
-        display.refresh_prepared = true;
+        display.snapshot_requested = true;
         assert_eq!(display.take_exact_parameter_action("backend-a"), None);
-        display.refresh_prepared = false;
+        display.snapshot_requested = false;
         assert_eq!(display.take_exact_parameter_action("backend-b"), None);
         Rc::make_mut(display.runtime.as_mut().unwrap()).runtime_total = 3;
         assert_eq!(display.take_exact_parameter_action("backend-a"), None);
@@ -1235,7 +1400,7 @@ mod tests {
     fn exact_action_retires_on_captured_selection_revision_change() {
         let (mut picker, mut selection) = fixture(CommandNavigation::Thinking { level: Some("high".into()) });
         selection.revision += 1;
-        assert_eq!(picker.take_exact_parameter_action(&selection, "backend-a"), None);
+        assert_eq!(picker.take_exact_parameter_action(&selection), None);
         assert!(picker.display.is_none());
     }
 
@@ -1323,6 +1488,59 @@ mod tests {
     }
 
     #[test]
+    fn first_model_open_attaches_held_status_without_an_opening() {
+        let nav = || CommandNavigation::Model { provider_id: None };
+        for backend in ["backend-a", "wrong-backend"] {
+            let (mut picker, selection) = fixture(nav());
+            picker.retire_display();
+            picker.observe_runtime(Some(&selection), Some("backend-a"));
+            picker.wire.set_scope(picker_scope(8, &selection));
+            let mut payload = runtime_page();
+            payload["backendId"] = json!(backend);
+            let status = admit(&mut picker, Flight::Status, payload);
+            assert!(picker.search().is_none() && picker.pending());
+            picker.open_display(&selection, nav()).unwrap();
+            let opening = picker.search().unwrap();
+            assert_eq!(opening.kind, ModelSearchKind::Model);
+            assert!(picker.controls().is_some() && picker.opening_read().is_none());
+            assert_eq!(picker.flight.as_ref().unwrap().0.ticket, status.ticket);
+            picker.owner_event(&OwnerEvent::Response(status), Some(&selection));
+            assert!(!picker.pending());
+            assert_eq!(picker.search(), Some(opening));
+            assert_eq!(picker.choices_enabled(), backend == "backend-a");
+            assert_eq!(picker.opening_read().is_some(), backend != "backend-a");
+        }
+    }
+
+    #[test]
+    fn new_selection_opens_while_old_scope_drains() {
+        let nav = || CommandNavigation::Model { provider_id: None };
+        for rejected in [false, true] {
+            let (mut picker, a) = fixture(nav());
+            let old = admit(&mut picker, Flight::Snapshot, runtime_page());
+            // Even the same wire target fences an older route projection.
+            let mut b = a.clone();
+            b.route = "route-b".into();
+            picker.observe_runtime(Some(&b), Some("backend-b"));
+            picker.open_display(&b, nav()).unwrap();
+            let opening = picker.search().unwrap();
+            assert!(picker.pending() && picker.opening_read().is_none());
+            assert!(picker.controls().is_some() && !picker.choices_enabled());
+            let event = if rejected { OwnerEvent::Rejected { ticket: old.ticket } } else { OwnerEvent::Response(old) };
+            picker.owner_event(&event, Some(&b));
+            assert!(!picker.pending() && !picker.choices_enabled());
+            assert_eq!(picker.display.as_ref().unwrap().notice, "");
+            let read_b = picker.opening_read().unwrap();
+            let mut payload = runtime_page();
+            payload["backendId"] = json!("backend-b");
+            let reply = admit(&mut picker, read_b, payload);
+            picker.owner_event(&OwnerEvent::Response(reply), Some(&b));
+            assert_eq!(picker.search(), Some(opening));
+            assert_eq!(picker.display.as_ref().unwrap().shown.as_ref().unwrap().backend.as_deref(), Some("backend-b"));
+        }
+    }
+
+    #[test]
     fn picker_reopen_and_reversal_preserve_the_real_flight_and_applied_value() {
         let nav = CommandNavigation::Model { provider_id: None };
         let thinking = CommandNavigation::Thinking { level: None };
@@ -1336,7 +1554,7 @@ mod tests {
         payload["selected"] = payload["models"][0].clone();
         let reply = admit(&mut picker, apply, payload);
         let request = reply.ticket;
-        // Reopening after a local fold, and switching back and forth, only
+        // Reopening the active page and switching back and forth only
         // reproject the existing selection. The original reply still owns the lane.
         assert!(picker.reuse_picker(&selection, &nav));
         assert_eq!(picker.search(), Some(opening));
@@ -1352,7 +1570,7 @@ mod tests {
         assert_ne!(reopened.token, scale.token);
         assert_eq!(reopened.snapshot, scale.snapshot);
         assert_eq!(reopened.desired, Some(1));
-        assert_eq!(picker.flight.as_ref().unwrap().0, request);
+        assert_eq!(picker.flight.as_ref().unwrap().0.ticket, request);
         assert!(picker.take_queued_flight().is_none());
         assert!(picker.reuse_picker(&selection, &nav));
         picker.owner_event(&OwnerEvent::Response(reply), Some(&selection));
@@ -1362,6 +1580,166 @@ mod tests {
         assert!(picker.take_queued_flight().is_none());
         assert!(picker.completed_search().is_none());
         assert!(picker.controls().unwrap().1.iter().any(|(_, action, _)| *action == ModelAction::Current(0)));
+    }
+
+    #[test]
+    fn directory_page_survives_fold_and_reopen_on_thinking() {
+        let (mut picker, selection) = fixture(CommandNavigation::Model { provider_id: None });
+        let mut page = runtime_page();
+        page["pagination"]["modelTotal"] = json!(3);
+        page["pagination"]["runtimeModelTotal"] = json!(3);
+        let head = admit(&mut picker, Flight::Snapshot, page.clone());
+        picker.owner_event(&OwnerEvent::Response(head), Some(&selection));
+        page["pagination"]["modelOffset"] = json!(2);
+        page["models"] = json!([{"provider":"q", "id":"three", "transport":"api-b", "visible":true}]);
+        let tail = admit(&mut picker, Flight::Page(2), page);
+        picker.close_picker();
+        assert!(picker.controls().is_none() && picker.pending());
+        picker.open_display(&selection, CommandNavigation::Thinking { level: None }).unwrap();
+        assert_eq!(picker.flight.as_ref().unwrap().0.ticket, tail.ticket);
+        picker.owner_event(&OwnerEvent::Response(tail), Some(&selection));
+        assert!(picker.reuse_picker(&selection, &CommandNavigation::Model { provider_id: None }));
+        assert!(picker.opening_read().is_none());
+        assert!(picker.controls().unwrap().1.iter().any(|(_, action, _)| *action == ModelAction::Choose(2)));
+    }
+
+    #[test]
+    fn read_admission_can_complete_a_directory_without_consuming_a_queued_choice() {
+        let nav = || CommandNavigation::Model { provider_id: None };
+        let (mut picker, selection) = fixture(nav());
+        picker.retire_display();
+        picker.observe_runtime(Some(&selection), Some("backend-a"));
+        assert!(matches!(picker.take_admitted_flight(true, true), (None, false)));
+        picker.open_display(&selection, nav()).unwrap();
+        // The synthetic owner does not dispatch; stage the first read below.
+        let display = picker.display.as_mut().unwrap();
+        display.snapshot_requested = true;
+        display.notice = "";
+        assert!(matches!(picker.take_admitted_flight(false, true), (None, false)));
+        let (Some(read @ Flight::Snapshot), false) = picker.take_admitted_flight(true, false) else { panic!("expected an admitted read") };
+        let mut page = runtime_page();
+        page["pagination"]["modelTotal"] = json!(5);
+        page["pagination"]["runtimeModelTotal"] = json!(5);
+        let first = admit(&mut picker, read, page.clone());
+        picker.owner_event(&OwnerEvent::Response(first), Some(&selection));
+        let (Some(second @ Flight::Page(2)), false) = picker.take_admitted_flight(true, false) else { panic!("expected the next page") };
+        page["pagination"]["modelOffset"] = json!(2);
+        page["selected"] = page["models"][1].clone();
+        page["models"] = json!([
+            {"provider":"r", "id":"three", "transport":"api-c", "visible":true},
+            {"provider":"r", "id":"four", "transport":"api-c", "visible":true}
+        ]);
+        let second = admit(&mut picker, second, page.clone());
+        let queued = picker.stage_action(ModelAction::Choose(1)).unwrap();
+        assert!(picker.defer_if_pending(queued).is_none());
+        assert!(matches!(picker.take_admitted_flight(true, true), (None, false)));
+        assert_eq!(picker.act(&selection, picker.token, ModelAction::Refresh), Err(BUSY));
+        assert_eq!(picker.controls().unwrap().0, "选择会话模型");
+        picker.owner_event(&OwnerEvent::Response(second), Some(&selection));
+        assert!(matches!(picker.take_admitted_flight(false, false), (None, false)));
+        let (Some(tail @ Flight::Page(4)), false) = picker.take_admitted_flight(true, false) else { panic!("expected the last page") };
+        page["pagination"]["modelOffset"] = json!(4);
+        page["models"] = json!([{"provider":"r", "id":"five", "transport":"api-c", "visible":true}]);
+        let tail = admit(&mut picker, tail, page);
+        picker.owner_event(&OwnerEvent::Response(tail), Some(&selection));
+        assert_eq!(picker.display.as_ref().unwrap().shown.as_ref().unwrap().models.len(), 5);
+        assert!(matches!(picker.take_admitted_flight(true, false), (None, false)));
+        assert!(picker.display.as_ref().unwrap().queued.is_some());
+        // This choice is now confirmed by the readback. Only the write path retires it.
+        assert!(matches!(picker.take_admitted_flight(false, true), (None, true)));
+        assert!(!picker.pending() && picker.display.as_ref().unwrap().queued.is_none());
+    }
+
+    #[test]
+    fn synchronous_queued_setter_rejection_leaves_the_original_paging_cursor() {
+        let (mut picker, selection) = fixture(CommandNavigation::Model { provider_id: None });
+        let read = admit(&mut picker, Flight::Snapshot, runtime_page());
+        picker.owner_event(&OwnerEvent::Response(read), Some(&selection));
+        let mut page = runtime_page();
+        page["pagination"]["modelTotal"] = json!(3);
+        page["pagination"]["runtimeModelTotal"] = json!(3);
+        let first = admit(&mut picker, Flight::Snapshot, page.clone());
+        let queued = picker.stage_action(ModelAction::Choose(1)).unwrap();
+        assert!(picker.defer_if_pending(queued).is_none());
+        picker.owner_event(&OwnerEvent::Response(first), Some(&selection));
+        let (Some(write @ Flight::Apply(_)), true) = picker.take_admitted_flight(true, true) else { panic!("expected the queued setter") };
+        // The dormant fixture owner rejects the setter before transport admission.
+        assert_eq!(picker.dispatch(write), Err(NOT_SENT));
+        assert!(!picker.pending() && !picker.apply_pending());
+        assert!(picker.display.as_ref().unwrap().queued.is_none());
+        let (Some(tail @ Flight::Page(2)), false) = picker.take_admitted_flight(true, true) else { panic!("expected only the original continuation") };
+        assert_eq!(tail.request(picker.display.as_ref().unwrap()).unwrap().1["snapshotId"], "snapshot-a");
+        page["pagination"]["modelOffset"] = json!(2);
+        page["models"] = json!([{"provider":"r", "id":"three", "transport":"api-c", "visible":true}]);
+        let tail = admit(&mut picker, tail, page);
+        picker.owner_event(&OwnerEvent::Response(tail), Some(&selection));
+        assert_eq!(picker.display.as_ref().unwrap().shown.as_ref().unwrap().models.len(), 3);
+        assert_eq!(picker.controls().unwrap().0, format!("选择会话模型\n{APPLY_NOT_SENT}"));
+        assert!(matches!(picker.take_admitted_flight(true, true), (None, false)));
+    }
+
+    #[test]
+    fn failed_setter_preserves_latest_choice_and_first_model_directory_demand() {
+        let thinking = || CommandNavigation::Thinking { level: None };
+        let model = || CommandNavigation::Model { provider_id: None };
+        let (mut picker, selection) = fixture(thinking());
+        let mut payload = runtime_page();
+        payload["pagination"]["modelTotal"] = json!(3);
+        payload["pagination"]["runtimeModelTotal"] = json!(3);
+        let read = admit(&mut picker, Flight::Status, payload.clone());
+        picker.owner_event(&OwnerEvent::Response(read), Some(&selection));
+        picker.display.as_mut().unwrap().search = Some(ModelSearch { opening: picker.token, kind: ModelSearchKind::Thinking });
+        let flight = picker.stage_action(ModelAction::Choose(1)).unwrap();
+        let mut reply = admit(&mut picker, flight, Value::Null);
+        reply.result = Err("fixture setter failed".into());
+        picker.open_display(&selection, model()).unwrap();
+        for index in [0, 1] {
+            let choice = picker.stage_action(ModelAction::Choose(index)).unwrap();
+            assert!(picker.defer_if_pending(choice).is_none());
+        }
+        assert!(picker.reuse_picker(&selection, &thinking()));
+        assert!(picker.reuse_picker(&selection, &model()));
+        assert!(picker.opening_read().is_none() && picker.take_queued_flight().is_none());
+        picker.owner_event(&OwnerEvent::Response(reply), Some(&selection));
+        let queued = picker.take_queued_flight().unwrap();
+        assert_eq!(queued.request(picker.display.as_ref().unwrap()).unwrap().1["id"], "two");
+        let reply = admit(&mut picker, queued, json!({"backendId":"backend-a", "selected":payload["models"][1]}));
+        picker.owner_event(&OwnerEvent::Response(reply), Some(&selection));
+        assert!(picker.take_queued_flight().is_none());
+        let read = picker.opening_read().unwrap();
+        let mut reply = admit(&mut picker, read, Value::Null);
+        reply.result = Err("fixture read failed".into());
+        picker.owner_event(&OwnerEvent::Response(reply), Some(&selection));
+        assert!(picker.opening_read().is_none());
+        assert!(picker.reuse_picker(&selection, &model())); // Explicit retry of the missing directory.
+        assert!(matches!(picker.opening_read(), Some(Flight::Snapshot)));
+        assert!(picker.take_queued_flight().is_none());
+    }
+
+    #[test]
+    fn explicit_close_clears_unsent_choice_but_can_reopen_the_held_setter() {
+        let nav = || CommandNavigation::Model { provider_id: None };
+        let (mut picker, selection) = fixture(nav());
+        let read = admit(&mut picker, Flight::Snapshot, runtime_page());
+        picker.owner_event(&OwnerEvent::Response(read), Some(&selection));
+        let apply = picker.stage_action(ModelAction::Choose(0)).unwrap();
+        let mut reply = admit(&mut picker, apply, Value::Null);
+        reply.result = Err("fixture setter failed".into());
+        let token = picker.token;
+        let next = picker.stage_action(ModelAction::Choose(1)).unwrap();
+        assert!(picker.defer_if_pending(next).is_none());
+        assert!(picker.display.as_ref().unwrap().queued.is_some());
+        picker.act(&selection, token, ModelAction::Close).unwrap();
+        assert!(picker.controls().is_none() && picker.search().is_none());
+        assert!(picker.pending() && picker.apply_pending());
+        assert!(picker.display.as_ref().unwrap().queued.is_none());
+        picker.open_display(&selection, nav()).unwrap();
+        assert_ne!(picker.token, token);
+        assert!(picker.choices_enabled());
+        assert_eq!(picker.flight.as_ref().unwrap().0.ticket, reply.ticket);
+        picker.owner_event(&OwnerEvent::Response(reply), Some(&selection));
+        assert!(picker.take_queued_flight().is_none() && picker.opening_read().is_none());
+        assert!(picker.stage_action(ModelAction::Choose(0)).is_ok()); // A new explicit action is allowed.
     }
 
     #[test]
@@ -1431,7 +1809,7 @@ mod tests {
         assert_eq!(display.page.as_ref().unwrap().models.len(), 2);
         assert_eq!(display.loading.as_ref().unwrap().next_offset(), Some(2));
         let (heading, actions) = picker.controls().unwrap();
-        assert_eq!(display.notice, NOT_SENT); // fixture has no continuation transport
+        assert!(matches!(picker.opening_read(), Some(Flight::Page(2))));
         assert_eq!(heading, "选择会话模型");
         assert_eq!(actions.iter().filter(|(_, action, _)| matches!(action, ModelAction::Choose(_))).count(), 2);
         let page = display.paging().unwrap().clone();
@@ -1480,13 +1858,13 @@ mod tests {
     }
 
     #[test]
-    fn prepared_arrival_preserves_display_indices_and_only_latest_runtime_can_apply() {
+    fn backend_replacement_retires_old_choices_and_preserves_display_indices() {
         let (mut picker, selection) = fixture(CommandNavigation::Model { provider_id: Some("q/two".into()) });
         let read = admit(&mut picker, Flight::Snapshot, runtime_page());
         picker.owner_event(&OwnerEvent::Response(read), Some(&selection));
         let old_token = picker.token;
         let before = picker.display.as_ref().unwrap().page.as_ref().unwrap().models.clone();
-        picker.observe_prepared(Some(&selection), Some("backend-b"));
+        picker.observe_runtime(Some(&selection), Some("backend-b"));
         let token = picker.token;
         assert_ne!(token, old_token);
         assert_eq!(picker.display.as_ref().unwrap().page.as_ref().unwrap().models, before);
@@ -1501,6 +1879,7 @@ mod tests {
         let read = admit(&mut picker, Flight::Snapshot, latest);
         picker.owner_event(&OwnerEvent::Response(read), Some(&selection));
         assert_eq!(picker.token, token);
+        assert!(picker.display.as_mut().unwrap().take_exact_parameter_action("backend-b").is_none());
         assert!(picker.stage_action(ModelAction::Choose(1)).is_err());
         let apply = picker.stage_action(ModelAction::Choose(2)).unwrap();
         assert_eq!(apply.request(picker.display.as_ref().unwrap()), Some(("setModel",
@@ -1508,19 +1887,42 @@ mod tests {
     }
 
     #[test]
-    fn runtime_failure_exposes_refresh_without_painting_the_raw_error() {
-        let (mut picker, selection) = fixture(CommandNavigation::Model { provider_id: None });
-        picker.display.as_mut().unwrap().refresh_prepared = true;
+    fn stale_read_failure_leaves_the_next_cold_read_owed() {
+        let nav = || CommandNavigation::Model { provider_id: None };
+        let (mut picker, a) = fixture(nav());
+        let mut old = admit(&mut picker, Flight::Snapshot, Value::Null);
+        old.result = Err("private error from A".into());
+        let mut b = a;
+        b.route = "route-b".into();
+        b.revision += 1;
+        b.target.session_path = None;
+        b.target.session_id = None;
+        picker.open_display(&b, nav()).unwrap();
+        let opening = picker.search().unwrap();
         assert_eq!(picker.controls().unwrap().0, "选择会话模型");
-        assert!(picker.runtime_failed(&selection, "运行时启动失败。"));
-        let display = picker.display.as_ref().unwrap();
-        assert!(!display.refresh_prepared);
-        assert_eq!(display.notice, "运行时启动失败。");
+        assert!(picker.take_admitted_flight(true, false).0.is_none());
+        picker.owner_event(&OwnerEvent::Response(old), Some(&b));
+        assert!(picker.display.as_ref().unwrap().reply_error.is_none());
+
+        let (Some(read @ Flight::Snapshot), false) = picker.take_admitted_flight(true, false) else { panic!("B still owes its first read") };
+        let mut cold = runtime_page();
+        cold["availability"] = json!("unavailable");
+        cold["backendId"] = Value::Null;
+        cold["models"] = json!([]);
+        cold["thinkingLevels"] = json!([]);
+        cold["thinking"] = Value::Null;
+        cold["pagination"]["snapshotId"] = json!("cold-b");
+        cold["pagination"]["runtimeModelTotal"] = json!(0);
+        cold["pagination"]["modelTotal"] = json!(0);
+        let read = admit(&mut picker, read, cold);
+        assert!(picker.pending());
+        picker.owner_event(&OwnerEvent::Response(read), Some(&b));
+        assert_eq!(picker.display.as_ref().unwrap().shown.as_ref().unwrap().id, "cold-b");
+        assert_eq!(picker.search(), Some(opening));
         let (heading, actions) = picker.controls().unwrap();
-        assert_eq!(heading, "选择会话模型");
+        assert_eq!(heading, format!("本地模型目录 · 只读\n{NO_MODEL_RUNTIME}"));
         assert!(actions.iter().any(|(_, action, _)| *action == ModelAction::Refresh));
-        assert!(!picker.runtime_failed(&selection, "运行时启动失败。"));
-        assert!(!picker.pending());
+        assert!(picker.take_admitted_flight(true, false).0.is_none());
     }
 
     #[test]
@@ -1544,7 +1946,7 @@ mod tests {
         assert!(picker.reuse_picker(&selection, &CommandNavigation::Thinking { level: None }));
         let scale = picker.thinking_scale().unwrap();
         assert_eq!((scale.current, scale.desired), (Some(0), Some(1)));
-        assert_eq!(picker.flight.as_ref().unwrap().0, response.ticket);
+        assert_eq!(picker.flight.as_ref().unwrap().0.ticket, response.ticket);
 
         picker.owner_event(&OwnerEvent::Response(response), Some(&selection));
         let scale = picker.thinking_scale().unwrap();
@@ -1615,7 +2017,7 @@ mod tests {
         assert!(picker.take_queued_flight().is_none());
         let display = picker.display.as_ref().unwrap();
         assert!(display.loading.is_some());
-        assert_eq!(display.notice, NOT_SENT); // The fixture has no page continuation transport.
+        assert!(matches!(picker.opening_read(), Some(Flight::Page(2))));
         assert!(picker.stage_action(ModelAction::Choose(1)).is_err());
         assert!(picker.stage_action(ModelAction::Choose(2)).is_ok());
     }
@@ -1639,8 +2041,10 @@ mod tests {
             picker.owner_event(&OwnerEvent::Response(reply), Some(&selection));
             let display = picker.display.as_ref().unwrap();
             assert_eq!(display.loading.as_ref().unwrap().next_offset(), Some(2));
-            assert_eq!(display.notice, NOT_SENT); // The fixture has no page continuation transport.
-            assert!(picker.take_queued_flight().is_none());
+            assert!(matches!(picker.take_admitted_flight(true, true), (Some(Flight::Page(2)), true)));
+
+            assert!(picker.controls().unwrap().1.iter().any(|(_, action, _)| *action == ModelAction::Current(1)));
+            assert!(picker.stage_action(ModelAction::Choose(1)).is_err());
 
             // The fallback path must also consume a now-redundant intent when
             // a request finishes without a complete replacement page.
@@ -1658,7 +2062,7 @@ mod tests {
     #[test]
     fn partial_setter_receipt_adopts_verified_levels_and_retires_the_queued_stop() {
         let (mut picker, selection) = fixture(CommandNavigation::Model { provider_id: None });
-        assert!(picker.observe_prepared(Some(&selection), Some("backend-a")));
+        assert!(picker.observe_runtime(Some(&selection), Some("backend-a")));
         picker.display.as_mut().unwrap().search = Some(ModelSearch { opening: picker.token, kind: ModelSearchKind::Model });
         let mut page = runtime_page();
         page["selected"] = page["models"][0].clone();
@@ -1679,7 +2083,7 @@ mod tests {
         assert_ne!(scale.snapshot, before.snapshot);
         assert_eq!(scale.levels, vec![(0, "off".into()), (2, "medium".into())]);
         assert_eq!((scale.current, scale.desired), (None, None));
-        let status = picker.prepared_status(&selection, "backend-a").unwrap();
+        let status = picker.runtime_status(&selection, Some("backend-a")).unwrap();
         assert_eq!(status.model.as_deref(), Some("p/family/one · api-a"));
         assert_eq!(status.thinking, None);
         assert!(status.can_choose_thinking());
@@ -1707,6 +2111,8 @@ mod tests {
         assert!(!picker.pending() && picker.choices_enabled());
         assert!(picker.take_queued_flight().is_none());
         assert_eq!(picker.thinking_scale().unwrap().desired, None);
+        assert_eq!(picker.controls().unwrap().0, format!("选择思考等级\n{APPLY_FAILED}"));
+        assert_eq!(picker.display.as_ref().unwrap().reply_error.as_deref(), Some("fixture setter failed"));
         let fresh = picker.stage_action(ModelAction::Choose(1)).unwrap();
         assert!(picker.defer_if_pending(fresh).is_some());
     }
@@ -1730,12 +2136,13 @@ mod tests {
         failed.result = Err("fixture transport error".into());
         assert_eq!(picker.controls().unwrap().1, cards);
         picker.owner_event(&OwnerEvent::Response(failed), Some(&selection));
-        assert_eq!(picker.controls().unwrap(), ("选择会话模型".into(), cards));
+        assert_eq!(picker.controls().unwrap(), (format!("选择会话模型\n{READ_FAILED}"), cards));
+        assert!(picker.take_admitted_flight(true, false).0.is_none());
         assert!(picker.choices_enabled());
         assert_eq!(picker.display.as_ref().unwrap().reply_error.as_deref(), Some("fixture transport error"));
         let display = picker.display.as_ref().unwrap();
         assert_eq!(display.page.as_ref().unwrap().models, before);
-        assert!(display.loading.is_none() && !display.refresh_prepared);
+        assert!(display.loading.is_none() && !display.snapshot_requested);
         assert_eq!(display.notice, READ_FAILED);
         assert!(!picker.pending());
         assert!(picker.stage_action(ModelAction::Choose(1)).is_ok());
@@ -1773,14 +2180,14 @@ mod tests {
         picker.owner_event(&OwnerEvent::Response(reply), Some(&selection));
         assert!(!picker.pending());
         assert_eq!(picker.display.as_ref().unwrap().notice, APPLY_FAILED);
-        assert_eq!(picker.controls().unwrap(), ("选择思考等级".into(), rows));
+        assert_eq!(picker.controls().unwrap(), (format!("选择思考等级\n{APPLY_FAILED}"), rows));
         assert_eq!(picker.thinking_scale().unwrap(), before);
         assert!(picker.choices_enabled());
         assert!(picker.stage_action(ModelAction::Choose(1)).is_ok());
     }
 
     #[test]
-    fn prepared_draft_retires_the_cold_flight_and_confirms_both_choices_on_the_same_backend() {
+    fn explicit_draft_start_retires_old_read_and_preserves_the_wire_target() {
         for navigation in [CommandNavigation::Model { provider_id: None }, CommandNavigation::Thinking { level: None }] {
             let thinking = matches!(navigation, CommandNavigation::Thinking { .. });
             let (mut picker, mut selection) = fixture(navigation);
@@ -1790,11 +2197,11 @@ mod tests {
             display.selection = selection.clone();
             picker.wire.set_scope(picker_scope(8, &selection));
             let cold = admit(&mut picker, Flight::Snapshot, runtime_page());
-            assert!(picker.observe_prepared(Some(&selection), Some("backend-a")));
+            assert!(picker.observe_runtime(Some(&selection), Some("backend-a")));
             assert!(picker.pending());
             picker.owner_event(&OwnerEvent::Response(cold), Some(&selection));
             assert!(!picker.pending());
-            assert!(picker.display.as_ref().unwrap().refresh_prepared);
+            assert!(picker.display.as_ref().unwrap().snapshot_requested);
             assert!(picker.stage_action(ModelAction::Choose(1)).is_err());
 
             let mut page = runtime_page();
@@ -1803,7 +2210,7 @@ mod tests {
             let snapshot = admit(&mut picker, Flight::Snapshot, page.clone());
             assert_eq!(snapshot.result.as_ref().unwrap()["target"], selection.target.wire(selection.revision));
             picker.owner_event(&OwnerEvent::Response(snapshot), Some(&selection));
-            let status = picker.prepared_status(&selection, "backend-a").unwrap();
+            let status = picker.runtime_status(&selection, Some("backend-a")).unwrap();
             assert!(status.can_choose_thinking());
             assert_eq!(status.model.as_deref(), Some("p/family/one · api-a"));
             assert_eq!(status.thinking.as_deref(), if thinking { None } else { Some("off") });
@@ -1826,27 +2233,89 @@ mod tests {
     }
 
     #[test]
-    fn cold_catalog_does_not_produce_cards_or_trigger_catalog_only_continuations() {
+    fn allocation_does_not_turn_an_old_cold_reply_into_runtime_confirmation() {
+        let (mut picker, bound) = fixture(CommandNavigation::Model { provider_id: None });
+        let mut original = bound.clone();
+        original.target = ConversationTarget::new_session(bound.target.cwd.clone());
+        picker.display.as_mut().unwrap().selection = original.clone();
+        picker.wire.set_scope(picker_scope(8, &original));
+        let cold = json!({"availability":"unavailable", "backendId":null, "models":[],
+            "thinkingLevels":[], "selected":null, "thinking":null,
+            "catalogAvailability":"available", "catalog":{"source":"fixed-sdk-builtin-and-models-json",
+                "models":[{"provider":"p", "id":"family/one", "transport":"api-a", "visible":true}]},
+            "pagination":{"snapshotId":"cold", "provider":null, "providerOffset":0, "modelOffset":0,
+                "modelTotal":1, "runtimeModelTotal":0, "catalogModelTotal":1, "subagentModelTotal":0, "pageSize":2}});
+        let reply = admit(&mut picker, Flight::Snapshot, cold);
+        assert!(picker.handoff_selection(&original, &bound, "backend-a", Some("backend-a")));
+        assert_eq!(picker.wire.scope(), &picker_scope(8, &original));
+        picker.owner_event(&OwnerEvent::Response(reply), Some(&bound));
+        assert_eq!(picker.wire.scope(), &picker_scope(8, &bound));
+        assert!(picker.runtime_status(&bound, Some("backend-a")).is_none());
+        assert!(!picker.choices_enabled());
+        assert!(!picker.take_applied_parameter(&bound));
+        assert!(picker.controls().unwrap().1.iter().any(|(_, action, label)|
+            matches!(action, ModelAction::Choose(_)) && label.starts_with("family/one\0")));
+        assert!(matches!(picker.opening_read(), Some(Flight::Snapshot)));
+    }
+
+    #[test]
+    fn cold_catalog_pages_render_only_explicitly_visible_read_only_cards() {
         let (mut picker, selection) = fixture(CommandNavigation::Model { provider_id: None });
-        let mut cold = runtime_page();
-        cold["availability"] = json!("unavailable");
-        cold["backendId"] = Value::Null;
-        cold["models"] = json!([]);
-        cold["thinkingLevels"] = json!([]);
-        cold["thinking"] = Value::Null;
-        cold["pagination"]["runtimeModelTotal"] = json!(0);
-        cold["pagination"]["modelTotal"] = json!(3);
-        cold["pagination"]["catalogModelTotal"] = json!(3);
-        cold["catalogAvailability"] = json!("available");
-        cold["catalog"] = json!({"source":"fixed-sdk-builtin-and-models-json", "models": runtime_page()["models"]});
-        let read = admit(&mut picker, Flight::Snapshot, cold);
+        // Raw catalog metadata has no visibility flag; the host decorates the wire rows.
+        let catalog_row = |provider: &str, id: &str, name: &str| json!({
+            "provider":provider, "id":id, "name":name, "transport":"api", "api":"api",
+            "reasoning":false, "contextWindow":32768, "maxTokens":4096,
+            "cost":{"input":0, "output":0, "cacheRead":0, "cacheWrite":0}
+        });
+        let mut disabled = catalog_row("disabled", "two", "Disabled Catalog Model");
+        disabled["visible"] = json!(false);
+        let mut cold = json!({
+            "availability":"unavailable", "backendId":null, "models":[],
+            "thinkingLevels":[], "selected":null, "thinking":null,
+            "catalogAvailability":"available", "catalog":{
+                "source":"fixed-sdk-builtin-and-models-json",
+                "providers":[{"id":"legacy", "name":"Legacy Provider", "configured":"unknown"},
+                    {"id":"disabled", "name":"Disabled Provider", "configured":"unknown"}],
+                "models":[catalog_row("legacy", "one", "Unmarked Catalog Model"), disabled]
+            },
+            "providersAvailability":"available", "providers":[
+                {"id":"legacy", "name":"Legacy Provider", "configured":"unknown", "visible":true},
+                {"id":"disabled", "name":"Disabled Provider", "configured":"unknown", "visible":false}
+            ],
+            "subagentModelsAvailability":"available", "subagentModels":[
+                {"provider":"legacy", "id":"one"}, {"provider":"disabled", "id":"two"}
+            ],
+            "subagents":null, "authentication":"unsupported",
+            "pagination":{"snapshotId":"cold-a", "provider":null, "providerOffset":0, "providerTotal":3,
+                "modelOffset":0, "modelTotal":3, "runtimeModelTotal":0, "catalogModelTotal":3,
+                "subagentModelTotal":3, "pageSize":2}
+        });
+        let read = admit(&mut picker, Flight::Snapshot, cold.clone());
         picker.owner_event(&OwnerEvent::Response(read), Some(&selection));
-        assert!(picker.stage_action(ModelAction::Choose(0)).is_err());
-        assert!(picker.display.as_ref().unwrap().paging().unwrap().next_offset().is_none());
-        let (text, actions) = picker.controls().unwrap();
-        assert!(!text.contains("p/family/one"));
+        let (_, actions) = picker.controls().unwrap();
         assert_eq!(actions.iter().map(|(_, action, _)| *action).collect::<Vec<_>>(),
-            vec![ModelAction::Close, ModelAction::Refresh]);
+            [ModelAction::Close, ModelAction::Refresh]);
+        // Even an entirely hidden prefix advances by the original wire stride.
+        let (Some(tail @ Flight::Page(2)), false) = picker.take_admitted_flight(true, true) else { panic!("expected a read-only catalog continuation") };
+        cold["pagination"]["modelOffset"] = json!(2);
+        let mut enabled = catalog_row("enabled", "three", "Enabled Catalog Model");
+        enabled["visible"] = json!(true);
+        cold["catalog"]["models"] = json!([enabled]);
+        cold["subagentModels"] = json!([{"provider":"enabled", "id":"three"}]);
+        let read = admit(&mut picker, tail, cold);
+        picker.owner_event(&OwnerEvent::Response(read), Some(&selection));
+        let (text, actions) = picker.controls().unwrap();
+        assert!(text.ends_with(CATALOG_ONLY));
+        assert!(actions.iter().all(|(_, action, _)| !matches!(action, ModelAction::Current(_))));
+        // Composer search consumes these projected labels.
+        let matches: Vec<_> = actions.iter().filter(|(_, _, label)| label.to_lowercase().contains("catalog model")).collect();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].1, ModelAction::Choose(2));
+        assert!(matches[0].2.starts_with("Enabled Catalog Model\0"));
+        assert!(!picker.choices_enabled());
+        assert!(picker.stage_action(ModelAction::Choose(2)).is_err());
+        assert!(matches!(picker.take_admitted_flight(true, true), (None, false)));
+        assert!(picker.runtime_status(&selection, None).is_none());
     }
 
     #[test]
@@ -1957,7 +2426,7 @@ mod tests {
 
     #[test]
     fn picker_retirement_drops_the_unsent_choice_but_keeps_the_actual_flight() {
-        for retire in ["close", "route", "backend"] {
+        for retire in ["hidden", "route", "backend"] {
             let (mut picker, selection) = fixture(CommandNavigation::Model { provider_id: None });
             let read = admit(&mut picker, Flight::Snapshot, runtime_page());
             assert!(picker.pending() && !picker.apply_pending());
@@ -1969,7 +2438,7 @@ mod tests {
             let next = picker.stage_action(ModelAction::Choose(1)).unwrap();
             assert!(picker.defer_if_pending(next).is_none());
             match retire {
-                "close" => picker.act(&selection, picker.token, ModelAction::Close).unwrap(),
+                "hidden" => picker.retire_display(),
                 "route" => {
                     let mut stale = reply.clone();
                     stale.connection_epoch -= 1;
@@ -1977,15 +2446,17 @@ mod tests {
                     other.route = "route-b".into();
                     picker.owner_event(&OwnerEvent::Response(stale), Some(&other));
                 }
-                "backend" => { assert!(picker.observe_prepared(Some(&selection), Some("backend-b"))); }
+                "backend" => { assert!(picker.observe_runtime(Some(&selection), Some("backend-b"))); }
                 _ => unreachable!(),
             }
             assert!(picker.pending() && picker.apply_pending());
             assert!(!picker.choices_enabled());
-            assert_eq!(picker.open(&selection, CommandNavigation::Thinking { level: None }, false, false), Err(BUSY));
+            picker.open_display(&selection, CommandNavigation::Thinking { level: None }).unwrap();
+            assert!(picker.search().is_some() && picker.pending() && picker.opening_read().is_none());
             picker.owner_event(&OwnerEvent::Response(reply), Some(&selection));
             assert!(!picker.pending() && !picker.apply_pending() && !picker.choices_enabled());
             assert!(picker.take_queued_flight().is_none());
+            assert!(picker.opening_read().is_some());
         }
     }
 }

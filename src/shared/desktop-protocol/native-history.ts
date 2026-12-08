@@ -31,6 +31,8 @@ export interface NativeHistoryPageParams {
 export interface NativeHistoryIndexParams {
   target: NativeHistoryTarget
   sourceRevision: string | null
+  /** Read the active page transfer's frozen branch. Requires its source revision. */
+  snapshotId?: string
   /** Private landmark offset; continuation requires the accepted source revision. */
   cursor?: number
   limit?: number
@@ -103,6 +105,8 @@ const target = (value: unknown): value is NativeHistoryTarget =>
   && text(value.cwd, 4096) && text(value.sessionPath, 4096) && text(value.sessionId, 512)
   && unsigned(value.selectionRevision) && value.selectionRevision > 0
 const sourceRevision = (value: unknown): value is string | null => value === null || text(value, 512)
+const snapshotId = (value: unknown): value is string =>
+  text(value, 128) && /^history-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
 
 /** Parse primitive raw JSON parameters, preserving duplicate/numeric-token checks.
  * Shape validation conveys no ownership, filesystem access or snapshot authority.
@@ -117,7 +121,7 @@ export function parseNativeHistoryParams<M extends NativeHistoryMethod>(method: 
     || !fields(p, page ? ['target', 'before', 'limit', 'sourceRevision',
       ...(['liveProbes', 'anchorEntryId', 'transfer', 'context'].filter(key => p && typeof p === 'object' && Object.hasOwn(p, key)))]
       : ['target', 'sourceRevision',
-        ...(['cursor', 'limit'].filter(key => p && typeof p === 'object' && Object.hasOwn(p, key)))])
+        ...(['cursor', 'limit', 'snapshotId'].filter(key => p && typeof p === 'object' && Object.hasOwn(p, key)))])
     || !target(p.target) || !sourceRevision(p.sourceRevision)
     || (page && !((p.before === null || unsigned(p.before)) && (p.limit === null
       ? Object.hasOwn(p, 'transfer') : unsigned(p.limit) && p.limit >= 1 && p.limit <= 200)))) {
@@ -127,6 +131,9 @@ export function parseNativeHistoryParams<M extends NativeHistoryMethod>(method: 
     || (Object.hasOwn(p, 'limit') && (!unsigned(p.limit) || p.limit < 1 || p.limit > 4096)))) {
     throw new Error('Invalid native history index cursor')
   }
+  if (Object.hasOwn(p, 'snapshotId') && (!snapshotId(p.snapshotId) || p.sourceRevision === null)) {
+    throw new Error('Invalid native history index snapshot')
+  }
   if (Object.hasOwn(p, 'anchorEntryId')
     && !(text(p.anchorEntryId, 512) && p.sourceRevision === null && p.before === null)) {
     throw new Error('Invalid native history anchor')
@@ -134,7 +141,7 @@ export function parseNativeHistoryParams<M extends NativeHistoryMethod>(method: 
   if (Object.hasOwn(p, 'transfer')) {
     const t = p.transfer
     if (!page || !fields(t, ['snapshotId', 'offset', 'baseRevision'])
-      || !(t.snapshotId === null || (text(t.snapshotId, 128) && /^history-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(t.snapshotId)))
+      || !(t.snapshotId === null || snapshotId(t.snapshotId))
       || !unsigned(t.offset) || !sourceRevision(t.baseRevision) || p.before !== null
       || Object.hasOwn(p, 'anchorEntryId')
       || (t.snapshotId === null ? t.offset !== 0 || p.sourceRevision !== null : p.sourceRevision === null)) {

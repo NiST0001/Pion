@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     backend_interactions::{InteractionPanel, WorkspaceAction, WorkspaceRequest},
+    backend_media::MediaContext,
     backend_models::{ModelAction, ModelSearchKind},
     chat_view::{CHAT_TAB, SessionControls},
     media_dialog::MediaDialog,
@@ -15,6 +16,7 @@ use std::{cell::RefCell, fs, path::PathBuf, rc::Rc, thread, time::{Duration, Ins
 
 const A: &str = "local-draft:12345678-1234-4234-8234-123456789abc";
 const B: &str = "local-draft:12345678-1234-4234-8234-123456789abd";
+const STATUS_PEER: &str = include_str!("status_controls_peer.cjs");
 
 #[test]
 fn mode_change_requires_a_current_receipt_and_a_distinct_target() {
@@ -36,15 +38,18 @@ fn yolo_toggle_requires_the_current_known_value() {
     assert_eq!(yolo_target(None, None), None);
 }
 
-fn pump_until(workspace: &mut Workspace, done: impl Fn(&Workspace) -> bool) {
+fn pump_until(workspace: &mut Workspace, cx: &mut App, done: impl Fn(&Workspace) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !done(workspace) {
         let events = workspace.owner.borrow_mut().poll();
         for event in events {
             assert!(!matches!(event, OwnerEvent::Fault { .. } | OwnerEvent::Rejected { .. }), "{event:?}");
-            workspace.observe_prepared_models(true);
-            let current = workspace.model_selection().filter(|s| Some(*s) == workspace.model_scope.as_ref()).cloned();
+            workspace.observe_models(true);
+            // Match the real pump's confirmed, visible selection, even after Close clears model_scope.
+            let current = workspace.model_selection().cloned();
             workspace.models.owner_event(&event, current.as_ref());
+            // The headless window has no reading-dialog admission.
+            assert!(workspace.commands.owner_event(&event, None, false, cx).is_none());
             workspace.chat.handle_event(event);
             workspace.sync_selection_hold();
             workspace.dirty = true;
@@ -54,17 +59,21 @@ fn pump_until(workspace: &mut Workspace, done: impl Fn(&Workspace) -> bool) {
     }
 }
 
-fn settle_models(workspace: &mut Workspace, barrier: u64) {
-    assert!(workspace.models.pending());
-    // The peer releases the original model reply on this independent control
-    // request. Tests never rely on timing to keep the original flight pending.
+fn release_peer(workspace: &Workspace, barrier: u64) {
+    // Tests never rely on timing to keep an original flight pending.
     workspace.owner.borrow_mut().read(AgentMethod::Status, serde_json::Value::Null, 1_000_000 + barrier).unwrap();
-    pump_until(workspace, |workspace| !workspace.models.pending());
+}
+
+fn settle_models(workspace: &mut Workspace, barrier: u64, cx: &mut App) {
+    assert!(workspace.models.pending());
+    release_peer(workspace, barrier);
+    pump_until(workspace, cx, |workspace| !workspace.models.pending());
 }
 
 fn expect_projection(workspace: &mut Workspace, view: &Entity<MainView>, scope: &Selection,
     (can_mode, can_model, can_think): (bool, bool, bool), model: &str, thinking: &str, cx: &mut App,
 ) {
+    assert_eq!(workspace.status_control_admission(&scope.route, false, cx), (can_mode, can_model, can_think, false));
     workspace.dirty = true;
     workspace.project_chat(view, &scope.route, cx);
     // set_session_controls returns false for the projection already published
@@ -89,15 +98,15 @@ fn action(workspace: &mut Workspace, view: &Entity<MainView>, action: ModelActio
         view, window, cx);
 }
 
-#[test]
-#[ignore = "requires explicit PION_WIRE_TEST_NODE; uses a synthetic stdio peer, no SDK"]
-fn workspace_status_pages_share_pending_reads_and_keep_writes_single() {
+fn with_status_peer(peer: &str, exercise: impl FnOnce(&mut Workspace, &Entity<MainView>, &Entity<InteractionPanel>,
+    &mut Window, &mut App) + 'static,
+) {
     let node = PathBuf::from(std::env::var_os("PION_WIRE_TEST_NODE").expect("explicit Node"));
     let root = std::env::temp_dir().join(format!("pion-status-picker-{}-{}", std::process::id(),
         SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()));
     fs::create_dir(&root).unwrap();
     let entry = root.join("peer.cjs");
-    fs::write(&entry, include_str!("status_controls_peer.cjs")).unwrap();
+    fs::write(&entry, peer).unwrap();
     let paths = ReadOnlyPaths { node, entry: entry.clone(), runtime_entry: entry, user_data: root.clone(),
         sdk_agent_dir: root.clone(), catalog_coding_root: None, catalog_ai_root: None, preview_executable: None,
         external_opener: None, node_pty_root: None, notification_executable: None };
@@ -123,137 +132,468 @@ fn workspace_status_pages_share_pending_reads_and_keep_writes_single() {
         }).unwrap();
         let (view, panel, mut workspace) = fixture.unwrap();
         AnyWindowHandle::from(win).update(cx, |_, window, cx| {
-            pump_until(&mut workspace, |w| w.owner.borrow().state() == OwnerState::Ready);
-            workspace.chat.select_draft(A).unwrap();
-            pump_until(&mut workspace, |w| w.chat.draft_selection_ready() && w.chat.trusted() && w.chat.policy_ready());
-            let a = workspace.chat.selection().unwrap().clone();
-            workspace.drafts.set_selection(Some(&a)).unwrap();
-            expect_projection(&mut workspace, &view, &a, (true, true, true), "", "", cx);
-            let empty = view.read(cx).backend_draft_receipt(A, cx).unwrap();
-            let draft = view.update(cx, |view, cx| view.restore_backend_draft(
-                A, &empty, "保留的原稿", &crate::draft_media::DraftMedia::default(), window, cx)).unwrap();
-            let model = request(&a, SessionControl::Model);
-            let thinking = request(&a, SessionControl::Thinking);
-            let plan = request(&a, SessionControl::Plan);
-            // Headless windows report Hidden; exercise the same request path
-            // immediately after the outer visibility/activity check.
-            workspace.handle_session_control(&model, &view, window, cx);
-            assert!(workspace.chat.advance_draft_start());
-            pump_until(&mut workspace, |w| w.chat.prepared_backend_id() == Some("backend-a"));
-            assert!(workspace.advance_prepared_models(true, cx));
-            assert!(workspace.models.pending());
-            expect_projection(&mut workspace, &view, &a, (false, true, true), "", "", cx);
-
-            let ticket = workspace.chat.tickets().get();
-            workspace.handle_session_control(&thinking, &view, window, cx);
-            workspace.project_chat(&view, A, cx);
-            assert_eq!(panel.read(cx).model_search(A).unwrap().kind, ModelSearchKind::Thinking);
-            workspace.handle_session_control(&plan, &view, window, cx);
-            workspace.handle_session_control(&model, &view, window, cx);
-            workspace.project_chat(&view, A, cx);
-            assert_eq!(panel.read(cx).model_search(A).unwrap().kind, ModelSearchKind::Model);
-            assert!(workspace.models.pending());
-            assert_eq!(workspace.chat.tickets().get(), ticket);
-            assert_eq!(workspace.chat.current_mode(), Some(ConversationMode::Build));
-
-            settle_models(&mut workspace, 1);
-            expect_projection(&mut workspace, &view, &a, (true, true, true), "p/one · api", "off", cx);
-            // Explicit choice writes now. The already visible picker survives
-            // focus loss; switching pages leaves the original wire flight alone.
-            let displayed = |workspace: &Workspace| workspace.models.controls().unwrap().1.into_iter()
-                .map(|(_, action, label)| (action, label)).collect::<Vec<_>>();
-            action(&mut workspace, &view, ModelAction::Choose(1), window, cx);
-            assert!(workspace.models.pending() && workspace.models.choices_enabled());
-            assert!(workspace.model_action_selection(cx).is_some());
-            let opening = workspace.models.search();
-            workspace.observe_model_visibility(true); // Still visible in the inactive headless window.
-            assert_eq!(workspace.models.search(), opening);
-            assert!(workspace.models.pending());
-            let ticket = workspace.chat.tickets().get();
-            workspace.handle_session_control(&thinking, &view, window, cx);
-            expect_projection(&mut workspace, &view, &a, (false, true, true), "p/one · api", "off", cx);
-            let scale = workspace.models.thinking_scale().unwrap();
-            workspace.action(&WorkspaceRequest { revision: a.revision,
-                action: WorkspaceAction::Model(scale.token, ModelAction::Choose(1)) }, &view, window, cx);
-            assert!(workspace.models.pending());
-            assert_eq!(workspace.models.thinking_scale().unwrap().desired, Some(1));
-            assert_eq!(workspace.chat.tickets().get(), ticket);
-            workspace.handle_session_control(&model, &view, window, cx);
-            // A click carrying the old thinking token must not be reinterpreted as a model click.
-            workspace.action(&WorkspaceRequest { revision: a.revision,
-                action: WorkspaceAction::Model(scale.token, ModelAction::Choose(1)) }, &view, window, cx);
-            workspace.handle_session_control(&thinking, &view, window, cx);
-            let reopened = workspace.models.thinking_scale().unwrap();
-            assert_ne!(reopened.token, scale.token);
-            assert_eq!(reopened.desired, Some(1));
-
-            // A new explicit model choice replaces the queued thinking choice.
-            // The chosen model is already in flight, so it must not be sent twice.
-            workspace.handle_session_control(&model, &view, window, cx);
-            action(&mut workspace, &view, ModelAction::Choose(1), window, cx);
-            workspace.handle_session_control(&thinking, &view, window, cx);
-            assert_eq!(workspace.models.thinking_scale().unwrap().desired, None);
-            assert_eq!(workspace.chat.tickets().get(), ticket);
-
-            settle_models(&mut workspace, 2);
-            assert!(!workspace.advance_prepared_models(true, cx));
-            assert_eq!(workspace.chat.tickets().get(), ticket);
-            expect_projection(&mut workspace, &view, &a, (true, true, true), "p/two · api", "off", cx);
-            assert_eq!(panel.read(cx).model_search(A).unwrap().kind, ModelSearchKind::Thinking);
-            assert!(workspace.models.completed_search().is_none());
-            assert_eq!(view.read(cx).backend_draft_receipt(A, cx), Some(draft.clone()));
-
-            action(&mut workspace, &view, ModelAction::Refresh, window, cx);
-            let ticket = workspace.chat.tickets().get();
-            workspace.handle_session_control(&model, &view, window, cx);
-            assert_eq!(workspace.chat.tickets().get(), ticket);
-            let pending_refresh = displayed(&workspace);
-            assert!(pending_refresh.iter().map(|(action, _)| *action)
-                .eq([ModelAction::Close, ModelAction::Refresh, ModelAction::Choose(0), ModelAction::Current(1)]));
-            assert!(workspace.model_action_selection(cx).is_some());
-            settle_models(&mut workspace, 3);
-            workspace.project_chat(&view, A, cx);
-            let search = panel.read(cx).model_search(A).unwrap();
-            assert_eq!(search.kind, ModelSearchKind::Model);
-            assert_eq!(workspace.models.controls().unwrap().0, "选择会话模型");
-            assert_eq!(displayed(&workspace), pending_refresh);
-            assert!(workspace.model_action_selection(cx).is_some());
-            assert!(workspace.models.choices_enabled()); // No prerequisite Refresh after failure.
-            assert_eq!(workspace.chat.selection(), Some(&a));
-            assert_eq!(view.read(cx).backend_draft_receipt(A, cx), Some(draft.clone()));
-
-            // The exact-parameter opening still takes the original entry and
-            // cannot donate a local page while its read is in flight.
-            workspace.open_picker(CommandNavigation::Model { provider_id: Some("p/one".into()) }, A, &view, cx).unwrap();
-            expect_projection(&mut workspace, &view, &a, (false, false, false), "p/two · api", "off", cx);
-            let opening = panel.read(cx).model_search(A).unwrap();
-            let ticket = workspace.chat.tickets().get();
-            workspace.handle_session_control(&thinking, &view, window, cx);
-            assert_eq!(workspace.models.search(), Some(opening));
-            assert_eq!(workspace.chat.tickets().get(), ticket);
-
-            // The positive late reply drains A's slot without adopting A's
-            // picker or prepared value into B.
-            workspace.chat.select_draft(B).unwrap();
-            let b = workspace.chat.selection().unwrap().clone();
-            workspace.drafts.set_selection(Some(&b)).unwrap();
-            view.update(cx, |view, cx| view.set_chat_context(false, B, CHAT_TAB, window, cx));
-            expect_projection(&mut workspace, &view, &b, (false, false, false), "", "", cx);
-            let ticket = workspace.chat.tickets().get();
-            workspace.handle_session_control(&model, &view, window, cx);
-            workspace.handle_session_control(&request(&b, SessionControl::Thinking), &view, window, cx);
-            assert_eq!(workspace.chat.tickets().get(), ticket);
-            settle_models(&mut workspace, 4);
-            pump_until(&mut workspace, |w| w.chat.draft_selection_ready());
-            expect_projection(&mut workspace, &view, &b, (true, true, true), "", "", cx);
-            assert!(panel.read(cx).model_search(B).is_none());
-            assert!(workspace.models.search().is_none());
-            assert_eq!(workspace.chat.selection(), Some(&b));
-            assert_eq!(workspace.drafts.sources().iter().find(|s| s.route == A), Some(&a));
-            assert_eq!(view.read(cx).backend_draft_receipt(A, cx), Some(draft));
+            pump_until(&mut workspace, cx, |w| w.owner.borrow().state() == OwnerState::Ready);
+            exercise(&mut workspace, &view, &panel, window, cx);
         }).unwrap();
         owner.borrow_mut().finish_blocking().unwrap();
         fs::remove_dir_all(root).unwrap();
         cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
+#[ignore = "requires explicit PION_WIRE_TEST_NODE; uses a synthetic stdio peer, no SDK"]
+fn workspace_status_pages_share_pending_reads_and_keep_writes_single() {
+    with_status_peer(STATUS_PEER, |workspace, view, panel, window, cx| {
+        workspace.chat.select_draft(A).unwrap();
+        pump_until(workspace, cx, |w| w.chat.draft_selection_ready() && w.chat.trusted() && w.chat.policy_ready());
+        let a = workspace.chat.selection().unwrap().clone();
+        workspace.drafts.set_selection(Some(&a)).unwrap();
+        expect_projection(workspace, view, &a, (true, true, true), "", "", cx);
+        let empty = view.read(cx).backend_draft_receipt(A, cx).unwrap();
+        let draft = view.update(cx, |view, cx| view.restore_backend_draft(
+            A, &empty, "保留的原稿", &crate::draft_media::DraftMedia::default(), window, cx)).unwrap();
+        let model = request(&a, SessionControl::Model);
+        let thinking = request(&a, SessionControl::Thinking);
+        let plan = request(&a, SessionControl::Plan);
+        // Explicit New still starts; opening the picker has no such side effect.
+        workspace.chat.select_new_draft(A).unwrap();
+        assert!(workspace.chat.advance_draft_start());
+        pump_until(workspace, cx, |w| w.chat.prepared_backend_id() == Some("backend-a"));
+        // Headless windows report Hidden; exercise the path after the visibility gate.
+        workspace.handle_session_control(&model, view, window, cx);
+        assert!(!workspace.chat.advance_draft_start() && workspace.models.pending());
+        expect_projection(workspace, view, &a, (false, true, true), "", "", cx);
+
+        let ticket = workspace.chat.tickets().get();
+        let read_opening = workspace.models.search().unwrap();
+        workspace.handle_session_control(&model, view, window, cx);
+        assert_eq!(workspace.models.search(), Some(read_opening));
+        workspace.handle_session_control(&thinking, view, window, cx);
+        workspace.project_chat(&view, A, cx);
+        assert_eq!(panel.read(cx).model_search(A).unwrap().kind, ModelSearchKind::Thinking);
+        workspace.handle_session_control(&plan, view, window, cx);
+        workspace.handle_session_control(&model, view, window, cx);
+        workspace.project_chat(&view, A, cx);
+        assert_eq!(panel.read(cx).model_search(A).unwrap().kind, ModelSearchKind::Model);
+        assert!(workspace.models.pending());
+        assert_eq!(workspace.chat.tickets().get(), ticket);
+        assert_eq!(workspace.chat.current_mode(), Some(ConversationMode::Build));
+
+        settle_models(workspace, 1, cx);
+        expect_projection(workspace, view, &a, (true, true, true), "p/one · api", "off", cx);
+        // Explicit choice writes now. The already visible picker survives
+        // focus loss; switching pages leaves the original wire flight alone.
+        let displayed = |workspace: &Workspace| workspace.models.controls().unwrap().1.into_iter()
+            .map(|(_, action, label)| (action, label)).collect::<Vec<_>>();
+        action(workspace, view, ModelAction::Choose(1), window, cx);
+        assert!(workspace.models.pending() && workspace.models.choices_enabled());
+        assert!(workspace.model_action_selection().is_some());
+        let opening = workspace.models.search();
+        workspace.observe_model_visibility(true); // Still visible in the inactive headless window.
+        assert_eq!(workspace.models.search(), opening);
+        assert!(workspace.models.pending());
+        let ticket = workspace.chat.tickets().get();
+        workspace.handle_session_control(&thinking, view, window, cx);
+        expect_projection(workspace, view, &a, (false, true, true), "p/one · api", "off", cx);
+        let scale = workspace.models.thinking_scale().unwrap();
+        workspace.action(&WorkspaceRequest { revision: a.revision,
+            action: WorkspaceAction::Model(scale.token, ModelAction::Choose(1)) }, view, window, cx);
+        assert!(workspace.models.pending());
+        assert_eq!(workspace.models.thinking_scale().unwrap().desired, Some(1));
+        assert_eq!(workspace.chat.tickets().get(), ticket);
+        workspace.handle_session_control(&model, view, window, cx);
+        // A click carrying the old thinking token must not be reinterpreted as a model click.
+        workspace.action(&WorkspaceRequest { revision: a.revision,
+            action: WorkspaceAction::Model(scale.token, ModelAction::Choose(1)) }, view, window, cx);
+        workspace.handle_session_control(&thinking, view, window, cx);
+        let reopened = workspace.models.thinking_scale().unwrap();
+        assert_ne!(reopened.token, scale.token);
+        assert_eq!(reopened.desired, Some(1));
+        workspace.handle_session_control(&thinking, view, window, cx);
+        let same_page = workspace.models.thinking_scale().unwrap();
+        assert_eq!((same_page.token, same_page.desired), (reopened.token, Some(1)));
+
+        // Fold with Model's current Close token. Reopening should retain
+        // the sent setModel, but discard the unsent Thinking choice.
+        workspace.handle_session_control(&model, view, window, cx);
+        action(workspace, view, ModelAction::Close, window, cx);
+        workspace.project_chat(view, A, cx);
+        assert!(workspace.models.apply_pending());
+        assert!(workspace.models.controls().is_none());
+        assert!(panel.read(cx).model_search(A).is_none());
+        workspace.handle_session_control(&thinking, view, window, cx);
+        assert!(workspace.models.apply_pending());
+        assert_eq!(workspace.models.thinking_scale().unwrap().desired, None);
+        assert_eq!(workspace.chat.tickets().get(), ticket);
+
+        settle_models(workspace, 2, cx);
+        assert!(!workspace.advance_models(true, false));
+        assert_eq!(workspace.chat.tickets().get(), ticket);
+        expect_projection(workspace, view, &a, (true, true, true), "p/two · api", "off", cx);
+        assert_eq!(panel.read(cx).model_search(A).unwrap().kind, ModelSearchKind::Thinking);
+        assert!(workspace.models.completed_search().is_none());
+        assert_eq!(view.read(cx).backend_draft_receipt(A, cx), Some(draft.clone()));
+
+        action(workspace, view, ModelAction::Refresh, window, cx);
+        let ticket = workspace.chat.tickets().get();
+        workspace.handle_session_control(&model, view, window, cx);
+        assert_eq!(workspace.chat.tickets().get(), ticket);
+        let pending_refresh = displayed(workspace);
+        assert!(pending_refresh.iter().map(|(action, _)| *action)
+            .eq([ModelAction::Close, ModelAction::Refresh, ModelAction::Choose(0), ModelAction::Current(1)]));
+        assert!(workspace.model_action_selection().is_some());
+        settle_models(workspace, 3, cx);
+        workspace.project_chat(&view, A, cx);
+        let search = panel.read(cx).model_search(A).unwrap();
+        assert_eq!(search.kind, ModelSearchKind::Model);
+        assert_eq!(workspace.models.controls().unwrap().0, "选择会话模型\n模型元数据读取失败，可手动刷新。");
+        assert_eq!(displayed(workspace), pending_refresh);
+        assert!(workspace.model_action_selection().is_some());
+        assert!(workspace.models.choices_enabled()); // No prerequisite Refresh after failure.
+        assert_eq!(workspace.chat.selection(), Some(&a));
+        assert_eq!(view.read(cx).backend_draft_receipt(A, cx), Some(draft.clone()));
+
+        // The peer holds A's genuine fourth model request while B confirms
+        // its own Select. B's first click adopts its page immediately.
+        action(workspace, view, ModelAction::Refresh, window, cx);
+        assert!(workspace.models.pending());
+        workspace.chat.select_draft(B).unwrap();
+        let b = workspace.chat.selection().unwrap().clone();
+        view.update(cx, |view, cx| view.set_chat_context(false, B, CHAT_TAB, window, cx));
+        assert_eq!(workspace.status_control_admission(B, false, cx), (false, false, false, false));
+        pump_until(workspace, cx, |w| w.chat.draft_selection_ready());
+        workspace.drafts.set_selection(Some(&b)).unwrap();
+        expect_projection(workspace, view, &b, (false, true, true), "", "", cx);
+        workspace.handle_session_control(&model, view, window, cx); // Retired A receipt.
+        let mut stale_b = request(&b, SessionControl::Model);
+        stale_b.revision = a.revision;
+        workspace.handle_session_control(&stale_b, view, window, cx);
+        assert!(workspace.models.search().is_none());
+        workspace.handle_session_control(&request(&b, SessionControl::Model), view, window, cx);
+        workspace.project_chat(view, B, cx);
+        let opening = panel.read(cx).model_search(B).unwrap();
+        assert_eq!(opening.kind, ModelSearchKind::Model);
+        assert_eq!(workspace.model_scope.as_ref(), Some(&b));
+        assert!(!workspace.chat.advance_draft_start());
+        assert!(!workspace.advance_models(true, false));
+        let loading_b = displayed(workspace);
+        assert_eq!(loading_b.len(), 2); // Close and Refresh, no borrowed A rows.
+        assert!(workspace.models.pending());
+
+        settle_models(workspace, 4, cx);
+        assert_eq!(workspace.models.search(), Some(opening));
+        assert_eq!(displayed(workspace), loading_b);
+        assert_eq!(workspace.model_scope.as_ref(), Some(&b));
+        assert!(!workspace.chat.advance_draft_start());
+        assert!(workspace.model_runtime_status(&b).is_none());
+        assert_eq!(workspace.chat.selection(), Some(&b));
+        assert_eq!(workspace.drafts.sources().iter().find(|s| s.route == A), Some(&a));
+        assert_eq!(view.read(cx).backend_draft_receipt(A, cx), Some(draft));
+    });
+}
+
+fn model_names(workspace: &Workspace) -> Vec<String> {
+    workspace.models.controls().unwrap().1.into_iter().filter_map(|(_, action, label)| {
+        matches!(action, ModelAction::Choose(_) | ModelAction::Current(_))
+            .then(|| label.split_once('\0').unwrap().0.to_owned())
+    }).collect()
+}
+
+// Reuse the stdio framing. The peer traces one explicit Resume, live
+// setters, a recovery lease on a draft, and cold catalog reads.
+const WARM_PEER: &str = r#"
+const one = { provider: 'p', id: 'one', transport: 'api', visible: true };
+const two = { ...one, id: 'two' };
+const three = { ...one, id: 'three' };
+const four = { ...one, id: 'four' };
+const modelRequests = [
+  ['cold-saved', 'snapshot'], ['idle-debug', 'snapshot'], ['thinking', 'snapshot'],
+  ['thinking', 'setThinking'], ['thinking', 'pageSnapshot'], ['stream-model', 'setModel'],
+  ['old-a', 'snapshot'], ['recover', 'snapshot'], ['recover', 'setModel'], ['cold-draft', 'snapshot'],
+];
+let scope, debug, permission, model;
+let states = 0, calls = 0, resumes = 0, diagnostics = 0, resolutions = 0;
+let selected = two, thinking = 'off';
+function info(streaming) {
+  const liveState = { backendId: 'warm-backend', cwd: scope.cwd, sessionPath: scope.sessionPath,
+    revision: states, events: [] };
+  return { sessionFile: scope.sessionPath, sessionId: 'warm', messageCount: 0, pendingMessageCount: streaming ? 1 : 0,
+    isStreaming: streaming, isCompacting: streaming, liveState,
+    nativeControls: { active: true, mode: 'build', selected: one, thinking: 'off', levels: ['off', 'high'] },
+    queuedMessages: { queueScope: liveState, steering: [], followUp: [], nativeFollowUpCount: 0 } };
+}
+function request(frame) {
+  const { method, params } = frame;
+  switch (method) {
+    case 'session.list': return reply(frame, { cwd: params.cwd, sessions: [{ path: `${params.cwd}/warm.jsonl`, id: 'warm' }] });
+    case 'conversation.select':
+      scope = params.target;
+      return reply(frame, { phase: 'accepted', target: scope });
+    case 'session.history.page':
+    case 'session.history.index':
+      return write({ kind: 'response', id: frame.id, ok: false, error: 'fixture has no history' });
+    case 'session.state':
+      ++states;
+      return reply(frame, resumes ? info(true) : null);
+    case 'conversation.resume':
+      assert.equal(++resumes, 1);
+      assert.equal(calls, 1, 'only the explicit row click resumes');
+      assert.deepEqual(params.target, scope);
+      return reply(frame, { phase: 'accepted', target: scope, info: info(false) });
+    case 'project.trust.get': return reply(frame, { cwd: params.cwd, decision: 'trusted', requiresTrust: false, source: 'not-required' });
+    case 'permission.policy.get': {
+      const rules = Object.fromEntries(['read', 'write', 'shell', 'network', 'external'].map(key => [key, 'ask']));
+      return reply(frame, { cwd: params.cwd, source: 'default', rules });
+    }
+    case 'permission.resolve':
+      assert.equal(++resolutions, 1);
+      assert.deepEqual(params, { requestId: 'fixture-permission', resolution: 'deny' });
+      permission = () => reply(frame, { resolved: true });
+      return;
+    case 'business.request': {
+      const { args, ...envelope } = params;
+      assert.deepEqual(envelope.target, scope);
+      if (envelope.domain === 'capabilities' && envelope.operation === 'mode.get') {
+        return reply(frame, { ...envelope, payload: { active: true, backendId: 'warm-backend', mode: 'build', yolo: false } });
+      }
+      if (envelope.domain === 'commands' && envelope.operation === 'diagnostics') {
+        assert(!debug);
+        assert(++diagnostics <= 2);
+        assert.notEqual(scope.sessionPath, null);
+        debug = () => reply(frame, { ...envelope, payload: { activity: 'idle', recent: [] } });
+        return;
+      }
+      assert.equal(envelope.domain, 'models');
+      assert(!model, 'a new model request must wait for the real slot');
+      const [name, operation] = modelRequests[calls++];
+      assert.equal(envelope.operation, operation);
+      assert.equal(scope.sessionPath === null, calls >= 8);
+      const cold = name.startsWith('cold');
+      const recovered = name === 'recover';
+      const backendId = cold ? null : recovered ? 'recovery-backend' : 'warm-backend';
+      const offset = operation === 'pageSnapshot' ? 1 : 0;
+      if (operation === 'setThinking') {
+        assert.deepEqual(args, { backendId, level: 'high' });
+        thinking = 'high';
+      } else if (operation === 'setModel') {
+        assert.deepEqual(args, { backendId, provider: 'p', id: recovered ? 'three' : 'one', transport: 'api' });
+        assert(debug, 'a held read command must not gate a setter');
+        if (!recovered) assert(permission, 'the permission response is still in flight');
+        selected = recovered ? three : one;
+      } else {
+        assert.deepEqual(args, offset === 0 ? {} : { snapshotId: name, provider: null, providerOffset: 0, modelOffset: offset });
+      }
+      const pageSize = name === 'thinking' ? 1 : 2;
+      const rows = cold ? [] : recovered ? [three, four] : [one, two];
+      const catalog = cold ? { source: 'fixed-sdk-builtin-and-models-json', models: [three] } : null;
+      model = () => reply(frame, { ...envelope, payload: {
+        availability: cold ? 'unavailable' : 'available', backendId,
+        catalogAvailability: cold ? 'available' : 'unavailable', catalog,
+        models: rows.slice(offset, offset + pageSize), selected: cold ? null : recovered && operation !== 'setModel' ? four : selected,
+        thinking: cold ? null : thinking, thinkingLevels: cold ? [] : ['off', 'high'],
+        pagination: { snapshotId: name, provider: null, providerOffset: 0, modelOffset: offset,
+          modelTotal: cold ? 1 : rows.length, runtimeModelTotal: rows.length, catalogModelTotal: cold ? 1 : 0,
+          subagentModelTotal: 0, pageSize }
+      } });
+      return;
+    }
+    case 'control.status': {
+      if (model) { model(); model = null; }
+      if ((calls === 2 || calls === 10) && debug) { debug(); debug = null; }
+      if (calls === 6 && permission) { permission(); permission = null; }
+      return reply(frame, null);
+    }
+    default: throw new Error(`unexpected request: ${method}`);
+  }
+}
+for (;;) {
+  const frame = JSON.parse(read(read(4).readUInt32BE()));
+  switch (frame.kind) {
+    case 'desktop-hello':
+      write(frame);
+      write({ kind: 'desktop-selected', major: 1, minor: 0, families: ['agent', 'control'] });
+      break;
+    case 'desktop-accept': write({ kind: 'ready', agentEnabled: true }); break;
+    case 'request': request(frame); break;
+    case 'shutdown':
+      assert.deepEqual([resumes, diagnostics, resolutions], [1, 2, 1]);
+      assert.equal(calls, modelRequests.length);
+      assert(!debug && !permission && !model);
+      write({ kind: 'stopped' });
+      process.exit(0);
+    default: throw new Error(`unexpected frame: ${frame.kind}`);
+  }
+}
+"#;
+
+#[test]
+#[ignore = "requires explicit PION_WIRE_TEST_NODE; uses a synthetic stdio peer, no SDK"]
+fn workspace_model_picker_is_passive_and_setters_ignore_unrelated_work() {
+    use super::super::CommandView;
+    use crate::backend_commands::CommandSubmission;
+    use serde_json::json;
+
+    let (framing, _) = STATUS_PEER.split_once("const models =").unwrap();
+    with_status_peer(&[framing, WARM_PEER].concat(), |workspace, view, panel, window, cx| {
+        pump_until(workspace, cx, |w| w.chat.sidebar_rows().next().is_some());
+        let route = workspace.chat.sidebar_rows().next().unwrap().0.to_owned();
+        workspace.chat.select(&route).unwrap();
+        view.update(cx, |view, cx| view.set_chat_context(false, &route, CHAT_TAB, window, cx));
+        let warm = workspace.chat.selection().unwrap().clone();
+        let model = request(&warm, SessionControl::Model);
+        let thinking = request(&warm, SessionControl::Thinking);
+        pump_until(workspace, cx, |w| w.chat.can_resume());
+        workspace.handle_session_control(&model, view, window, cx);
+        assert!(!workspace.chat.advance_row_open());
+        settle_models(workspace, 0, cx);
+        assert_eq!(model_names(workspace), ["three"]);
+        workspace.handle_session_control(&thinking, view, window, cx);
+        assert!(workspace.models.thinking_scale().is_none());
+        assert!(!workspace.advance_models(true, false) && !workspace.chat.advance_row_open());
+        action(workspace, view, ModelAction::Close, window, cx);
+
+        workspace.chat.open_session_row(&route).unwrap();
+        assert!(workspace.chat.advance_row_open());
+        pump_until(workspace, cx, |w| w.chat.current_yolo() == Some(false) && w.chat.trusted() && w.chat.policy_ready());
+        assert_eq!(workspace.status_control_admission(&route, false, cx), (true, true, true, true));
+        let ticket = workspace.chat.tickets().get();
+        workspace.advance_models(true, false);
+        assert!(!workspace.models.pending()); // A warm producer alone triggers no catalog read.
+        assert_eq!(workspace.chat.tickets().get(), ticket);
+
+        workspace.project_chat(view, &route, cx);
+        let receipt = view.read(cx).backend_draft_receipt(&route, cx).unwrap();
+        let editor = view.update(cx, |view, cx| view.restore_backend_draft(&route, &receipt, "/debug",
+            &crate::draft_media::DraftMedia::default(), window, cx)).unwrap();
+        assert!(matches!(workspace.submit_slash_business("/debug", warm.clone(), CommandView::capture(view, window), editor.clone(), cx),
+            CommandSubmission::Pending(_)));
+        assert_eq!(workspace.status_control_admission(&route, false, cx), (false, true, true, false));
+        let ticket = workspace.chat.tickets().get();
+        workspace.handle_session_control(&request(&warm, SessionControl::Plan), view, window, cx);
+        let mut yolo = request(&warm, SessionControl::Yolo);
+        yolo.yolo = Some(false);
+        workspace.handle_session_control(&yolo, view, window, cx);
+        assert_eq!(workspace.chat.tickets().get(), ticket);
+        assert!(workspace.command_draft.is_some());
+        workspace.handle_session_control(&model, view, window, cx);
+        workspace.project_chat(view, &route, cx);
+        assert_eq!(panel.read(cx).model_search(&route).unwrap().kind, ModelSearchKind::Model);
+        assert!(workspace.models.pending() && workspace.commands.pending());
+        assert!(!workspace.chat.advance_row_open());
+
+        // The folded picker still consumes its scoped read as status metadata.
+        action(workspace, view, ModelAction::Close, window, cx);
+        assert!(workspace.models.pending() && workspace.models.search().is_none());
+        release_peer(workspace, 1);
+        pump_until(workspace, cx, |w| !w.models.pending() && !w.commands.pending());
+        assert_eq!(workspace.model_runtime_status(&warm).unwrap().model.as_deref(), Some("p/two · api"));
+        assert!(workspace.models.search().is_none());
+        assert_eq!(view.read(cx).backend_draft_receipt(&route, cx), Some(editor.clone()));
+
+        workspace.chat.refresh_state().unwrap();
+        pump_until(workspace, cx, |w| w.chat.can_stop() && w.chat.current_yolo() == Some(false));
+        assert!(!workspace.chat.mutation_pending()); // Correlated running State, no waiting Send.
+        assert!(!workspace.commands.pending() && !workspace.drafts.transaction_pending());
+        assert_eq!(workspace.status_control_admission(&route, false, cx), (false, true, true, false));
+        assert!(matches!(workspace.submit_slash_business("/debug", warm.clone(), CommandView::capture(view, window), editor.clone(), cx),
+            CommandSubmission::Pending(_)));
+        workspace.handle_session_control(&thinking, view, window, cx);
+        settle_models(workspace, 2, cx);
+        assert!(workspace.models.thinking_scale().is_some());
+        assert!(workspace.model_action_selection().is_some());
+        action(workspace, view, ModelAction::Choose(1), window, cx);
+        assert!(workspace.models.apply_pending());
+        settle_models(workspace, 3, cx);
+        assert_eq!(workspace.models.thinking_scale().unwrap().current, Some(1));
+        workspace.handle_session_control(&model, view, window, cx);
+        workspace.project_chat(view, &route, cx);
+        let opening = panel.read(cx).model_search(&route).unwrap();
+        assert_eq!(opening.kind, ModelSearchKind::Model);
+        assert_eq!(model_names(workspace), ["one"]);
+        assert!(workspace.advance_models(true, false) && workspace.models.pending());
+        settle_models(workspace, 4, cx); // Continues the existing page, no second Snapshot.
+        assert_eq!(model_names(workspace), ["one", "two"]);
+        assert_eq!(workspace.models.search(), Some(opening));
+        assert!(workspace.chat.can_stop() && !workspace.chat.mutation_pending());
+
+        let target = warm.target.wire(warm.revision);
+        assert!(workspace.drafts.stage_destination(&warm, editor.clone(), &json!({
+            "domain":"sessions", "operation":"effect.ack", "target":target,
+            "intentRevision":1, "args":{"target":target, "viewEpoch":workspace.chat.epoch(),
+                "effectId":"fixture-fork", "draftRevision":editor.revision - 1, "appliedReceipt":editor.revision}
+        })));
+        workspace.media.prepare(MediaContext { selection: warm.clone(), draft: editor.clone() },
+            Default::default(), vec![PathBuf::from(&warm.target.cwd).join("fixture.png")]).unwrap();
+        assert!(workspace.media.is_busy() && workspace.commands.pending() && workspace.drafts.transaction_pending());
+        assert_eq!(workspace.status_control_admission(&route, false, cx), (false, true, true, false));
+        let ticket = workspace.chat.tickets().get();
+        workspace.handle_session_control(&request(&warm, SessionControl::Plan), view, window, cx);
+        workspace.handle_session_control(&yolo, view, window, cx);
+        assert_eq!(workspace.chat.tickets().get(), ticket);
+        // Exercise a real response pending in the synthetic owner. The panel's
+        // click bookkeeping is separate and does not own the models lane.
+        workspace.owner.borrow_mut().request(AgentMethod::PermissionResolve,
+            json!({"requestId":"fixture-permission", "resolution":"deny"}), 2_000_000).unwrap();
+        action(workspace, view, ModelAction::Choose(0), window, cx);
+        assert!(workspace.models.apply_pending());
+        settle_models(workspace, 5, cx);
+        assert_eq!(workspace.model_runtime_status(&warm).unwrap().model.as_deref(), Some("p/one · api"));
+        action(workspace, view, ModelAction::Refresh, window, cx);
+        assert!(workspace.models.pending()); // Stale read stays in flight across the selection.
+
+        workspace.chat.select_draft(B).unwrap();
+        view.update(cx, |view, cx| view.set_chat_context(false, B, CHAT_TAB, window, cx));
+        pump_until(workspace, cx, |w| w.chat.draft_selection_ready() && w.chat.trusted() && w.chat.policy_ready());
+        let b = workspace.chat.selection().unwrap().clone();
+        assert!(workspace.drafts.transaction_pending_for(&warm));
+        assert!(!workspace.drafts.transaction_pending_for(&b));
+        assert_eq!(workspace.status_control_admission(B, false, cx), (false, true, true, false));
+        workspace.project_chat(view, B, cx);
+        // The mock Models service answers for an existing recovery lease.
+        workspace.model_recovery = Some(b.clone());
+        workspace.action(&WorkspaceRequest { revision: b.revision, action: WorkspaceAction::OpenModels }, view, window, cx);
+        workspace.project_chat(view, B, cx);
+        let b_opening = panel.read(cx).model_search(B).unwrap();
+        assert_eq!(b_opening.kind, ModelSearchKind::Model);
+        assert!(!workspace.chat.advance_draft_start());
+        assert!(!workspace.advance_models(true, false));
+        assert!(workspace.models.pending() && workspace.commands.pending());
+        assert!(model_names(workspace).is_empty());
+        settle_models(workspace, 6, cx); // Old warm read drains without publishing rows to B.
+        assert_eq!(workspace.models.search(), Some(b_opening));
+        assert!(model_names(workspace).is_empty());
+        assert!(workspace.model_action_selection().is_none());
+        assert!(workspace.advance_models(true, false) && workspace.models.pending());
+        settle_models(workspace, 7, cx);
+        assert_eq!(model_names(workspace), ["three", "four"]);
+        assert!(workspace.commands.pending() && workspace.drafts.transaction_pending_for(&warm));
+        let ticket = workspace.chat.tickets().get();
+        workspace.handle_session_control(&request(&b, SessionControl::Thinking), view, window, cx);
+        assert!(workspace.models.thinking_scale().is_some());
+        workspace.handle_session_control(&request(&b, SessionControl::Model), view, window, cx);
+        assert_eq!(workspace.chat.tickets().get(), ticket);
+        assert!(!workspace.chat.advance_draft_start());
+        action(workspace, view, ModelAction::Choose(0), window, cx);
+        assert!(workspace.models.apply_pending());
+        settle_models(workspace, 8, cx);
+
+        // A cold draft presents an empty Thinking page and read-only cards.
+        workspace.chat.select_draft(A).unwrap();
+        view.update(cx, |view, cx| view.set_chat_context(false, A, CHAT_TAB, window, cx));
+        pump_until(workspace, cx, |w| w.chat.draft_selection_ready() && w.chat.trusted() && w.chat.policy_ready());
+        let a = workspace.chat.selection().unwrap().clone();
+        workspace.handle_session_control(&request(&a, SessionControl::Thinking), view, window, cx);
+        assert!(!workspace.chat.advance_draft_start());
+        release_peer(workspace, 9);
+        pump_until(workspace, cx, |w| !w.models.pending() && !w.commands.pending());
+        assert!(workspace.models.thinking_scale().is_none());
+        workspace.handle_session_control(&request(&a, SessionControl::Model), view, window, cx);
+        assert_eq!(model_names(workspace), ["three"]);
+        assert!(workspace.models.controls().unwrap().0.contains("仅浏览模型目录"));
+        let ticket = workspace.chat.tickets().get();
+        action(workspace, view, ModelAction::Choose(0), window, cx);
+        assert!(!workspace.chat.advance_draft_start() && !workspace.advance_models(true, false));
+        assert_eq!(workspace.chat.tickets().get(), ticket);
     });
 }

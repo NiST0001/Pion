@@ -1076,6 +1076,7 @@ pub struct MainView {
     composer: Entity<ComposerView>,
     bounds: ComposerBounds,
     editor_height: Rc<Cell<Pixels>>,
+    picker_row_height: Rc<Cell<Option<(bool, Pixels)>>>,
     _picker_activity: Subscription,
     _backend_composer_event: Subscription,
     _backend_picker_completion: Subscription,
@@ -1099,6 +1100,7 @@ pub struct MainView {
     chat_scope: u64,
     status_press: Option<(u64, StatusAction, gpui::Point<Pixels>)>,
     had_drawer_room: bool,
+    had_picker_room: bool,
     command_input: bool,
     picker_frame: (f64, bool),
     picker_completion: Option<(crate::backend_models::ModelSearch, bool)>,
@@ -1193,13 +1195,14 @@ impl MainView {
         cx.subscribe(&wallpaper_editor, |_, _, settings: &crate::dot_background::WallpaperSettings, cx| cx.emit(settings.clone())).detach();
         Self {
             composer, bounds, editor_height: Rc::new(Cell::new(px(COMPOSER_MIN_HEIGHT))),
+            picker_row_height: Rc::new(Cell::new(None)),
             _picker_activity: picker_activity, _backend_composer_event: backend_composer_event,
             _backend_picker_completion: backend_picker_completion,
             _slash_observer: slash_observer, slide: ScalarTransition::default(), clock: MotionClock::default(),
             started: Instant::now(), progress: 0.0, section: None, settings_body: None, wallpaper_editor, forced_colors,
             settings: false, panel_open: false, restore_focus: false,
             chat: ChatView::default(), backend_panel: None, chat_frame, chat_scratch: ChatFrameState::default(),
-            chat_tab: CHAT_TAB, chat_scope: 0, status_press: None, had_drawer_room: false, had_header: false,
+            chat_tab: CHAT_TAB, chat_scope: 0, status_press: None, had_drawer_room: false, had_picker_room: false, had_header: false,
             command_input: false, picker_frame: (0., false), picker_completion: None,
             editor_rows: 6, pane_height: None, topbar_inset: px(0.),
             #[cfg(test)]
@@ -1286,7 +1289,8 @@ impl MainView {
     /// Publish an ordinary session's inline values. A changed projection needs a repaint.
     pub fn set_session_controls(&mut self, route: &str, controls: crate::chat_view::SessionControls) -> bool {
         if !self.chat.set_session_controls(route, controls) { return false; }
-        if matches!(self.status_press, Some((_, StatusAction::Session(..), _))) {
+        if let Some((_, StatusAction::Session(control, generation), _)) = self.status_press
+            && self.chat.session_request(control, generation).is_none() {
             self.status_press = None;
         }
         true
@@ -1318,6 +1322,11 @@ impl MainView {
     pub(crate) fn history_reading_gesture(&self, route: &str) -> Option<crate::chat_view::HistoryReadingGesture> {
         if !self.chat_visible() || self.panel_open || self.pane_too_short() { return None; }
         self.chat.history_reading_gesture(route)
+    }
+
+    /// Layout availability for the unanchored source-refresh fallback only.
+    pub(crate) fn history_layout_measured(&self, route: &str) -> bool {
+        !self.oneiron_home && self.history_reading_gesture(route).is_some() && self.chat.history_layout_measured(route)
     }
 
     pub(crate) fn history_reading_measurement(&self, route: &str) -> Option<crate::chat_view::HistoryReadingMeasurement> {
@@ -1884,6 +1893,7 @@ impl MainView {
                 self.progress = if self.settings { 1. } else { 0. };
                 self.slide = ScalarTransition::new(self.progress);
                 self.had_drawer_room = false;
+                self.had_picker_room = false;
                 self.had_header = false;
                 self.restore_focus = tab == CHAT_TAB && !self.settings && !self.panel_open && window.focused(cx).is_none();
             } else if transfer_focus {
@@ -1926,24 +1936,36 @@ impl MainView {
     fn status_space(&self, content_height: f32, header: f32) -> StatusSpace {
         let budget = ComposerBudget::new(content_height, Some(header));
         let editor = self.editor_height.get().as_f32().max(COMPOSER_MIN_HEIGHT);
-        let mut space = self.chat.status_space(header, budget.editor - editor);
-        space.picker_detail = self.picker_status_space(content_height, header).detail;
-        space
+        self.chat.status_space(header, budget.editor - editor)
     }
 
-    fn picker_status_space(&self, content_height: f32, header: f32) -> StatusSpace {
-        let budget = ComposerBudget::new(content_height, Some(header));
-        self.chat.status_space(header, budget.editor - COMPOSER_MIN_HEIGHT)
+    fn status_space_with_picker(&self, content_height: f32, header: f32, window: &Window, picker: bool) -> (f32, StatusSpace) {
+        // Use the measured search row when mounted. Before opening, reserve
+        // the same single-line minimum, independent of the parked draft.
+        let search_row = self.picker_row_height.get().filter(|(oneiron, _)| *oneiron == self.oneiron)
+            .map_or_else(|| model_search::search_row_min_height(self.oneiron), |(_, height)| height);
+        let detail = |header| ChatView::picker_detail(ComposerBudget::new(content_height, Some(header)).editor - search_row.as_f32(), window);
+        let full = detail(header);
+        // Crossing the full-header breakpoint should never erase a picker
+        // that still fits under the existing compact header.
+        let (picker_header, detail) = if full == 0. && header == HEADER_HEIGHT {
+            let compact = detail(COMPACT_HEADER_HEIGHT);
+            if compact > 0. { (COMPACT_HEADER_HEIGHT, compact) } else { (header, full) }
+        } else { (header, full) };
+        let header = if picker { picker_header } else { header };
+        let mut space = self.status_space(content_height, header);
+        space.picker_detail = detail;
+        (header, space)
     }
 
     fn status_action_fits(&self, action: StatusAction, window: &Window, cx: &App) -> bool {
         self.status_header(window).is_some_and(|header| {
             let height = self.content_height(window);
-            let space = if action == StatusAction::Detail && self.model_picker_requested(cx) {
-                self.picker_status_space(height, header)
-            } else {
-                self.status_space(height, header)
-            };
+            let picker = self.model_picker_requested(cx);
+            let (_, mut space) = self.status_space_with_picker(height, header, window, picker);
+            if action == StatusAction::Detail && picker {
+                space.detail = space.picker_detail;
+            }
             ChatView::status_action_fits(space, action)
         })
     }
@@ -2032,9 +2054,20 @@ impl MainView {
         picker.is_busy() || picker.closing()
     }
 
+    fn status_header_ready(&self, window: &Window, cx: &App) -> bool {
+        !self.panel_open && !self.picker_blocks_status(cx) && self.status_header(window).is_some()
+    }
+
     fn status_effects(&self, window: &Window, cx: &App) -> bool {
-        self.status_window_active(window) && !self.panel_open && !self.picker_blocks_status(cx)
-            && self.status_header(window).is_some()
+        self.status_window_active(window) && self.status_header_ready(window, cx)
+    }
+
+    fn status_action_live(&self, scope: u64, action: StatusAction, window: &Window, cx: &App) -> bool {
+        // Button supplies the clipped hitbox on both mouse events; recheck the
+        // live host and available layout in case the painted tree is stale.
+        self.chat_scope == scope && self.status_window_active(window) && !self.panel_open
+            && self.status_action_fits(action, window, cx) && !cx.has_active_drag()
+            && gpui_base::active_focus_trap(window, cx).is_none()
     }
 
     pub(super) fn status_control_hover(&mut self, action: StatusAction, over: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -2272,10 +2305,18 @@ impl MainView {
         let chat_visible = self.chat_visible() && presented;
         if !presented { self.retire_corner_focus(); }
         let transcript_visible = chat_visible && !self.oneiron_home;
-        let header = chat_visible.then(|| status_header_height(content_height)).flatten();
-        let space = header.map(|h| self.status_space(content_height, h));
+        let picker = self.model_picker_requested(cx);
+        let space = chat_visible.then(|| status_header_height(content_height)).flatten()
+            .map(|h| self.status_space_with_picker(content_height, h, window, picker));
+        let header = space.map(|(header, _)| header);
+        let space = space.map(|(_, space)| space);
         let picker_room = space.is_some_and(ChatView::picker_has_room);
-        let room = if self.model_picker_requested(cx) { picker_room } else { space.is_some_and(ChatView::drawer_has_room) };
+        if std::mem::replace(&mut self.had_picker_room, picker_room) && !picker_room {
+            self.chat.retire_session_picker_buttons();
+            if let Some((_, StatusAction::Session(control, generation), _)) = self.status_press
+                && self.chat.session_request(control, generation).is_none() { self.status_press = None; }
+        }
+        let room = if picker { picker_room } else { space.is_some_and(ChatView::drawer_has_room) };
         let lost_room = std::mem::replace(&mut self.had_drawer_room, room) && !room;
         let lost_header = std::mem::replace(&mut self.had_header, header.is_some()) && header.is_none();
         if lost_room || lost_header {
@@ -2370,7 +2411,9 @@ impl MainView {
             .min_h(px(0.)).flex_1().flex().flex_col().items_center().justify_end();
         let status = if let Some(space) = space {
             let scope = self.chat_scope;
-            let header_effects = self.status_effects(window, cx);
+            let active = self.status_window_active(window);
+            let header_ready = self.status_header_ready(window, cx);
+            let header_effects = active && header_ready;
             let pointer = cx.listener(move |this, event: &StatusPointer, window, cx| {
                 if this.chat_scope != scope { return; }
                 let admitted = !this.oneiron && !this.forced_colors && window.is_visible() && this.status_effects(window, cx)
@@ -2386,9 +2429,8 @@ impl MainView {
                         StatusAction::Session(control, generation) => this.chat.session_request(control, generation).is_some(),
                         _ => true,
                     };
-                    let armed = event.button == gpui::MouseButton::Left && this.chat_scope == scope && session_current
-                        && this.status_action_fits(*action, window, cx) && window.is_window_active() && !cx.has_active_drag()
-                        && gpui_base::active_focus_trap(window, cx).is_none() && this.can_open_settings(window, cx);
+                    let armed = event.button == gpui::MouseButton::Left && session_current
+                        && this.status_action_live(scope, *action, window, cx) && this.can_open_settings(window, cx);
                     this.status_press = armed.then_some((scope, *action, event.position));
                     if !armed { cx.stop_propagation(); }
                 });
@@ -2396,8 +2438,7 @@ impl MainView {
                     let press = this.status_press.take();
                     if let gpui::ClickEvent::Mouse(click) = event
                         && press != Some((scope, *action, click.down.position)) { return; }
-                    if this.chat_scope != scope || !this.status_action_fits(*action, window, cx) || !primary_activation(event)
-                        || !window.is_window_active() || cx.has_active_drag() || gpui_base::active_focus_trap(window, cx).is_some()
+                    if !primary_activation(event) || !this.status_action_live(scope, *action, window, cx)
                         || !this.can_open_settings(window, cx) { return; }
                     match action {
                         StatusAction::Session(control, generation) => {
@@ -2420,10 +2461,13 @@ impl MainView {
                 });
             self.chat.set_activity_owner(cx.entity().downgrade());
             let drawer_effects = header_effects && (!self.chat.command_drawer_present(cx) || command_input);
-            let status = self.chat.render(&frame, self.forced_colors, self.panel_open, space, header_effects, drawer_effects, window, cx,
-                move |event, window, cx| pointer(&event, window, cx),
-                move |action, event, window, cx| press(&(action, event.clone()), window, cx),
-                move |action, event, window, cx| activate(&(action, event.clone()), window, cx), completion);
+            let keep_picker_entry = !active && header_ready && gpui_base::active_focus_trap(window, cx).is_none();
+            let status = self.chat.with_picker_entry(keep_picker_entry, |chat| {
+                chat.render(&frame, self.forced_colors, self.panel_open, space, header_effects, drawer_effects, window, cx,
+                    move |event, window, cx| pointer(&event, window, cx),
+                    move |action, event, window, cx| press(&(action, event.clone()), window, cx),
+                    move |action, event, window, cx| activate(&(action, event.clone()), window, cx), completion)
+            });
             // Scope a key held across a route/disclosure change to its original button tree.
             let status = status.id(("chat-status-scope", scope)).on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                 let stroke = &event.keystroke;
@@ -2443,14 +2487,20 @@ impl MainView {
         } else { None };
         let draft_row = self.composer.read(cx).model_search.is_none();
         let height = self.editor_height.clone();
+        let picker_height = self.picker_row_height.clone();
+        let oneiron = self.oneiron;
         let owner = cx.entity_id();
         let row = div().relative().w_full().flex_none()
             .child(canvas(move |measured, _, cx| {
                 // The parked draft retains its last measurement. The picker
                 // reserves its own row and never publishes it as draft height.
-                if draft_row && height.replace(measured.size.height) != measured.size.height {
-                    cx.defer(move |cx| cx.notify(owner));
-                }
+                let changed = if draft_row {
+                    height.replace(measured.size.height) != measured.size.height
+                } else {
+                    let measurement = Some((oneiron, measured.size.height));
+                    picker_height.replace(measurement) != measurement
+                };
+                if changed { cx.defer(move |cx| cx.notify(owner)); }
             }, |_, _, _, _| {}).absolute().inset_0().size_full())
             .child(self.composer.clone());
         let anchor = self.bounds.clone();

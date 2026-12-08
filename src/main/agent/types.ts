@@ -186,6 +186,8 @@ export interface BackendRecord {
   steeringDispatchPromises?: Set<Promise<unknown>>
   /** Actual control RPC receipts (including abort), retained until fulfillment/rejection. */
   controlDispatchPromises?: Set<Promise<unknown>>
+  /** Native model/thinking writers block runtime replacement and shutdown, independently of Send/FIFO. */
+  modelControlPromises?: Set<Promise<unknown>>
   /** Last settled run identity, including failed and aborted runs, for late RPC ownership. */
   queueSettledRunId?: string
   /** Reject an old settled receipt after independent lifecycle work begins. */

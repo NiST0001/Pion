@@ -34,7 +34,7 @@ impl Workspace {
         } else if !draft.attachment_ids.is_empty() || !draft.reference_ids.is_empty() {
             Some("此命令无需附件或引用，草稿已保留。")
         } else { None };
-        let busy = self.commands.pending() || self.models.pending() || self.chat.mutation_pending()
+        let busy = self.commands.pending() || self.chat.mutation_pending()
             || self.media.is_busy() || self.reference_preparing() || self.removed.is_some();
         self.command_notice = notice.map(str::to_owned);
         self.dirty = true;

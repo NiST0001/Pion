@@ -6,6 +6,10 @@ import { RpcClient } from '@earendil-works/pi-coding-agent'
 import { ProviderAuthService } from '../../../../src/main/provider-auth'
 import { openAgentService } from '../../../../src/host/agent-service'
 import { AgentBridge } from '../../../../src/main/agent/agent-bridge'
+import { LiveSessionProjection } from '../../../../src/main/agent/live-session-state'
+import type { BackendRecord } from '../../../../src/main/agent/types'
+import type { NativeConversationTarget } from '../../../../src/shared/desktop-protocol/native-conversation'
+import type { SessionInfo } from '../../../../src/shared/types'
 import { CommandRunner } from '../../../../src/main/command-runner'
 import { VerificationService } from '../../../../src/main/verification'
 import { SessionOrganizationStore } from '../../../../src/main/session-organization'
@@ -44,6 +48,195 @@ function deferred<T>() {
   return { promise, resolve }
 }
 const wire = (params: NativeBusinessRequest) => ({ kind: 'request' as const, id: 1, method: 'business.request' as const, params })
+function waitForPort(port: Promise<void>, request: Promise<unknown>) {
+  return Promise.race([port, request.then(result => { throw new Error(`Request returned before reaching port: ${JSON.stringify(result)}`) })])
+}
+
+async function openModelRuntime(kind: 'saved' | 'prepared') {
+  const h = await open()
+  const actual = { cwd: h.root, sessionPath: join(h.root, 'fixture.jsonl'), sessionId: 'session-a', selectionRevision: 1 }
+  const target = kind === 'prepared' ? { ...actual, sessionPath: null, sessionId: null } : actual
+  const live = new LiveSessionProjection()
+  const first = { provider: 'fixture', id: 'first', api: 'fixture-api', reasoning: true }
+  const next = { ...first, id: 'next' }
+  const selected = { provider: next.provider, id: next.id, transport: next.api }
+  const state = { sessionId: actual.sessionId, sessionFile: actual.sessionPath, model: first, thinkingLevel: 'low',
+    isStreaming: false, isCompacting: false, pendingMessageCount: 0 }
+  const client = {
+    getState: vi.fn(async () => ({ ...state })), getAvailableModels: vi.fn(async () => [first, next]),
+    setModel: vi.fn(async (provider: string, id: string) => {
+      const choice = [first, next].find(model => model.provider === provider && model.id === id)
+      if (!choice) throw new Error('Unknown fixture model')
+      state.model = choice
+    }),
+    setThinkingLevel: vi.fn(async (level: string) => { state.thinkingLevel = level === 'xhigh' ? 'high' : level })
+  }
+  const backend: BackendRecord = { key: 'fixture-backend', cwd: actual.cwd, sessionPath: actual.sessionPath,
+    liveState: live, client: client as unknown as RpcClient, phase: 'running', busy: false, compacting: false,
+    pendingRunIds: [], localFollowUps: [], startPromise: Promise.resolve() }
+  const info = (): SessionInfo => ({ ...state, provider: state.model.provider, modelId: state.model.id, model: state.model.id,
+    liveState: live.snapshot(actual.cwd, actual.sessionPath), messageCount: 0 })
+  let bridge: AgentBridge | undefined
+  const install = (instance: AgentBridge) => { bridge = instance; instance['backendPool'].add(backend) }
+  const remove = () => { bridge?.['backendPool'].delete(backend.key) }
+  const sdkStart = vi.spyOn(RpcClient.prototype, 'start').mockRejectedValue(new Error('No SDK process in model fixture'))
+  vi.spyOn(AgentBridge.prototype, 'getProjectTrust').mockReturnValue({ decision: 'trusted' } as never)
+  vi.spyOn(AgentBridge.prototype, 'getNativeConversationState').mockImplementation(async scoped => {
+    expect(scoped).toEqual(actual)
+    return info()
+  })
+  vi.spyOn(AgentBridge.prototype, 'prepareNativeNewConversation').mockImplementation(async function (this: AgentBridge, intent, _mode, guard) {
+    expect(intent).toEqual(target)
+    guard(); install(this)
+    return { info: info(), discard: async () => { remove() } }
+  })
+  vi.spyOn(AgentBridge.prototype, 'prepareNativeConversation').mockImplementation(async function (this: AgentBridge, scoped, guard, options) {
+    expect(scoped).toEqual(actual)
+    guard()
+    if (options?.resume) install(this)
+    else expect(options?.expectedBackendId).toBe(live.backendId)
+    return info()
+  })
+  // Mode/YOLO belong to first Send; the fixture supplies only those ports and the
+  // conversation RPC transport. Model capture, guards and snapshots are real.
+  vi.spyOn(AgentBridge.prototype, 'setMode').mockResolvedValue()
+  vi.spyOn(AgentBridge.prototype, 'setYoloMode').mockResolvedValue()
+  const sendEntered = deferred<void>(), sendReceipt = deferred<void>()
+  const dispatch = async (accepted: (() => void) | undefined, invoked: (() => void) | undefined) => {
+    invoked?.(); sendEntered.resolve()
+    await sendReceipt.promise
+    accepted?.()
+  }
+  vi.spyOn(AgentBridge.prototype, 'dispatchNativePrepared').mockImplementation((scoped, id, type, _message, _images, accepted, invoked) => {
+    expect(scoped).toEqual(actual)
+    expect(id).toBe(live.backendId)
+    expect(type).toBe('send')
+    return dispatch(accepted, invoked)
+  })
+  vi.spyOn(AgentBridge.prototype, 'captureNativeConversationSend').mockImplementation(async (scoped, guard) => {
+    expect(scoped).toEqual(actual)
+    guard()
+    return { info: info(), mode: 'build', tracksSendInvocation: true, dispatch: (_kind, _message, _images, accepted, invoked) => {
+      guard(); return dispatch(accepted, invoked)
+    } }
+  })
+  const abortEntered = deferred<void>(), abortReceipt = deferred<void>()
+  const sdkAbort = vi.spyOn(AgentBridge.prototype, 'abortNativeConversation').mockImplementation((scoped, id) => {
+    expect(scoped).toEqual(actual)
+    expect(id).toBe(live.backendId)
+    abortEntered.resolve()
+    return abortReceipt.promise
+  })
+  let id = 0, intentRevision = 0
+  const request = (method: Parameters<typeof h.service.request>[0]['method'], params: unknown) =>
+    h.service.request({ kind: 'request', id: ++id, method, params })
+  const select = (scope: NativeConversationTarget = target, viewEpoch = 1) => request('conversation.select', { target: scope, viewEpoch })
+  const models = (operation: string, args: object = {}, scope: NativeConversationTarget = target) =>
+    request('business.request', { domain: 'models', operation, target: scope, args, intentRevision: ++intentRevision })
+  const send = () => request('conversation.send', { target, message: 'offline fixture', mode: 'build', kind: 'send' })
+  const abort = () => request('conversation.abort', { target })
+  const modelArgs = { backendId: live.backendId, ...selected }
+  const thinkingArgs = { backendId: live.backendId, level: 'xhigh' }
+  const close = async () => { sendReceipt.resolve(); abortReceipt.resolve(); remove(); await h.service.shutdown() }
+  try {
+    await expect(select()).resolves.toMatchObject({ phase: 'accepted', target })
+    const prepare = kind === 'prepared' ? request('conversation.start', { target, mode: 'build' }) : request('conversation.resume', { target })
+    await expect(prepare).resolves.toMatchObject({ phase: 'accepted', info: { liveState: { backendId: live.backendId } } })
+    return { actual, target, client, backend, state, sdkStart, sdkAbort, selected, modelArgs, thinkingArgs, models,
+      send, sendEntered, sendReceipt, abort, abortEntered, abortReceipt, select, close }
+  } catch (error) { await close(); throw error }
+}
+
+it('composes a saved model setter with actual pending Send and Stop, and permits explicit retry after SDK rejection', async () => {
+  const h = await openModelRuntime('saved')
+  const setterEntered = deferred<void>(), setter = deferred<void>()
+  const failure = new Error('Fixture SDK authentication rejected')
+  h.client.setModel.mockImplementationOnce(async () => { setterEntered.resolve(); await setter.promise; throw failure })
+  try {
+    const sending = h.send()
+    await waitForPort(h.sendEntered.promise, sending)
+    const stopping = h.abort()
+    await waitForPort(h.abortEntered.promise, stopping)
+    const action = h.models('setModel', h.modelArgs)
+    const rejected = expect(action).rejects.toBe(failure)
+    void rejected.catch(() => {})
+    await waitForPort(setterEntered.promise, action)
+    await expect(h.models('setThinking', h.thinkingArgs)).rejects.toThrow('pending')
+    expect(h.client.setThinkingLevel).not.toHaveBeenCalled()
+    setter.resolve(); await rejected
+    expect(h.client.setModel).toHaveBeenCalledExactlyOnceWith(h.selected.provider, h.selected.id)
+    expect(h.client.getAvailableModels).not.toHaveBeenCalled()
+    await expect(h.models('setModel', h.modelArgs)).resolves.toMatchObject({ target: h.target, payload: { selected: h.selected } })
+    expect(h.client.setModel).toHaveBeenCalledTimes(2)
+    expect(h.client.getAvailableModels).toHaveBeenCalledOnce()
+    h.abortReceipt.resolve(); h.sendReceipt.resolve()
+    await expect(stopping).resolves.toMatchObject({ phase: 'accepted', target: h.actual })
+    await expect(sending).resolves.toMatchObject({ phase: 'accepted', target: h.actual })
+    expect(h.sdkStart).not.toHaveBeenCalled()
+  } finally { setter.resolve(); await h.close() }
+})
+
+it.each(['snapshot', 'setThinking'] as const)('preserves prepared %s through Stop and first Send binding the same SDK client', async operation => {
+  const h = await openModelRuntime('prepared')
+  const entered = deferred<void>(), receipt = deferred<void>()
+  const hold = async () => { entered.resolve(); await receipt.promise }
+  if (operation === 'snapshot') {
+    const getModels = h.client.getAvailableModels.getMockImplementation()!
+    h.client.getAvailableModels.mockImplementationOnce(async () => { await hold(); return getModels() })
+  } else {
+    const setThinking = h.client.setThinkingLevel.getMockImplementation()!
+    h.client.setThinkingLevel.mockImplementationOnce(async level => { await hold(); await setThinking(level) })
+  }
+  try {
+    const action = h.models(operation, operation === 'snapshot' ? {} : h.thinkingArgs)
+    await waitForPort(entered.promise, action)
+    const sending = h.send()
+    await waitForPort(h.sendEntered.promise, sending)
+    const stopping = h.abort()
+    h.abortReceipt.resolve()
+    await expect(stopping).resolves.toMatchObject({ phase: 'accepted', target: h.actual })
+    expect(h.sdkAbort).toHaveBeenCalledOnce()
+    h.sendReceipt.resolve()
+    await expect(sending).resolves.toMatchObject({ phase: 'accepted', target: h.actual })
+    await expect(h.models('snapshot', {}, h.actual)).rejects.toThrow('pending')
+    receipt.resolve()
+    await expect(action).resolves.toMatchObject({ operation, target: h.target, payload: { availability: 'available',
+      backendId: h.modelArgs.backendId, thinking: operation === 'snapshot' ? 'low' : 'high' } })
+    expect(h.client.getAvailableModels).toHaveBeenCalledOnce()
+    if (operation === 'setThinking') expect(h.client.setThinkingLevel).toHaveBeenCalledExactlyOnceWith('xhigh')
+    expect(h.sdkStart).not.toHaveBeenCalled()
+  } finally { receipt.resolve(); await h.close() }
+})
+
+it.each(['A→B→A', 'view epoch', 'view ABA', 'client'] as const)('rejects a late model snapshot after changing %s while holding the original slot', async change => {
+  const h = await openModelRuntime('saved')
+  const reading = deferred<void>(), receipt = deferred<void>()
+  const getModels = h.client.getAvailableModels.getMockImplementation()!
+  h.client.getAvailableModels.mockImplementationOnce(async () => { reading.resolve(); await receipt.promise; return getModels() })
+  try {
+    const action = h.models('snapshot')
+    const rejected = expect(action).rejects.toThrow(/retired|stale-selection/)
+    void rejected.catch(() => {})
+    await waitForPort(reading.promise, action)
+    let target = h.target
+    if (change === 'A→B→A') {
+      await expect(h.select({ ...target, sessionPath: join(target.cwd, 'b.jsonl'), sessionId: 'session-b', selectionRevision: 2 }))
+        .resolves.toMatchObject({ phase: 'accepted' })
+      target = { ...target, selectionRevision: 3 }
+      await expect(h.select(target)).resolves.toMatchObject({ phase: 'accepted', target })
+    } else if (change === 'view epoch' || change === 'view ABA') {
+      await expect(h.select(target, 2)).resolves.toMatchObject({ phase: 'accepted', target })
+      if (change === 'view ABA') await expect(h.select(target, 1)).resolves.toMatchObject({ phase: 'accepted', target })
+    } else {
+      h.backend.client = { ...h.client } as unknown as RpcClient
+    }
+    await expect(h.models('snapshot', {}, target)).rejects.toThrow('pending')
+    receipt.resolve(); await rejected
+    await expect(h.models('snapshot', {}, target)).resolves.toMatchObject({ target, payload: {
+      availability: 'available', backendId: h.modelArgs.backendId } })
+    expect(h.client.getAvailableModels).toHaveBeenCalledTimes(2)
+  } finally { receipt.resolve(); await h.close() }
+})
 
 it.each([true, false])('applies the persisted interactive background preference %s after successful startup', async enabled => {
   const root = await mkdtemp(join(tmpdir(), 'pion-p4-usage-startup-')); roots.push(root)
@@ -214,14 +407,15 @@ it('materializes public model metadata and persists visibility through the real 
   let materialized = false
   const model = { provider: 'fixture', id: 'exact', transport: 'fixture-api', reasoning: true }
   const setModel = vi.fn(), setThinking = vi.fn()
+  const read = vi.fn(async () => { materialized = true; return { models: [model], selected: model, thinkingLevels: ['off'], thinking: 'off' } })
+  const cacheReads: boolean[] = []
   vi.spyOn(AgentBridge.prototype, 'captureNativeModelControl').mockReturnValue({
-    backendId: 'display-fact', assertCurrent() {},
-    async read() { materialized = true; return { models: [model], selected: model, thinkingLevels: ['off'], thinking: 'off' } },
+    backendId: 'display-fact', assertCurrent() {}, read,
     setModel, setThinking
   })
   vi.spyOn(AgentBridge.prototype, 'readNativeExistingSubagentModels').mockImplementation(() => {
-    expect(materialized).toBe(true)
-    return [{ provider: model.provider, id: model.id }]
+    cacheReads.push(materialized)
+    return materialized ? [{ provider: model.provider, id: model.id }] : []
   })
   const providers = vi.spyOn(AgentBridge.prototype, 'getModelProviders').mockRejectedValue(new Error('forbidden auth factory'))
   const submodels = vi.spyOn(AgentBridge.prototype, 'getSubagentModels').mockRejectedValue(new Error('forbidden auth factory'))
@@ -233,6 +427,9 @@ it('materializes public model metadata and persists visibility through the real 
       providers: [{ id: 'fixture', name: 'Fixture display', configured: 'unknown', visible: false }],
       subagentModels: [{ provider: 'fixture', id: 'exact' }] } })
     expect(JSON.parse(await readFile(join(h.paths.userData, 'pion-provider-visibility.json'), 'utf8'))).toEqual({ version: 1, disabledProviderIds: ['fixture'] })
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(cacheReads).toContain(false)
+    expect(cacheReads.at(-1)).toBe(true)
     for (const spy of [providers, submodels, setModel, setThinking]) expect(spy).not.toHaveBeenCalled()
     await expect(lstat(h.paths.sdkAgentDir)).rejects.toMatchObject({ code: 'ENOENT' })
   } finally { await h.service.shutdown() }

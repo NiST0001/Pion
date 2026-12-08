@@ -7,6 +7,7 @@ import { NativeHistoryReader, NATIVE_HISTORY_RESPONSE_BYTES, type NativeHistoryS
 import { encodeNativePreviewPng } from '../../../../src/host/native/media/attachment-preview-codec'
 import { nativeDisplayPayload, NATIVE_DISPLAY_TRUNCATION } from '../../../../src/host/native/conversation/display-payload'
 import { encodeHistoryEnvelope } from '../../../../src/host/native/conversation/history-encoding'
+import * as historyEncoding from '../../../../src/host/native/conversation/history-encoding'
 import { resolveHistoryTools, type HistoryToolLink } from '../../../../src/host/native/conversation/history-file-changes'
 import { encodedHistoryPages, historyPublications, historyTransferFingerprints } from '../../../../src/host/native/conversation/history-transfer'
 import * as toolProjection from '../../../../src/host/native/conversation/tool-summary'
@@ -37,7 +38,7 @@ function fixture(branch: unknown[], images?: Parameters<NativeHistoryReader['pag
   const snapshot = { sessionId: target.sessionId, entries: [header, ...branch] as Array<NativeHistorySourceSnapshot['entries'][number]>,
     branch: branch as Array<NativeHistorySourceSnapshot['branch'][number]>, leafId: (branch.at(-1) as { id: string } | undefined)?.id ?? null,
     sourceRevision: 'sdk-source-1', contextEntries: undefined as NativeHistorySourceSnapshot['contextEntries'] } satisfies NativeHistorySourceSnapshot
-  const source = vi.fn(async () => snapshot)
+  const source = vi.fn(async (): Promise<NativeHistorySourceSnapshot> => snapshot)
   const reader = new NativeHistoryReader('/unused-injected-sdk-root', source)
   readers.push(reader)
   const first = (baseRevision: string | null = null, limit: number | null = 200, selected = target, liveProbes?: string[], context?: true) => reader.page({
@@ -49,7 +50,14 @@ function fixture(branch: unknown[], images?: Parameters<NativeHistoryReader['pag
     transfer: { snapshotId: response.transfer!.snapshotId, offset: response.transfer!.next,
       baseRevision: response.transfer!.baseRevision }, ...patch
   }, () => {}, media) as Promise<NativeHistoryPageResponse>
-  return { reader, snapshot, source, first, next }
+  const indexParams = (response: NativeHistoryPageResponse) => ({ target: response.target,
+    sourceRevision: response.sourceRevision, snapshotId: response.transfer!.snapshotId })
+  return { reader, snapshot, source, first, next, indexParams }
+}
+
+function requireIndex(value: Awaited<ReturnType<NativeHistoryReader['index']>>) {
+  if ('sourceInvalidated' in value) throw new Error('Expected a frozen index')
+  return value
 }
 
 // Direct reader cases have no pipe. Supply its success callback explicitly.
@@ -87,7 +95,7 @@ function historyPipe(reader: NativeHistoryReader, onPage?: (page: NativeHistoryP
 }
 
 describe('fixed native history transfer over session.history.page', () => {
-  it('returns 41 SDK context slots before touching old bodies, then streams the same frozen branch', async () => {
+  it('returns 41 SDK context slots before indexing, then pages landmarks and selected body from the same frozen branch', async () => {
     const old = row('old', null)
     const readOldBody = vi.fn(() => 'old text')
     Object.defineProperty(old.message, 'content', { get: readOldBody })
@@ -95,7 +103,8 @@ describe('fixed native history transfer over session.history.page', () => {
       'user', [{ type: 'text', text: 'x'.repeat(2048) }, { type: 'text', text: 'redacted fixture', redacted: true }]))
     const compaction = { type: 'compaction', id: 'compacted', parentId: active[0]!.id, timestamp: header.timestamp,
       summary: 'SDK summary', firstKeptEntryId: active[0]!.id, tokensBefore: 128_000, systemMessage: 'private fixture' }
-    const f = fixture([old, active[0]!, compaction, ...active.slice(1)])
+    const selected = vi.fn()
+    const f = fixture([old, active[0]!, compaction, ...active.slice(1)], { assertSelected: selected })
     const pinned = { ...f.snapshot, immutableEntries: true as const,
       contextEntries: [compaction as NativeHistorySourceSnapshot['branch'][number], ...f.snapshot.branch.filter(entry => entry.id.startsWith('sdk-'))] }
     f.source.mockResolvedValue(pinned)
@@ -107,54 +116,235 @@ describe('fixed native history transfer over session.history.page', () => {
     const wire = JSON.parse(encodeHistoryEnvelope(Number.MAX_SAFE_INTEGER, encodedHistoryPages.get(preview)!.plain).toString())
     expect(wire.id).toBe(Number.MAX_SAFE_INTEGER)
     expect(wire.value.page.entries[0]).toEqual({ type: 'compaction', id: compaction.id, parentId: compaction.parentId,
-      timestamp: compaction.timestamp, summary: compaction.summary, firstKeptEntryId: compaction.firstKeptEntryId, tokensBefore: compaction.tokensBefore })
-    expect(JSON.stringify(wire)).not.toMatch(/private fixture|redacted fixture/)
+      timestamp: compaction.timestamp })
+    expect(JSON.stringify(wire)).not.toMatch(/SDK summary|private fixture|redacted fixture/)
     f.source.mockResolvedValue({ ...f.snapshot, sourceRevision: 'new-revision' })
+    const params = f.indexParams(preview)
+    const expected = f.snapshot.branch.flatMap((entry, entryIndex) => entry.type === 'message' && entry.message.role === 'user'
+      ? [{ entryId: entry.id, entryIndex, snippet: entry.id === 'old' ? 'old text' : 'x'.repeat(160),
+          timestamp: header.timestamp, messageTimestamp: 1767225601000 }] : [])
+    const publications = new Set([historyPublications.get(preview)])
+    for (const [cursor, end] of [[0, 17], [17, 34], [34, 41]] as const) {
+      const page = requireIndex(await f.reader.index({ ...params, cursor, limit: 17 }, selected))
+      expect(page).toEqual({ target, sourceRevision: preview.sourceRevision,
+        index: { sessionPath: target.sessionPath, leafId: 'sdk-39', totalEntries: 42,
+          landmarks: expected.slice(cursor, end).map((mark, i) => ({ ...mark, ordinal: cursor + i + 1 })) },
+        indexPage: { start: cursor, end, total: 41 } })
+      const publication = historyPublications.get(page)
+      expect(publication).toBeDefined()
+      expect(publications.has(publication)).toBe(false)
+      publications.add(publication)
+    }
+    expect(readOldBody).toHaveBeenCalledOnce() // cached metadata, no fingerprint pass
+    expect(f.source).toHaveBeenCalledOnce()
     const complete = await f.next(preview, { limit: null })
     expect(complete.context).toBeUndefined()
     expect(complete.sourceRevision).toBe(preview.sourceRevision)
     expect(complete.transfer).toMatchObject({ snapshotId: preview.transfer!.snapshotId, offset: 0, next: 42, done: true })
     expect(complete.page.entries.map(entry => entry.id)).toEqual(f.snapshot.branch.map(entry => entry.id))
-    expect(readOldBody).toHaveBeenCalled()
+    expect(readOldBody.mock.calls.length).toBeGreaterThan(1)
     expect(f.source).toHaveBeenCalledOnce()
   })
 
-  it('shows only SDK context summary bodies with physical IDs, text receipts and safe compaction numbers', async () => {
+  it('rejects an in-flight A index after selecting B, and preserves B against mismatched or expired snapshot pages', async () => {
+    const snippet = '😀'.repeat(80)
+    const branch = Array.from({ length: 260 }, (_, i) => row(`a-${i}`, i ? `a-${i - 1}` : null, 'user', snippet))
+    let entered!: () => void
+    const readingA = new Promise<void>(resolve => { entered = resolve })
+    Object.defineProperty(branch[0]!.message, 'content', { get: () => { entered(); return 'A' } })
+    const f = fixture(branch)
+    f.source.mockResolvedValue({ ...f.snapshot, immutableEntries: true, contextEntries: f.snapshot.branch.slice(-1) })
+    f.reader.selectSdkSource(target)
+    const a = await f.first(null, null, target, undefined, true)
+    const stale = expect(f.reader.index(f.indexParams(a), () => {})).rejects.toThrow('Native history unavailable')
+    await readingA // A is already preparing the index, and the branch scan yields.
+    const bTarget = { ...target, sessionPath: '/sdk-owned/b.jsonl', sessionId: 'b-session', selectionRevision: 2 }
+    f.reader.selectSdkSource(bTarget)
+    f.source.mockResolvedValue({ ...f.snapshot, sessionId: bTarget.sessionId, sourceRevision: 'sdk-source-b',
+      contextEntries: f.snapshot.branch.slice(-1), immutableEntries: true })
+    const b = await f.first(null, null, bTarget, undefined, true)
+    await stale
+    const params = f.indexParams(b)
+    for (const invalid of [f.indexParams(a), { ...params, target: a.target },
+      { ...params, snapshotId: a.transfer!.snapshotId }, { ...params, sourceRevision: a.sourceRevision }]) {
+      await expect(f.reader.index(invalid, () => {})).rejects.toThrow('Native history unavailable')
+    }
+    const first = requireIndex(await f.reader.index(params, () => {}))
+    expect(first.indexPage.end).toBeLessThan(branch.length) // Same G1 metadata budget, even with the default limit.
+    let indexed = first
+    for (let cursor = 0; cursor < branch.length;) {
+      const { start, end, total } = indexed.indexPage
+      expect({ start, total }).toEqual({ start: cursor, total: branch.length })
+      expect(end).toBeGreaterThan(start)
+      expect(indexed.index.landmarks.map(mark => [mark.entryId, mark.snippet]))
+        .toEqual(branch.slice(start, end).map((entry, i) => [entry.id, start + i === 0 ? 'A' : snippet]))
+      cursor = end
+      if (cursor < branch.length) indexed = requireIndex(await f.reader.index({ ...params, cursor }, () => {}))
+    }
+    expect((await f.next(b, { limit: null })).transfer).toMatchObject({ offset: 0, next: 260, done: true })
+    await expect(f.reader.index(params, () => {})).rejects.toThrow('Native history unavailable')
+    expect(f.source).toHaveBeenCalledTimes(2)
+  })
+
+  it('reuses a budget-tested index chunk only within its frozen snapshot', async () => {
+    const snippet = '😀'.repeat(80)
+    const branch = Array.from({ length: 257 }, (_, i) => row(`sdk-${i}`, i ? `sdk-${i - 1}` : null, 'user', snippet))
+    const f = fixture(branch)
+    const pinned = { ...f.snapshot, immutableEntries: true as const, contextEntries: f.snapshot.branch.slice(-1) }
+    f.source.mockResolvedValue(pinned)
+    const context = await f.first(null, null, target, undefined, true)
+    const register = vi.spyOn(historyEncoding, 'registerEncodedHistoryIndex')
+    const attempts = () => register.mock.calls.map(([page]) => page.index.landmarks.length)
+    const read = async (cursor = 0, limit?: number) => {
+      register.mockClear()
+      return requireIndex(await f.reader.index({ ...f.indexParams(context), cursor, limit }, () => {}))
+    }
+
+    const { end: chunk } = (await read()).indexPage
+    expect(attempts()[0]).toBe(branch.length)
+    expect(register.mock.results[0]?.type).toBe('throw')
+    expect(chunk).toBeGreaterThan(3)
+    expect(chunk).toBeLessThan(branch.length)
+    for (let cursor = chunk; cursor < branch.length; cursor += chunk) {
+      const end = Math.min(cursor + chunk, branch.length)
+      const page = await read(cursor)
+      expect(attempts()).toEqual([end - cursor])
+      expect(page.indexPage).toEqual({ start: cursor, end, total: branch.length })
+    }
+    expect(attempts()).toEqual([1]) // The 257th landmark fits without a retry.
+    expect((await read(0, 3)).indexPage.end).toBe(3)
+    expect(attempts()).toEqual([3])
+    expect((await read()).indexPage.end).toBe(chunk)
+    expect(attempts()).toEqual([chunk])
+
+    f.source.mockResolvedValue({ ...pinned, sourceRevision: 'sdk-source-2' })
+    const refreshed = await f.first(null, null, target, undefined, true)
+    register.mockClear()
+    const freshIndex = requireIndex(await f.reader.index(f.indexParams(refreshed), () => {}))
+    expect(freshIndex.sourceRevision).toBe('sdk-source-2')
+    expect(attempts()[0]).toBe(branch.length)
+    expect(register.mock.results[0]?.type).toBe('throw')
+  })
+
+  it('keeps the frozen body and write-gated baseline after an index failure', async () => {
+    const f = fixture([row('old', null), row('tail', 'old')])
+    f.snapshot.contextEntries = f.snapshot.branch.slice(-1)
+    const context = await f.first(null, null, target, undefined, true)
+    const params = f.indexParams(context)
+    await expect(f.reader.index({ ...params, cursor: 3 }, () => {})).rejects.toThrow('Native history unavailable')
+    const complete = await f.next(context, { limit: null })
+    expect(complete.transfer).toMatchObject({ baseRevision: null, prefix: 0, offset: 0, next: 2, done: true })
+    expect(complete.page.entries.map(entry => entry.id)).toEqual(['old', 'tail'])
+    expect(f.source).toHaveBeenCalledOnce()
+    delivered(complete)
+    expect((await f.first(complete.sourceRevision, null)).transfer).toMatchObject({ baseRevision: complete.sourceRevision, prefix: 2 })
+  })
+
+  it('indexes only allowed user snippets, including physical IDs through context overlays', async () => {
+    const hidden = vi.fn(() => 'private fixture')
+    const image = { type: 'image', mimeType: 'image/png' }
+    Object.defineProperty(image, 'data', { get: hidden })
+    const hiddenPart = { type: 'text', redacted: true }
+    Object.defineProperty(hiddenPart, 'text', { get: hidden })
+    const widget = row('widget', 'redacted', 'user', [{ type: 'text', text: 'x'.repeat(161) },
+      { ...image, widgetKey: 'private widget' }])
+    const redacted = row('redacted', 'image', 'user')
+    Object.assign(redacted.message, { redacted: true })
+    Object.defineProperty(redacted.message, 'content', { get: hidden })
+    const cu = toolResult('cu', 'widget', 'cu-call', [])
+    cu.message.toolName = 'pion_computer_observe'
+    Object.defineProperty(cu.message, 'content', { get: hidden })
+    const assistant = row('assistant', 'cu', 'assistant')
+    Object.defineProperty(assistant.message, 'content', { get: hidden })
+    const replacement = row('u', null, 'user', [hiddenPart, { type: 'text', text: 'a\0' }, image,
+      { type: 'text', text: 'b😀' }, { type: 'thinking', thinking: 'private thinking' }])
+    const tail = row('tail', 'assistant', 'user', `${'t'.repeat(159)}😀ignored`)
+    const f = fixture([row('u', null, 'user', 'old overlay text'), row('image', 'u', 'user', [image]),
+      redacted, widget, cu, assistant, tail])
+    f.source.mockResolvedValue({ ...f.snapshot, immutableEntries: true,
+      contextEntries: [replacement, tail] as unknown as NativeHistorySourceSnapshot['branch'] })
+    const context = await f.first(null, null, target, undefined, true)
+    const index = requireIndex(await f.reader.index(f.indexParams(context), () => {}))
+    expect(index.index.landmarks.map(({ entryId, entryIndex, snippet }) => [entryId, entryIndex, snippet])).toEqual([
+      ['u', 0, 'a\uFFFD\nb😀'], ['image', 1, ''], ['redacted', 2, ''], ['widget', 3, ''], ['tail', 6, 't'.repeat(159)]
+    ])
+    expect(JSON.stringify(index)).not.toMatch(/private|old overlay text/)
+    expect(hidden).not.toHaveBeenCalled()
+    expect(f.source).toHaveBeenCalledOnce()
+  })
+
+  it('sends only physical summary boundaries and keeps SDK entries and user landmarks intact', async () => {
     const slot = (type: string, id: string, parentId: string) => ({ type, id, parentId, timestamp: header.timestamp })
-    const compact = (id: string, parentId: string, summary: string, tokensBefore: number) => ({
-      ...slot('compaction', id, parentId), summary, firstKeptEntryId: 'user', tokensBefore,
-      details: 'private compaction details', usage: 'private usage', systemMessage: 'private system checkpoint'
+    const compact = (id: string, parentId: string, summary: string, firstKeptEntryId: string, tokensBefore: number) => Object.freeze({
+      ...slot('compaction', id, parentId), summary, firstKeptEntryId, tokensBefore, details: 'private compaction details'
     })
-    const text = '摘要😀'.repeat(8000)
-    const summary = { ...slot('branch_summary', 'summary', 'kept'), summary: text, fromId: 'discarded', details: 'private branch details' }
-    const old = compact('old', 'user', 'obsolete compaction summary', 0)
-    const invalid = compact('invalid', old.id, 'unusable summary', Number.MAX_SAFE_INTEGER + 1)
-    const active = { ...compact('active', summary.id, '压缩上下文'.repeat(1500), Number.MAX_SAFE_INTEGER), firstKeptEntryId: invalid.id }
-    const f = fixture([row('user', null), old, invalid, row('kept', invalid.id), summary, active, row('tail', active.id)])
-    const branch = f.snapshot.branch
-    f.snapshot.contextEntries = [branch[5]!, ...branch.slice(2, 5), branch[6]!]
+    const old = compact('old', 'user', 'model-only old summary', 'user', 0)
+    const invalid = compact('invalid', old.id, 'model-only unusable summary', 'user', Number.MAX_SAFE_INTEGER + 1)
+    const branchSummary = Object.freeze({ ...slot('branch_summary', 'branch-boundary', 'kept'),
+      summary: 'model-only branch summary ' + '摘要😀'.repeat(8000), fromId: 'discarded', details: 'private branch details' })
+    const active = compact('active', branchSummary.id, 'model-only active summary ' + '压缩上下文'.repeat(6000), invalid.id, 128_000)
+    const originals = [old, invalid, branchSummary, active]
+    const originalJson = JSON.stringify(originals)
+    const userText = '上下文摘要'
+    const f = fixture([row('user', null), old, invalid, row('kept', invalid.id, 'user', userText), branchSummary, active, row('tail', active.id)])
+    const branch = Object.freeze(f.snapshot.branch)
+    const pinned = Object.freeze({ ...f.snapshot, entries: Object.freeze(f.snapshot.entries), immutableEntries: true as const,
+      contextEntries: Object.freeze([branch[5]!, ...branch.slice(2, 5), branch[6]!]) })
+    f.source.mockResolvedValue(pinned)
+    const context = await f.first(null, null, target, undefined, true)
+    const index = requireIndex(await f.reader.index(f.indexParams(context), () => {}))
+    const full = await f.next(context, { limit: null })
+    expect(context.page).toMatchObject({ start: 0, end: 5, total: 5, leafId: 'tail' })
+    expect(full.page).toMatchObject({ start: 0, end: 7, total: 7, leafId: 'tail' })
+    expect(context.transfer?.total).toBe(7)
+    expect(index.index.totalEntries).toBe(7)
+    expect(index.index.landmarks.map(({ entryId, entryIndex, ordinal, snippet }) => [entryId, entryIndex, ordinal, snippet]))
+      .toEqual([['user', 0, 1, 'user'], ['kept', 3, 2, userText], ['tail', 6, 3, 'tail']])
+    for (const [result, membership] of [[context, pinned.contextEntries], [full, branch]] as const) {
+      for (const entries of [result.page.entries, display(result).value.page.entries]) {
+        expect(entries.map(entry => entry.id)).toEqual(membership.map(entry => entry.id))
+        for (const original of originals) {
+          if (!membership.some(entry => entry.id === original.id)) continue
+          expect(entries.find(entry => entry.id === original.id)).toEqual(slot(original.type, original.id, original.parentId))
+        }
+        expect(entries.find(entry => entry.id === 'kept')?.message?.content).toEqual([{ type: 'text', text: userText }])
+      }
+      expect(encodedHistoryPages.get(result)!.plain).not.toMatch(/"(?:summary|firstKeptEntryId|tokensBefore|fromId|_pionDisplayTruncation)":|model-only |private /)
+    }
+    expect(JSON.stringify(nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value: index })))
+      .not.toMatch(/"summary":|model-only /)
+    for (const [i, position] of [1, 2, 4, 5].entries()) {
+      expect(pinned.branch[position]).toBe(originals[i])
+      expect(pinned.entries[position + 1]).toBe(originals[i])
+    }
+    expect(pinned.contextEntries[0]).toBe(active)
+    expect(pinned.contextEntries[1]).toBe(invalid)
+    expect(pinned.contextEntries[3]).toBe(branchSummary)
+    expect(JSON.stringify(originals)).toBe(originalJson)
+    expect(f.source).toHaveBeenCalledOnce()
+    delivered(full)
+    // Refreshing context membership alone leaves the full display unchanged.
+    f.source.mockResolvedValue({ ...pinned, contextEntries: branch.slice(-1), sourceRevision: 'sdk-source-2' })
+    const refreshed = await f.first(full.sourceRevision, null)
+    expect(refreshed.transfer).toMatchObject({ prefix: 7, offset: 7, next: 7, done: true })
+    expect(refreshed.page.entries).toEqual([])
+  })
+
+  it.each(['compaction', 'branch_summary'])('retains the tool boundary at a %s slot without summary text', async type => {
+    const boundary = { type, id: 'boundary', parentId: 'assistant', timestamp: header.timestamp }
+    const f = fixture([row('user', null), row('assistant', 'user', 'assistant', [toolCall('call')]),
+      { ...boundary, summary: 'model-only summary' }, toolResult('result', 'boundary', 'call', [{ type: 'text', text: 'unlinked output' }])])
+    f.snapshot.contextEntries = f.snapshot.branch
     const context = await f.first(null, null, target, undefined, true)
     const full = await f.next(context, { limit: null })
-    const clipped = { ...slot('branch_summary', summary.id, summary.parentId), summary: '摘要😀'.repeat(6553) + '摘要',
-      [NATIVE_DISPLAY_TRUNCATION]: { version: 1, displayOnly: true, truncated: true, fields: ['summary'] } }
-    for (const result of [context, full]) {
-      const entries = display(result).value.page.entries
-      expect(entries.find(entry => entry.id === summary.id)).toEqual(clipped)
-      expect(entries).toContainEqual({ ...slot('compaction', active.id, active.parentId), summary: active.summary,
-        firstKeptEntryId: invalid.id, tokensBefore: Number.MAX_SAFE_INTEGER })
-      expect(entries).toContainEqual(slot('_pion_omitted', invalid.id, invalid.parentId))
-      expect(JSON.stringify(entries)).not.toMatch(/private |discarded|unusable summary|obsolete compaction summary/)
+    const contextRows = display(context).value.page.entries
+    const fullRows = display(full).value.page.entries
+    expect(contextRows[3]).toEqual({ type: 'message', id: 'result', parentId: 'boundary', timestamp: header.timestamp })
+    expect(fullRows[3]!.message).toEqual({ role: 'toolResult', toolCallId: 'call', isError: false, content: [] })
+    for (const entries of [contextRows, fullRows]) {
+      expect(entries[2]).toEqual(boundary)
+      expect(entries[1]!.message.content).toEqual([{ type: 'toolCall', id: 'call', name: 'read' }])
     }
-    expect(display(full).value.page.entries[1]).toEqual(slot('compaction', old.id, old.parentId))
-    delivered(full)
-    // The raw branch is unchanged. Losing context membership must invalidate a
-    // delivered prefix that contained the previous summary bodies.
-    f.snapshot.contextEntries = branch.slice(-1)
-    f.snapshot.sourceRevision = 'sdk-source-2'
-    const refreshed = await f.first(full.sourceRevision, null)
-    expect(refreshed.transfer).toMatchObject({ prefix: 0, done: true })
-    expect(display(refreshed).value.page.entries[4]).toEqual(slot('branch_summary', summary.id, summary.parentId))
-    expect(nativeDisplayPayload(summary)).toEqual(slot('branch_summary', summary.id, summary.parentId))
   })
 
   it('projects screened tool metadata only for real calls in the admitted context tail', async () => {

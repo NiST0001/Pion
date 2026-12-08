@@ -148,8 +148,10 @@ pub enum BackendEvent {
     Owner(OwnerEvent),
     /// Re-read list, history, admission and panel scope getters.
     Changed,
+    /// `allocated_backend` identifies the SDK that this receipt actually bound to the current draft.
     /// `failure` is present only with a confirmed `NotSent` outcome.
-    SendFinished { route: String, receipt: SendReceipt, outcome: SendOutcome, failure: Option<SendFailure>, current: bool },
+    SendFinished { route: String, receipt: SendReceipt, outcome: SendOutcome, failure: Option<SendFailure>, current: bool,
+        allocated_backend: Option<String> },
     /// Notice for an already-correlated stop; the pending lane owns its ticket.
     StopFinished { outcome: StopOutcome, current: bool },
     /// Explicit page receipt; only a current, accepted page may drive placement.
@@ -190,7 +192,7 @@ impl Pending {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrustStatus { Unavailable, Untrusted, Trusted }
 
-struct LiveSource { backend: String, revision: u64, lifecycle: Option<bool> }
+struct LiveSource { backend: String, revision: u64, lifecycle: Option<bool>, active: bool }
 
 struct PlanMutation { scope: Selection, backend: String, params: Value, retired: bool }
 
@@ -206,7 +208,11 @@ struct HistoryCancel(Arc<AtomicBool>);
 impl Drop for HistoryCancel {
     fn drop(&mut self) { self.0.store(true, Ordering::Release); }
 }
-enum HistoryWorkMessage { Context(HistoryLive), Done(HistoryWorkDone) }
+enum HistoryWorkMessage {
+    Context(HistoryLive),
+    Index(pion_native_dev::history_browser::EarlyHistoryIndex),
+    Done(HistoryWorkDone),
+}
 struct HistoryWork {
     root: u64,
     pending: Pending,
@@ -505,7 +511,7 @@ impl BackendChat {
         // Bridge verifies the exact saved session and its active branch. A
         // settled State or history read failure does not pin an explicit open.
         self.selected_on_host() && self.admission.ready() && self.session_path().is_some()
-            && self.live.is_none() && self.state_ticket.is_none()
+            && !self.saved_runtime_active() && self.state_ticket.is_none()
             && !self.runtime_rpc_in_flight() && !self.trust_pending_for_project()
     }
     pub fn resume_pending(&self) -> bool {
@@ -697,11 +703,9 @@ impl BackendChat {
     }
 
     pub fn open_session_row(&mut self, route: &str) -> Result<(), &'static str> {
-        let revision = self.revision;
         let result = self.select(route);
-        // Local activation can succeed before host admission. Keep this click's
-        // runtime intent even while its selection registration is deferred.
-        if (result.is_ok() || self.revision != revision) && self.interactive
+        // Successful local selection includes deferred host registration.
+        if result.is_ok() && self.interactive
             && self.selection().is_some_and(|s| s.route == route
             && s.target.cwd == self.cwd && s.target.session_path.is_some()) {
             self.arm_row_open();
@@ -710,56 +714,31 @@ impl BackendChat {
     }
 
     fn arm_row_open(&mut self) {
-        if self.resume_pending() || self.live.is_some() { return; }
+        if self.resume_pending() || self.saved_runtime_active() { return; }
         self.explicit_open = Some(self.revision);
         self.error = None;
-    }
-
-    /// Model/thinking clicks share the existing start/resume lane and leave the
-    /// selected draft, editor and transcript untouched.
-    pub(crate) fn prepare_model_runtime(&mut self, scope: &Selection) -> Result<(), &'static str> {
-        if !self.available() || !self.interactive || !self.selected_on_host()
-            || self.selection() != Some(scope) || self.busy()
-            || (self.mutation_pending() && !self.draft_start_pending() && !self.resume_pending()) {
-            return Err("当前暂不可准备模型运行时，草稿已保留。");
-        }
-        if scope.target.session_path.is_some() {
-            self.arm_row_open();
-            return Ok(());
-        }
-        match self.draft_starts.get(&scope.route) {
-            Some(draft_start::DraftStart::Prepared(_) | draft_start::DraftStart::Armed(_)
-                | draft_start::DraftStart::Pending(_)) => Ok(()),
-            Some(draft_start::DraftStart::Retry | draft_start::DraftStart::Unknown) => self.retry_draft_start(),
-            None => self.select_new_draft(&scope.route),
+        if self.selected_on_host() {
+            // A fresh click may reread missing gates; the pump never retries them.
+            let _ = self.read_missing_gates();
         }
     }
 
     pub(crate) fn model_runtime_pending(&self) -> bool {
+        // Mode/YOLO stay gated during Start/Resume and their scoped State
+        // handoff. An armed intent counts only if its gates can progress.
         if self.session_path().is_some() {
-            return self.live.is_none() && (self.explicit_open == Some(self.revision)
-                || self.resume_pending() || self.state_ticket.is_some());
+            let armed = self.explicit_open == Some(self.revision) && self.runtime_trust_can_progress()
+                && (self.policy_ready() || self.gate_read_pending(Method::PolicyGet));
+            return self.resume_pending() || (!self.saved_runtime_active() && (self.state_ticket.is_some() || armed));
         }
-        matches!(self.route().and_then(|route| self.draft_starts.get(route)),
-            Some(draft_start::DraftStart::Armed(_) | draft_start::DraftStart::Pending(_)))
-    }
-
-    pub(crate) fn model_runtime_failure(&self) -> Option<&'static str> {
-        if self.model_runtime_pending() { return None; }
-        if self.session_path().is_some() {
-            return self.live.is_none().then(|| self.error()).flatten();
-        }
-        match self.route().and_then(|route| self.draft_starts.get(route)) {
-            Some(draft_start::DraftStart::Retry | draft_start::DraftStart::Unknown) => self.draft_start_notice(),
-            _ => None,
-        }
+        self.draft_start_pending() || (self.draft_start_armed() && self.runtime_trust_can_progress())
     }
 
     /// One activation attempt for this explicit row click. Cold startup, drafts,
     /// navigation restore and background list replacement leave this intent unset.
     pub fn advance_row_open(&mut self) -> bool {
         if self.explicit_open != Some(self.revision) { return false; }
-        if self.live.is_some() {
+        if self.saved_runtime_active() {
             self.explicit_open = None;
             return true;
         }
@@ -980,6 +959,13 @@ impl BackendChat {
         // Outside the reservation, keep the existing persisted-key journal handoff.
         self.activate(Some((route.to_owned(), target.clone())))
     }
+    /// Workspace keeps the old model projection only while this exact auxiliary registration is live.
+    pub(crate) fn allocated_draft_registration_pending(&self, selection: &Selection) -> bool {
+        self.available() && self.selection() == Some(selection) && self.revision == selection.revision
+            && (self.deferred_host_selection || self.pending.values().any(|p|
+                p.method == Method::ConversationSelect && self.current(p)))
+    }
+
     fn finish_selection_registration(&mut self, result: Result<u64, &'static str>) -> Result<(), &'static str> {
         match result {
             Ok(_) => { self.deferred_host_selection = false; Ok(()) }
@@ -1228,15 +1214,29 @@ impl BackendChat {
         if !self.gates_need_retry() { return Ok(()); }
         self.read_missing_gates()
     }
-    fn read_missing_gates(&mut self) -> Result<(), &'static str> {
-        let trust = if self.trust == TrustStatus::Unavailable && !self.trust_pending_for_project()
+    fn runtime_trust_can_progress(&self) -> bool {
+        self.trusted() || self.gate_read_pending(Method::TrustGet) || self.trust_pending_for_project()
+    }
+    fn read_missing_trust(&mut self) -> Result<(), &'static str> {
+        if self.trust == TrustStatus::Unavailable && !self.trust_pending_for_project()
             && !self.gate_read_pending(Method::TrustGet) {
-            self.query(Method::TrustGet, json!({"cwd": self.cwd})).map(|_| ())
-        } else { Ok(()) };
+            self.query(Method::TrustGet, json!({"cwd": self.cwd})).map(|_| ()).inspect_err(|&error|
+                self.fail_runtime_prerequisite(Method::TrustGet, error))
+        } else { Ok(()) }
+    }
+    fn read_missing_gates(&mut self) -> Result<(), &'static str> {
+        let trust = self.read_missing_trust();
         let policy = if !self.policy_ready() && !self.gate_read_pending(Method::PolicyGet) {
-            self.query(Method::PolicyGet, json!({"cwd": self.cwd})).map(|_| ())
+            self.query(Method::PolicyGet, json!({"cwd": self.cwd})).map(|_| ()).inspect_err(|&error|
+                self.fail_runtime_prerequisite(Method::PolicyGet, error))
         } else { Ok(()) };
         trust.and(policy)
+    }
+    fn fail_runtime_prerequisite(&mut self, method: Method, error: &'static str) {
+        if self.explicit_open == Some(self.revision) { self.explicit_open = None; }
+        // Start has always required Trust only. Policy remains required by Send/Resume.
+        if method != Method::PolicyGet { self.fail_armed_draft_start(); }
+        self.error = Some(error);
     }
     fn set_trust(&mut self, trust: TrustStatus) {
         self.trust = trust;
@@ -1628,15 +1628,34 @@ impl BackendChat {
             Err(mpsc::TryRecvError::Disconnected) => Some((*ticket, None)),
             Err(mpsc::TryRecvError::Empty) => None,
         })?;
-        if let Some(HistoryWorkMessage::Context(mut preview)) = result {
-            let work = self.history_work.get(&ticket)?;
-            let current = self.history_current(&work.pending) && !work.pending.history_retired;
-            let accepted = current && work.pending.scope.as_ref().and_then(|scope| self.history.get_mut(&scope.route))
-                .is_some_and(|front| front.adopt_context_work(ticket, &mut preview));
-            self.drop_history(preview);
-            return accepted.then_some(BackendEvent::Changed);
-        }
-        let result = result.and_then(|message| match message { HistoryWorkMessage::Done(done) => Some(done), _ => None });
+        let result = match result {
+            Some(HistoryWorkMessage::Context(mut preview)) => {
+                let work = self.history_work.get(&ticket)?;
+                let current = self.history_current(&work.pending) && !work.pending.history_retired;
+                let accepted = current && work.pending.scope.as_ref().and_then(|scope| self.history.get_mut(&scope.route))
+                    .is_some_and(|front| front.adopt_context_work(ticket, &mut preview));
+                self.drop_history(preview);
+                return accepted.then_some(BackendEvent::Changed);
+            }
+            Some(HistoryWorkMessage::Index(index)) => {
+                let work = self.history_work.get(&ticket)?;
+                let current = self.history_current(&work.pending) && !work.pending.history_retired;
+                let adopted = match work.pending.scope.as_ref().filter(|_| current)
+                    .and_then(|scope| self.history.get_mut(&scope.route)) {
+                    Some(front) => front.adopt_context_index(ticket, work.root, index),
+                    None => Err(index),
+                };
+                match adopted {
+                    Ok(replaced) => {
+                        if let Some(replaced) = replaced { self.drop_history(replaced); }
+                        return Some(BackendEvent::Changed);
+                    }
+                    Err(stale) => { self.drop_history(stale); return None; }
+                }
+            }
+            Some(HistoryWorkMessage::Done(done)) => Some(done),
+            None => None,
+        };
         let HistoryWork { root, pending, .. } = self.history_work.remove(&ticket)?;
         let scoped = self.history_current(&pending) && !pending.history_retired;
         let front = pending.scope.as_ref().and_then(|scope| self.history.get_mut(&scope.route))
@@ -1770,24 +1789,29 @@ impl BackendChat {
                     if let Err(error) = self.read_missing_gates() { self.error = Some(error); }
                     let _ = self.refresh_state();
                 } else {
-                    self.fail_armed_draft_start();
-                    self.error = Some("selection receipt did not confirm target");
+                    self.fail_runtime_prerequisite(Method::ConversationSelect, "selection receipt did not confirm target");
                 }
             }
             Method::TrustGet if current && !self.trust_pending_for_project() => {
                 let trust = response.result.map_or(TrustStatus::Unavailable, |v| trust_status(&v, &self.cwd));
                 self.set_trust(trust);
+                if trust == TrustStatus::Unavailable {
+                    self.fail_runtime_prerequisite(Method::TrustGet, "project trust read failed");
+                }
             }
             // Trust is workspace-wide, even if a different row was selected while saving.
             Method::TrustSet if pending.scope.as_ref().is_some_and(|scope| scope.target.cwd == self.cwd) => {
                 let trust = response.result.map_or(TrustStatus::Unavailable, |v| trust_status(&v, &self.cwd));
                 if self.selected_on_host() {
                     self.set_trust(trust);
-                    if trust != TrustStatus::Trusted { self.error = Some("trust approval not confirmed"); }
+                    if trust != TrustStatus::Trusted {
+                        self.fail_runtime_prerequisite(Method::TrustSet, "trust approval not confirmed");
+                    }
                 }
             }
             Method::PolicyGet if current => {
                 self.admission.policy_ready = response.result.is_ok_and(|v| policy_ready(&v, &self.cwd));
+                if !self.policy_ready() { self.fail_runtime_prerequisite(Method::PolicyGet, "project policy read failed"); }
             }
             Method::State if current && self.state_ticket == Some(response.ticket) => {
                 self.receive_runtime_state(pending.runtime_changed, response.ticket, response.result);
@@ -1825,8 +1849,14 @@ impl BackendChat {
             Method::ConversationAbort => return Some(BackendEvent::StopFinished { outcome: StopOutcome::NotSent, current }),
             Method::QueueEdit => return Some(self.finish_queue_edit(ticket, None, current, true)),
             Method::QueueRemove | Method::QueueSend => self.finish_queue_mutation(ticket, pending.method, None, current, true),
+            Method::TrustGet if current && !self.trust_pending_for_project() => {
+                self.fail_runtime_prerequisite(Method::TrustGet, "project trust read rejected");
+            }
+            Method::PolicyGet if current => {
+                self.fail_runtime_prerequisite(Method::PolicyGet, "project policy read rejected");
+            }
             Method::TrustSet if pending.scope.as_ref().is_some_and(|scope| scope.target.cwd == self.cwd) => {
-                self.error = Some("trust approval was not sent");
+                self.fail_runtime_prerequisite(Method::TrustSet, "trust approval was not sent");
             }
             Method::State => {
                 if current && self.state_ticket == Some(ticket) { self.state_ticket = None; }
@@ -1960,6 +1990,7 @@ impl BackendChat {
         let projected = self.history.get_mut(&scope.route).is_some_and(|b|
             b.project_event(self.epoch, scope.revision, value, self.history_executor.is_some()).is_ok());
         if projected || lifecycle.is_some() {
+            source.active = self.live.as_ref().is_some_and(|old| old.active);
             self.live = Some(source);
             if let Some(running) = lifecycle {
                 self.streaming = Some(running);
@@ -1989,6 +2020,7 @@ impl BackendChat {
         self.admission.finish(&receipt, self.epoch, &outcome, &receipt.draft);
         self.sending_route = None;
         let mut allocation = AllocationFact::default();
+        let mut allocated_backend = None;
         if let Some(target) = self.drafts.get_mut(&route) {
             if allocation.bind(target, &receipt, self.epoch, &outcome) {
                 let target = target.clone();
@@ -2001,6 +2033,7 @@ impl BackendChat {
                         // route, panel intent and sender identity; no reselect here.
                         self.bind_catalog_source_allocation(&route, &receipt, &target);
                         self.selected.as_mut().unwrap().target = target.clone();
+                        allocated_backend = value.as_ref().and_then(|v| v["info"]["liveState"]["backendId"].as_str()).map(str::to_owned);
                         if let Err(error) = self.activate_history(&self.selected.clone().unwrap()) {
                             self.error = Some(error);
                         }
@@ -2032,7 +2065,7 @@ impl BackendChat {
             // send finished. Re-read without reviving the old display lease.
             self.refresh_state_now();
         }
-        Some(BackendEvent::SendFinished { route, receipt, outcome, failure, current })
+        Some(BackendEvent::SendFinished { route, receipt, outcome, failure, current, allocated_backend })
     }
 
     fn adopt_row(&mut self, route: &str, target: ConversationTarget) {
@@ -2212,7 +2245,7 @@ fn mode_receipt(value: &Value, scope: &Selection, ticket: u64, backend: &str) ->
 fn live_source(metadata: &Value) -> Option<LiveSource> {
     let backend = metadata["backendId"].as_str().filter(|id| !id.is_empty() && !id.contains('\0') && id.len() <= 512)?;
     let revision = metadata["revision"].as_u64().filter(|v| *v <= SAFE_INTEGER)?;
-    Some(LiveSource { backend: backend.to_owned(), revision, lifecycle: None })
+    Some(LiveSource { backend: backend.to_owned(), revision, lifecycle: None, active: false })
 }
 fn resume_backend(scope: &Selection, value: &Value) -> Option<String> {
     let info = &value["info"];
@@ -2346,7 +2379,7 @@ mod tests {
         chat.revision = scope.revision;
         chat.selected = Some(scope.clone());
         chat.admission.selected = true;
-        chat.live = Some(LiveSource { backend: "backend-1".into(), revision: 1, lifecycle: None });
+        chat.live = Some(LiveSource { backend: "backend-1".into(), revision: 1, lifecycle: None, active: true });
         chat.runtime_mode = Some(ConversationMode::Build);
         chat.idle_confirmed = true;
         (chat, scope)
@@ -2443,45 +2476,6 @@ mod tests {
             assert!(!chat.stop_for_selection() && !chat.runtime_absent && !chat.idle_confirmed);
             assert_eq!(chat.tickets.get(), ticket);
         }
-    }
-
-    #[test]
-    fn model_runtime_waits_for_the_current_start_and_reports_its_failure() {
-        let (mut chat, mut scope) = p4_plan_chat();
-        scope.route = "local-draft:12345678-1234-4abc-8def-1234567890ab".into();
-        scope.target = ConversationTarget::new_session("/work".into());
-        chat.selected = Some(scope.clone());
-        chat.live = None;
-        chat.draft_starts.insert(scope.route.clone(), draft_start::DraftStart::Armed(scope.revision));
-        let tickets = chat.tickets.get();
-        assert!(chat.model_runtime_pending());
-        assert_eq!(chat.model_runtime_failure(), None);
-        chat.draft_starts.insert(scope.route.clone(), draft_start::DraftStart::Retry);
-        assert!(!chat.model_runtime_pending());
-        assert!(chat.model_runtime_failure().is_some());
-        let mut stale = scope.clone();
-        stale.revision -= 1;
-        assert!(chat.prepare_model_runtime(&stale).is_err());
-        assert_eq!(chat.selection(), Some(&scope));
-        assert_eq!(chat.tickets.get(), tickets);
-    }
-
-    #[test]
-    fn model_runtime_waits_for_saved_session_activation_without_sending() {
-        let (mut chat, scope) = p4_plan_chat();
-        chat.live = None;
-        chat.explicit_open = Some(scope.revision);
-        assert!(chat.model_runtime_pending());
-        chat.explicit_open = None;
-        chat.expected_resume_backend = Some("backend-1".into());
-        chat.state_ticket = Some(1);
-        assert!(chat.model_runtime_pending());
-        chat.state_ticket = None;
-        chat.error = Some("resume rejected before activation");
-        assert!(!chat.model_runtime_pending());
-        assert_eq!(chat.model_runtime_failure(), chat.error());
-        assert_eq!(chat.selection(), Some(&scope));
-        assert!(!chat.waiting_send());
     }
 
     #[test]

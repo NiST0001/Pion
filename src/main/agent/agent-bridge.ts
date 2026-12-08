@@ -3567,8 +3567,8 @@ export class AgentBridge {
     live: LiveSessionProjection, type: 'model_change' | 'thinking_level_change', advanceRevision = false
   ): void {
     if (backend.liveState !== live || !this.canPublishNativeScopedEvent(backend, client, capability, epoch)) return
-    // SDK events already advance live revision in record(). A verified setter
-    // can be silent and still needs a new revision for Rust to accept its hint.
+    // SDK events already advance live revision in record(). A silent setter
+    // can mark metadata dirty so Rust reads the actual state.
     if (advanceRevision) live.revision++
     this.win?.webContents.send(EVENT_CHANNEL, {
       type: 'entry_appended', entry: { type }, _pionLive: live.metadata(backend.cwd, backend.sessionPath)
@@ -4900,7 +4900,7 @@ export class AgentBridge {
   private pendingWriterOperations(backend: BackendRecord): Promise<unknown>[] {
     return [backend.promptDispatch?.promise, backend.localQueueDispatchPromise,
       ...(backend.steeringDispatchPromises ?? []), ...(backend.controlDispatchPromises ?? []),
-      backend.runCompletionPromise, backend.checkpointCreatePromise, backend.checkpointRefreshPromise,
+      ...(backend.modelControlPromises ?? []), backend.runCompletionPromise, backend.checkpointCreatePromise, backend.checkpointRefreshPromise,
       backend.capability?.commandsPromise, backend.capability?.applyPromise, this.sessionInfoQueries?.get(backend)?.promise,
       ...(this.generatedImageBranchReads?.get(backend) ?? [])]
       .filter((pending): pending is NonNullable<typeof pending> => !!pending)
@@ -7272,130 +7272,97 @@ export class AgentBridge {
     return lease
   }
 
-  /** Exact existing-client lease. Background reads are supported; setters require
-   * this same backend to remain active throughout the original control Promise. */
+  /** Read and write the selected session's existing SDK client. The caller
+   * owns native selection, which can differ from the Bridge's active key. */
   captureNativeModelControl(target: NativeConversationTarget, assertCurrent: () => void): NativeP4ModelsLease | null {
     assertCurrent()
-    const backend = this.existingNativeBackend(target)
+    // Capability application can replace the runtime on the same client and path.
+    const backend = this.existingNativeBackend(target, candidate => this.nativeBackendRunning(candidate)
+      && !candidate.capability?.applyPromise)
     if (!backend) return null
     const client = backend.client, win = this.win, frame = win?.webContents.mainFrame
     const capability = backend.capability, epoch = capability?.epoch
-    const backendId = backend.liveState!.backendId
-    const path = backend.sessionPath, cwd = backend.cwd, sessionId = target.sessionId
+    const live = backend.liveState!, backendId = live.backendId
+    const path = backend.sessionPath!, cwd = backend.cwd, sessionId = target.sessionId
     const trust = JSON.stringify(this.getProjectTrust(cwd))
+    const ownsBackend = () => win && this.win === win && !win.isDestroyed?.() && !win.webContents.isDestroyed?.()
+      && win.webContents.mainFrame === frame && !frame?.detached
+      && this.nativeBackendRunning(backend) && backend.client === client
+      && backend.cwd === cwd && backend.sessionPath === path && backend.liveState === live && live.backendId === backendId
+      && backend.capability === capability && capability?.epoch === epoch && !capability?.applyPromise
+      && JSON.stringify(this.getProjectTrust(cwd)) === trust
     const assertLease = () => {
       assertCurrent()
-      if (!win || this.win !== win || win.isDestroyed?.() || win.webContents.isDestroyed?.()
-        || win.webContents.mainFrame !== frame || frame?.detached
-        || !this.nativeBackendAvailable(backend) || backend.client !== client
-        || backend.cwd !== cwd || backend.sessionPath !== path || backend.liveState?.backendId !== backendId
-        || backend.capability !== capability || capability?.epoch !== epoch
-        || JSON.stringify(this.getProjectTrust(cwd)) !== trust) throw new Error('Native model target retired')
+      if (!ownsBackend()) throw new Error('Native model target retired')
     }
     assertLease()
-    const same = (a: NativeP4ModelIdentity, b: NativeP4ModelIdentity) => a.provider === b.provider && a.id === b.id && a.transport === b.transport
     // RpcClient's narrow ModelInfo declaration omits api/name; the actual SDK
     // catalogue carries it. Missing runtime evidence fails closed here.
     const identity = (model: { provider: string; id: string }): NativeP4ModelIdentity => ({
       provider: nativeModelText(model.provider, 128), id: nativeModelText(model.id), transport: nativeModelText('api' in model ? model.api : undefined, 64)
     })
+    const assertIdentity = (state: { sessionId?: string; sessionFile?: string }) => {
+      if (state.sessionId !== sessionId || state.sessionFile !== path) throw new Error('Native model identity unverified')
+    }
     const read = async (): ReturnType<NativeP4ModelsLease['read']> => {
       assertLease()
-      const state = await client.getState(); assertLease()
-      if (state.sessionId !== sessionId || state.sessionFile !== path) throw new Error('Native model identity unverified')
+      const state = await client.getState(); assertLease(); assertIdentity(state)
       const catalogue = await client.getAvailableModels(); assertLease()
-      const thinkingLevels = await client.getAvailableThinkingLevels(); assertLease()
-      const after = await client.getState(); assertLease()
-      if (after.sessionId !== sessionId || after.sessionFile !== path
-        || JSON.stringify(after.model) !== JSON.stringify(state.model) || after.thinkingLevel !== state.thinkingLevel) {
-        throw new Error('Native model state changed during read')
-      }
+      // Use the same resolver as SDK get_available_thinking_levels and the
+      // same model sample as selected. With no model the SDK supplies defaults.
+      const levels = state.model && typeof state.model.reasoning === 'boolean'
+        ? getSupportedThinkingLevels(state.model) : await client.getAvailableThinkingLevels()
+      assertLease()
       const models = catalogue.map(model => {
-        const metadata = { ...identity(model), reasoning: model.reasoning === true }
-        try {
-          const name = nativeModelDisplayName('name' in model ? model.name : undefined)
-          if (name !== undefined) return { ...metadata, name }
-        } catch { /* Optional display labels leave exact runtime identities available. */ }
-        return metadata
+        const name = nativeModelDisplayName('name' in model ? model.name : undefined)
+        return { ...identity(model), ...(name === undefined ? {} : { name }), reasoning: model.reasoning === true }
       })
-      const selected = after.model ? identity(after.model) : null
+      const selected = state.model ? identity(state.model) : null
       this.nativeExistingModelSnapshot = { assertCurrent: assertLease, models: models.map(({ provider, id }) => ({ provider, id })) }
-      return { models, selected, thinkingLevels: nativeThinkingLevels(thinkingLevels), thinking: after.thinkingLevel ?? null }
+      return { models, selected, thinkingLevels: nativeThinkingLevels(levels), thinking: state.thinkingLevel ?? null }
     }
     const mutate = (choice: NativeP4ModelIdentity | string): Promise<void> => {
       assertLease()
-      const generation = this.sessionSelectionGeneration
-      const assertActive = () => {
-        assertLease(); this.assertHistoryAvailable()
-        if (this.getActiveBackend() !== backend || this.activeCwd !== cwd || this.activeSessionPath !== path
-          || this.sessionSelectionGeneration !== generation) throw new Error('Inactive native model control unsupported')
-        if (this.providerMutationInFlight || this.newSessionInFlight || this.providerReloading) throw new Error('Model control unavailable')
-      }
-      let pending: Promise<void>
-      const controls = backend.controlDispatchPromises ??= new Set()
-      const assertIdle = () => {
-        assertActive()
-        if (!capabilityBackendIdle({ ...backend, controlDispatchPromises: new Set([...controls].filter(work => work !== pending)) })
-          || backend.pendingRunIds.length || backend.localFollowUps?.length || this.capabilityHasPendingInteraction(backend)
-          || (capability && capabilityNeedsApplication(backend))) throw new Error('Native model control requires actual idle')
-      }
-      assertIdle()
-      // Reserve before preflight awaits and retain through RPC, verification and persistence.
-      pending = Promise.resolve().then(async () => {
-        assertIdle()
-        const metadata = await read(); assertIdle()
-        if (typeof choice === 'string') {
-          if (!metadata.thinkingLevels.includes(choice)) throw new Error('Thinking level unavailable')
-        } else if (!metadata.models.some(model => same(model, choice))
-          || metadata.models.filter(model => model.provider === choice.provider && model.id === choice.id).length !== 1) {
-          throw new Error('Exact model transport unavailable')
-        }
-        const state = await client.getState(); assertIdle()
-        if (state.sessionId !== sessionId || state.sessionFile !== path || state.isStreaming || state.isCompacting || state.pendingMessageCount
-          || (metadata.selected ? !state.model || !same(identity(state.model), metadata.selected) : !!state.model)
-          || (state.thinkingLevel ?? null) !== metadata.thinking) {
-          throw new Error('Native model control state unavailable')
+      const writers = backend.modelControlPromises ??= new Set()
+      const pending = Promise.resolve().then(async () => {
+        assertLease()
+        // Reuse an owned session identity receipt when available. A lease
+        // captured by path alone needs one identity sample before writing.
+        const cached = this.sessionInfoSnapshots?.get(backend)
+        if (!cached || cached.sessionPath !== path || cached.info.sessionFile !== path || cached.info.sessionId !== sessionId
+          || !this.sessionInfoScopeOwned(backend, cached)) {
+          const state = await client.getState(); assertLease(); assertIdentity(state)
         }
         this.revokeComputerUseAgent()
         if (typeof choice === 'string') {
-          await this.setThinkingLevel(choice, { backend, client, assertCurrent: assertActive })
-          assertActive()
-          const after = await client.getState(); assertActive()
-          if (after.sessionId !== sessionId || after.sessionFile !== path || after.thinkingLevel !== choice) {
-            throw new Error('Thinking level receipt mismatch')
-          }
-          // The model domain returns the confirmed snapshot. The legacy full
-          // refresh includes an unrelated session-tree event that can exceed G1.
+          await this.setThinkingLevel(choice, { client, assertCurrent: assertLease })
+          assertLease()
           return
         }
-        await this.capabilityControl(backend, () => {
-          assertActive()
-          return client.setModel(choice.provider, choice.id)
-        }, { command: 'set_model', provider: choice.provider, modelId: choice.id })
-        assertActive()
-        const after = await client.getState(); assertActive()
-        if (after.sessionId !== sessionId || after.sessionFile !== path || !after.model || !same(identity(after.model), choice)) {
-          this.quarantineCapabilityBackend(backend)
-          throw new Error('Native model control receipt mismatch')
-        }
+        // The transport identifies the UI option; the SDK setter selects and
+        // authenticates by provider/id. The domain reads actual metadata once.
+        assertLease()
+        await client.setModel(choice.provider, choice.id)
+        assertLease()
         if (this.sessionModelPreferences) {
-          try { await this.sessionModelPreferences.setSessionModel(path!, { provider: choice.provider, modelId: choice.id }) }
+          try { await this.sessionModelPreferences.setSessionModel(path, { provider: choice.provider, modelId: choice.id }, assertLease) }
           catch (error) {
+            assertLease()
             console.warn('[pion] model applied; session model preference save failed:', error)
             this.setCapabilityPreferenceError(backend, '模型已应用；会话模型偏好保存失败，可重新选择当前模型重试。')
           }
-          assertActive()
+          assertLease()
         }
-        // SDK setModel may finish without an event when thinking is unchanged.
-        // Invalidate only Rust's scoped model metadata after verified readback.
-        this.publishNativeModelMetadataHint(backend, client, capability, epoch, backend.liveState!, 'model_change', true)
+        // A silent SDK model switch needs a dirty hint, without a full refresh.
+        this.publishNativeModelMetadataHint(backend, client, capability, epoch, live, 'model_change', true)
       })
-      controls.add(pending)
+      writers.add(pending)
       const release = () => {
-        controls.delete(pending)
+        writers.delete(pending)
         this.scheduleCapabilityApplications()
-        if (this.nativeBackendAvailable(backend) && backend.client === client && backend.capability === capability
-          && capability?.epoch === epoch && backend.queueAutoReady === true) this.dispatchNextLocalFollowUp(backend)
+        if (backend.queueAutoReady === true && ownsBackend() && this.nativeBackendAvailable(backend)) {
+          this.dispatchNextLocalFollowUp(backend)
+        }
       }
       void pending.then(release, release).catch(() => {
         console.warn('[pion] native model control follow-up failed')
@@ -7840,15 +7807,17 @@ export class AgentBridge {
     }
   }
 
-  async setThinkingLevel(level: string, native?: { backend: BackendRecord; client: RpcClient; assertCurrent(): void }): Promise<void> {
-    const exact = nativeModelText(level, 64)
-    const backend = native?.backend ?? await this.ensureActiveBackend()
-    const client = native?.client ?? backend.client
-    type ThinkingLevelParam = Parameters<RpcClient['setThinkingLevel']>[0]
-    await this.capabilityControl(backend, () => client.setThinkingLevel(exact as ThinkingLevelParam),
-      native ? { command: 'set_thinking_level', requestId: undefined } : undefined,
-      undefined, native && (() => native.assertCurrent()))
-    if (!native) await this.refresh()
+  async setThinkingLevel(level: string, native?: { client: RpcClient; assertCurrent(): void }): Promise<void> {
+    const exact = nativeModelText(level, 64) as Parameters<RpcClient['setThinkingLevel']>[0]
+    if (native) {
+      native.assertCurrent()
+      // SDK 1.4's setter discards a matched negative response. Keep the
+      // existing decoder for that one call, without capability quarantine.
+      return observeCapabilityRpcRejections(native.client, () => native.client.setThinkingLevel(exact))
+    }
+    const backend = await this.ensureActiveBackend()
+    await this.capabilityControl(backend, () => backend.client.setThinkingLevel(exact))
+    await this.refresh()
   }
 
   // ---------------------------------------------------------------- agent settings
@@ -8534,17 +8503,21 @@ export class AgentBridge {
     return info
   }
 
-  private nativeBackendAvailable(backend: BackendRecord): boolean {
+  private nativeBackendRunning(backend: BackendRecord): boolean {
     return this.backendStillOwned(backend) && backend.phase === 'running' && !!backend.liveState?.backendId
-      && backend.historyStop?.client !== backend.client
-      && !this.hostServicesClosing && !this.providerReloading
+      && backend.historyStop?.client !== backend.client && !this.hostServicesClosing
+  }
+
+  private nativeBackendAvailable(backend: BackendRecord): boolean {
+    return this.nativeBackendRunning(backend) && !this.providerReloading
       && !this.newSessionInFlight && !this.messageRevertInFlight
       && !backend.capability?.applyPromise && !backend.capability?.quarantined
       && !(backend.sessionPath && this.quarantinedSessionPaths?.has(resolve(backend.sessionPath)))
   }
 
   private existingNativeBackend(
-    target: { cwd: string; sessionPath: string | null; sessionId: string | null } | null
+    target: { cwd: string; sessionPath: string | null; sessionId: string | null } | null,
+    available: (backend: BackendRecord) => boolean = backend => this.nativeBackendAvailable(backend)
   ): BackendRecord | null {
     if (target === null || (target?.sessionPath === null && target?.sessionId === null)) return null
     const valid = (value: unknown): value is string => typeof value === 'string'
@@ -8557,7 +8530,7 @@ export class AgentBridge {
     const candidates = [...this.backendPool.values()].filter(backend => backend.cwd === target.cwd
       && backend.sessionPath === target.sessionPath)
     if (candidates.length === 0) return null
-    if (candidates.length !== 1 || !this.nativeBackendAvailable(candidates[0])) {
+    if (candidates.length !== 1 || !available(candidates[0])) {
       throw new Error('Native conversation backend is retired')
     }
     return candidates[0]

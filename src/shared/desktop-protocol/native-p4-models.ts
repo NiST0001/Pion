@@ -8,6 +8,8 @@ export interface NativeP4Provider { id: string; name: string; visible: boolean; 
 // Target stride. The host reduces it to fit the unchanged G1 metadata budget.
 export const NATIVE_P4_MODELS_PAGE_SIZE = 32
 export interface NativeCatalogModel extends NativeP4ModelOption {
+  /** Session picker decoration only; catalogue membership stays complete. */
+  visible?: boolean
   api: string
   contextWindow: number
   maxTokens: number

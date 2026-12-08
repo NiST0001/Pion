@@ -340,16 +340,155 @@ fn model_search_edits_never_change_the_original_composer_receipt_or_selection() 
 }
 
 #[test]
+fn status_picker_buttons_keep_a_real_press_across_same_selection_metadata() {
+    use crate::chat_view::{PickerButtonBounds, SessionControl, SessionControlRequest, SessionControls};
+    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let received = requests.clone();
+    with_backend_composer(move |main, window, cx| {
+        const ROUTE: &str = "session:held-status";
+        let initial = SessionControls { revision: 7, can_model: true, can_think: true, ..Default::default() };
+        cx.subscribe(main, move |_, event: &SessionControlRequest, _| received.borrow_mut().push(event.clone())).detach();
+        cx.set_global(PickerButtonBounds::default());
+        main.update(cx, |main, cx| {
+            main.set_chat_context(false, ROUTE, CHAT_TAB, window, cx);
+            assert!(main.set_session_controls(ROUTE, initial.clone()));
+            cx.notify();
+        });
+        let draw = |window: &mut Window, cx: &mut App| { window.refresh(); window.draw(cx).clear(cx); };
+        draw(window, cx);
+        let buttons = cx.global::<PickerButtonBounds>().0.get().unwrap();
+        for index in 0..buttons.len() {
+            let position = buttons[index].center();
+            let down = || PlatformInput::MouseDown(MouseDownEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() });
+            let up = || PlatformInput::MouseUp(MouseUpEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() });
+            window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+            window.dispatch_event(down(), cx);
+            assert!(main.read(cx).status_press.is_some());
+            let mut changed = initial.clone();
+            changed.project = format!("Project metadata {index}");
+            if index == 0 { changed.can_think = false; changed.thinking = "high".into(); }
+            else { changed.can_model = false; changed.model = "other/model".into(); }
+            main.update(cx, |main, cx| { assert!(main.set_session_controls(ROUTE, changed.clone())); cx.notify(); });
+            draw(window, cx);
+            assert_eq!(cx.global::<PickerButtonBounds>().0.get().unwrap(), buttons);
+            window.dispatch_event(up(), cx);
+            assert!(main.read(cx).status_press.is_none());
+
+            window.dispatch_event(down(), cx);
+            changed.can_model = false;
+            changed.can_think = false;
+            main.update(cx, |main, cx| {
+                assert!(main.set_session_controls(ROUTE, changed));
+                assert!(main.set_session_controls(ROUTE, initial.clone()));
+                cx.notify();
+            });
+            draw(window, cx);
+            window.dispatch_event(up(), cx);
+        }
+    });
+    assert_eq!(requests.borrow().iter().map(|request| (request.route.as_str(), request.revision, request.control)).collect::<Vec<_>>(),
+        [("session:held-status", 7, SessionControl::Model), ("session:held-status", 7, SessionControl::Thinking)]);
+}
+
+#[test]
+fn status_model_first_click_uses_live_activation_without_repaint() {
+    use crate::chat_view::{PickerButtonBounds, SessionControl, SessionControlRequest, SessionControls};
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let received = requests.clone();
+    with_backend_composer(move |main, window, cx| {
+        const ROUTE: &str = "session:reactivation";
+        let controls = SessionControls { revision: 7, can_model: true, ..Default::default() };
+        cx.subscribe(main, move |_, event: &SessionControlRequest, _| received.borrow_mut().push(event.clone())).detach();
+        cx.set_global(PickerButtonBounds::default());
+        main.update(cx, |view, cx| {
+            view.headless_picker_input = Some(false);
+            view.set_chat_context(false, ROUTE, CHAT_TAB, window, cx);
+            assert!(view.set_session_controls(ROUTE, controls.clone()));
+            cx.notify();
+        });
+        let draw = |window: &mut Window, cx: &mut App| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            cx.global::<PickerButtonBounds>().0.take().unwrap()[0].center()
+        };
+        let position = draw(window, cx);
+        let active = |value, cx: &mut App| main.update(cx, |view, _| view.headless_picker_input = Some(value));
+        let down = || PlatformInput::MouseDown(MouseDownEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() });
+        let up = |position| PlatformInput::MouseUp(MouseUpEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() });
+        let click = |armed, window: &mut Window, cx: &mut App| {
+            window.dispatch_event(down(), cx);
+            assert_eq!(main.read(cx).status_press.is_some(), armed);
+            window.dispatch_event(up(position), cx);
+            assert!(main.read(cx).status_press.is_none());
+            assert!(cx.global::<PickerButtonBounds>().0.get().is_none(), "still using the last drawn Button tree");
+        };
+
+        active(true, cx);
+        click(true, window, cx);
+        active(false, cx);
+        click(false, window, cx);
+        // A down while inactive cannot be redeemed by reactivation before up.
+        window.dispatch_event(down(), cx);
+        active(true, cx);
+        window.dispatch_event(up(position), cx);
+        // A press made while active must still check activity when released.
+        window.dispatch_event(down(), cx);
+        assert!(main.read(cx).status_press.is_some());
+        active(false, cx);
+        window.dispatch_event(up(position), cx);
+        assert!(main.read(cx).status_press.is_none());
+
+        active(true, cx);
+        window.dispatch_event(down(), cx);
+        assert!(main.read(cx).status_press.is_some());
+        window.dispatch_event(up(point(px(0.), position.y)), cx);
+        main.update(cx, |view, cx| view.set_panel_open(true, window, cx));
+        click(false, window, cx);
+        main.update(cx, |view, cx| {
+            view.set_panel_open(false, window, cx);
+            assert!(view.set_session_controls(ROUTE, SessionControls { can_model: false, ..controls.clone() }));
+        });
+        // This stale tree still has a listener, but its true capability was revoked.
+        click(false, window, cx);
+        active(false, cx);
+        assert_eq!(draw(window, cx), position);
+        active(true, cx);
+        click(false, window, cx);
+
+        active(false, cx);
+        main.update(cx, |view, _| assert!(view.set_session_controls(ROUTE, controls.clone())));
+        assert_eq!(draw(window, cx), position);
+        main.update(cx, |view, cx| {
+            view.set_chat_context(false, "session:other", CHAT_TAB, window, cx);
+            view.set_chat_context(false, ROUTE, CHAT_TAB, window, cx);
+            assert!(view.set_session_controls(ROUTE, controls));
+        });
+        active(true, cx);
+        click(false, window, cx);
+    });
+    let requests = requests.borrow();
+    assert_eq!(requests.len(), 1);
+    assert_eq!((requests[0].route.as_str(), requests[0].revision, requests[0].control),
+        ("session:reactivation", 7, SessionControl::Model));
+}
+
+#[test]
 fn measured_multiline_draft_allows_immediate_picker_escape_and_drains_ime_on_resize() {
-    use crate::{backend_interactions::{InteractionPanel, WorkspaceAction, WorkspaceControls, WorkspaceRequest},
+    use crate::{backend_interactions::{InteractionPanel, ModelLayouts, WorkspaceAction, WorkspaceControls, WorkspaceRequest},
         backend_models::{ModelAction, ModelSearch, ModelSearchKind}, chat_view::SessionControl};
     use gpui::{KeyDownEvent, Keystroke, PlatformInput};
 
     gpui_platform::headless().run(|cx| {
         gpui_base::init(cx);
+        cx.set_global(ModelLayouts::default());
         const ROUTE: &str = "session:picker-room";
-        const PANE: f32 = 222.; // Exactly one detail row fits with the 102 px search reserve.
-        let requests = Rc::new(Cell::new(0));
+        const PANE: f32 = 170.; // Oneiron search row and a clipped first card, without a full activity row.
+        const TOO_SHORT: f32 = 144.; // The first card is fully outside the viewport.
+        let requests = Rc::new(RefCell::new(Vec::new()));
         let mut main = None;
         let win = cx.open_window(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds(point(px(0.), px(0.)), size(px(1000.), px(680.))))),
@@ -358,9 +497,10 @@ fn measured_multiline_draft_allows_immediate_picker_escape_and_drains_ime_on_res
             let view = cx.new(|cx| MainView::new(window, cx, Default::default(), Default::default(), Picker::default(), false, Default::default()));
             let panel = cx.new(|cx| InteractionPanel::new(window, cx));
             let tally = requests.clone();
-            cx.subscribe(&panel, move |_, _: &WorkspaceRequest, _| tally.set(tally.get() + 1)).detach();
+            cx.subscribe(&panel, move |_, req: &WorkspaceRequest, _| tally.borrow_mut().push((req.revision, req.action))).detach();
             view.update(cx, |view, cx| {
                 view.headless_picker_input = Some(true);
+                view.set_oneiron(true, false, window, cx);
                 view.enable_backend_composer(window, cx);
                 view.set_chat_context(false, ROUTE, CHAT_TAB, window, cx);
                 view.set_backend_panel(panel, cx);
@@ -389,7 +529,8 @@ fn measured_multiline_draft_allows_immediate_picker_escape_and_drains_ime_on_res
                 panel.set_controls(Some(WorkspaceControls { revision: 1, auth_revision: 0, history_pending: false,
                     model_label: Some("选择会话模型".into()), model_actions_enabled: true, model_choices_enabled: false,
                     resume_label: None, auth_label: None, auth_text: None, queue_detail: None,
-                    actions: vec![(WorkspaceAction::Model(1, ModelAction::Close), "".into())],
+                    actions: vec![(WorkspaceAction::Model(1, ModelAction::Close), "".into()),
+                        (WorkspaceAction::Model(1, ModelAction::Choose(0)), "Sea Wind".into())],
                 }), cx);
             });
             let escape = |window: &mut Window, cx: &mut App| window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent {
@@ -405,16 +546,20 @@ fn measured_multiline_draft_allows_immediate_picker_escape_and_drains_ime_on_res
             });
             draw(window, cx);
             main.update(cx, |view, cx| {
-                assert!(view.editor_height.get() > px(COMPOSER_MIN_HEIGHT));
-                let space = view.status_space(PANE, HEADER_HEIGHT);
+                let (_, search_height) = view.picker_row_height.get().expect("real search row prepaint");
+                assert!(search_height < px(COMPOSER_MIN_HEIGHT));
+                let (_, space) = view.status_space_with_picker(PANE, HEADER_HEIGHT, window, true);
                 assert_eq!(space.detail, 0.);
-                assert_eq!(space.picker_detail, 44.);
+                assert!(space.picker_detail > 0.);
                 for control in [SessionControl::Model, SessionControl::Thinking] {
                     assert!(ChatView::status_action_fits(space, StatusAction::Session(control, 0)));
                 }
                 assert!(!ChatView::status_action_fits(space, StatusAction::Detail));
                 assert!(!ChatView::status_action_fits(space, StatusAction::Records));
-                assert!(!ChatView::picker_has_room(view.status_space(PANE - 1., HEADER_HEIGHT)));
+                assert!(!ChatView::picker_has_room(view.status_space_with_picker(TOO_SHORT, COMPACT_HEADER_HEIGHT, window, true).1));
+                let (compact, space) = view.status_space_with_picker(155., HEADER_HEIGHT, window, true);
+                assert_eq!(compact, COMPACT_HEADER_HEIGHT);
+                assert!(ChatView::picker_has_room(space));
                 assert!(view.had_drawer_room);
                 assert_eq!(view.chat_scope, scope, "the old measured row must not retire the opening");
 
@@ -461,13 +606,23 @@ fn measured_multiline_draft_allows_immediate_picker_escape_and_drains_ime_on_res
             };
             assert_draft(window, cx);
 
-            for short in [PANE - 1., 90.] {
+            for short in [TOO_SHORT, 90.] {
                 main.update(cx, |view, cx| {
                     assert!(view.show_model_picker_page(ROUTE, cx));
                 });
                 draw(window, cx);
                 let search = composer.read(cx).visible_input().clone();
                 assert_ne!(search, draft);
+                main.update(cx, |view, _| { view.chat.advance_status(1., false, true, None); });
+                cx.global::<ModelLayouts>().0.borrow_mut().clear();
+                draw(window, cx);
+                let aperture = main.update(cx, |view, _| view.chat.command_scroll().bounds());
+                let layouts = cx.global::<ModelLayouts>().0.borrow();
+                let card = layouts.iter().find(|(action, _)| *action == WorkspaceAction::Model(1, ModelAction::Choose(0)))
+                    .expect("first card still has prepaint room in a short pane").1;
+                let visible = card.intersect(&aperture);
+                assert!(visible.size.height > px(0.) && visible.size.height < card.size.height);
+                drop(layouts);
                 search.update(cx, |input, cx| input.replace_and_mark_text_in_range(None, "海", None, window, cx));
                 main.update(cx, |view, cx| view.set_pane_height(Some(short), cx));
                 draw(window, cx);
@@ -497,8 +652,9 @@ fn measured_multiline_draft_allows_immediate_picker_escape_and_drains_ime_on_res
             let undo = cx.build_action("input::Undo", None).unwrap();
             focus.dispatch_action(undo.as_ref(), window, cx);
             assert!(draft.read(cx).value().is_empty());
-            assert_eq!(requests.get(), 0);
         }).unwrap();
+        assert_eq!(&*requests.borrow(), &[(1, WorkspaceAction::Model(1, ModelAction::Close))],
+            "only explicit Escape emits a display close");
         cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
     });
 }

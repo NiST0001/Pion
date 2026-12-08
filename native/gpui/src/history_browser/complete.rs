@@ -27,6 +27,40 @@ pub(super) struct ContextPreview {
     root: u64,
 }
 
+/// Display-only publication bound to the exact accepted Context allocation.
+#[doc(hidden)]
+pub struct EarlyHistoryIndex {
+    context: Arc<ContextPreview>,
+    index: HistoryIndex,
+}
+impl EarlyHistoryIndex {
+    pub(super) fn root(&self) -> u64 { self.context.root }
+    pub(super) fn index(&self) -> &HistoryIndex { &self.index }
+}
+
+/// Private index staging; the full transfer and its offsets are never mutated.
+#[doc(hidden)]
+pub struct ContextIndexRead {
+    context: Arc<ContextPreview>,
+    snapshot: String,
+    target: HistoryTarget,
+    cursor: HistoryCursor,
+    pager: IndexPager,
+}
+impl ContextIndexRead {
+    pub fn params(&self) -> Value {
+        let scope = self.context.chat.scope();
+        json!({"target":{"cwd":self.target.cwd,"sessionPath":self.target.session_path,
+            "sessionId":self.target.session_id,"selectionRevision":scope.selection},
+            "sourceRevision":self.context.revision,"snapshotId":self.snapshot,"cursor":self.pager.cursor(),"limit":4096})
+    }
+    pub fn append(&mut self, value: &Value) -> Result<Option<EarlyHistoryIndex>, crate::history_index::IndexError> {
+        let scope = self.context.chat.scope();
+        self.pager.append_frozen(scope, &self.target.session_id, &self.context.revision, &self.cursor, value)
+            .map(|index| index.map(|index| EarlyHistoryIndex { context: self.context.clone(), index }))
+    }
+}
+
 pub(super) struct CompleteTransfer {
     display: HistoryTicket,
     /// Wire identity of the logical read; continuation tickets only drain chunks.
@@ -199,14 +233,48 @@ impl HistoryBrowser {
         let Some(preview) = &work.context_preview else { return false; };
         if preview.root != ticket || preview.chat.scope() != self.chat.scope() { return false; }
         self.context_preview = Some(Arc::clone(preview));
+        self.context_index_retired = self.source_refresh;
         true
+    }
+    #[doc(hidden)]
+    pub fn context_index_read(&self, root: u64) -> Option<ContextIndexRead> {
+        if self.continuation_root() != Some(root) || !self.has_context_preview_from(root) { return None; }
+        let transfer = self.transfer.as_ref()?;
+        Some(ContextIndexRead { context: self.context_preview.as_ref()?.clone(), snapshot: transfer.snapshot.clone()?,
+            target: self.target.clone(), cursor: transfer.cursor.clone()?, pager: IndexPager::default() })
+    }
+    fn owns_context_index(&self, index: &EarlyHistoryIndex) -> bool {
+        self.active && !self.closed && self.context_preview.as_ref().is_some_and(|preview|
+            preview.chat.scope() == self.chat.scope() && Arc::ptr_eq(preview, &index.context))
+    }
+    pub(super) fn retained_context_index(&self) -> Option<&EarlyHistoryIndex> {
+        self.early_index.as_ref().filter(|index| self.owns_context_index(index))
+    }
+    pub(super) fn early_index_current(&self) -> Option<&EarlyHistoryIndex> {
+        if self.context_index_retired { None } else { self.retained_context_index() }
+    }
+    #[doc(hidden)]
+    pub fn adopt_context_index(&mut self, ticket: u64, root: u64, index: EarlyHistoryIndex) -> Result<Option<EarlyHistoryIndex>, EarlyHistoryIndex> {
+        if root != index.root() || root != ticket || !self.accepts_work(ticket) || !self.owns_context_index(&index)
+            || self.context_index_retired || self.retained_context_index().is_some() { return Err(index); }
+        Ok(self.early_index.replace(index))
+    }
+    /// Failed full work keeps a previously adopted rail only with that exact Context.
+    #[doc(hidden)]
+    pub fn keep_context_index(&mut self, front: &mut Self) {
+        if front.early_index.as_ref().is_some_and(|index| self.owns_context_index(index)) {
+            self.early_index = front.early_index.take();
+            self.context_index_retired |= front.context_index_retired;
+        }
     }
     fn complete_committed(&mut self, root: u64, display_token: u64, revision: String, prefix: u64, reused: bool) {
         self.context_preview = None;
+        self.early_index = None;
         self.complete_display_token = Some(display_token);
         self.complete_base = Some(revision.clone());
         self.revision = Some(revision);
         self.index_ticket = Some(root);
+        self.complete_index_ticket = Some(root);
         self.image_page_ticket = Some(root);
         self.accepted_prefix = prefix;
         self.last_complete_reused = reused;

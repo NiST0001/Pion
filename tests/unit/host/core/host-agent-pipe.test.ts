@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream'
 import { expect, it, vi } from 'vitest'
 import { AGENT_FRAME_BYTES, AGENT_OUTPUT_DATA_BYTES, serveAgentPipe } from '../../../../src/host/agent-pipe'
 import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
-import { NativeHistoryReader, type NativeHistoryPageParams, type NativeHistoryPageResponse, type NativeHistorySourceSnapshot } from '../../../../src/host/native/conversation/history-reader'
+import { NativeHistoryReader, type NativeHistoryIndexParams, type NativeHistoryPageParams, type NativeHistoryPageResponse, type NativeHistorySourceSnapshot } from '../../../../src/host/native/conversation/history-reader'
 import { HistoryPublication, historyPublications } from '../../../../src/host/native/conversation/history-transfer'
 import { encodeNativePreviewPng } from '../../../../src/host/native/media/attachment-preview-codec'
 import { NATIVE_USER_IMAGES } from '../../../../src/shared/desktop-protocol/native-user-images'
@@ -815,6 +815,120 @@ it('separates fixed-history output pressure from selection loss at the actual qu
     expect(lastBytes(held)).toBe(0)
   } finally {
     output.uncork(); input.destroy(); output.destroy(); await server.catch(() => {})
+    publishedLast.mockRestore()
+  }
+})
+
+it.each(['before-queue', 'at-write'] as const)('retires a frozen index under pipe pressure (%s) without touching the body baseline', async stage => {
+  const a = { cwd: '/project', sessionPath: '/sdk/a.jsonl', sessionId: 'a', selectionRevision: 1 }
+  const b = { ...a, sessionPath: '/sdk/b.jsonl', sessionId: 'b', selectionRevision: 2 }
+  const source = vi.fn(async (path: string): Promise<NativeHistorySourceSnapshot> => {
+    const { sessionId, cwd } = path === a.sessionPath ? a : b
+    const timestamp = '2026-01-01T00:00:00.000Z'
+    const branch = ['first', 'tail'].map((part, i) => ({ type: 'message' as const, id: `${sessionId}-${part}`,
+      parentId: i ? `${sessionId}-first` : null, timestamp,
+      message: { role: 'user' as const, timestamp: Date.parse(timestamp), content: `${sessionId} ${part} 🙂` } }))
+    return { sessionId, entries: [{ type: 'session', id: sessionId, cwd, timestamp, version: 3 }, ...branch],
+      branch, contextEntries: branch.slice(-1), leafId: branch[1]!.id, sourceRevision: `source-${sessionId}`, immutableEntries: true }
+  })
+  const reader = new NativeHistoryReader('/unused', source)
+  reader.selectSdkSource(a)
+  const input = new PassThrough(), output = new PassThrough(), peer = new ProfilePipePeer(output, input, AGENT_FRAME_BYTES)
+  const held: number[] = []
+  const publications = new Map<number, HistoryPublication>()
+  const indexBytes = new Map<number, number>()
+  let releaseA!: () => void
+  const pendingA = new Promise<void>(resolve => { releaseA = resolve })
+  let publish!: (channel: string, value: unknown) => void
+  const service = { request: vi.fn(async (request: AgentRequest) => {
+    if (request.method === 'conversation.select') { reader.selectSdkSource(b); return { phase: 'selected', target: b } }
+    const value = request.method === 'session.history.index'
+      ? await reader.index(request.params as NativeHistoryIndexParams, () => {})
+      : await reader.page(request.params as NativeHistoryPageParams, () => {})
+    const publication = historyPublications.get(value)
+    if (publication) publications.set(request.id, publication)
+    if ('index' in value) {
+      indexBytes.set(request.id, framedBytes({ kind: 'response', id: request.id, ok: true, value }))
+      // The real pipe must use the admitted JSON, even with the raw projection inaccessible.
+      Object.defineProperty(value, 'index', { get() { throw new Error('Index was already encoded') } })
+      if (request.id === 41 && stage === 'before-queue') await pendingA
+    }
+    return value
+  }), retire: () => reader.retire(), shutdown: () => reader.shutdown() }
+  const server = serveAgentPipe(input, output, paths, async (_paths, sink) => { publish = sink; return service as never }, bytes => held.push(bytes))
+  void server.catch(() => {})
+  const tick = () => new Promise<void>(resolve => setImmediate(resolve))
+  const root = (target: typeof a, baseRevision: string | null = null) => ({ target, before: null, limit: null, sourceRevision: null,
+    transfer: { snapshotId: null, baseRevision, offset: 0 }, ...(baseRevision === null ? { context: true } : {}) })
+  const index = (page: NativeHistoryPageResponse) => ({ target: page.target, sourceRevision: page.sourceRevision, snapshotId: page.transfer!.snapshotId })
+  const send = (id: number, method: string, params: object) => peer.send({ kind: 'request', id, method, params })
+  const page = (id: number, params: object) => send(id, 'session.history.page', params)
+  const failure = (id: number) => ({ kind: 'response', id, ok: false, error: 'operation-failed' })
+  const drainEvents = async (from: number) => {
+    for (let sequence = from; sequence < from + 8; sequence++) {
+      expect(await peer.next()).toMatchObject({ kind: 'event', sequence, channel: IPC_EVENTS.AgentEvent })
+    }
+  }
+  const publishedLast = vi.spyOn(HistoryPublication.prototype, 'publishedLast')
+  try {
+    await handshake(peer)
+    await page(40, root(a))
+    const contextA = (await peer.next()).value as NativeHistoryPageResponse
+    await tick()
+    output.cork()
+    const backlog = AGENT_OUTPUT_DATA_BYTES - 4096
+    fillOutput(publish, backlog)
+    await send(41, 'session.history.index', index(contextA)); await tick()
+    expect(publications.get(41)).not.toBe(publications.get(40))
+    expect(lastBytes(held)).toBe(backlog + (stage === 'at-write' ? indexBytes.get(41)! : 0))
+    await send(42, 'conversation.select', { target: b }); await tick()
+    releaseA(); await tick()
+    expect(output.writableLength).toBeGreaterThan(0)
+    output.uncork(); await drainEvents(1)
+    if (stage === 'at-write') expect(await peer.next()).toEqual(failure(41))
+    expect(await peer.next()).toMatchObject({ id: 42, ok: true })
+    if (stage === 'before-queue') expect(await peer.next()).toEqual(failure(41))
+    expect(publications.get(40)!.canReuse).toBe(true)
+
+    await page(43, root(b))
+    const contextB = (await peer.next()).value as NativeHistoryPageResponse
+    await tick()
+    output.cork()
+    fillOutput(publish, AGENT_OUTPUT_DATA_BYTES, 9)
+    await send(44, 'session.history.index', index(contextB)); await tick()
+    expect(lastBytes(held)).toBe(AGENT_OUTPUT_DATA_BYTES + framedBytes(failure(44)))
+    output.uncork(); await drainEvents(9)
+    expect(await peer.next()).toEqual(failure(44))
+    const body = publications.get(43)!
+    expect(body.canReuse).toBe(true)
+    expect(publishedLast).not.toHaveBeenCalled()
+
+    output.cork(); publish('hold', null)
+    await send(45, 'session.history.index', index(contextB)); await tick()
+    await page(46, { target: b, before: null, limit: null, sourceRevision: contextB.sourceRevision,
+      transfer: { snapshotId: contextB.transfer!.snapshotId, baseRevision: null, offset: 0 } }); await tick()
+    expect(publications.get(46)).toBe(body)
+    expect(body.reusable()).toBe(false)
+    output.uncork(); expect(await peer.next()).toMatchObject({ kind: 'event', channel: 'hold' })
+    expect(await peer.next()).toMatchObject({ id: 45, ok: true, value: { target: b,
+      index: { landmarks: [{ snippet: 'b first 🙂' }, { snippet: 'b tail 🙂' }] }, indexPage: { start: 0, end: 2, total: 2 } } })
+    expect(await peer.next()).toMatchObject({ id: 46, ok: true, value: { transfer: { offset: 0, next: 2, done: true } } })
+    await tick()
+    expect(publishedLast.mock.contexts).toEqual([body])
+    expect(body.reusable()).toBe(true)
+    await page(47, root(b, contextB.sourceRevision))
+    expect(await peer.next()).toMatchObject({ id: 47, ok: true, value: { transfer: { baseRevision: contextB.sourceRevision, prefix: 2 } } })
+    // Legacy text-only reads of A still work while B is selected.
+    await send(48, 'session.history.index', { target: a, sourceRevision: null })
+    expect(await peer.next()).toMatchObject({ id: 48, ok: true, value: { target: a,
+      index: { landmarks: [{ snippet: 'a first 🙂' }, { snippet: 'a tail 🙂' }] } } })
+    expect(source).toHaveBeenCalledTimes(4)
+    expect(service.request.mock.calls.map(([request]) => request.id)).toEqual([40, 41, 42, 43, 44, 45, 46, 47, 48])
+    await peer.send({ kind: 'shutdown' }); expect(await peer.next()).toEqual({ kind: 'stopped' }); await server
+    expect(Math.max(...held)).toBeLessThanOrEqual(4 * AGENT_FRAME_BYTES)
+    expect(lastBytes(held)).toBe(0)
+  } finally {
+    releaseA(); output.uncork(); input.destroy(); output.destroy(); await server.catch(() => {})
     publishedLast.mockRestore()
   }
 })

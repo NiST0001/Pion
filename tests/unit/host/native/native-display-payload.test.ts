@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { nativeDisplayPayload, NATIVE_DISPLAY_FIELD_BYTES, NATIVE_DISPLAY_TEXT_BYTES,
+import { nativeDisplayPayload, projectHistoryRow, NATIVE_DISPLAY_FIELD_BYTES, NATIVE_DISPLAY_TEXT_BYTES,
   NATIVE_DISPLAY_METADATA_BYTES, NATIVE_DISPLAY_TRUNCATION, NATIVE_QUEUE_DISPLAY_TRUNCATION } from '../../../../src/host/native/conversation/display-payload'
 
 const receipt = (fields: string[]) => ({ version: 1, displayOnly: true, truncated: true, fields })
@@ -130,8 +130,11 @@ describe('native display-only payload budget', () => {
       { ...hidden, message: { role: 'bashExecution', output: 'private SDK output' } },
       { ...user, message: { ...user.message, _pionTurnInputId: 'private timing marker' } }
     ] })).toEqual({ entries: [tasks, { type: 'compaction', ...slot }, edit, hidden, hidden, user] })
-    expect(nativeDisplayPayload({ type: 'branch_summary', ...slot, summary: 'private model context' }))
-      .toEqual({ type: 'branch_summary', ...slot })
+    const branchSummary = { type: 'branch_summary', ...slot, summary: 'private model context'.repeat(5000), fromId: 'private fork' }
+    expect(nativeDisplayPayload(branchSummary)).toEqual({ type: 'branch_summary', ...slot })
+    for (const original of [compaction, branchSummary]) {
+      expect(projectHistoryRow(original).output).toEqual({ type: original.type, ...slot })
+    }
     expect(nativeDisplayPayload({ type: 'compaction_end', reason: 'manual', aborted: false,
       result: { summary: 'private model context' }, errorMessage: 'private provider diagnostic' }))
       .toEqual({ type: 'compaction_end', reason: 'manual', aborted: false })

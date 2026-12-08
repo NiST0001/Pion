@@ -23,7 +23,7 @@ mod shutdown;
 use crate::{background_image::DecodedBackground, background_video::{VideoConfig, VideoFrame, VideoSource}, composer_view::{AttachmentControl, ComposerBounds, MainView}, controls::GlassButtonState, system::{file_picker::{LocalFilePicker, Picker}, ui_preferences::Store}};
 
 use crate::{backend_chat::Selection, backend_interactions::{InlineReferenceRequest, InteractionPanel, InteractionRequest, WorkspaceAction, WorkspaceRequest},
-    backend_workspace, composer_view::BackendPickedFiles, media_dialog::{MediaDialog, MediaDialogRequest}};
+    backend_models::{ModelAction, ModelSearch}, backend_workspace, composer_view::BackendPickedFiles, media_dialog::{MediaDialog, MediaDialogRequest}};
 use crate::chat_view::{ChatFrameState, OverlayGlass};
 use crate::controls::content_glass::{self, SurfaceLevel};
 use crate::dot_background::{PreparedBackground, SvgPlayback, SvgRaster, WallpaperSettings, prepare_background};
@@ -736,6 +736,7 @@ pub(super) struct RootView {
     dock: DockHandle,
     graphics: Graphics,
     panel_focus: FocusHandle,
+    panel_search_focus: Option<(ModelSearch, FocusHandle)>,
     divider_focus: BTreeMap<u8, FocusHandle>,
     divider_grab: Option<DividerGrab>,
     close_press: Option<(TabId, u64, Point<Pixels>)>,
@@ -751,6 +752,15 @@ pub(super) struct RootView {
     #[cfg(target_os = "linux")]
     clipboard_read: Option<gpui::Task<()>>,
     media_dialog: Option<Entity<MediaDialog<Selection>>>,
+}
+
+// The focus handle identifies the mounted input even if the same opening was remounted.
+fn restore_f12_search_focus(panel_focus: &FocusHandle, saved: &mut Option<(ModelSearch, FocusHandle)>,
+    window: &mut Window, cx: &mut App, current: impl FnOnce(&Window, &App) -> Option<(ModelSearch, FocusHandle)>,
+) {
+    if let Some(search) = saved.take() && panel_focus.is_focused(window) && current(window, cx).as_ref() == Some(&search) {
+        window.focus(&search.1, cx);
+    }
 }
 
 struct DividerGrab {
@@ -1431,6 +1441,16 @@ impl RootView {
         !graphics.panel.is_open() && !picker.is_busy() && !picker.closing()
     }
 
+    fn set_f12_content_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.content.update(cx, |view, cx| view.set_panel_open(open, window, cx));
+        if open { window.focus(&self.panel_focus, cx); }
+        else {
+            let allowed = self.backend_input_allowed(window, cx);
+            restore_f12_search_focus(&self.panel_focus, &mut self.panel_search_focus, window, cx,
+                |window, cx| allowed.then(|| self.content.read(cx).model_search_focus(window, cx)).flatten());
+        }
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.sidebar.read(cx).row_menu_open()
             && let Some(consume) = self.sidebar.update(cx, |view, cx| view.row_menu_key(event, window, cx)) {
@@ -1448,7 +1468,15 @@ impl RootView {
         }
         if f12 {
             cx.stop_propagation();
-            if event.is_held || self.graphics.borrow().closing { return; }
+            let opening = {
+                let graphics = self.graphics.borrow();
+                if event.is_held || graphics.closing { return; }
+                !graphics.panel.is_open()
+            };
+            if opening {
+                self.panel_search_focus = self.content.read(cx).model_search_focus(window, cx)
+                    .filter(|(_, focus)| focus.is_focused(window));
+            }
             self.close_press = None;
             self.cancel_divider();
             self.topbar.update(cx, |view, cx| { view.cancel_gesture(); cx.notify(); });
@@ -1463,8 +1491,7 @@ impl RootView {
                 }
                 self.sidebar.update(cx, |view, _| view.suspend_scroll());
             }
-            self.content.update(cx, |view, cx| view.set_panel_open(open, window, cx));
-            if open { window.focus(&self.panel_focus, cx); }
+            self.set_f12_content_open(open, window, cx);
             cx.stop_propagation(); cx.notify(); return;
         }
         let mut g = self.graphics.borrow_mut();
@@ -1542,7 +1569,7 @@ impl RootView {
             if g.panel.is_dragging() { g.cancel_panel(); }
             else {
                 let edit = g.panel.toggle(); g.apply(edit); drop(g);
-                self.content.update(cx, |view, cx| view.set_panel_open(false, window, cx));
+                self.set_f12_content_open(false, window, cx);
             }
             cx.notify(); return;
         }
@@ -3029,6 +3056,15 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                         if let Some(backend) = &mut this.backend { backend.interaction(event, allowed, cx); }
                     }).detach();
                     cx.subscribe_in(&panel, window, |this: &mut RootView, _, event: &WorkspaceRequest, window, cx| {
+                        // The emitter has already admitted the fold and hidden the drawer.
+                        // Its display token still goes through Workspace's ownership checks.
+                        if matches!(event.action, WorkspaceAction::Model(_, ModelAction::Close)) {
+                            if let Some(backend) = &mut this.backend {
+                                backend.action(event, &this.content, window, cx);
+                                cx.notify();
+                            }
+                            return;
+                        }
                         if event.action.is_queue() && !this.content.read(cx).queue_drawer_current(window, cx) { return; }
                         if !this.backend_input_allowed(window, cx) || this.content.update(cx, |view, cx| view.navigation_blocked(window, cx, true)) { return; }
                         if matches!(event.action, WorkspaceAction::CloneSession(..)) {
@@ -3044,10 +3080,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                         if event.action.is_resume() && !this.resume_drawer_allowed(window, cx) { return; }
                         let mode_choice = event.action.is_slash_mode();
                         let model_choice = matches!(event.action, WorkspaceAction::Model(..));
-                        let model_close = matches!(event.action, WorkspaceAction::Model(_, crate::backend_models::ModelAction::Close));
-                        let drawer_ready = if model_close { this.content.read(cx).model_drawer_can_close(window, cx) }
-                            else { this.content.read(cx).command_drawer_current(window, cx) };
-                        if (mode_choice || model_choice) && !drawer_ready { return; }
+                        if (mode_choice || model_choice) && !this.content.read(cx).command_drawer_current(window, cx) { return; }
                         if mode_choice && !this.inline_references_allowed(window, cx) { return; }
                         if (model_choice || event.action == WorkspaceAction::OpenModels)
                             && (!this.history_bottom_allowed(window, cx) || this.graphics.borrow().closing) { return; }
@@ -3096,9 +3129,10 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                                     let requested = graphics.sidebar.borrow().request_chat.is_some();
                                     (graphics.reported_frame && !graphics.closing, requested)
                                 };
-                                let model_visible = visible && this.context_page.is_none() && !chat_requested;
-                                // F12 pauses input; the selected model page keeps its opening.
-                                let history_visible = model_visible && !this.graphics.borrow().panel.is_open();
+                                // Unadmitted sidebar clicks and F12 only pause input.
+                                // The adopted page and backend selection own the picker lifetime.
+                                let model_visible = visible && this.context_page.is_none();
+                                let history_visible = model_visible && !chat_requested && !this.graphics.borrow().panel.is_open();
                                 let media_visible = this.backend_media_visible(window, cx);
                                 let clipboard_visible = this.clipboard_surface_visible(window, cx) && !this.workbench_child_open(cx);
                                 let references_allowed = this.inline_references_allowed(window, cx);
@@ -3165,7 +3199,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                     }).detach();
                 }
                 RootView { terminal, content, sidebar, topbar, dock, graphics: root_graphics, panel_focus: cx.focus_handle(),
-                    divider_focus: BTreeMap::new(), divider_grab: None, close_press: None, settings_open: false,
+                    panel_search_focus: None, divider_focus: BTreeMap::new(), divider_grab: None, close_press: None, settings_open: false,
                     oneiron_home: starts_on_oneiron_home(oneiron, configured_workspace), oneiron_recents: Default::default(),
                     context_page: None, slash_auth_provider: None, context_scope: None,
                     history_bottom_hover: None, backend,
@@ -3219,6 +3253,10 @@ async fn wait_for_owner_pump(mut timer: Pin<&mut impl Future<Output = ()>>,
     *early_budget = OWNER_PUMP_EARLY_BUDGET;
     true
 }
+
+#[cfg(test)]
+#[path = "glass_window/model_focus_tests.rs"]
+mod model_focus_tests;
 
 #[cfg(test)]
 mod tests {

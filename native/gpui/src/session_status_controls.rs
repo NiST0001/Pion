@@ -15,7 +15,7 @@ const YOLO_WIDTH: f32 = 24.;
 const MODEL_WIDTH: f32 = 176.;
 const THINKING_WIDTH: f32 = 84.;
 const ROW_WIDTH: f32 = PROJECT_WIDTH + MODE_GROUP_WIDTH + YOLO_WIDTH + MODEL_WIDTH + THINKING_WIDTH + 4. * VALUE_GAP;
-const CONTROL_COUNT: usize = 5;
+const CONTROL_COUNT: usize = SessionControl::ALL.len();
 
 const MODES: [(SessionControl, ConversationMode, &str, &str); 2] = [
     (SessionControl::Build, ConversationMode::Build, "composer-build", "构建"),
@@ -39,15 +39,6 @@ fn button_slot(button: Button, compact: f32, full: f32) -> Button {
     slot(button, compact, full).border_0().p(px(0.)).overflow_hidden()
 }
 
-fn feedback_index(control: SessionControl) -> usize {
-    match control {
-        SessionControl::Build => 0,
-        SessionControl::Plan => 1,
-        SessionControl::Model => 2,
-        SessionControl::Thinking => 3,
-        SessionControl::Yolo => 4,
-    }
-}
 
 // GPUI's hover callback needs an entity; the popup itself is the shared Tooltip.
 struct YoloHint(&'static str, bool);
@@ -64,12 +55,24 @@ pub(super) struct Feedback {
     transitions: [ScalarTransition; CONTROL_COUNT],
     levels: [f32; CONTROL_COUNT],
     targets: [f32; CONTROL_COUNT],
+    keep_picker_entry: bool,
+}
+
+impl super::ChatView {
+    /// Keep the Model/Thinking listeners in this render tree when window
+    /// inactivity alone pauses the header. Effects still use the original gate.
+    pub(crate) fn with_picker_entry<T>(&mut self, keep: bool, render: impl FnOnce(&mut Self) -> T) -> T {
+        self.session_feedback.keep_picker_entry = keep;
+        let rendered = render(self);
+        self.session_feedback.keep_picker_entry = false;
+        rendered
+    }
 }
 
 impl Feedback {
     pub(super) fn aim(&mut self, control: SessionControl, hovered: bool, now: f64, immediate: bool) {
         let target = if hovered { 1. } else { 0. };
-        let index = feedback_index(control);
+        let index = control.index();
         self.targets[index] = target;
         let transition = &mut self.transitions[index];
         if immediate {
@@ -90,6 +93,13 @@ impl Feedback {
         (before != self.levels, moving)
     }
 
+    pub(super) fn retire(&mut self, control: SessionControl) {
+        let index = control.index();
+        self.transitions[index] = ScalarTransition::default();
+        self.targets[index] = 0.;
+        self.levels[index] = 0.;
+    }
+
     pub(super) fn clear(&mut self) -> bool {
         let changed = self.levels != [0.; CONTROL_COUNT];
         *self = Self::default();
@@ -98,14 +108,14 @@ impl Feedback {
 }
 
 pub(super) fn row(
-    controls: &SessionControls, generation: u64, feedback: &Feedback,
+    controls: &SessionControls, generations: &[u64; CONTROL_COUNT], feedback: &Feedback,
     enabled: bool, forced: bool, immediate: bool,
     button: impl Fn(ElementId, StatusAction, bool) -> Button,
     hover: impl Fn(StatusAction, bool, &mut gpui::Window, &mut gpui::App) + Clone + 'static,
 ) -> Div {
     // Reserve the same budget for known, unknown and pending values. Leave the
     // remainder of the measured lane to the header's other content.
-    div().h_full().w(px(ROW_WIDTH)).max_w(relative(0.72)).min_w_0().flex_none()
+    let row = div().h_full().w(px(ROW_WIDTH)).max_w(relative(0.72)).min_w_0().flex_none()
         .flex().items_center().gap(px(VALUE_GAP)).overflow_hidden()
         .child(slot(div(), 0., PROJECT_WIDTH).truncate().text_color(ink(forced, MUTED))
             .child(display(&controls.project).to_owned()))
@@ -114,7 +124,8 @@ pub(super) fn row(
             .children(MODES.map(|(control, mode, id, label)| {
                 let enabled = enabled && controls.allows(control);
                 let selected = controls.mode == Some(mode);
-                let level = if enabled { feedback.levels[feedback_index(control)] } else { 0. };
+                let level = if enabled { feedback.levels[control.index()] } else { 0. };
+                let generation = generations[control.index()];
                 let accent = ink(forced, if mode == ConversationMode::Plan { ACCENT } else { FOREGROUND });
                 let color = if selected { accent } else { ink(forced, MUTED) };
                 let fill = accent.opacity(if selected { 0.23 + 0.12 * level } else { 0.12 * level });
@@ -135,7 +146,8 @@ pub(super) fn row(
             let selected = controls.yolo == Some(true);
             let control = SessionControl::Yolo;
             let enabled = enabled && controls.allows(control) && controls.yolo.is_some();
-            let level = if enabled { feedback.levels[feedback_index(control)] } else { 0. };
+            let level = if enabled { feedback.levels[control.index()] } else { 0. };
+            let generation = generations[control.index()];
             let action = StatusAction::Session(control, generation);
             let hover = hover.clone();
             let color = ink(forced, if selected { ACCENT } else { MUTED });
@@ -158,19 +170,34 @@ pub(super) fn row(
         .children(VALUES.map(|(control, id, name, width)| {
             let enabled = enabled && controls.allows(control);
             let value = display(controls.value(control));
-            let level = if enabled { feedback.levels[feedback_index(control)] } else { 0. };
+            let level = if enabled { feedback.levels[control.index()] } else { 0. };
+            let generation = generations[control.index()];
             let color = ink(forced, if controls.value(control).is_empty() { MUTED } else { FOREGROUND });
             let action = StatusAction::Session(control, generation);
             let hover = hover.clone();
-            button_slot(button((id, generation).into(), action, enabled), COMPACT_CONTROL_WIDTH, width)
+            let entry = enabled || feedback.keep_picker_entry && controls.allows(control);
+            button_slot(button((id, generation).into(), action, entry), COMPACT_CONTROL_WIDTH, width)
                 .h_full().justify_start()
                 .text_color(color.blend(rgb(0xffffff).opacity(level)))
                 .when(immediate && level > 0., |b| b.font_weight(FontWeight::SEMIBOLD))
                 .when(enabled, |b| b.on_hover(move |over, window, cx| hover(action, *over, window, cx)))
                 .accessibility_label(format!("{name}：{value}"))
                 .child(div().w_full().min_w_0().truncate().child(value.to_owned()))
-        }))
+        }));
+    #[cfg(all(test, target_os = "linux"))]
+    let row = row.on_children_prepainted(|bounds, _, cx| {
+        if let Some(probe) = cx.try_global::<PickerButtonBounds>() {
+            probe.0.set(Some([bounds[3], bounds[4]]));
+        }
+    });
+    row
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[derive(Default)]
+pub(crate) struct PickerButtonBounds(pub std::cell::Cell<Option<[gpui::Bounds<gpui::Pixels>; 2]>>);
+#[cfg(all(test, target_os = "linux"))]
+impl gpui::Global for PickerButtonBounds {}
 
 fn display(label: &str) -> &str {
     if label.is_empty() { "—" } else { label }

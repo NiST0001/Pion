@@ -14,7 +14,7 @@ export interface NativeBusinessDependencies {
   assertCurrent(): void
   /** Synchronous exact-selection check. An optional captured guard retains the
    * original selection incarnation; void supports an already capturing closure. */
-  assertTarget(target: NativeConversationTarget): void | (() => void)
+  assertTarget(target: NativeConversationTarget, domain?: NativeBusinessDomainName): void | (() => void)
 }
 
 /** A completed operation stays completed even when its result loses publication
@@ -98,7 +98,7 @@ export function createNativeBusinessService(deps: NativeBusinessDependencies) {
       const lane = capturedLane ?? nativeBusinessLane(p.domain, p.operation, p.target)
       if (pending.has(lane)) throw new Error('Native business operation pending')
       if (p.intentRevision <= (highWater.get(lane) ?? 0)) throw new Error('Stale native business intent')
-      const captured = p.target ? deps.assertTarget(p.target) : undefined
+      const captured = p.target ? deps.assertTarget(p.target, p.domain) : undefined
       let stale = false
       const assertCurrent = () => {
         if (stale) throw new Error('Native business intent retired')
@@ -107,7 +107,7 @@ export function createNativeBusinessService(deps: NativeBusinessDependencies) {
           if (highWater.get(lane) !== p.intentRevision) throw new Error('Stale native business intent')
           if (p.target) {
             if (captured) captured()
-            else deps.assertTarget(p.target)
+            else deps.assertTarget(p.target, p.domain)
           }
         } catch (error) { stale = true; throw error }
       }

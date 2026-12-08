@@ -12,7 +12,7 @@ use pion_native_dev::{
     agent_wire::{ReadMethod, Response},
     chat_state::{ChatScope, ChatState, Entry, EntryId, Frozen, Role, ThinkingSummary},
     conversation_time::MessageTime,
-    history_browser::{HistoryAction, HistoryBrowser, HistoryRequest, HistoryTarget},
+    history_browser::{EarlyHistoryIndex, HistoryAction, HistoryBrowser, HistoryRequest, HistoryTarget},
     history_projection::{ProjectedUserImages, ToolCallReceipt},
     live_projection::{LiveError, LiveOutcome, LiveProjection},
     tool_activity::{ToolActivityCall, ToolActivityGroup, ToolActivitySummary, ToolStatus},
@@ -319,6 +319,11 @@ impl HistoryLive {
         self.display_revision = self.display_revision.max(work.display_revision) + 1;
         true
     }
+    pub(super) fn adopt_context_index(&mut self, ticket: u64, root: u64, index: EarlyHistoryIndex)
+        -> Result<Option<EarlyHistoryIndex>, EarlyHistoryIndex> {
+        if self.verified(self.scope.connection, self.scope.selection).is_err() { return Err(index); }
+        self.disk.adopt_context_index(ticket, root, index)
+    }
     pub(super) fn take_publication_work(&mut self) -> Option<Self> {
         if !self.live_dirty || !self.active || self.closed { return None; }
         self.publication_deltas = Some(BTreeSet::new());
@@ -347,6 +352,7 @@ impl HistoryLive {
     pub(super) fn keep_latest_live(&mut self, front: &mut Self) -> impl Send + use<> {
         use std::mem::swap;
         let evidence = (self.source_backend != front.source_backend).then(|| self.take_evidence());
+        self.disk.keep_context_index(&mut front.disk);
         swap(&mut self.live, &mut front.live);
         let deltas = front.worker_deltas.take();
         swap(&mut self.publication_deltas, &mut front.publication_deltas);
@@ -1382,7 +1388,7 @@ mod complete_image_tests {
         value["page"]["total"] = json!(entries.len());
         assert!(h.receive_work(preview, None).1.unwrap().context);
         let summary = &h.entries()[0];
-        assert_eq!((summary.role, summary.text.as_str()), (Role::Compaction, "**Real fixture summary**"));
+        assert_eq!((summary.role, summary.text.as_str()), (Role::Compaction, ""));
         assert_eq!(summary.id, EntryId::Sdk("branch-summary".into()));
         assert!(h.message_time(&summary.id).is_none());
         let [prefix, known] = h.tool_activity_groups() else { panic!("expected two context groups"); };

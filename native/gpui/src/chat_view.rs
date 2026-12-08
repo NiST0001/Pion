@@ -133,6 +133,8 @@ const BOT_STAGES: &[&str] = &["感知", "决策", "行动"];
 
 #[path = "session_status_controls.rs"]
 mod session_status_controls;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use session_status_controls::PickerButtonBounds;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionControls {
@@ -150,6 +152,11 @@ pub struct SessionControls {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SessionControl { Build, Plan, Model, Thinking, Yolo }
+
+impl SessionControl {
+    const ALL: [Self; 5] = [Self::Build, Self::Plan, Self::Model, Self::Thinking, Self::Yolo];
+    pub(super) fn index(self) -> usize { self as usize }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SessionControlRequest {
@@ -523,7 +530,7 @@ enum ReadingPlacement {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BackendNote { Compaction, AssistantError(&'static str) }
+pub(crate) enum BackendNote { AssistantError(&'static str) }
 
 #[derive(Default)]
 struct BackendChat {
@@ -915,9 +922,10 @@ impl HistoryPreload {
 }
 
 struct HistoryGeometry {
-    // Ready physical windows may contain zero transcript rows. This receipt
-    // permits physical edge input without manufacturing a reading anchor.
+    // Ready physical windows may contain zero transcript rows. This geometry
+    // can establish layout availability without manufacturing a reading anchor.
     ready: bool,
+    gesture: HistoryReadingGesture,
     viewport: Bounds<Pixels>,
     offset: gpui::Point<Pixels>,
     top: Option<HistoryAnchor>,
@@ -1251,7 +1259,7 @@ pub struct ChatView {
     quiet_status: bool,
     hover: Hover,
     session_controls: Option<SessionControls>,
-    session_generation: u64,
+    session_generation: [u64; SessionControl::ALL.len()],
     session_feedback: session_status_controls::Feedback,
 }
 
@@ -1291,21 +1299,43 @@ impl ChatView {
 
     pub(super) fn set_session_controls(&mut self, route: &str, controls: SessionControls) -> bool {
         if !self.on_route(false, route) || self.session_controls.as_ref() == Some(&controls) { return false; }
-        self.session_generation = self.session_generation.wrapping_add(1);
+        for control in SessionControl::ALL {
+            let same = self.session_controls.as_ref().is_some_and(|old| {
+                old.revision == controls.revision && old.allows(control) == controls.allows(control)
+                    && match control {
+                        SessionControl::Build | SessionControl::Plan => old.mode == controls.mode,
+                        SessionControl::Yolo => old.yolo == controls.yolo,
+                        // These buttons open the same page regardless of the displayed value.
+                        SessionControl::Model | SessionControl::Thinking => true,
+                    }
+            });
+            if !same {
+                let index = control.index();
+                self.session_generation[index] = self.session_generation[index].wrapping_add(1);
+                self.session_feedback.retire(control);
+            }
+        }
         self.session_controls = Some(controls);
-        self.session_feedback.clear();
         true
+    }
+
+    pub(super) fn retire_session_picker_buttons(&mut self) {
+        for control in [SessionControl::Model, SessionControl::Thinking] {
+            let index = control.index();
+            self.session_generation[index] = self.session_generation[index].wrapping_add(1);
+            self.session_feedback.retire(control);
+        }
     }
 
     fn session_control_current(&self, control: SessionControl, generation: u64) -> Option<&SessionControls> {
         self.session_controls.as_ref().filter(|controls| {
-            !self.bot_mode && self.session_generation == generation && controls.allows(control)
+            !self.bot_mode && self.session_generation[control.index()] == generation && controls.allows(control)
         })
     }
 
     pub(super) fn session_request(&self, control: SessionControl, generation: u64) -> Option<SessionControlRequest> {
         let controls = self.session_control_current(control, generation)?;
-        // Generation identifies the exact rendered snapshot, including A→B→A.
+        // Generation binds this button's meaning and eligibility, including A→B→A.
         Some(SessionControlRequest { route: self.route.clone(), control, mode: controls.mode, yolo: controls.yolo, revision: controls.revision })
     }
 
@@ -1420,6 +1450,7 @@ impl ChatView {
         state.invalidate();
         if !backend.reading.as_ref().zip(reading.as_ref()).is_some_and(|(old, next)| old.same_branch(next)) {
             state.reading_placement = None;
+            if matches!(state.placement, Some(HistoryPlacement::Jump { .. })) { state.placement = None; }
         } else if let Some((_, receipt @ ReadingPlacement::Prepared(..))) = &mut state.reading_placement
             && let ReadingPlacement::Prepared(target, _) = std::mem::replace(receipt,
                 ReadingPlacement::Finished(HistoryReadingPlacementResult::Retired))
@@ -1521,6 +1552,12 @@ impl ChatView {
             // Live tail updates can arrive after the explicit click and before
             // the next layout. Keep its intent only across latest→latest.
             let bottom = same_latest && state.placement == Some(HistoryPlacement::FollowBottom);
+            // The queue still owns the explicit jump until a settled layout.
+            // The same frozen branch can reorder its rows on full admission;
+            // keep the SDK user identity and let the new layout resolve it.
+            let jump = state.placement.take_if(|placement| same_context && projection.history == BackendHistory::Ready
+                && matches!(placement, HistoryPlacement::Jump { entry_id }
+                    if projection.merge_index.unique_sdk_user(&projection.rows, entry_id).is_some()));
             // A same-source context upgrade keeps the original restore token
             // and pixel intent, including a trial that had not yet painted.
             // Input, selection and host retirement already clear this slot.
@@ -1545,7 +1582,7 @@ impl ChatView {
                 state.wheel_to_bottom = false;
                 if let Some(scroll) = self.backend_scroll.get(&(bot_mode, route.to_owned())) { scroll.smooth.cancel(); }
             }
-            if bottom { state.placement = Some(HistoryPlacement::FollowBottom); }
+            state.placement = if bottom { Some(HistoryPlacement::FollowBottom) } else { jump };
             state.merge_placement = merge;
         }
         self.turn_cards.borrow_mut().retain(|key, (model, _)| projection.rows.iter()
@@ -1659,6 +1696,17 @@ impl ChatView {
     /// Observe input independently of layout to retire an in-flight restore.
     pub(crate) fn history_reading_gesture(&self, route: &str) -> Option<HistoryReadingGesture> {
         (self.route == route && self.backend.is_some()).then(|| self.history_viewport.borrow().gesture)
+    }
+
+    /// For the source-refresh fallback: a settled, current viewport can have
+    /// no visible rows and thus no reading receipt.
+    pub(super) fn history_layout_measured(&self, route: &str) -> bool {
+        if !self.on_route(false, route) { return false; }
+        let Some(scroll) = self.backend_scroll.get(&(false, route.to_owned())) else { return false; };
+        let state = self.history_viewport.borrow();
+        state.input_enabled && state.measured.as_ref().is_some_and(|measured| {
+            measured.ready && measured.gesture == state.gesture && measured.matches_scroll(&scroll.handle)
+        })
     }
 
     /// Measured on a visible, unblocked Ready frame with at least one visible
@@ -1814,7 +1862,16 @@ impl ChatView {
 
     pub(super) fn drawer_has_room(space: StatusSpace) -> bool { space.detail > CAP_CLEARANCE }
 
-    pub(super) fn picker_has_room(space: StatusSpace) -> bool { space.picker_detail > CAP_CLEARANCE }
+    pub(super) fn picker_detail(spare: f32, window: &Window) -> f32 {
+        let detail = spare.clamp(0., 288.);
+        // The same inner clearance and layout prefix are used below. A
+        // clipped first card can still take input over its visible pixels.
+        if window.pixel_snap(px((detail - CAP_CLEARANCE).max(0.))).as_f32() > PickerSurface::first_control_top(window) {
+            detail
+        } else { 0. }
+    }
+
+    pub(super) fn picker_has_room(space: StatusSpace) -> bool { space.picker_detail > 0. }
 
     pub(super) fn status_action_fits(space: StatusSpace, action: StatusAction) -> bool {
         match action {
@@ -2409,7 +2466,7 @@ impl ChatView {
                 without_picker = SessionControls { can_model: false, can_think: false, ..controls.clone() };
                 &without_picker
             };
-            session_status_controls::row(controls, self.session_generation, &self.session_feedback,
+            session_status_controls::row(controls, &self.session_generation, &self.session_feedback,
                 !blocked && header_effects && owner.is_some() && gpui_base::active_focus_trap(window, cx).is_none(),
                 forced, immediate, &button, move |action, over, window, cx| {
                     if let Some(owner) = &owner {
@@ -2890,7 +2947,6 @@ impl BackendRowContent {
 
 struct BackendRowView {
     content: BackendRowContent,
-    body_role: MessageBodyRole,
     frame: ChatGlassFrame,
     forced: bool,
     animate: bool,
@@ -2915,7 +2971,7 @@ impl gpui::Render for BackendRowView {
             self.content.markdown.render(self.forced, self.animate, self.live, self.now, &self.receipts,
                 self.open_link.as_ref(), self.selection.as_ref(), self.content.index)
         };
-        message_body(self.content.index, self.body_role, body, &self.frame, self.forced, self.oneiron)
+        message_body(self.content.index, MessageBodyRole::Assistant, body, &self.frame, self.forced, self.oneiron)
     }
 }
 
@@ -2964,12 +3020,10 @@ impl BackendHistoryRows {
         let row = &self.rows[index];
         let unique_key = row.render_key.filter(|key| self.merge_index.unique(MergeRowKey::Message(*key)).is_some());
         let note = unique_key.and_then(|key| self.notes.get(&key));
-        let summary = note == Some(&BackendNote::Compaction);
-        let body_role = if summary { MessageBodyRole::ContextSummary } else { MessageBodyRole::Assistant };
         let animate = self.markdown_motion && self.ready && !self.blocked && !self.forced
             && window.is_visible() && window.is_window_active() && !cx.reduce_motion();
         let body = (|| {
-            if !row.user && !summary && row.text.is_empty() && (row.turn_time.is_some() || row.turn_files.is_some())
+            if !row.user && row.text.is_empty() && (row.turn_time.is_some() || row.turn_files.is_some())
             {
                 return div().into_any_element(); // Metadata-only fallback, no message bubble.
             }
@@ -2982,13 +3036,13 @@ impl BackendHistoryRows {
                 markdown.update(&row.text);
                 let body = if measure_only { markdown.measure(self.forced, false) }
                     else { markdown.render(self.forced, false, false, self.markdown_now, &self.markdown_receipts, None, None, index) };
-                return message_body(index, body_role, body, &self.frame, self.forced, self.oneiron).into_any_element();
+                return message_body(index, MessageBodyRole::Assistant, body, &self.frame, self.forced, self.oneiron).into_any_element();
             };
             // Live rows converge to SDK rows under the same private render key.
             // SDK identity never participates in the cache or Entity key.
-            let code_copy = !summary && self.code_copy_available();
+            let code_copy = self.code_copy_available();
             let measure_code_copy = measure_only.then_some(code_copy);
-            let selection = self.selection.as_ref().filter(|_| !measure_only && !summary).cloned();
+            let selection = self.selection.as_ref().filter(|_| !measure_only).cloned();
             let open_link: Option<MarkdownLinkAction> = self.links.as_ref().filter(|_| !row.user && !measure_only && code_copy)
                 .map(|scope| {
                     let (scope, rows, owner, document) = (scope.clone(), self.rows.clone(), self.link_owner.clone(), self.generation);
@@ -3002,7 +3056,6 @@ impl BackendHistoryRows {
             let entity = if let Some(entity) = previous.get(&key).cloned() {
                 entity.update(cx, |view, _| {
                     view.content.update(&self.rows, index);
-                    view.body_role = body_role;
                     // Frame owners/actions remain fresh even when immutable text
                     // is reused. Geometry and reveal receipts still run each frame.
                     view.frame = self.frame.clone();
@@ -3019,7 +3072,7 @@ impl BackendHistoryRows {
                 entity
             } else {
                 let entity = cx.new(|_| BackendRowView {
-                    content: BackendRowContent::new(self.rows.clone(), index), body_role, frame: self.frame.clone(), forced: self.forced,
+                    content: BackendRowContent::new(self.rows.clone(), index), frame: self.frame.clone(), forced: self.forced,
                     animate, live: row.latest_page && row.sdk_id.is_none(), now: self.markdown_now,
                     receipts: self.markdown_receipts.clone(), open_link, measure_code_copy, selection, oneiron: self.oneiron,
                 });
@@ -3440,7 +3493,7 @@ impl BackendHistoryRows {
                         anchor, clip.top() - rows_at.project_top(px(0.)), rows_at.visible_range(clip), layouts.width));
                 }
                 state.measured = Some(HistoryGeometry {
-                    ready: self.ready,
+                    ready: self.ready, gesture,
                     viewport, offset, top, bottom, max_y, merge_rows,
                     reading: (self.ready && any_visible).then_some(HistoryReadingMeasurement {
                         anchor, at_bottom: history_edge_at(offset.y, max_y, HistoryEdge::Bottom),
@@ -3956,17 +4009,15 @@ fn message(index: usize, user: bool, text: impl Into<SharedString>, frame: &Chat
 }
 
 #[derive(Clone, Copy)]
-enum MessageBodyRole { User, Assistant, ContextSummary }
+enum MessageBodyRole { User, Assistant }
 
 fn message_body(index: usize, role: MessageBodyRole, body: impl IntoElement, frame: &ChatGlassFrame, forced: bool, oneiron: bool) -> Div {
     let user = matches!(role, MessageBodyRole::User);
-    let summary = matches!(role, MessageBodyRole::ContextSummary);
     let (id, label) = match role {
         MessageBodyRole::User => ("chat-user-message", "用户"),
         MessageBodyRole::Assistant => ("chat-assistant-message", "助手"),
-        MessageBodyRole::ContextSummary => ("chat-context-summary", "上下文摘要"),
     };
-    let avatar = (forced && !oneiron && !summary).then(|| div().size(px(40.)).flex_none().rounded_full().border_1()
+    let avatar = (forced && !oneiron).then(|| div().size(px(40.)).flex_none().rounded_full().border_1()
         .border_color(rgb(0xffffff)).bg(rgb(0x000000))
         .flex().items_center().justify_center().text_size(px(15.))
         .text_color(rgb(0xffffff)).child(if user { "用户" } else { "AI" }));
@@ -3979,10 +4030,9 @@ fn message_body(index: usize, role: MessageBodyRole, body: impl IntoElement, fra
         .px(px(if oneiron { 24. } else { 18. })).py(px(if oneiron { 18. } else { 13. }))
         .text_size(px(if oneiron { 20. } else { 19. })).line_height(px(if oneiron { 34. } else { 31. }))
         .text_color(ink(forced, if oneiron { 0xf2e8dc } else { FOREGROUND }))
-        .when(oneiron || summary, |d| d.flex().flex_col())
+        .when(oneiron, |d| d.flex().flex_col())
         .when(forced, |d| d.bg(rgb(0x000000)).border_1().border_color(rgb(0xffffff)))
         .child(frame.surface(bubble_corner))
-        .when(summary, |d| d.child(div().text_sm().text_color(ink(forced, MUTED)).child(label)))
         .child(body);
     let row = div().w_full().min_w_0().flex().items_start().gap(px(10.)).overflow_x_hidden();
     if user { row.justify_end().child(bubble).children(avatar) }
@@ -4279,14 +4329,14 @@ mod tests {
         assert!(!chat.set_session_controls("b", controls.clone()));
         assert!(chat.set_session_controls("a", controls.clone()));
         assert!(!chat.set_session_controls("a", controls.clone()));
-        let first = chat.session_generation;
+        let first = chat.session_generation[SessionControl::Model.index()];
         assert_eq!(chat.session_request(SessionControl::Model, first), Some(SessionControlRequest {
             route: "a".to_owned(), control: SessionControl::Model, mode: None, yolo: None, revision: 7,
         }));
         assert!(chat.session_request(SessionControl::Plan, first).is_none());
         assert!(chat.set_session_controls("a", SessionControls { revision: 8, ..controls.clone() }));
         assert!(chat.session_request(SessionControl::Model, first).is_none());
-        let second = chat.session_generation;
+        let second = chat.session_generation[SessionControl::Model.index()];
         chat.set_route(true, "a");
         assert!(!chat.set_session_controls("a", controls.clone()));
         chat.set_route(false, "a");
@@ -4434,8 +4484,9 @@ mod tests {
         let handle = scroll.handle.clone();
         handle.set_offset(gpui::point(px(0.), px(-79.)));
         chat.backend_scroll.insert((false, "a".into()), scroll);
+        let gesture = chat.history_reading_gesture("a").unwrap();
         chat.history_viewport.borrow_mut().measured = Some(HistoryGeometry {
-            ready: true,
+            ready: true, gesture,
             viewport: handle.bounds(), offset: handle.offset(),
             top: Some(("sdk-a".into(), px(-21.5))), bottom: None,
             max_y: handle.max_offset().y, reading: None, merge_rows: Vec::new(),
@@ -4504,7 +4555,7 @@ mod tests {
             let mut state = chat.history_viewport.borrow_mut();
             state.input_enabled = true;
             state.measured = Some(HistoryGeometry {
-                ready: true,
+                ready: true, gesture,
                 viewport: handle.bounds(), offset: handle.offset(), max_y: handle.max_offset().y,
                 top: None, bottom: None,
                 merge_rows: vec![(MergeRowKey::Message(1), px(-12.)), (MergeRowKey::Message(2), px(40.))],
@@ -4589,7 +4640,7 @@ mod tests {
         let handle = ScrollHandle::new();
         let mut view = HistoryViewport { input_enabled: true, selection: Some(7), ..Default::default() };
         let ready_frame = || HistoryGeometry {
-            ready: true,
+            ready: true, gesture: Default::default(),
             viewport: handle.bounds(), offset: handle.offset(), max_y: handle.max_offset().y,
             top: Some(("sdk-top".into(), px(12.))), bottom: Some(("sdk-bottom".into(), px(20.))),
             reading: Some(HistoryReadingMeasurement { anchor: None, at_bottom: true, following: false,
@@ -4626,7 +4677,7 @@ mod tests {
         assert!(view.edge_armed);
         assert!(view.edge_input.is_none());
         view.measured = Some(HistoryGeometry {
-            ready: true,
+            ready: true, gesture: view.gesture,
             viewport: handle.bounds(), offset: handle.offset(), max_y: handle.max_offset().y,
             top: Some(("sdk-top".into(), px(12.))), bottom: Some(("sdk-bottom".into(), px(20.))),
             reading: Some(HistoryReadingMeasurement { anchor: None, at_bottom: true, following: false,
@@ -4650,7 +4701,7 @@ mod tests {
         let handle = ScrollHandle::new();
         let mut view = HistoryViewport { input_enabled: true, selection: Some(7), ..Default::default() };
         view.measured = Some(HistoryGeometry {
-            ready: true,
+            ready: true, gesture: view.gesture,
             viewport: handle.bounds(), offset: handle.offset(), max_y: handle.max_offset().y,
             top: None, bottom: None, merge_rows: Vec::new(), reading: None,
         });
@@ -4832,52 +4883,6 @@ mod tests {
         });
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn context_summary_body_uses_markdown_layout_without_assistant_actions() {
-        use gpui::{AppContext, WindowBounds, WindowOptions, bounds, point, size};
-
-        struct Probe(ChatFrameState);
-        impl gpui::Render for Probe {
-            fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-                let row = |key, text| BackendRow { render_key: Some(key), latest_page: true,
-                    sdk_id: Some(format!("summary-{key}")), user: false, text, message_time: None, turn_time: None,
-                    turn_files: None, user_images: None, tool_group: None, reasoning_summary: None };
-                let mut history = history_scroll_bench::fixture(Rc::new(vec![row(1, String::new()),
-                    row(2, "**Context from SDK**\n\n```txt\nfirst line\nsecond line\n```".into())]));
-                history.notes = Rc::new(HashMap::from([(1, BackendNote::Compaction), (2, BackendNote::Compaction)]));
-                history.links = Some(Rc::new(MarkdownLinkScope { epoch: 1, history_revision: None, branch_leaf: None,
-                    selection: crate::backend_chat::Selection { route: "fixture".into(), revision: 1,
-                        target: pion_native_dev::conversation_state::ConversationTarget {
-                            cwd: "/fixture".into(), session_path: None, session_id: None,
-                        } } }));
-                assert!(history.code_copy_available());
-                let empty = history.render_row(0, false, window, cx);
-                let marked = history.render_row(1, false, window, cx);
-                {
-                    let entities = history.entities.borrow();
-                    let view = entities[&2].read(cx);
-                    assert!(matches!(view.body_role, MessageBodyRole::ContextSummary));
-                    assert!(view.open_link.is_none());
-                }
-                history.frame.finish(div().size_full().flex().flex_col().child(empty).child(marked), self.0.clone())
-            }
-        }
-
-        gpui_platform::headless().run(|cx| {
-            gpui_base::init(cx);
-            let snapshot = ChatFrameState::default();
-            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds(
-                point(px(0.), px(0.)), size(px(540.), px(420.)),
-            ))), ..Default::default() };
-            let _window = cx.open_window(options, |_, cx| cx.new(|_| Probe(snapshot.clone()))).unwrap();
-            let geometry = snapshot.borrow();
-            let [empty, body] = geometry.glass.as_slice() else { panic!("expected two measured summary bubbles"); };
-            assert!(body.surface.height > empty.surface.height + 60.);
-            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
-        });
-    }
-
     #[test]
     fn inline_status_gutter_clears_the_shared_cap_including_its_forced_border() {
         for header in [HEADER_HEIGHT, COMPACT_HEADER_HEIGHT] {
@@ -5006,8 +5011,8 @@ mod tests {
             .split("fn status_copy(").next().unwrap();
         assert!(source.contains(".role(gpui::Role::Group).aria_label(label)"));
         assert!(source.contains("MessageBodyRole::Assistant => (\"chat-assistant-message\", \"助手\")"));
-        assert!(source.contains("let avatar = (forced && !oneiron && !summary).then("));
-        assert!(source.contains(".when(summary, |d| d.child("));
+        assert!(source.contains("let avatar = (forced && !oneiron).then("));
+        assert!(!source.contains("ContextSummary"));
         assert!(!source.contains("\"你\""));
         assert_eq!(source.matches("\"助手\"").count(), 1);
     }

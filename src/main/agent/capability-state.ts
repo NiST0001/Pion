@@ -78,7 +78,8 @@ export function capabilityBackendIdle(backend: BackendRecord): boolean {
     && !backend.historyMutation && !backend.historyStopFailed && !backend.sessionExportPending
     && !backend.activeRunId && !backend.localQueueDispatching && !backend.localQueueDispatchPromise
     && !backend.promptDispatch && !backend.steeringDispatchPromises?.size && !backend.controlDispatchPromises?.size
-    && !backend.runCompletionPromise && !backend.checkpointCreatePromise && !backend.checkpointRefreshPromise
+    && !backend.modelControlPromises?.size && !backend.runCompletionPromise
+    && !backend.checkpointCreatePromise && !backend.checkpointRefreshPromise
     && !backend.subagentsModePending && !backend.capability?.runPending
     && !backend.rawQueue?.steering.length && !backend.rawQueue?.followUp.length
 }

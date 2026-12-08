@@ -22,30 +22,28 @@ fn picker_navigation(control: SessionControl) -> CommandNavigation {
 }
 
 impl Workspace {
-    fn status_selection(&self, route: &str, cx: &App) -> Option<&Selection> {
-        self.model_read_context_selection(cx).filter(|selection| {
+    fn status_selection(&self, route: &str) -> Option<&Selection> {
+        self.model_selection().filter(|selection| {
             selection.route == route && selection.revision == self.chat.selection_revision()
-                && !self.slash_modes.busy() && !self.workbench_preclose_pending()
-                && !self.rewind_holds_selection() && self.removed.is_none()
-                && !self.chat.current_queue_edit_pending()
         })
     }
 
     fn status_picker_admission(&self, selection: &Selection, navigation: &CommandNavigation) -> Option<PickerAdmission> {
-        if self.model_scope.as_ref() == Some(selection) && self.models.can_reuse_picker(selection, navigation) {
+        if self.model_scope.as_ref() == Some(selection)
+            && self.models.can_reuse_picker(selection, navigation) {
             // Reopen the same page without reading or interrupting its flight.
             Some(PickerAdmission::Reuse)
-        } else if !self.models.pending() && (matches!(navigation, CommandNavigation::Model { .. })
-            || self.can_choose_thinking(selection)) {
+        } else if matches!(navigation, CommandNavigation::Model { .. }) || self.can_choose_thinking(selection) {
             Some(PickerAdmission::Open)
         } else { None }
     }
 
     pub(super) fn status_control_admission(&self, route: &str, freeze_draft: bool, cx: &App) -> (bool, bool, bool, bool) {
-        let Some(selection) = self.status_selection(route, cx).filter(|_| !freeze_draft) else {
+        let Some(selection) = self.status_selection(route) else {
             return (false, false, false, false);
         };
-        let can_mode = !self.models.pending() && self.chat.status_can_mode()
+        let can_mode = !freeze_draft && self.mode_action_selection(cx) == Some(selection)
+            && !self.models.pending() && self.chat.status_can_mode()
             && (selection.target.session_path.is_none() || self.slash_idle_saved_session(selection, cx));
         let can_model = self.status_picker_admission(selection, &picker_navigation(SessionControl::Model)).is_some();
         let can_think = self.status_picker_admission(selection, &picker_navigation(SessionControl::Thinking)).is_some();
@@ -63,7 +61,7 @@ impl Workspace {
     fn handle_session_control(&mut self, request: &SessionControlRequest, content: &Entity<MainView>,
         window: &mut Window, cx: &mut App,
     ) {
-        let Some(selection) = self.status_selection(&request.route, cx).filter(|selection| {
+        let Some(selection) = self.status_selection(&request.route).filter(|selection| {
             selection.revision == request.revision
                 && content.read(cx).active_backend_media_route(cx) == Some(selection.route.as_str())
         }).cloned() else { return; };
@@ -72,7 +70,8 @@ impl Workspace {
             SessionControl::Yolo => {
                 let Some(mode) = request.mode.filter(|mode| self.chat.current_mode() == Some(*mode)) else { return; };
                 let Some(enabled) = yolo_target(request.yolo, self.chat.current_yolo()) else { return; };
-                if self.models.pending() || !self.chat.status_can_mode() || !self.slash_idle_saved_session(&selection, cx)
+                if self.mode_action_selection(cx) != Some(&selection) || self.models.pending()
+                    || !self.chat.status_can_mode() || !self.slash_idle_saved_session(&selection, cx)
                     || content.update(cx, |view, cx| view.navigation_blocked(window, cx, true)) { return; }
                 self.retire_command_display();
                 self.retire_inline_references(cx);
@@ -82,7 +81,8 @@ impl Workspace {
             SessionControl::Build | SessionControl::Plan => {
                 let target = if request.control == SessionControl::Plan { ConversationMode::Plan } else { ConversationMode::Build };
                 let current = self.chat.current_mode();
-                if self.models.pending() || !self.chat.status_can_mode() || !mode_change(request.mode, current, target) { return; }
+                if self.mode_action_selection(cx) != Some(&selection) || self.models.pending()
+                    || !self.chat.status_can_mode() || !mode_change(request.mode, current, target) { return; }
                 let live = if selection.target.session_path.is_some() {
                     let Some(current) = current.filter(|_| self.slash_idle_saved_session(&selection, cx)) else { return; };
                     Some(current)
@@ -110,10 +110,9 @@ impl Workspace {
             }
             return;
         }
-        self.retire_command_display();
+        self.retire_other_command_display();
         self.retire_inline_references(cx);
-        // The shared picker admits this explicit start/resume intent without
-        // submitting editor input; cold reads alone keep their existing lifecycle.
+        // Existing runtime metadata or the cold directory supplies the picker.
         self.command_notice = self.open_picker(navigation, &selection.route, content, cx).err().map(str::to_owned);
         self.dirty = true;
     }

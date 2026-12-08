@@ -46,7 +46,7 @@ impl Flight {
             probe.waker.clone().expect("held request's polling waker")
         };
         waker.wake();
-        assert!(receive.recv_timeout(WAIT).expect("cancelled worker must still await original page"));
+        assert!(receive.recv_timeout(WAIT).expect("worker must still await original G1 receipt"));
         assert_eq!(self.finished.try_recv(), Err(mpsc::TryRecvError::Empty));
     }
     fn finish(self) {
@@ -58,7 +58,7 @@ fn fixture(case: &str, run: impl FnOnce(&mut BackendChat, &mpsc::Receiver<Flight
     let node = PathBuf::from(std::env::var_os("PION_WIRE_TEST_NODE").expect("explicit Node"));
     let parent = PathBuf::from(std::env::var_os("PION_HISTORY_TRANSPORT_TEST_ROOT").expect("fresh fixture base"));
     assert!(node.is_absolute() && parent.is_absolute());
-    // Separate cases support running all three in one test binary invocation.
+    // Separate cases support running the fixtures in one test binary invocation.
     // Refuse pre-existing per-case paths, never replace an existing fixture.
     match fs::create_dir(&parent) {
         Ok(()) => (),
@@ -168,9 +168,34 @@ fn preview(chat: &mut BackendChat, root: &Path) -> u64 {
     assert_eq!((view.source_revision(), view.source_total()), (Some("a-frozen"), Some(5)));
     assert!(view.completed_read_ticket().is_none() && view.index().is_none());
     assert_eq!(view.physical_position(TAIL), None);
-    // A real request has reached the peer, which withholds that exact ID.
-    until("peer holds G1 id 2", || fs::read_to_string(root.join("held")).ok().filter(|id| id == "2"));
+    // A real index request has reached the peer, which withholds that exact ID.
+    until("peer holds first index G1 id 2", || fs::read_to_string(root.join("held-index")).ok().filter(|id| id == "2"));
     view.render_key(&EntryId::Sdk(TAIL.into())).unwrap()
+}
+
+const EXPECTED: [(&str, u64); 5] = [("sdk-first", 0), ("sdk-second", 1), ("sdk-third", 2), ("sdk-fourth", 3), (TAIL, 4)];
+
+fn assert_index(view: &HistoryLive) {
+    let index = view.index().unwrap();
+    assert_eq!((view.index_ticket(), view.retained_index_ticket()), (Some(101), Some(101)));
+    assert_eq!((index.source_revision.as_str(), index.total, index.leaf_id.as_deref()), ("a-frozen", 5, Some(TAIL)));
+    assert!(index.landmarks.iter().map(|row| (row.entry_id.as_str(), row.entry_index)).eq(EXPECTED));
+}
+
+fn early_index(chat: &mut BackendChat, root: &Path, key: u64) {
+    let revision = chat.history().unwrap().display_revision();
+    until("peer holds first full chunk G1 id 4", || fs::read_to_string(root.join("held-body")).ok().filter(|id| id == "4"));
+    assert!(matches!(until("early index publication", || chat.advance_history_load()), BackendEvent::Changed));
+    assert_eq!(chat.history_read_roots(), [(101, false)]);
+    let view = chat.history().unwrap();
+    assert!(view.has_early_index() && view.is_context_preview() && view.pending() && !view.loaded() && !view.has_complete_cache());
+    assert_eq!(view.entries().iter().map(|row| &row.id).collect::<Vec<_>>(), [&EntryId::Sdk(TAIL.into())]);
+    assert_eq!((view.render_key(&EntryId::Sdk(TAIL.into())), view.display_revision()), (Some(key), revision));
+    assert!(view.completed_read_ticket().is_none() && view.image_page_ticket().is_none());
+    assert_eq!(view.physical_position(TAIL), None);
+    assert_index(view);
+    // The rail already covers user IDs that are not yet present in Context.
+    assert!(!view.context_user_anchor("sdk-first"));
 }
 
 fn finished(chat: &mut BackendChat, root: u64, accepted: bool, current: bool) {
@@ -181,14 +206,20 @@ fn finished(chat: &mut BackendChat, root: u64, accepted: bool, current: bool) {
 
 #[test]
 #[ignore = "requires PION_WIRE_TEST_NODE and fresh PION_HISTORY_TRANSPORT_TEST_ROOT"]
-fn context_then_full_drains_without_ui_owner_polling() {
+fn context_then_complete_rail_then_full_drains_without_ui_owner_polling() {
     fixture("full", |chat, flights, root| {
         let flight = start(chat, flights, 1, 101);
         let key = preview(chat, root);
-        fs::write(root.join("release"), []).unwrap();
-        // No owner.poll() or advance_history_load() between Context and Done.
-        // The peer requires three serialized private continuations and never
-        // depends on a window timer or wake hint to admit those pages.
+        fs::write(root.join("release-index"), []).unwrap();
+        until("peer holds second index G1 id 3", || fs::read_to_string(root.join("held-index-next")).ok().filter(|id| id == "3"));
+        assert!(chat.advance_history_load().is_none());
+        assert!(chat.history().unwrap().index().is_none(), "partial index must stay private");
+        fs::write(root.join("release-index-next"), []).unwrap();
+        early_index(chat, root, key);
+        flight.assert_pending();
+        let early = chat.history().unwrap().index().unwrap().landmarks.clone();
+        fs::write(root.join("release-body"), []).unwrap();
+        // The three private body continuations drain without a UI polling baton.
         flight.finish();
         assert!(chat.history().unwrap().is_context_preview());
         finished(chat, 101, true, true);
@@ -197,12 +228,12 @@ fn context_then_full_drains_without_ui_owner_polling() {
         assert_eq!((full.completed_read_ticket(), full.index_ticket(), full.transport_ticket()), (Some(101), Some(101), 104));
         assert_eq!((full.source_revision(), full.source_total()), (Some("a-frozen"), Some(5)));
         assert_eq!(full.render_key(&EntryId::Sdk(TAIL.into())), Some(key));
-        let expected = [("sdk-first", 0), ("sdk-second", 1), ("sdk-third", 2), ("sdk-fourth", 3), (TAIL, 4)];
         assert!(full.entries().iter().map(|row| row.id.clone())
-            .eq(expected.map(|(id, _)| EntryId::Sdk(id.into()))));
-        let index = full.index().unwrap();
-        assert_eq!((index.source_revision.as_str(), index.total), ("a-frozen", 5));
-        assert!(index.landmarks.iter().map(|row| (row.entry_id.as_str(), row.entry_index)).eq(expected));
+            .eq(EXPECTED.map(|(id, _)| EntryId::Sdk(id.into()))));
+        assert!(!full.has_early_index());
+        assert_eq!(full.physical_position(TAIL), Some(4));
+        assert_index(full);
+        assert!(!Arc::ptr_eq(&early, &full.index().unwrap().landmarks), "final branch index replaces the early projection");
     });
 }
 
@@ -213,15 +244,14 @@ fn cancelled_history_drains_held_reply_without_dispatch_or_cross_scope_adoption(
         let a = start(chat, flights, 1, 101);
         preview(chat, root);
         select(chat, "b");
-        // B's root ticket equals A's private projection ticket; their actual
-        // G1 IDs (3 and 2) and their exact scopes remain distinct.
+        // B's root G1 ID 3 completes before A's held index G1 ID 2.
         start(chat, flights, 3, 102).finish();
         finished(chat, 102, true, true);
         assert_eq!(chat.history_read_roots(), [(101, false)]);
         a.assert_pending();
         assert!(chat.advance_history_load().is_none());
-        fs::write(root.join("release"), []).unwrap();
-        a.finish(); // Test peer returns A's original nonterminal page here.
+        fs::write(root.join("release-index"), []).unwrap();
+        a.finish(); // A's original nonterminal index receipt must not start a new page.
         finished(chat, 101, false, false);
         let b = chat.history().unwrap();
         assert_eq!(b.target().session_id, "b");
@@ -236,24 +266,49 @@ fn failed_full_history_preserves_context_until_explicit_retry() {
     fixture("retry", |chat, flights, root| {
         let flight = start(chat, flights, 1, 101);
         let key = preview(chat, root);
-        fs::write(root.join("release"), []).unwrap();
+        fs::write(root.join("release-index"), []).unwrap();
+        early_index(chat, root, key);
+        fs::write(root.join("release-body"), []).unwrap();
         flight.finish();
         finished(chat, 101, false, true);
         let view = chat.history().unwrap();
         assert_eq!(view.error(), Some("history read failed"));
-        assert!(view.is_context_preview() && !view.pending() && view.completed_read_ticket().is_none() && view.index().is_none());
+        assert!(view.is_context_preview() && !view.pending() && view.completed_read_ticket().is_none());
+        assert!(view.has_early_index());
+        assert_index(view);
         assert_eq!((view.source_revision(), view.source_total(), view.render_key(&EntryId::Sdk(TAIL.into()))),
             (Some("a-frozen"), Some(5), Some(key)));
         chat.start_initial_history();
         assert!(chat.advance_history_load().is_none() && chat.history_read_roots().is_empty());
         assert_eq!(chat.tickets.get(), 103);
         fs::write(root.join("retry"), []).unwrap();
-        start(chat, flights, 4, 104).finish();
+        start(chat, flights, 6, 104).finish();
         finished(chat, 104, true, true);
         let full = chat.history().unwrap();
         assert!(full.loaded() && !full.is_context_preview() && full.error().is_none());
         assert_eq!((full.completed_read_ticket(), full.index_ticket(), full.source_revision()), (Some(104), Some(104), Some("a-retry")));
         assert_eq!(full.render_key(&EntryId::Sdk(TAIL.into())), Some(key));
+    });
+}
+
+#[test]
+#[ignore = "requires PION_WIRE_TEST_NODE and fresh PION_HISTORY_TRANSPORT_TEST_ROOT"]
+fn malformed_terminal_index_page_leaves_context_and_full_body_read_intact() {
+    fixture("index-error", |chat, flights, root| {
+        let flight = start(chat, flights, 1, 101);
+        let key = preview(chat, root);
+        fs::write(root.join("release-index"), []).unwrap();
+        until("body continues after index failure", || fs::read_to_string(root.join("held-body")).ok().filter(|id| id == "4"));
+        assert!(chat.advance_history_load().is_none());
+        let view = chat.history().unwrap();
+        assert!(view.index().is_none() && view.error().is_none() && view.is_context_preview() && !view.loaded());
+        fs::write(root.join("release-body"), []).unwrap();
+        flight.finish();
+        finished(chat, 101, true, true);
+        let full = chat.history().unwrap();
+        assert!(full.loaded() && full.error().is_none());
+        assert_eq!(full.render_key(&EntryId::Sdk(TAIL.into())), Some(key));
+        assert_index(full);
     });
 }
 
@@ -289,6 +344,19 @@ function page(request, sourceRevision, offset, next, {context = false, fresh = f
     page: {entries: rows, toolResults: [], start: offset, end: context ? rows.length : next,
       total: context ? rows.length : ids.length, leafId: ids.at(-1), mode: 'build'}};
 }
+function index(request, malformed = false) {
+  const start = request.params.cursor;
+  const end = start === 0 ? 2 : idsA.length;
+  return {target: request.params.target, sourceRevision: malformed ? 'foreign-source' : 'a-frozen',
+    index: {sessionPath: request.params.target.sessionPath, totalEntries: idsA.length, leafId: idsA.at(-1),
+      landmarks: idsA.slice(start, end).map((entryId, i) => ({entryId, entryIndex: start + i, ordinal: start + i + 1,
+        snippet: 'same fixture text'}))}, indexPage: {start, end, total: idsA.length}};
+}
+function hold(request, marker, gate, value) {
+  assert.equal(held, undefined);
+  held = {request, gate, value};
+  fs.writeFileSync(local(marker), String(request.id), {flag: 'wx'});
+}
 function receive(request) {
   switch (request.kind) {
     case 'desktop-hello':
@@ -298,53 +366,60 @@ function receive(request) {
       send({kind: 'ready', agentEnabled: false, readOnly: true}); return;
     case 'shutdown':
       assert.equal(pending.size, 0);
-      assert.equal(count, scenario === 'cancel' ? 3 : 4);
-      assert(fs.existsSync(local('release')));
+      assert.equal(count, scenario === 'cancel' ? 3 : 6);
+      assert(fs.existsSync(local('release-index')));
       stopped = true;
       send({kind: 'stopped'});
       return;
   }
   assert.equal(request.kind, 'request');
-  assert.equal(request.method, 'session.history.page'); // Any business replay fails, too.
   assert.equal(request.id, ++count); // Real G1 ID, never a projection ticket.
   const b = scenario === 'cancel' && count === 3;
-  const fullError = scenario === 'retry' && count === 3;
-  const retry = scenario === 'retry' && count === 4;
+  const indexPage = count === 2 || count === 3 && !b;
+  assert.equal(request.method, indexPage ? 'session.history.index' : 'session.history.page');
+  const fullError = scenario === 'retry' && count === 5;
+  const retry = scenario === 'retry' && count === 6;
   const id = b ? 'b' : 'a';
   assert(!pending.has(id), 'overlapping history RPC for this root');
   pending.set(id, request.id);
   const p = request.params;
   assert.deepEqual(p.target, {cwd: root, sessionPath: local(id + '.jsonl'), sessionId: id, selectionRevision: b ? 2 : 1});
+  if (indexPage) {
+    assert.deepEqual(p, {target: p.target, sourceRevision: 'a-frozen', snapshotId: snapshot,
+      cursor: count === 2 ? 0 : 2, limit: 4096});
+    if (count === 2) hold(request, 'held-index', 'release-index', index(request));
+    else if (scenario === 'full') hold(request, 'held-index-next', 'release-index-next', index(request));
+    else reply(request, index(request, scenario === 'index-error'));
+    return;
+  }
   assert.equal(p.before, null);
   assert.equal(p.limit, null);
   assert.equal(p.context, count === 1 || b ? true : undefined);
-  const continuation = count === 2 || fullError || scenario === 'full' && count > 2;
+  const continuation = !b && count >= 4 && !retry;
   assert.equal(p.sourceRevision, continuation ? 'a-frozen' : null);
   assert.deepEqual(p.transfer, {snapshotId: continuation ? snapshot : null,
-    offset: continuation ? 2 * (count - 2) : 0, baseRevision: null});
+    offset: continuation ? 2 * (count - 4) : 0, baseRevision: null});
   if (count === 1) reply(request, page(request, 'a-frozen', 0, 0, {context: true}));
-  else if (count === 2) {
-    held = request;
-    fs.writeFileSync(local('held'), String(request.id), {flag: 'wx'});
-  } else if (b) {
-    assert.equal(held.id, 2);
+  else if (b) {
+    assert.equal(held.request.id, 2);
     reply(request, page(request, 'b-frozen', 0, 1, {fresh: true, ids: ['sdk-b']}));
+  } else if (count === 4 && scenario !== 'cancel') {
+    hold(request, 'held-body', 'release-body', page(request, 'a-frozen', 0, 2));
   } else if (fullError) {
     reply(request, null);
   } else if (retry) {
     assert.equal(held, undefined);
     assert(fs.existsSync(local('retry')), 'history retried before explicit action');
     reply(request, page(request, 'a-retry', 0, 5, {fresh: true}));
-  } else if (scenario === 'full' && (count === 3 || count === 4)) {
-    const from = p.transfer.offset;
-    reply(request, page(request, 'a-frozen', from, count === 3 ? 4 : 5));
+  } else if (['full', 'index-error'].includes(scenario) && (count === 5 || count === 6)) {
+    reply(request, page(request, 'a-frozen', p.transfer.offset, count === 5 ? 4 : 5));
   } else assert.fail('unexpected history replay or continuation');
 }
 const gates = setInterval(() => {
-  if (!held || !fs.existsSync(local('release'))) return;
-  const original = held;
+  if (!held || !fs.existsSync(local(held.gate))) return;
+  const {request, value} = held;
   held = undefined;
-  reply(original, page(original, 'a-frozen', 0, 2));
+  reply(request, value);
 }, 2);
 process.stdin.on('data', data => {
   buffer = Buffer.concat([buffer, data]);

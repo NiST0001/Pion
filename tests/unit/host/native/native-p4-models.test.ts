@@ -51,7 +51,11 @@ describe('native P4 models explicit existing-service domain', () => {
     const applied = await h.run('setModel', { backendId: h.lease.backendId, ...h.identity }) as NativeP4ModelsSnapshot
     expect(applied.selected).toEqual(h.identity)
     expect(h.lease.setModel).toHaveBeenCalledExactlyOnceWith(h.identity)
-    await expect(h.run('setModel', { backendId: h.lease.backendId, ...h.identity, id: 'retired' })).rejects.toThrow('unavailable')
+    const error = new Error('SDK model unavailable')
+    vi.mocked(h.lease.setModel).mockRejectedValueOnce(error)
+    await expect(h.run('setModel', { backendId: h.lease.backendId, ...h.identity, id: 'retired' })).rejects.toBe(error)
+    expect(h.lease.setModel).toHaveBeenLastCalledWith({ ...h.identity, id: 'retired' })
+    expect(h.lease.read).toHaveBeenCalledTimes(2) // Initial snapshot and successful setter only.
   })
   it.each(['catalog', 'runtime'] as const)('saves exact defaults from the healthy source when %s metadata fails', async failed => {
     const h = harness()
@@ -253,6 +257,24 @@ describe('native P4 models explicit existing-service domain', () => {
     for (const ids of received) expect(ids).toEqual(models.map(row => row.id))
   })
 
+  it('decorates cold cards with the existing provider visibility while retaining the complete catalogue', async () => {
+    const h = harness()
+    vi.mocked(h.ports.captureExisting).mockReturnValue(null)
+    vi.mocked(h.ports.readSubagentModels).mockResolvedValue([])
+    const models = ['enabled', 'hidden'].map(provider => ({ provider, id: 'cold', name: 'Cold model', transport: 'api', api: 'api',
+      reasoning: true, contextWindow: 32000, maxTokens: 4096, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }))
+    h.ports.readCatalog = vi.fn().mockResolvedValue({ source: 'fixed-sdk-builtin-and-models-json', providers: [], models })
+    h.ports.filterVisibleModels = vi.fn(async (rows: NativeP4ModelOption[]) => rows.filter(row => row.provider === 'enabled'))
+    const value = await h.run('snapshot') as NativeP4ModelsSnapshot
+    expect(value).toMatchObject({ availability: 'unavailable', backendId: null, models: [], selected: null,
+      thinking: null, thinkingLevels: [], catalog: { models: [{ provider: 'enabled', visible: true }, { provider: 'hidden', visible: false }] } })
+    expect(nativeDisplayPayload(value)).toEqual(value)
+    expect(value.subagentModels).toEqual(models.map(({ provider, id }) => ({ provider, id })))
+    expect(models.every(model => !Object.hasOwn(model, 'visible'))).toBe(true)
+    expect(h.lease.read).not.toHaveBeenCalled()
+    expect(h.lease.setModel).not.toHaveBeenCalled()
+    expect(h.ports.filterVisibleModels).toHaveBeenCalledTimes(1)
+  })
   it('pages 4096 cold models through the unchanged G1 projection without truncation or runtime access', async () => {
     const h = harness()
     vi.mocked(h.ports.captureExisting).mockReturnValue(null)
@@ -397,8 +419,14 @@ describe('native P4 models explicit existing-service domain', () => {
     const args = { snapshotId: first.pagination.snapshotId, provider: null, providerOffset: 0, modelOffset: 2,
       backendId: 'backend-a', kind: 'models', arg: 'provider-a/family/model' }
     expect(first.models.map(model => model.id)).not.toContain('family/model')
+    const choice = { ...h.identity, id: 'family/model' }
+    const steps: string[] = []
+    vi.mocked(h.lease.read).mockImplementation(async () => { steps.push('read'); return h.metadata })
+    vi.mocked(h.lease.setModel).mockImplementation(async selected => { steps.push('set'); h.metadata.selected = selected })
     const result = await h.run('resolveCommand', args) as NativeP4ModelsSnapshot
-    expect(h.lease.setModel).toHaveBeenCalledExactlyOnceWith({ ...h.identity, id: 'family/model' })
+    expect(steps).toEqual(['read', 'set', 'read'])
+    expect(h.lease.setModel).toHaveBeenCalledExactlyOnceWith(choice)
+    expect(result.selected).toEqual(choice)
     expect(result.pagination).toMatchObject({ modelOffset: 2, providerOffset: 0, provider: null })
     expect(h.lease.setThinking).not.toHaveBeenCalled()
     expect(h.ports.setSubagentSettings).not.toHaveBeenCalled()
@@ -478,18 +506,17 @@ describe('native P4 models explicit existing-service domain', () => {
     await expect(h.run('resolveCommand', { ...args, snapshotId: fresh.pagination.snapshotId })).rejects.toThrow('unavailable')
     expect(h.lease.setThinking).toHaveBeenCalledTimes(1)
   })
-  it('retains the original page when a thinking readback does not confirm the requested level', async () => {
+  it('lets the SDK clamp thinking and publishes its actual level from a single post-setter read', async () => {
     const h = harness()
-    const before = await h.run('snapshot') as NativeP4ModelsSnapshot
     expect(() => parseNativeP4ModelsArgs('setThinking', { backendId: h.lease.backendId, level: -1 })).toThrow()
-    vi.mocked(h.lease.read).mockResolvedValueOnce({ ...h.metadata, thinkingLevels: undefined as never })
-    await expect(h.run('setThinking', { backendId: h.lease.backendId, level: 'high' })).rejects.toThrow('unavailable')
-    expect(h.lease.setThinking).not.toHaveBeenCalled()
-    // The setter settles but the live client still reports "off".
-    await expect(h.run('setThinking', { backendId: h.lease.backendId, level: 'high' })).rejects.toThrow('receipt mismatch')
-    const { snapshotId, provider, providerOffset, modelOffset } = before.pagination
-    await expect(h.run('pageSnapshot', { snapshotId, provider, providerOffset, modelOffset })).resolves.toEqual(before)
-    expect(h.lease.setThinking).toHaveBeenCalledExactlyOnceWith('high')
+    vi.mocked(h.lease.setThinking).mockImplementationOnce(async () => {
+      expect(h.lease.read).not.toHaveBeenCalled()
+      h.metadata.thinking = 'high'
+    })
+    await expect(h.run('setThinking', { backendId: h.lease.backendId, level: 'xhigh' }))
+      .resolves.toMatchObject({ backendId: h.lease.backendId, thinking: 'high', thinkingLevels: ['off', 'high'] })
+    expect(h.lease.setThinking).toHaveBeenCalledExactlyOnceWith('xhigh')
+    expect(h.lease.read).toHaveBeenCalledOnce()
   })
   it('keeps cold commands dormant and rechecks the captured lease after metadata reads', async () => {
     const cold = harness()
@@ -569,13 +596,20 @@ describe('native P4 models explicit existing-service domain', () => {
     expect(h.ports.setSubagentSettings).toHaveBeenCalledWith({ defaultModel: null, defaultThinkingLevel: null }, expect.any(Function))
     expect(h.lease.read).not.toHaveBeenCalled()
   })
-  it('requires exact backend/provider/id/transport and rejects stale A before changing B', async () => {
+  it('fences a wrong backend before dispatch and delegates a newly available choice without reading first', async () => {
     const h = harness()
     await expect(h.run('setModel', { backendId: 'backend-b', ...h.identity })).rejects.toThrow('unavailable')
-    await expect(h.run('setModel', { backendId: 'backend-a', ...h.identity, transport: 'websocket' })).rejects.toThrow('unavailable')
-    vi.mocked(h.lease.read).mockImplementation(async () => { h.retireScope(); return h.metadata })
-    await expect(h.run('setModel', { backendId: 'backend-a', ...h.identity })).rejects.toThrow('stale')
     expect(h.lease.setModel).not.toHaveBeenCalled()
+    expect(h.lease.read).not.toHaveBeenCalled()
+    const next = { ...h.identity, id: 'new-in-sdk' }
+    vi.mocked(h.lease.setModel).mockImplementationOnce(async selected => {
+      expect(h.lease.read).not.toHaveBeenCalled()
+      h.metadata.models.push({ ...selected, reasoning: true })
+      h.metadata.selected = selected
+    })
+    await expect(h.run('setModel', { backendId: h.lease.backendId, ...next })).resolves.toMatchObject({ selected: next })
+    expect(h.lease.setModel).toHaveBeenCalledExactlyOnceWith(next)
+    expect(h.lease.read).toHaveBeenCalledOnce()
   })
   it('holds actual RPC pending through scope retirement until the original Promise settles', async () => {
     const h = harness()

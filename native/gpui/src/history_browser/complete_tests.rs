@@ -68,7 +68,7 @@ fn context_is_display_only_and_the_original_root_commits_the_same_snapshot() {
     assert!(!b.context_user_anchor("compact"));
     assert!(!b.context_user_anchor("entry-0"));
     assert_eq!(b.entries()[0].role, Role::Compaction);
-    assert_eq!(b.entries()[0].text, "Exact SDK summary");
+    assert!(b.entries()[0].text.is_empty(), "the internal compaction boundary has no visible text");
     assert!(b.message_time(&b.entries()[0].id).is_none());
     assert!(b.message_time(&b.entries()[1].id).unwrap().timestamp.is_none());
     assert!(!b.loaded() && !b.has_complete_cache());
@@ -98,6 +98,73 @@ fn context_is_display_only_and_the_original_root_commits_the_same_snapshot() {
     let refresh = work.begin(HistoryAction::Latest, 13).unwrap();
     assert!(refresh.params.get("context").is_none());
     assert_eq!(work.entries().len(), 5);
+}
+
+#[test]
+fn early_index_adoption_checks_the_exact_context_and_retains_only_its_appearance_on_invalidation() {
+    fn index(work: &HistoryBrowser) -> EarlyHistoryIndex {
+        let mut read = work.context_index_read(10).unwrap();
+        let params = read.params();
+        assert_eq!(params["cursor"], 0);
+        assert_eq!(params["sourceRevision"], "r1");
+        let mut data = json!({"target":params["target"],"sourceRevision":"r1",
+            "index":{"sessionPath":"/sdk/a.jsonl","leafId":"leaf","totalEntries":5,"landmarks":[
+                {"entryId":"entry-0","entryIndex":0,"ordinal":1,"snippet":"first"},
+                {"entryId":"entry-4","entryIndex":4,"ordinal":2,"snippet":"last"}]}});
+        assert!(read.append(&data).is_err(), "frozen reads require a page receipt");
+        data["indexPage"] = json!({"start":0,"end":2,"total":2});
+        read.append(&data).unwrap().unwrap()
+    }
+    let mut front = browser();
+    let root = front.begin(HistoryAction::Latest, 10).unwrap();
+    let mut work = front.take_response_work();
+    assert!(!work.receive(context(&root)));
+    assert!(front.adopt_context_preview(root.ticket, &work));
+
+    // Even matching root/target/revision/total/leaf is insufficient with a
+    // publication from another frozen Context.
+    let mut other = browser();
+    let other_root = other.begin(HistoryAction::Latest, 10).unwrap();
+    let mut other_context = context(&other_root);
+    other_context.result.as_mut().unwrap()["transfer"]["snapshotId"] =
+        json!("history-22222222-2222-4222-8222-222222222222");
+    assert!(!other.receive(other_context));
+    assert!(front.adopt_context_index(10, 10, index(&other)).is_err());
+    assert!(front.adopt_context_index(10, 10, index(&work)).is_ok());
+    assert!(front.has_early_index() && front.index_ticket() == Some(10));
+
+    front.invalidate_source();
+    assert!(front.index().is_none() && front.index_ticket().is_none());
+    assert_eq!(front.retained_index_ticket(), Some(10));
+    let next = work.load_continuation(11).unwrap();
+    let mut failed = chunk(&next, "r1", 0, 0, 5, 5);
+    failed.result = Err("operation-failed".into());
+    assert!(!work.receive(failed));
+    work.keep_context_index(&mut front);
+    assert!(work.index().is_none());
+    assert_eq!(work.retained_index_ticket(), Some(10));
+    assert!(work.completed_read_ticket().is_none());
+    work.set_active(false);
+    assert!(work.retained_index_ticket().is_none());
+}
+
+#[test]
+fn newer_source_retires_navigation_when_the_frozen_body_finishes() {
+    let mut front = browser();
+    let root = front.begin(HistoryAction::Latest, 10).unwrap();
+    let mut work = front.take_response_work();
+    assert!(!work.receive(context(&root)));
+    assert!(front.adopt_context_preview(10, &work));
+    front.invalidate_source();
+    let next = work.load_continuation(11).unwrap();
+    assert!(work.receive(chunk(&next, "r1", 0, 0, 5, 5)));
+    assert_eq!(work.index_ticket(), Some(10));
+    work.carry_source_refresh(&front);
+    assert!(work.loaded() && work.needs_source_refresh());
+    assert_eq!(work.completed_read_ticket(), Some(10));
+    assert!(work.index_ticket().is_none() && work.index().is_none());
+    assert_eq!(work.retained_index_ticket(), Some(10));
+    assert_eq!(work.retained_index().unwrap().landmarks.len(), 3);
 }
 
 #[test]

@@ -197,7 +197,6 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
       })
     }
     const raw = input as Record<string, unknown>
-    const contextSummary = raw === historyRow?.row && (raw.type === 'compaction' || raw.type === 'branch_summary')
     if (raw === conflictPayload) {
       // Git supplies a flat, bounded projection. Charge its actual serialized
       // size separately from chat metadata's worst-case string expansion.
@@ -217,7 +216,7 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
             ? toolExecutionDisplay(raw, chargeNodes)
             : raw.type === 'toolcall_start' || raw.type === 'toolcall_delta' || raw.type === 'toolcall_end'
               ? { type: raw.type, contentIndex: numberField(raw.contentIndex), partial: raw.partial }
-              : historySlotDisplay(raw, raw === historyRow?.row)
+              : historySlotDisplay(raw)
     charge(2)
     const output: Record<string, unknown> = {}
     const fields: string[] = []
@@ -236,9 +235,7 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
         || key === '_pionTurnInputId' && (raw.role === 'user' || raw.role === 'assistant')) continue
       keyCharge(key)
       let projected = item
-      // Only the reader's approved boundary summary uses the normal text
-      // quota and field receipt. Legacy entries and replay carry shells only.
-      const isText = typeof item === 'string' && (displayFields.has(key) || contextSummary && key === 'summary')
+      const isText = typeof item === 'string' && displayFields.has(key)
       if (isText) {
         projected = prefix(item, Math.min(NATIVE_DISPLAY_FIELD_BYTES, historyRow ? historyTextRemaining : textRemaining))
         if (projected !== item) fields.push(key)
@@ -362,20 +359,16 @@ function sessionListRow(raw: unknown): Record<string, unknown> {
   }
 }
 
-function historySlotDisplay(raw: Record<string, unknown>, verifiedRow: boolean): Record<string, unknown> {
-  // The legacy entries adapter and forwarded append events can carry physical
-  // SDK slots, including model-only summaries and replacement context.
+function historySlotDisplay(raw: Record<string, unknown>): Record<string, unknown> {
+  // History rows, the legacy entries adapter and forwarded append events can
+  // carry physical SDK slots, including model-only summaries and replacement context.
   const { type, id, parentId, timestamp } = raw
   const boundary = type === 'compaction' || type === 'branch_summary'
   if (typeof id !== 'string' || !Object.hasOwn(raw, 'parentId') || typeof timestamp !== 'string') {
     return boundary ? { type: '_pion_omitted' } : raw
   }
   const slot = { type, id, parentId: parentId === null ? null : stringField(parentId), timestamp }
-  if (boundary) {
-    if (!verifiedRow || typeof raw.summary !== 'string') return slot
-    return type === 'branch_summary' ? { ...slot, summary: raw.summary }
-      : { ...slot, summary: raw.summary, firstKeptEntryId: stringField(raw.firstKeptEntryId), tokensBefore: numberField(raw.tokensBefore) }
-  }
+  if (boundary) return slot
   if (type === 'context_edit') return { ...slot, targetId: stringField(raw.targetId) }
   if (type === 'message' && objectRecord(raw.message)) {
     const message = raw.message

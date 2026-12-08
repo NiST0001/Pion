@@ -164,7 +164,9 @@ fn history_work_keeps_the_original_root_and_only_publishes_after_the_terminal_jo
         Some(BackendEvent::HistoryFinished { ticket: 10, accepted: true, current: true })));
     let view = chat.history().unwrap();
     assert_eq!(view.entries().len(), 2);
-    assert_eq!(view.index_ticket(), Some(10));
+    assert!(view.index_ticket().is_none());
+    assert_eq!(view.retained_index_ticket(), Some(10));
+    assert_eq!(view.retained_index().unwrap().landmarks.len(), 2);
     assert_eq!(view.completed_read_ticket(), Some(10));
     assert!(!view.pending());
     assert!(view.needs_source_refresh());

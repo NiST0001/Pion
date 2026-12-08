@@ -6,6 +6,10 @@ fn page(before:Option<u64>)->Value {
     json!({"target":{"cwd":"/fixture","sessionPath":"/fixture/session.jsonl","sessionId":"test","selectionRevision":1},
         "before":before,"limit":1,"sourceRevision":before.map(|_|"test-revision")})
 }
+fn index(cursor:u64)->Value {
+    json!({"target":page(None)["target"],"sourceRevision":"test-revision","cursor":cursor,
+        "snapshotId":"history-11111111-1111-4111-8111-111111111111"})
+}
 
 #[test]
 fn private_history_command_wakes_the_existing_guardian_and_shares_owner_budget() {
@@ -74,11 +78,12 @@ fn retired_history_is_rejected_before_enqueue_and_before_allocating_a_wire_id() 
     wire.accept().unwrap();
     wire.receive(br#"{"kind":"ready","agentEnabled":false,"readOnly":true}"#).unwrap();
     let cancel=Arc::new(AtomicBool::new(false));
-    let mut queued=Box::pin(port.read_page_until_retired(page(Some(1)),cancel.clone()));
+    let mut queued=Box::pin(port.read_index_until_retired(index(1),cancel.clone()));
     assert!(queued.as_mut().poll(&mut cx).is_pending());
     assert_eq!(lane.pending.load(Ordering::Acquire),1);
     cancel.store(true,Ordering::Release);
     let Ok(CommandEntry::History {params,retired,reply})=commands.try_recv() else {panic!("history command missing");};
+    assert_eq!(reply.method,AgentMethod::HistoryIndex);
     assert!(reply.admit(&mut wire,params,retired.as_deref()).is_none());
     assert!(matches!(queued.as_mut().poll(&mut cx),Poll::Ready(Err("history read retired"))));
     assert_eq!((lane.pending.load(Ordering::Acquire),wire.pending_len()),(0,0));
@@ -128,7 +133,7 @@ fn synthetic_stdio_pages_bypass_ui_and_close_drains_a_dropped_waiter() {
     }
     assert!(client.try_event().unwrap().is_none());
     let cancel=Arc::new(AtomicBool::new(false));
-    let mut deferred=Box::pin(port.read_page_until_retired(page(Some(13)),cancel.clone()));
+    let mut deferred=Box::pin(port.read_index_until_retired(index(13),cancel.clone()));
     let mut cx=Context::from_waker(Waker::noop());
     assert!(deferred.as_mut().poll(&mut cx).is_pending());
     assert!(matches!(next(),ClientEvent::Domain(Incoming::Event {sequence:1,..})));
@@ -182,10 +187,12 @@ function receive(frame) {
       resolve(held, null); held = undefined;
       resolve(frame.id, {acknowledged: true});
     } else {
-      assert.equal(frame.method, 'session.history.page');
-      const n = frame.params.before;
+      const index = frame.id === 14;
+      assert.equal(frame.method, index ? 'session.history.index' : 'session.history.page');
+      const n = index ? frame.params.cursor : frame.params.before;
       assert.equal(n ?? 0, frame.id - 1);
-      if (n === 13) {
+      if (index) {
+        assert.equal(frame.params.snapshotId, 'history-11111111-1111-4111-8111-111111111111');
         held = frame.id;
         send({kind: 'event', sequence: 1, channel: 'pion:agent-state', value: null});
       } else if (n === 1) {

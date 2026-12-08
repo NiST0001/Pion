@@ -79,7 +79,7 @@ describe('native existing model control composition lease', () => {
   it('reads background A through its actual client and publishes an unfiltered public snapshot', async () => {
     const h = harness()
     expect(h.bridge.readNativeExistingSubagentModels()).toBeNull()
-    expect(await h.lease().read()).toEqual({ models: [{ ...choice, reasoning: true }], selected: choice, thinkingLevels: ['low', 'high'], thinking: 'low' })
+    expect(await h.lease().read()).toEqual({ models: [{ ...choice, reasoning: true }], selected: choice, thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high'], thinking: 'low' })
     const snapshot = h.bridge.readNativeExistingSubagentModels()!
     snapshot[0].id = 'mutated'
     expect(h.bridge.readNativeExistingSubagentModels()).toEqual([{ provider: 'fixture', id: 'exact' }])
@@ -106,10 +106,13 @@ describe('native existing model control composition lease', () => {
     h.a.state.model = { ...model, id: 'retired-model' }
     const lease = h.lease()
     expect(await lease.read()).toMatchObject({ selected: { ...choice, id: 'retired-model' }, models: [{ ...choice, reasoning: true }] })
-    await expect(lease.setModel({ ...choice, id: 'retired-model' })).rejects.toThrow('unavailable')
+    const rejected = new Error('Model not found: fixture/retired-model')
+    h.a.client.setModel.mockRejectedValueOnce(rejected)
+    await expect(lease.setModel({ ...choice, id: 'retired-model' })).rejects.toBe(rejected)
     h.a.client.setModel.mockImplementationOnce(async () => { h.a.state.model = { ...model } })
     await lease.setModel(choice)
-    expect(h.a.client.setModel).toHaveBeenCalledExactlyOnceWith(model.provider, model.id)
+    expect(h.a.client.setModel.mock.calls).toEqual([[model.provider, 'retired-model'], [model.provider, model.id]])
+    expect(await lease.read()).toMatchObject({ selected: choice })
   })
   it('preserves a confirmed mutation when preference persistence fails without running the legacy refresh', async () => {
     const h = harness(); h.activateA()
@@ -153,11 +156,17 @@ describe('native existing model control composition lease', () => {
     expect(h.b.client.getState).not.toHaveBeenCalled()
     expect(h.bridge.ensureActiveBackend).not.toHaveBeenCalled()
   })
-  it('rejects inactive setters without swapping active backend', () => {
-    const h = harness(), lease = h.lease()
-    expect(() => lease.setModel(choice)).toThrow('Inactive')
-    expect(() => lease.setThinking('high')).toThrow('Inactive')
+  it('honors the captured native selection guard without swapping the Bridge active backend', () => {
+    const h = harness()
+    let current = true
+    const lease = h.bridge.captureNativeModelControl(h.a.target, () => {
+      if (!current) throw new Error('retired selection')
+    })!
+    current = false
+    expect(() => lease.setModel(choice)).toThrow('retired selection')
+    expect(() => lease.setThinking('high')).toThrow('retired selection')
     expect(h.a.client.setModel).not.toHaveBeenCalled()
+    expect(h.a.client.setThinkingLevel).not.toHaveBeenCalled()
     expect(h.bridge.activeKey).toBe('B')
   })
   it('rejects incomplete and mismatched real session identity', async () => {
@@ -165,7 +174,7 @@ describe('native existing model control composition lease', () => {
     expect(() => h.bridge.captureNativeModelControl({ ...h.a.target, sessionId: null }, () => {})).toThrow('incomplete')
     await expect(h.bridge.captureNativeModelControl({ ...h.a.target, sessionId: 'wrong' }, () => {})!.read()).rejects.toThrow('unverified')
   })
-  it.each(['client', 'owner', 'epoch', 'pool', 'quarantine', 'context'] as const)('rejects late metadata after %s retirement', async change => {
+  it.each(['client', 'owner', 'epoch', 'pool', 'context'] as const)('rejects late metadata after %s retirement', async change => {
     const h = harness(), wait = deferred<typeof h.a.state>()
     let current = true
     const lease = h.bridge.captureNativeModelControl(h.a.target, () => { if (!current) throw new Error('retired context') })!
@@ -175,50 +184,49 @@ describe('native existing model control composition lease', () => {
     if (change === 'owner') h.bridge.win = { ...h.bridge.win }
     if (change === 'epoch') h.a.backend.capability.epoch = {}
     if (change === 'pool') h.bridge.backendPool = new BackendPool()
-    if (change === 'quarantine') h.a.backend.capability.quarantined = true
     if (change === 'context') current = false
     wait.resolve(h.a.state)
     await expect(pending).rejects.toThrow()
     expect(h.a.client.getAvailableModels).not.toHaveBeenCalled()
   })
-  it('sets the exact model through capability control, revokes Cua and persists only verified identity', async () => {
+  it('sets the exact model on the captured SDK, revokes Cua and guards preference persistence', async () => {
     const h = harness(); h.activateA()
     await h.lease().setModel(choice)
     expect(h.a.client.setModel).toHaveBeenCalledExactlyOnceWith('fixture', 'exact')
     expect(h.bridge.revokeComputerUseAgent).toHaveBeenCalledTimes(1)
-    expect(h.bridge.sessionModelPreferences.setSessionModel).toHaveBeenCalledExactlyOnceWith(h.a.target.sessionPath, { provider: 'fixture', modelId: 'exact' })
+    expect(h.bridge.sessionModelPreferences.setSessionModel).toHaveBeenCalledExactlyOnceWith(h.a.target.sessionPath,
+      { provider: 'fixture', modelId: 'exact' }, expect.any(Function))
     expect(h.bridge.ensureActiveBackend).not.toHaveBeenCalled()
   })
-  it('rejects transport substitution and unsupported thinking before dispatch', async () => {
+  it('retains actual pending through the original SDK and preference save Promises', async () => {
     const h = harness(); h.activateA()
-    await expect(h.lease().setModel({ ...choice, transport: 'other' })).rejects.toThrow('transport')
-    await expect(h.lease().setThinking('max')).rejects.toThrow('unavailable')
-    expect(h.a.client.setModel).not.toHaveBeenCalled()
-    expect(h.a.client.setThinkingLevel).not.toHaveBeenCalled()
-  })
-  it('retains actual pending through preflight, original RPC and persistence', async () => {
-    const h = harness(); h.activateA()
-    const rpc = deferred<undefined>(), saved = deferred<void>()
+    const rpc = deferred<undefined>(), saved = deferred<void>(), saving = deferred<void>()
     h.a.client.setModel.mockReturnValueOnce(rpc.promise)
-    h.bridge.sessionModelPreferences.setSessionModel.mockReturnValueOnce(saved.promise)
-    const lease = h.lease(), pending = lease.setModel(choice)
-    expect(h.a.backend as any).toHaveProperty('controlDispatchPromises')
-    expect(() => lease.setThinking('high')).toThrow('idle')
-    for (let i = 0; i < 20; i++) await Promise.resolve()
-    expect(h.a.client.setModel).toHaveBeenCalledTimes(1)
-    rpc.resolve(undefined)
-    for (let i = 0; i < 20; i++) await Promise.resolve()
-    expect((h.a.backend as any).controlDispatchPromises.size).toBe(1)
-    saved.resolve(); await pending
-    expect((h.a.backend as any).controlDispatchPromises.size).toBe(0)
+    h.bridge.sessionModelPreferences.setSessionModel.mockImplementationOnce(() => { saving.resolve(); return saved.promise })
+    const pending = h.lease().setModel(choice)
+    const controls = (h.a.backend as unknown as BackendRecord).modelControlPromises
+    try {
+      expect(controls?.size).toBe(1)
+      rpc.resolve(undefined)
+      await saving.promise
+      expect(h.a.client.setModel).toHaveBeenCalledOnce()
+      expect(controls?.size).toBe(1)
+      saved.resolve(); await pending
+      expect(controls?.size).toBe(0)
+    } finally { rpc.resolve(undefined); saved.resolve(); await pending.catch(() => {}) }
   })
-  it('isolates unknown RPC rejection while retaining its original failure', async () => {
+  it('retains the original SDK rejection and permits a new explicit action', async () => {
     const h = harness(); h.activateA()
     const error = new Error('delivery unknown')
+    const lease = h.lease()
     h.a.client.setModel.mockRejectedValueOnce(error)
-    await expect(h.lease().setModel(choice)).rejects.toBe(error)
-    expect(h.a.backend.capability.quarantined).toBe(true)
+    await expect(lease.setModel(choice)).rejects.toBe(error)
+    expect(h.a.backend.capability.quarantined).not.toBe(true)
     expect(h.bridge.sessionModelPreferences.setSessionModel).not.toHaveBeenCalled()
+    expect(h.a.client.setModel).toHaveBeenCalledOnce()
+    expect(h.a.client.getAvailableModels).not.toHaveBeenCalled()
+    await lease.setModel(choice)
+    expect(h.a.client.setModel).toHaveBeenCalledTimes(2)
   })
   it('rejects metadata without actual transport evidence and retires cached snapshots with their client', async () => {
     const h = harness(), lease = h.lease()
@@ -229,23 +237,14 @@ describe('native existing model control composition lease', () => {
     other.a.client.getAvailableModels.mockResolvedValueOnce([{ provider: 'fixture', id: 'exact', reasoning: true } as typeof model])
     await expect(other.lease().read()).rejects.toThrow('identity')
   })
-  it('rejects A to B to A selection changes before dispatch', async () => {
-    const h = harness(); h.activateA()
-    const wait = deferred<typeof h.a.state>()
-    h.a.client.getState.mockReturnValueOnce(wait.promise)
-    const pending = h.lease().setModel(choice)
-    await Promise.resolve()
-    h.bridge.sessionSelectionGeneration += 2
-    wait.resolve(h.a.state)
-    await expect(pending).rejects.toThrow('Inactive')
-    expect(h.a.client.setModel).not.toHaveBeenCalled()
-  })
-  it('quarantines a model receipt whose actual transport differs, without saving the requested identity', async () => {
+  it('uses the SDK provider/id while the snapshot reports the actual transport', async () => {
     const h = harness(); h.activateA()
     h.a.client.setModel.mockImplementationOnce(async () => { h.a.state.model = { ...model, api: 'other' } })
-    await expect(h.lease().setModel(choice)).rejects.toThrow('receipt mismatch')
-    expect(h.a.backend.capability.quarantined).toBe(true)
-    expect(h.bridge.sessionModelPreferences.setSessionModel).not.toHaveBeenCalled()
+    const lease = h.lease()
+    await lease.setModel(choice)
+    expect(h.a.client.setModel).toHaveBeenCalledExactlyOnceWith(choice.provider, choice.id)
+    expect((await lease.read()).selected).toEqual({ ...choice, transport: 'other' })
+    expect(h.a.backend.capability.quarantined).not.toBe(true)
   })
   it('keeps FIFO wakeup behind the full original control and save Promise', async () => {
     const h = harness(); h.activateA()
@@ -269,7 +268,7 @@ describe('native existing model control composition lease', () => {
       const failure = expect(h.lease().setThinking('high')).rejects.toThrow(original)
       const request = await sdk.entered
       Object.assign(h.a.backend, { queueAutoReady: true })
-      expect((h.a.backend as any).controlDispatchPromises.size).toBe(2)
+      expect((h.a.backend as unknown as BackendRecord).modelControlPromises?.size).toBe(1)
       expect(h.bridge.dispatchNextLocalFollowUp).not.toHaveBeenCalled()
       sdk.reply(request, original)
       await failure
@@ -278,7 +277,7 @@ describe('native existing model control composition lease', () => {
       expect(h.a.backend.capability.quarantined).not.toBe(true)
     } finally { sdk.close(); warning.mockRestore() }
   })
-  it('retains shared unknown ownership after the SDK wait times out without a receipt', async () => {
+  it('holds the original SDK wait until its timeout without quarantining or replaying', async () => {
     const h = harness(); h.activateA()
     const sdk = thinkingWire(h)
     const lease = h.lease()
@@ -290,25 +289,27 @@ describe('native existing model control composition lease', () => {
       Object.assign(h.a.backend, { queueAutoReady: true })
       sdk.reply({ ...request, id: 'req_99' }, 'unrelated negative')
       await vi.advanceTimersByTimeAsync(29_999)
-      expect((h.a.backend as any).controlDispatchPromises.size).toBeGreaterThan(0)
-      expect(() => lease.setThinking('high')).toThrow('idle')
+      const controls = (h.a.backend as unknown as BackendRecord).modelControlPromises
+      expect(controls?.size).toBe(1)
       expect(h.bridge.dispatchNextLocalFollowUp).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(1)
       await failure
-      expect(h.a.backend.capability.quarantined).toBe(true)
-      expect(() => lease.setThinking('high')).toThrow('retired')
+      expect(h.a.backend.capability.quarantined).not.toBe(true)
+      expect(controls?.size).toBe(0)
       expect(sdk.write).toHaveBeenCalledTimes(1)
       sdk.reply(request) // A late response cannot retroactively complete the timed-out wait.
-      expect(h.bridge.dispatchNextLocalFollowUp).not.toHaveBeenCalled()
+      expect(h.bridge.dispatchNextLocalFollowUp).toHaveBeenCalledExactlyOnceWith(h.a.backend)
     } finally { sdk.close(); vi.useRealTimers() }
   })
-  it('sets supported thinking and rejects busy or queued work', async () => {
+  it('routes thinking to the captured SDK during streaming, compaction and queued work', async () => {
     const h = harness(); h.activateA()
-    await h.lease().setThinking('high')
-    expect(h.a.state.thinkingLevel).toBe('high')
-    ;(h.a.backend as any).pendingRunIds = ['queued']
-    expect(() => h.lease().setThinking('low')).toThrow('idle')
-    expect(h.a.client.setThinkingLevel).toHaveBeenCalledTimes(1)
+    Object.assign(h.a.state, { isStreaming: true, isCompacting: true, pendingMessageCount: 1 })
+    Object.assign(h.a.backend, { busy: true, compacting: true, pendingRunIds: ['queued'] })
+    h.a.client.setThinkingLevel.mockImplementationOnce(async () => { h.a.state.thinkingLevel = 'high' })
+    const lease = h.lease()
+    await lease.setThinking('xhigh')
+    expect(h.a.client.setThinkingLevel).toHaveBeenCalledExactlyOnceWith('xhigh')
+    expect((await lease.read()).thinking).toBe('high')
   })
 })
 
@@ -338,6 +339,7 @@ it('keeps the private pipe open through invalid levels, rejected SDK setters and
   const business = modelBusiness(h.bridge)
   const target = { ...h.a.target, selectionRevision: 1 }
   const sdk = thinkingWire(h)
+  h.a.client.getState.mockImplementationOnce(async () => ({ ...h.a.state, model: undefined as never }))
   h.a.client.getAvailableThinkingLevels.mockResolvedValueOnce(undefined as never)
   // Any legacy full refresh (including a tree push) would be a regression.
   const input = new PassThrough(), output = new PassThrough()
@@ -458,8 +460,9 @@ it('publishes a scoped hint for a silent model switch, even with a deep tree and
     expect(await peer.next()).toEqual(hint(1, 'model_change'))
     expect(live.revision).toBe(beforeSwitchRevision + 1)
     expect(await peer.next()).toMatchObject({ id: 1, ok: true, value: { payload: { selected, thinking: 'low' } } })
-    // Only the existing domain/lease preflight, verification, and result readbacks.
-    expect(client.getState).toHaveBeenCalledTimes(beforeSwitchReads + 8)
+    // Without a cached session receipt: one identity sample and one snapshot.
+    expect(client.getState).toHaveBeenCalledTimes(beforeSwitchReads + 2)
+    expect(client.getAvailableModels).toHaveBeenCalledOnce()
     expect(getTree).not.toHaveBeenCalled()
     await readState(2)
     expect(await peer.next()).toMatchObject({ id: 2, ok: true, value: { modelId: nextModel.id, nativeControls: { selected },

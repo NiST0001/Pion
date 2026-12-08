@@ -179,7 +179,7 @@ fn history_params(method: ReadMethod, params: &Value) -> bool {
     let page = method == ReadMethod::HistoryPage;
     let mut keys = if page { vec!["target", "before", "limit", "sourceRevision"] }
         else { vec!["target", "sourceRevision"] };
-    let optional: &[&str] = if page { &["liveProbes", "anchorEntryId", "transfer", "context"] } else { &["cursor", "limit"] };
+    let optional: &[&str] = if page { &["liveProbes", "anchorEntryId", "transfer", "context"] } else { &["snapshotId", "cursor", "limit"] };
     for &key in optional {
         if params.get(key).is_some() { keys.push(key); }
     }
@@ -214,6 +214,9 @@ fn history_params(method: ReadMethod, params: &Value) -> bool {
             || !params["transfer"]["snapshotId"].is_null() { return false; }
     }
     if !page {
+        if let Some(snapshot) = params.get("snapshotId") {
+            if !snapshot.as_str().is_some_and(history_snapshot_id) || !text(&params["sourceRevision"], 512) { return false; }
+        }
         if let Some(cursor) = params.get("cursor") {
             if !cursor.as_u64().is_some_and(|n| n <= SAFE_INTEGER && (n == 0 || !params["sourceRevision"].is_null())) { return false; }
         }
@@ -1496,6 +1499,8 @@ for (;;) {
         // the live probes attached before admission. Keep the legacy index shape.
         let fixtures = [
             (ReadMethod::HistoryIndex, json!({"target":target,"sourceRevision":"snapshot","cursor":0,"limit":4096})),
+            (ReadMethod::HistoryIndex, json!({"target":target,"sourceRevision":"snapshot","cursor":0,
+                "snapshotId":"history-11111111-1111-4111-8111-111111111111"})),
             (ReadMethod::HistoryIndex, json!({"target":target,"sourceRevision":"snapshot","cursor":4096,"limit":4096})),
             (ReadMethod::HistoryIndex, json!({"target":target,"sourceRevision":null,"cursor":0,"limit":4096})),
             (ReadMethod::HistoryIndex, json!({"target":target,"sourceRevision":null})),
@@ -1537,6 +1542,9 @@ for (;;) {
             (ReadMethod::HistoryIndex, &index, "limit", json!(4097)),
             (ReadMethod::HistoryIndex, &index, "limit", Value::Null),
             (ReadMethod::HistoryIndex, &index, "sourceRevision", json!("")),
+            (ReadMethod::HistoryIndex, &index, "snapshotId", json!("history-11111111-1111-4111-8111-111111111111")),
+            (ReadMethod::HistoryIndex, &index, "snapshotId", Value::Null),
+            (ReadMethod::HistoryPage, &refresh, "snapshotId", json!("history-11111111-1111-4111-8111-111111111111")),
             (ReadMethod::HistoryIndex, &index, "unexpected", json!(true)),
             (ReadMethod::HistoryIndex, &index, "before", Value::Null),
             (ReadMethod::HistoryIndex, &index, "anchorEntryId", json!("user-entry")),

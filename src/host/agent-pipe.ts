@@ -8,7 +8,7 @@ import { isDesktopShutdown } from '../shared/desktop-protocol/profile'
 import { agentReadOnlyMode, isAgentReadOnlyMethod } from './agent-read-only'
 import { nativeDisplayPayload, type NativeDisplaySuccessMethod } from './native/conversation/display-payload'
 import { historyImages } from './native/conversation/history-user-images'
-import { encodedHistoryPages, historyPublications, type HistoryPublication } from './native/conversation/history-transfer'
+import { encodedHistoryIndexes, encodedHistoryPages, historyPublications, type HistoryPublication } from './native/conversation/history-transfer'
 import { encodeHistoryEnvelope } from './native/conversation/history-encoding'
 import type { NativeHistoryPageResponse } from '../shared/desktop-protocol/native-history'
 import type { SessionInfo } from '../shared/types'
@@ -187,13 +187,16 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
       parsedRefusal = undefined
     }
   }
-  const enqueue = (value: unknown, successfulMethod?: NativeDisplaySuccessMethod, projectionFailure?: { id: number; onBudget: boolean },
-    catalogPublished?: (published: boolean) => void): Promise<void> => {
+  const enqueue = (value: unknown, successfulMethod?: NativeDisplaySuccessMethod | 'session.history.index',
+    projectionFailure?: { id: number; onBudget: boolean }, catalogPublished?: (published: boolean) => void): Promise<void> => {
     if (!alive) return Promise.reject(new Error('Transport retired'))
     const projectionFailureId = projectionFailure?.id
-    const page = successfulMethod === 'session.history.page' && value && typeof value === 'object' && 'value' in value
+    const index = successfulMethod === 'session.history.index'
+    const history = (index || successfulMethod === 'session.history.page') && value && typeof value === 'object' && 'value' in value
       && value.value && typeof value.value === 'object' ? value.value : undefined
-    const publication = page ? historyPublications.get(page) : undefined
+    const page = index ? undefined : history
+    const displayMethod = index ? undefined : successfulMethod
+    const publication = history && historyPublications.get(history)
     const rejectRead = (id: number) => {
       if (publication) publication.canReuse = false
       catalogPublished?.(false)
@@ -205,17 +208,18 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
     let legacy: OutputItem['legacy']
     let frame: Uint8Array
     try {
-      const encoded = page && encodedHistoryPages.get(page)
+      const encodedPage = page && encodedHistoryPages.get(page)
+      const encoded = index && history ? encodedHistoryIndexes.get(history) : encodedPage
       const check = page && historyImages(page)?.check
       const plain = () => encoded && projectionFailureId !== undefined
-        ? encodeHistoryEnvelope(projectionFailureId, encoded.plain) : serialize(value, successfulMethod)
+        ? encodeHistoryEnvelope(projectionFailureId, encoded.plain) : serialize(value, displayMethod)
       let payload: Buffer | undefined
-      if (encoded?.withImages && !check && publication) publication.canReuse = false
+      if (encodedPage?.withImages && !check && publication) publication.canReuse = false
       if (check) {
         try {
-          payload = encoded && projectionFailureId !== undefined
-            ? encoded.withImages ? encodeHistoryEnvelope(projectionFailureId, encoded.withImages) : undefined
-            : serialize(value, successfulMethod, true)
+          payload = encodedPage && projectionFailureId !== undefined
+            ? encodedPage.withImages ? encodeHistoryEnvelope(projectionFailureId, encodedPage.withImages) : undefined
+            : serialize(value, displayMethod, true)
         } catch { /* optional images */ }
         if (!payload || payload.byteLength > AGENT_FRAME_BYTES || !hasRoom(payload.byteLength + 4)) {
           if (publication) publication.canReuse = false
@@ -229,7 +233,7 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
         }
       }
       payload ??= plain()
-      last = publication && (encoded ? encoded.last : (page as NativeHistoryPageResponse).transfer!.done)
+      last = page && publication ? encodedPage?.last ?? (page as NativeHistoryPageResponse).transfer!.done : undefined
       if (projectionFailure?.onBudget && !hasRoom(payload.byteLength + 4 + (legacy?.stripped.byteLength ?? 0))) {
         return rejectRead(projectionFailure.id)
       }
@@ -343,7 +347,8 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
           void result.then(
             value => (state === 'ready' || state === 'stopping' && request.method === 'clipboard.ack') && alive ? enqueue({ kind: 'response', id: request.id, ok: true, value: value ?? null },
               conflictRead ? 'business.git.readConflict' : request.method === 'attachments.preview' || request.method === 'generated.preview' || request.method === 'resources.preview'
-                || request.method === 'session.history.page' || request.method === 'session.state' || request.method === 'session.list'
+                || request.method === 'session.history.page' || request.method === 'session.history.index'
+                || request.method === 'session.state' || request.method === 'session.list'
                 ? request.method : undefined,
               projectionFailure, catalogPublished && settleCatalog) : undefined,
             (error: unknown) => (state === 'ready' || state === 'stopping' && request.method === 'clipboard.ack') && alive

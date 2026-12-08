@@ -197,6 +197,14 @@ pub struct IndexPager {
 }
 impl IndexPager {
     pub fn cursor(&self) -> u64 { self.next }
+    pub(crate) fn append_frozen(&mut self, expected: &ChatScope, session_id: &str, revision: &str,
+        cursor: &HistoryCursor, value: &Value,
+    ) -> Result<Option<HistoryIndex>, IndexError> {
+        // This request always supplied an explicit page cursor. An old
+        // unpaginated envelope cannot certify that we received the whole rail.
+        if value.get("indexPage").is_none() { return Err(IndexError::InvalidIndex); }
+        self.append(expected, session_id, expected.selection, revision, cursor, value)
+    }
     pub fn append(&mut self, expected: &ChatScope, session_id: &str, selection: u64,
         revision: &str, cursor: &HistoryCursor, value: &Value,
     ) -> Result<Option<HistoryIndex>, IndexError> {

@@ -171,6 +171,94 @@ fn context_upgrade_keeps_the_unpainted_sdk_restore_only_for_its_original_intent(
 }
 
 #[test]
+fn queued_jump_survives_context_upgrade_only_for_the_same_sdk_user_and_source() {
+    for change in ["same", "selection", "source", "source with equal rows", "missing user", "ambiguous user", "gesture", "host retirement"] {
+        let (preview, mut full) = reading_publications();
+        let mut chat = ChatView::default();
+        chat.set_route(false, "route");
+        let user = row(1, true, Some("tail-user".into()));
+        chat.publish_backend_chat(false, "route", vec![user.clone()], BackendHistory::Ready, String::new(), false, Some(preview));
+        let jump = || HistoryPlacement::Jump { entry_id: "tail-user".into() };
+        chat.queue_history_placement("route", jump());
+        assert_eq!(chat.history_viewport.borrow().placement, Some(jump()));
+        let mut rows = vec![row(0, true, Some("older".into())), user.clone()];
+        match change {
+            "selection" => full.selection += 1,
+            "source" => full.branch.source.push_str("-new"),
+            "source with equal rows" => {
+                full.branch.source.push_str("-new");
+                rows.remove(0);
+            }
+            "missing user" => rows[1].user = false,
+            "ambiguous user" => rows.push(BackendRow { render_key: Some(2), ..user }),
+            "gesture" => {
+                let mut viewport = chat.history_viewport.borrow_mut();
+                viewport.input_enabled = true;
+                let scope = viewport.gesture.scope;
+                assert!(viewport.record_input(scope));
+            }
+            "host retirement" => chat.retire_history_placement(),
+            _ => {},
+        }
+        chat.publish_backend_chat(false, "route", rows, BackendHistory::Ready, String::new(), false, Some(full));
+        assert_eq!(chat.history_viewport.borrow().placement, (change == "same").then(jump), "{change}");
+        if change == "same" {
+            let backend = chat.backend.as_ref().unwrap();
+            assert_eq!(backend.merge_index.unique_sdk_user(&backend.rows, "tail-user"), Some(1));
+        }
+    }
+}
+
+#[test]
+fn history_layout_measured_accepts_a_current_blank_viewport_without_a_reading_receipt() {
+    let (_, full) = reading_publications();
+    let version = full.version.unwrap();
+    let mut chat = ChatView::default();
+    chat.set_route(false, "route");
+    chat.publish_backend_chat(false, "route", vec![row(0, true, Some("tail-user".into()))],
+        BackendHistory::Ready, String::new(), false, Some(full));
+    let scroll = BackendScroll::default();
+    let handle = scroll.handle.clone();
+    chat.backend_scroll.insert((false, "route".into()), scroll);
+    let publish_blank = |chat: &ChatView, ready, settled| {
+        let mut state = chat.history_viewport.borrow_mut();
+        state.input_enabled = settled;
+        state.measuring_visible = !settled;
+        state.measured = Some(HistoryGeometry { ready, gesture: state.gesture, viewport: handle.bounds(),
+            offset: handle.offset(), max_y: handle.max_offset().y, top: None, bottom: None, merge_rows: vec![], reading: None });
+        let generation = state.generation;
+        state.finish_reading_paint(generation);
+    };
+
+    assert!(!chat.history_layout_measured("route"), "no layout yet");
+    publish_blank(&chat, true, true);
+    assert!(chat.history_layout_measured("route"));
+    assert!(chat.history_anchor("route", HistoryEdge::Top).is_none());
+    assert!(chat.history_reading_measurement("route").is_none());
+    assert!(chat.history_save_measurement("route", version).is_none());
+    assert!(!chat.history_layout_measured("other"));
+
+    handle.set_offset(point(px(0.), px(-1.)));
+    assert!(!chat.history_layout_measured("route"), "old scroll position");
+    publish_blank(&chat, false, true);
+    assert!(!chat.history_layout_measured("route"), "settled non-Ready frame");
+    publish_blank(&chat, true, false);
+    assert!(!chat.history_layout_measured("route"), "physical input during remeasurement is insufficient");
+    publish_blank(&chat, true, true);
+    let scope = chat.history_reading_gesture("route").unwrap().scope;
+    assert!(chat.history_viewport.borrow_mut().record_input(scope));
+    assert!(!chat.history_layout_measured("route"), "new gesture even without scroll motion");
+    publish_blank(&chat, true, true);
+    assert!(chat.history_layout_measured("route"));
+    chat.queue_history_placement("route", HistoryPlacement::Top);
+    assert!(!chat.history_layout_measured("route"), "placement invalidates geometry");
+    publish_blank(&chat, true, true);
+    chat.set_route(false, "other");
+    chat.set_route(false, "route");
+    assert!(!chat.history_layout_measured("route"), "a returning route does not inherit its prior geometry");
+}
+
+#[test]
 fn reading_save_waits_for_the_published_complete_root_to_paint_even_with_equal_rows() {
     let (preview, full) = reading_publications();
     let version = full.version.unwrap();
@@ -185,7 +273,7 @@ fn reading_save_waits_for_the_published_complete_root_to_paint_even_with_equal_r
     let layout = |chat: &ChatView| {
         let mut state = chat.history_viewport.borrow_mut();
         state.input_enabled = true;
-        state.measured = Some(HistoryGeometry { ready: true, viewport: handle.bounds(), offset: handle.offset(),
+        state.measured = Some(HistoryGeometry { ready: true, gesture: state.gesture, viewport: handle.bounds(), offset: handle.offset(),
             top: None, bottom: None, max_y: handle.max_offset().y, merge_rows: vec![],
             reading: Some(HistoryReadingMeasurement { anchor: Some(("tail-user".into(), px(-12.))),
                 at_bottom: false, following: false, clip: handle.bounds(), gesture: state.gesture }),

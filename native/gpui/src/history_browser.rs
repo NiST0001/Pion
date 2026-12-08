@@ -17,6 +17,8 @@ mod complete;
 #[path = "history_browser/complete_tests.rs"]
 mod complete_tests;
 use complete::{CompleteCache, CompleteTransfer, ContextPreview};
+#[doc(hidden)]
+pub use complete::{ContextIndexRead, EarlyHistoryIndex};
 const LIMIT: u64 = 80;
 const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
@@ -49,7 +51,11 @@ pub struct HistoryBrowser {
     complete: bool,
     complete_cache: Option<Arc<CompleteCache>>,
     context_preview: Option<Arc<ContextPreview>>,
+    early_index: Option<EarlyHistoryIndex>,
+    context_index_retired: bool,
     complete_display_token: Option<u64>,
+    /// Complete displayed branch provenance; independent of derived image slots.
+    complete_index_ticket: Option<u64>,
     /// Revision we can offer for producer comparison. A root takes it at begin:
     /// Node can replace its comparison snapshot before Rust accepts the final.
     complete_base: Option<String>,
@@ -78,7 +84,8 @@ impl HistoryBrowser {
             tool_calls: Frozen::default(), ambiguous_tool_calls: Frozen::default(),
             turn_file_changes: Arc::default(), user_images: BTreeMap::new(), tool_images: BTreeMap::new(), image_page_ticket: None,
             error: None, live: None, source_refresh: false, complete: false,
-            complete_cache: None, context_preview: None, complete_display_token: None, complete_base: None,
+            complete_cache: None, context_preview: None, early_index: None, context_index_retired: false,
+            complete_display_token: None, complete_index_ticket: None, complete_base: None,
             transfer: None, accepted_prefix: 0, last_complete_reused: false })
     }
     pub fn new_complete(target: HistoryTarget, epoch: u64, selection: u64) -> Result<Self, &'static str> {
@@ -105,8 +112,9 @@ impl HistoryBrowser {
             turn_file_changes: self.turn_file_changes.clone(), user_images: BTreeMap::new(),
             tool_images: BTreeMap::new(), image_page_ticket: self.image_page_ticket,
             error: self.error, live: self.live.clone(), source_refresh: self.source_refresh, complete: self.complete,
-            complete_cache: self.complete_cache.clone(), context_preview: self.context_preview.clone(),
-            complete_display_token: self.complete_display_token,
+            complete_cache: self.complete_cache.clone(), context_preview: self.context_preview.clone(), early_index: None,
+            context_index_retired: self.context_index_retired, complete_display_token: self.complete_display_token,
+            complete_index_ticket: self.complete_index_ticket,
             complete_base: self.complete_base.clone(), transfer: None, accepted_prefix: self.accepted_prefix,
             last_complete_reused: self.last_complete_reused }
     }
@@ -474,7 +482,7 @@ impl HistoryBrowser {
             self.index_ticket = None;
             // Retain the last accepted display; only read caches and image
             // assets are retired. The caller schedules destruction.
-            (self.complete_cache.take(), self.index.take(), self.live.take(),
+            (self.complete_cache.take(), self.index.take(), self.early_index.take(), self.live.take(),
                 self.take_history_user_images(), self.take_history_tool_images())
         });
         (cache, transfer, pager)
@@ -595,21 +603,46 @@ impl HistoryBrowser {
     }
     #[doc(hidden)]
     pub fn carry_source_refresh(&mut self, previous: &Self) {
-        self.source_refresh |= previous.source_refresh;
+        if previous.source_refresh {
+            self.source_refresh = true;
+            // The frozen body remains useful; a newer accepted source retires
+            // its navigation authority even when that body just completed.
+            self.invalidate_index();
+        }
     }
     pub fn needs_source_refresh(&self) -> bool { self.source_refresh && self.error.is_none() }
     fn invalidate_index(&mut self) {
         // Keep the complete baseline private. Its controls stay retired until
         // a real root either certifies the entire prefix or replaces the index.
         if !self.complete { self.index = None; }
+        self.context_index_retired = true;
         self.index_ticket = None;
         self.index_pager = None;
         self.last_complete_reused = false;
     }
-    pub fn index(&self) -> Option<&HistoryIndex> { self.index_ticket.and(self.index.as_ref()) }
+    pub fn index(&self) -> Option<&HistoryIndex> {
+        self.index_ticket.and(self.index.as_ref()).or_else(||
+            self.early_index_current().map(EarlyHistoryIndex::index))
+    }
+    /// The current Context already has a complete rail, while the body is still a preview.
+    pub fn has_early_index(&self) -> bool { self.early_index_current().is_some() }
     /// Incarnation of the accepted index, for rejecting stale rendered controls.
     /// A failed read leaves the previously accepted index/incarnation intact.
-    pub fn index_ticket(&self) -> Option<u64> { self.index_ticket }
+    pub fn index_ticket(&self) -> Option<u64> {
+        self.index_ticket.or_else(|| self.early_index_current().map(EarlyHistoryIndex::root))
+    }
+    /// Rail appearance only: the complete branch index that belongs to the
+    /// retained display, even when source refresh has retired its controls.
+    pub fn retained_index_ticket(&self) -> Option<u64> {
+        if !self.complete || !self.active || self.closed { return None; }
+        self.retained_context_index().map(EarlyHistoryIndex::root)
+            .or_else(|| self.complete_cache.as_ref().and(self.complete_index_ticket))
+    }
+    /// Appearance only; control and save callers still require index_ticket().
+    pub fn retained_index(&self) -> Option<&HistoryIndex> {
+        self.retained_index_ticket()?;
+        self.retained_context_index().map(EarlyHistoryIndex::index).or(self.index.as_ref())
+    }
     pub fn loaded(&self) -> bool { self.chat.history_loaded() }
     pub fn pending(&self) -> bool { self.pending.is_some() || self.transfer.is_some() }
     pub fn error(&self) -> Option<&'static str> { self.error }

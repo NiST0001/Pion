@@ -5,6 +5,10 @@ use crate::{backend_interactions::{InteractionPanel, MODEL_KEYS}, backend_models
 use gpui::ScrollHandle;
 use gpui_base::input::InputAccessibility;
 
+pub(super) fn search_row_min_height(oneiron: bool) -> Pixels {
+    px(if oneiron { oneiron::EDITOR_HEIGHT } else { COMPOSER_MIN_HEIGHT })
+}
+
 pub(super) struct SearchEditor {
     pub(super) opening: ModelSearch,
     pub(super) input: Entity<TextareaState>,
@@ -165,7 +169,7 @@ impl ComposerView {
     }
 
     pub(super) fn render_model_search(&self, search: &SearchEditor) -> gpui::Div {
-        div().relative().w_full().min_h(px(if self.oneiron { oneiron::EDITOR_HEIGHT } else { COMPOSER_MIN_HEIGHT }))
+        div().relative().w_full().min_h(search_row_min_height(self.oneiron))
             .flex().items_center().gap_3().px(if self.oneiron { px(24.) } else { composer_px(24.) })
             .py(if self.oneiron { px(9.) } else { composer_px(COMPOSER_ROW_PADDING) })
             .key_context(MODEL_KEYS)
@@ -217,10 +221,17 @@ impl MainView {
             .is_some_and(|search| self.desired_model_search(cx) == Some(search.opening))
     }
 
+    /// The current mounted input, eligible for a workspace focus handoff.
+    pub(crate) fn model_search_focus(&self, window: &Window, cx: &App) -> Option<(ModelSearch, gpui::FocusHandle)> {
+        if !self.picker_input_allowed(window, cx) || !self.model_search_current(cx) { return None; }
+        let search = self.composer.read(cx).model_search.as_ref()?;
+        Some((search.opening, search.input.read(cx).focus_handle(cx)))
+    }
+
     fn picker_presentation_has_room(&self, window: &Window) -> bool {
         let height = self.content_height(window);
         self.chat_visible() && status_header_height(height).is_some_and(|header|
-            ChatView::picker_has_room(self.picker_status_space(height, header)))
+            ChatView::picker_has_room(self.status_space_with_picker(height, header, window, true).1))
     }
 
     pub(super) fn picker_input_allowed(&self, window: &Window, cx: &App) -> bool {
@@ -244,6 +255,15 @@ impl MainView {
     }
 
     pub(super) fn toggle_status_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model_picker_requested(cx)
+            && let Some(route) = self.composer.read(cx).active_backend_route().map(str::to_owned)
+            && let Some(panel) = &self.backend_panel {
+            panel.update(cx, |panel, cx| panel.emit_picker_close(&route, cx));
+        }
+        self.toggle_status_detail_locally(window, cx);
+    }
+
+    fn toggle_status_detail_locally(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let completing = self.chat.slash_detail_requested();
         let requested = self.chat.persistent_detail_requested();
         if completing { self.dismiss_slash(window, cx); }
@@ -299,7 +319,7 @@ impl MainView {
             && search.is_none_or(|search| search.opening == completed) {
             if search.is_none() || self.composer.update(cx, |view, cx| view.finish_completed_model_search(restore_allowed, window, cx)) {
                 self.picker_completion = Some((completed, true));
-                if drawer_requested { self.toggle_status_detail(window, cx); }
+                if drawer_requested { self.toggle_status_detail_locally(window, cx); }
             }
             return;
         }
@@ -316,7 +336,7 @@ impl MainView {
             if draining && previous == requested {
                 // Space may have recovered before the composition ended. Finish
                 // this exit once; do not immediately remount the same opening.
-                self.toggle_status_detail(window, cx);
+                self.toggle_status_detail_locally(window, cx);
                 return;
             }
         }
@@ -413,8 +433,8 @@ mod tests {
     }
 
     #[test]
-    fn folding_picker_keeps_draft_selection_and_emits_no_workspace_action() {
-        use crate::backend_interactions::WorkspaceRequest;
+    fn folding_picker_notifies_workspace_once_and_keeps_draft_selection() {
+        use crate::{backend_interactions::{WorkspaceAction, WorkspaceControls, WorkspaceRequest}, backend_models::ModelAction};
         use serde_json::json;
         gpui_platform::headless().run(|cx| {
             gpui_base::init(cx);
@@ -424,12 +444,23 @@ mod tests {
                 let view = cx.new(|cx| MainView::new(window, cx, Default::default(), Default::default(), Picker::default(), false, Default::default()));
                 let panel = cx.new(|cx| InteractionPanel::new(window, cx));
                 let tally = requests.clone();
-                cx.subscribe(&panel, move |_, _: &WorkspaceRequest, _| tally.set(tally.get() + 1)).detach();
+                cx.subscribe(&panel, move |_, req: &WorkspaceRequest, _| {
+                    assert_eq!(req.revision, 5);
+                    assert_eq!(req.action, WorkspaceAction::Model(19, ModelAction::Close));
+                    tally.set(tally.get() + 1);
+                }).detach();
                 view.update(cx, |main, cx| {
                     main.enable_backend_composer(window, cx);
                     main.set_chat_context(false, ROUTE, CHAT_TAB, window, cx);
                     main.set_backend_panel(panel.clone(), cx);
-                    panel.update(cx, |panel, cx| panel.set_model_search(ROUTE, Some(OPENING), cx));
+                    panel.update(cx, |panel, cx| {
+                        panel.set_model_search(ROUTE, Some(OPENING), cx);
+                        panel.set_controls(Some(WorkspaceControls { revision: 5, auth_revision: 0, history_pending: false,
+                            model_label: Some("Models".into()), model_actions_enabled: true, model_choices_enabled: true,
+                            resume_label: None, auth_label: None, auth_text: None, queue_detail: None,
+                            actions: vec![(WorkspaceAction::Model(19, ModelAction::Close), "".into())],
+                        }), cx);
+                    });
                 });
                 cx.new(|cx| gpui_base::Root::new(view, window, cx))
             }).unwrap();
@@ -476,7 +507,7 @@ mod tests {
                     assert_eq!(draft.read(cx).selected_range(), range);
                 });
             }).unwrap();
-            assert_eq!(requests.get(), 0);
+            assert_eq!(requests.get(), 1);
             cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
         });
     }

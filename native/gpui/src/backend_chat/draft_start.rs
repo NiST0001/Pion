@@ -51,8 +51,8 @@ impl BackendChat {
         }
         let result = self.select_draft(route);
         if self.route() == Some(route) {
-            let state = if result.is_ok() { DraftStart::Armed(self.revision) } else { DraftStart::Retry };
-            self.draft_starts.insert(route.to_owned(), state);
+            if result.is_ok() { return self.arm_draft_start(route.to_owned()); }
+            self.draft_starts.insert(route.to_owned(), DraftStart::Retry);
         }
         result
     }
@@ -68,6 +68,10 @@ impl BackendChat {
         }
     }
 
+    pub(super) fn draft_start_armed(&self) -> bool {
+        matches!(self.draft_start(), Some(DraftStart::Armed(revision)) if *revision == self.revision)
+    }
+
     pub(super) fn draft_start_allows_send(&self) -> bool {
         matches!(self.draft_start(), None | Some(DraftStart::Retry | DraftStart::Unknown))
             || self.prepared_draft().is_some()
@@ -77,8 +81,7 @@ impl BackendChat {
         matches!(self.draft_start(), Some(DraftStart::Pending(_)))
     }
 
-    // Model requests retain the unallocated wire scope. Hand the UI the
-    // logical target and exact producer separately so it can fence its read.
+    // A confirmed Start keeps the unallocated wire target until Send binds it.
     pub(crate) fn prepared_target(&self) -> Option<&ConversationTarget> {
         self.prepared_draft()?;
         Some(&self.selection()?.target)
@@ -86,17 +89,6 @@ impl BackendChat {
 
     pub(crate) fn prepared_backend_id(&self) -> Option<&str> {
         Some(self.prepared_draft()?.backend.as_str())
-    }
-
-    pub(crate) fn draft_start_notice(&self) -> Option<&'static str> {
-        match self.draft_start()? {
-            DraftStart::Armed(_) if !self.admission.selected => Some("正在确认新会话选择…"),
-            DraftStart::Armed(_) if self.trusted() => Some("新会话等待启动…"),
-            DraftStart::Pending(_) => Some("正在启动 Agent 运行时…"),
-            DraftStart::Retry => Some("Agent 运行时启动未完成 · 草稿已保留"),
-            DraftStart::Unknown => Some("Agent 运行时启动结果未确认 · 草稿已保留"),
-            _ => None,
-        }
     }
 
     pub(crate) fn can_retry_draft_start(&self) -> bool {
@@ -109,12 +101,16 @@ impl BackendChat {
         let scope = self.selected.clone().ok_or("missing draft selection")?;
         if !self.selected_on_host() {
             self.activate(Some((scope.route.clone(), scope.target)))?;
-        } else if let Err(error) = self.read_missing_gates() {
-            self.error = Some(error);
-            return Err(error);
         }
+        self.arm_draft_start(scope.route)
+    }
+
+    fn arm_draft_start(&mut self, route: String) -> Result<(), &'static str> {
         self.error = None;
-        self.draft_starts.insert(scope.route, DraftStart::Armed(self.revision));
+        self.draft_starts.insert(route, DraftStart::Armed(self.revision));
+        // A new selection reads both gates on its ACK. Start itself needs only
+        // Trust; a click on the already selected draft can reread it here.
+        if self.selected_on_host() { self.read_missing_trust()?; }
         Ok(())
     }
 
@@ -123,7 +119,7 @@ impl BackendChat {
     pub(crate) fn advance_draft_start(&mut self) -> bool {
         if !self.selected_on_host() || !self.trusted() || self.hold_host_selection
             || self.mutation_pending() || self.admission.attempt.is_some()
-            || !matches!(self.draft_start(), Some(DraftStart::Armed(revision)) if *revision == self.revision) {
+            || !self.draft_start_armed() {
             return false;
         }
         let Some(mode) = self.current_mode() else { return false; };
@@ -138,7 +134,7 @@ impl BackendChat {
     }
 
     pub(super) fn fail_armed_draft_start(&mut self) {
-        if matches!(self.draft_start(), Some(DraftStart::Armed(revision)) if *revision == self.revision) {
+        if self.draft_start_armed() {
             let route = self.route().unwrap().to_owned();
             self.draft_starts.insert(route, DraftStart::Retry);
         }
@@ -235,6 +231,48 @@ mod tests {
         assert!(chat.draft_start_allows_send());
         assert!(chat.can_discard_local_draft("/project", &route));
         assert!(!chat.advance_draft_start(), "a settled failure never arms a replay");
+    }
+
+    #[test]
+    fn draft_trust_read_failure_retires_start_until_explicit_retry() {
+        use crate::backend_chat::{history_load_tests::TestWire, OwnerEvent, Response};
+        let mut chat = BackendChat::new(Rc::new(RefCell::new(ReadOnlyOwner::new_interactive(1))), "/project".into()).unwrap();
+        let wire = TestWire::default();
+        chat.history_test_wire = Some(wire.clone());
+        let route = "local-draft:12345678-1234-4abc-8def-1234567890ab";
+        chat.select_new_draft(route).unwrap();
+        let scope = chat.selection().unwrap().clone();
+        assert!(chat.draft_start_armed());
+        assert!(!chat.model_runtime_pending() && !chat.advance_draft_start());
+        let (method, _, select) = wire.borrow_mut().pop_front().unwrap();
+        assert_eq!(method, Method::ConversationSelect);
+        let reply = |method, ticket, result| OwnerEvent::Response(Response { id: ticket, ticket, method, result, connection_epoch: 1 });
+        chat.handle_event(reply(method, select, Ok(json!({"phase":"accepted", "target":scope.target.wire(scope.revision)}))));
+        let (trust_method, _, trust) = wire.borrow_mut().pop_front().unwrap();
+        let (policy_method, _, policy) = wire.borrow_mut().pop_front().unwrap();
+        assert_eq!((trust_method, policy_method), (Method::TrustGet, Method::PolicyGet));
+        assert!(chat.model_runtime_pending() && !chat.advance_draft_start());
+        chat.handle_event(reply(trust_method, trust, Err("operation-failed".into())));
+        assert!(chat.can_retry_draft_start() && chat.pending.contains_key(&policy));
+        assert_eq!(chat.error(), Some("project trust read failed"));
+        assert!(chat.draft_start_allows_send()); // Send keeps its independent admission gates.
+        chat.handle_event(reply(policy_method, policy, Ok(json!({"cwd":"/project","source":"default",
+            "rules":{"read":"ask","write":"deny","shell":"deny","network":"deny","external":"deny"}}))));
+        assert!(chat.pending.is_empty() && !chat.model_runtime_pending() && !chat.advance_draft_start());
+        assert!(wire.borrow().is_empty());
+
+        chat.retry_draft_start().unwrap();
+        let (method, _, retry) = wire.borrow_mut().pop_front().unwrap();
+        assert_eq!(method, Method::TrustGet);
+        assert!(chat.model_runtime_pending() && !chat.advance_draft_start());
+        chat.handle_event(reply(method, retry, Ok(json!({"cwd":"/project","requiresTrust":false,"source":"not-required","decision":"trusted"}))));
+        assert!(chat.advance_draft_start());
+        let (method, params, _) = wire.borrow_mut().pop_front().unwrap();
+        assert_eq!((method, params), (Method::ConversationStart, json!({"target":scope.target.wire(scope.revision), "mode":"build"})));
+        assert!(chat.draft_start_pending() && chat.model_runtime_pending() && !chat.advance_draft_start());
+        assert!(wire.borrow().is_empty());
+        assert_eq!(chat.selection(), Some(&scope));
+        assert_eq!(chat.drafts.get(route), Some(&scope.target));
     }
 
     #[test]

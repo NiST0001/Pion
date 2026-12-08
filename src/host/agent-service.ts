@@ -155,6 +155,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
   let nativeAuth: NativeP4AuthController | undefined
   let nativeSelectionReceipt: NativeP4SessionSelectionReceipt | null = null
   let nativeViewEpoch: number | undefined
+  let modelView = {}
   const nativeDocument = Object.freeze({})
   let nativeDocumentClosed = false
   const historyImageGuard = scopedHistoryGuards(() => {
@@ -416,6 +417,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
       drafts.selected(intent)
       textTransport.retireStale()
       if (logicalSelectionChanged || nativeViewEpoch !== viewEpoch) businessSelectionIncarnation++
+      if (nativeViewEpoch !== viewEpoch) modelView = {}
       nativeViewEpoch = viewEpoch
       refreshNativeSelectionReceipt()
     },
@@ -631,7 +633,16 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
       return receipt.id
     }
   })
-  const assertBusinessTarget = (target: NativeConversationTarget) => {
+  const assertBusinessTarget = (target: NativeConversationTarget, domain?: string) => {
+    if (domain === 'models') {
+      const selected = conversation.assertSelectionInstance(target)
+      const view = modelView
+      return () => {
+        owner.assertCurrent()
+        if (view !== modelView) throw new Error('Native model view retired')
+        selected()
+      }
+    }
     const selectedGuard: unknown = conversation.assertSelected(target)
     const incarnation = businessSelectionIncarnation
     return () => {
@@ -649,20 +660,20 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
         captureExisting: (target, context) => {
           context.assertCurrent()
           const expectedBackendId = conversation.modelBackendId(target) ?? null
-          const resolveTarget = () => expectedBackendId === null
-            ? conversation.canonicalTarget(target) : conversation.modelTarget(target)
+          const resolveTarget = () => conversation.modelTarget(target) ?? conversation.canonicalTarget(target)
           const actual = resolveTarget()
           if (!actual) return null
+          let lease: ReturnType<typeof bridge.captureNativeModelControl> = null
           const assertModelTarget = () => {
             context.assertCurrent()
             const current = resolveTarget()
-            if ((conversation.modelBackendId(target) ?? null) !== expectedBackendId
+            const currentBackend = conversation.modelBackendId(target)
+            if ((currentBackend !== null && currentBackend !== (lease?.backendId ?? expectedBackendId))
               || !current || current.cwd !== actual.cwd || current.sessionPath !== actual.sessionPath
               || current.sessionId !== actual.sessionId || current.selectionRevision !== actual.selectionRevision) {
               throw new Error('Native model target retired')
             }
           }
-          let lease
           try { lease = bridge.captureNativeModelControl(actual, assertModelTarget) } catch (error) {
             assertModelTarget()
             if (expectedBackendId === null) throw error
@@ -670,19 +681,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
           }
           assertModelTarget()
           if (!lease || (expectedBackendId !== null && lease.backendId !== expectedBackendId)) return null
-          const mutate = (set: () => Promise<void>) => {
-            assertModelTarget()
-            // Admit the original selection to the conversation lane; only the
-            // captured Bridge lease can address the recovered backend.
-            return conversation.withExternalMutation(target, async laneGuard => {
-              const guard = () => { laneGuard(); assertModelTarget(); lease.assertCurrent() }
-              guard()
-              await set()
-              guard()
-            }, lease.backendId)
-          }
-          return { backendId: lease.backendId, assertCurrent: () => lease.assertCurrent(), read: () => lease.read(),
-            setModel: model => mutate(() => lease.setModel(model)), setThinking: level => mutate(() => lease.setThinking(level)) }
+          return lease
         },
         readCatalog,
         readProviders: readNativeProviders,
@@ -949,7 +948,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
             } finally { effectPending = false }
           }
           const assertModelSelection = envelope.domain === 'models' && envelope.target
-            ? assertBusinessTarget(envelope.target) : undefined
+            ? assertBusinessTarget(envelope.target, 'models') : undefined
           const value = await business.request(JSON.stringify(envelope))
           owner.assertCurrent()
           try { assertModelSelection?.() } catch { throw new NativeBusinessPublicationRetiredError() }
@@ -1022,6 +1021,11 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
           const value = await (async () => {
             if (request.method !== 'session.history.page') {
               const params = parseNativeHistoryParams('session.history.index', rawParams)
+              if (!readOnly && params.snapshotId !== undefined) {
+                const readGuard = historyImageGuard(conversation.assertSelectionInstance(params.target))
+                readGuard()
+                return getHistoryReader().index(params, readGuard)
+              }
               return getHistoryReader().index(params, assertCurrent)
             }
             const params = parseNativeHistoryParams('session.history.page', rawParams)
@@ -1029,9 +1033,9 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
             // A peer's revision by itself is display correlation, never media authority.
             let assertSelected: (() => void) | undefined
             if (!readOnly && params.transfer) {
-              // The display-only context and all complete chunks belong to the
-              // same captured selection. Cancel stale requests before SDK open.
-              assertSelected = historyImageGuard(conversation.assertSelected(params.target))
+              // Context and complete chunks belong to the same selection, not
+              // the Send preparation generation. Fence stale requests before SDK open.
+              assertSelected = historyImageGuard(conversation.assertSelectionInstance(params.target))
               assertSelected()
             } else if (!readOnly && !nativeDocumentClosed) {
               try {

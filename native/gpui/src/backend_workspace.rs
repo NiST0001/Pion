@@ -8,7 +8,7 @@ use pion_native_dev::{
     agent_wire::{AgentMethod as Method, AgentMode, Incoming},
     chat_state::{Entry, EntryId, Role},
     conversation_time::{MessageTime, absolute},
-    conversation_state::{DraftReceipt, SendOutcome, desktop_command_name, retired_slash_command, RETIRED_SLASH_NOTICE},
+    conversation_state::{DraftReceipt, SendOutcome, SendReceipt, desktop_command_name, retired_slash_command, RETIRED_SLASH_NOTICE},
     history_browser::HistoryAction,
     p7_display::Metadata,
     read_only_owner::{OwnerEvent, OwnerState, ReadOnlyOwner},
@@ -35,6 +35,8 @@ pub(crate) mod command_reading;
 mod slash_modes;
 mod status_controls;
 mod model_runtime;
+#[cfg(test)]
+mod model_handoff_tests;
 mod clone_slash;
 use history::{HistoryNavigation, PageGuard};
 use slash_business::{CommandIntent, CommandView};
@@ -59,6 +61,11 @@ use crate::{
     reading_session::{ReadingRows, ReadingSession},
     sidebar::{SidebarView, pending_navigation::{PendingJump, PendingRow}},
 };
+
+enum DraftAuthorityRenewal {
+    Waiting { bound: Selection, backend: Option<String> },
+    Registering { bound: Selection, renewed: Selection, backend: String },
+}
 
 pub struct Startup {
     owner: Rc<RefCell<ReadOnlyOwner>>,
@@ -120,7 +127,7 @@ impl Startup {
             auth, auth_panel, auth_revision: 0, auth_notice: None, auth_surface: false, displayed_auth_text: None,
             media, rich_paste: None, references, reference_scope: None, reference_media: None, reference_generation: 0, reference_surface: false,
             reference_cancelled: false, reference_request: None, reference_notice: None,
-            media_dialog, preview: None, removed: None, models, model_scope: None, model_recovery: None, model_command: None, commands, command_draft: None, slash_modes,
+            media_dialog, preview: None, removed: None, models, model_scope: None, model_recovery: None, model_command: None, draft_authority_renewal: None, commands, command_draft: None, slash_modes,
             resume_picker: Default::default(),
             command_notice: None, command_reading_visibility: None, pending_command_pane: None, recovered_drafts: None, consumed_drafts: BTreeSet::new(), discarded_drafts: BTreeMap::new(), draft_debounce: BTreeMap::new(),
             snapshots: BTreeMap::new(), pending_jump: None, unread: Default::default(), unread_selection: None, favorites: Default::default(), favorites_published: None, panel_scope: None, queue_page: None, queue_actions: QueueActions::default(),
@@ -160,11 +167,11 @@ fn project_timed_chat_rows<'a>(entries: &[Entry], latest_page: bool, has_newer: 
         let (reasoning_summary, error) = if entry.role == Role::Assistant && !matches!(&entry.id, EntryId::Synthetic(_))
             && key.is_some_and(|key| key_counts[&key] == 1)
         { metadata(&entry.id).unwrap_or_default() } else { (None, None) };
-        if entry.role == Role::Compaction || (matches!(entry.role, Role::User | Role::Assistant)
+        if matches!(entry.role, Role::User | Role::Assistant)
             && (!entry.text.is_empty() || reasoning_summary.is_some() || (user && matches!(&entry.id, EntryId::Sdk(_)))
-                || error.is_some()))
+                || error.is_some())
         {
-            if entry.role != Role::Compaction { last_in_turn = Some(rows.len()); }
+            last_in_turn = Some(rows.len());
             rows.push(BackendRow {
                 user, text: entry.text.clone(), latest_page, render_key: key,
                 sdk_id: match &entry.id { EntryId::Sdk(id) => Some(id.clone()), _ => None },
@@ -608,6 +615,7 @@ pub struct Workspace {
     model_scope: Option<Selection>,
     model_recovery: Option<Selection>,
     model_command: Option<CommandIntent>,
+    draft_authority_renewal: Option<DraftAuthorityRenewal>,
     commands: BackendCommands,
     command_draft: Option<CommandIntent>,
     command_notice: Option<String>,
@@ -760,7 +768,7 @@ impl Workspace {
                 self.command_notice = Some("用法：/quit（无需参数或附件）。草稿已保留。".into());
             }
             BackendComposerEvent::Send { route, draft } => {
-                if self.slash_modes.busy() || self.commands.pending() || self.models.pending() || self.media.is_busy() || self.reference_preparing() || self.removed.is_some() || self.chat.route() != Some(route)
+                if self.slash_modes.busy() || self.commands.pending() || self.media.is_busy() || self.reference_preparing() || self.removed.is_some() || self.chat.route() != Some(route)
                     || content.read(cx).backend_draft_receipt(route, cx).as_ref() != Some(draft) { return None; }
                 let mode = self.chat.current_mode()?;
                 let result = if let Some(s) = self.chat.selection().filter(|s| BackendDrafts::scope(s).is_some()).cloned() {
@@ -801,9 +809,13 @@ impl Workspace {
     }
 
     pub(crate) fn retire_command_display(&mut self) {
+        self.retire_model_display();
+        self.retire_other_command_display();
+    }
+
+    fn retire_other_command_display(&mut self) {
         self.retire_resume_drawer();
         self.retire_slash_mode_display();
-        self.retire_model_display();
         self.commands.retire_display();
         self.command_reading_visibility = None;
         self.pending_command_pane = None;
@@ -836,7 +848,10 @@ impl Workspace {
         }
         self.pending_command_pane = None;
         self.retire_slash_mode_display();
-        if self.slash_modes.busy() || self.commands.pending() || self.models.pending() || (verb != "debug" && self.chat.mutation_pending()) || self.media.is_busy() || self.reference_preparing() || self.removed.is_some() {
+        let picker_navigation = matches!(verb, "model" | "thinking");
+        if self.slash_modes.busy() || self.commands.pending() || (matches!(verb, "plan" | "yolo") && self.models.pending())
+            || (!picker_navigation && verb != "debug" && self.chat.mutation_pending())
+            || self.media.is_busy() || self.reference_preparing() || self.removed.is_some() {
             return;
         }
         self.retire_inline_references(cx);
@@ -938,13 +953,105 @@ impl Workspace {
         self.chat.selection().filter(|_| self.active && self.chat.draft_selection_ready())
     }
 
-    fn model_action_selection(&self, cx: &App) -> Option<&Selection> {
-        self.model_selection().filter(|_| self.model_controls_context_idle(cx) && !self.chat.mutation_pending()
+    fn parked_model_selection(&self) -> Option<&Selection> {
+        let Some(DraftAuthorityRenewal::Registering { bound, renewed, .. }) = &self.draft_authority_renewal else { return None; };
+        (self.active && self.chat.allocated_draft_registration_pending(renewed)).then_some(bound)
+    }
+
+    fn handoff_model_projection(&mut self, from: &Selection, to: &Selection, backend: &str) -> bool {
+        let observed = self.observed_model_backend(to).map(str::to_owned);
+        if !self.models.handoff_selection(from, to, backend, observed.as_deref()) { return false; }
+        if self.model_scope.as_ref() == Some(from) { self.model_scope = Some(to.clone()); }
+        if let Some(command) = self.model_command.as_mut().filter(|cmd| &cmd.selection == from) {
+            command.selection.clone_from(to);
+        }
+        true
+    }
+
+    fn handoff_send_allocation(&mut self, route: &str, receipt: &SendReceipt, backend: &str) -> Option<String> {
+        let bound = self.model_selection().filter(|s| s.route == route && s.revision == receipt.selection)?.clone();
+        let original = Selection { target: receipt.target.clone(), ..bound.clone() };
+        self.handoff_model_projection(&original, &bound, backend).then(|| backend.to_owned())
+    }
+
+    fn settle_send_draft(&mut self, route: &str, receipt: &SendReceipt, outcome: &SendOutcome,
+        allocated_backend: Option<&str>, editor: Option<&DraftReceipt>,
+    ) -> SendAck {
+        let backend = allocated_backend.and_then(|id| self.handoff_send_allocation(route, receipt, id));
+        let ack = self.drafts.acknowledge_send(route, receipt, outcome, editor);
+        if matches!(ack, SendAck::ClearPending) {
+            self.accepted_drafts.push((route.to_owned(), receipt.draft.clone()));
+            if receipt.target.session_path.is_none() && let SendOutcome::Accepted(Some(target)) = outcome {
+                self.consumed_drafts.insert(route.to_owned());
+                self.draft_debounce.remove(route);
+                if let Some(bound) = self.chat.selection().filter(|s| s.route == route && s.target == *target).cloned() {
+                    self.draft_authority_renewal = Some(DraftAuthorityRenewal::Waiting { bound, backend });
+                }
+            }
+        }
+        ack
+    }
+
+    fn advance_draft_authority_renewal(&mut self) -> bool {
+        match self.draft_authority_renewal.take() {
+            Some(DraftAuthorityRenewal::Waiting { bound, backend }) if self.chat.selection() == Some(&bound)
+                && self.chat.selection_revision() == bound.revision => {
+                if self.models.pending_at(bound.revision) {
+                    self.draft_authority_renewal = Some(DraftAuthorityRenewal::Waiting { bound, backend });
+                    return false;
+                }
+                if self.chat.renew_allocated_draft_authority(&bound.route, &bound.target).is_ok()
+                    && let Some(backend) = backend
+                    && let Some(renewed) = self.chat.selection().filter(|s| *s != &bound).cloned()
+                {
+                    self.draft_authority_renewal = Some(DraftAuthorityRenewal::Registering { bound, renewed, backend });
+                }
+                true
+            }
+            Some(renewal @ DraftAuthorityRenewal::Registering { .. }) => {
+                self.draft_authority_renewal = Some(renewal);
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn reconcile_draft_authority_renewal(&mut self) {
+        let Some(DraftAuthorityRenewal::Registering { bound, renewed, backend }) = &self.draft_authority_renewal else { return; };
+        if self.model_selection() == Some(renewed) {
+            let (bound, renewed, backend) = (bound.clone(), renewed.clone(), backend.clone());
+            self.draft_authority_renewal = None;
+            self.handoff_model_projection(&bound, &renewed, &backend);
+        } else if self.parked_model_selection().is_none() {
+            self.draft_authority_renewal = None;
+        }
+    }
+
+    fn model_owner_event(&mut self, event: &OwnerEvent, visible: bool) {
+        self.reconcile_draft_authority_renewal();
+        let parked = visible && self.parked_model_selection().is_some();
+        if !parked { self.observe_models(visible); }
+        let current = match &self.draft_authority_renewal {
+            Some(DraftAuthorityRenewal::Registering { bound, .. }) if parked => Some(bound),
+            _ => self.chat.selection().filter(|_| self.active && visible && self.chat.draft_selection_ready()),
+        };
+        self.models.owner_event(event, current);
+    }
+
+    fn model_action_selection(&self) -> Option<&Selection> {
+        self.model_selection().filter(|selection| !self.rewind_holds_selection()
+            && self.models.choice_backend(selection).is_some_and(|backend| {
+                self.observed_model_backend(selection).is_none_or(|current| current == backend)
+            }))
+    }
+
+    fn mode_action_selection(&self, cx: &App) -> Option<&Selection> {
+        self.model_selection().filter(|_| self.mode_controls_context_idle(cx) && !self.chat.mutation_pending()
             && !self.chat.model_runtime_pending() && !self.slash_modes.busy() && !self.workbench_preclose_pending()
             && !self.rewind_holds_selection() && self.removed.is_none() && !self.chat.current_queue_edit_pending())
     }
 
-    fn model_controls_context_idle(&self, cx: &App) -> bool {
+    fn mode_controls_context_idle(&self, cx: &App) -> bool {
         !self.commands.pending() && !self.chat.busy() && !self.drafts.transaction_pending() && !self.media_active(cx) && !self.reference_preparing()
             && !self.panel.read(cx).resolution_pending()
     }
@@ -960,18 +1067,12 @@ impl Workspace {
     fn open_picker(&mut self, navigation: CommandNavigation, route: &str, content: &Entity<MainView>,
         cx: &mut App,
     ) -> Result<(), &'static str> {
-        let admitted = if matches!(navigation, CommandNavigation::Model { .. } | CommandNavigation::Thinking { .. }) {
-            self.model_read_selection(cx)
-        } else { self.model_action_selection(cx) };
-        let selection = admitted.filter(|s| s.route == route
+        let selection = self.model_selection().filter(|s| s.route == route
             && content.read(cx).active_backend_media_route(cx) == Some(route))
             .cloned().ok_or("当前暂不可打开此面板，草稿已保留。")?;
-        let session_model = matches!(navigation, CommandNavigation::Model { .. } | CommandNavigation::Thinking { .. });
-        if session_model { self.chat.prepare_model_runtime(&selection)?; }
-        self.retire_model_display();
-        self.observe_prepared_models(true);
-        let result = self.models.open(&selection, navigation, self.model_recovery.as_ref() == Some(&selection),
-            session_model && self.chat.model_runtime_pending());
+        self.model_command = None;
+        self.observe_models(true);
+        let result = self.models.open(&selection, navigation);
         if result.is_ok() {
             // Adopt each admitted opening, including reopening the same picker after a fold.
             content.update(cx, |view, cx| { view.show_model_picker_page(route, cx); });
@@ -983,9 +1084,13 @@ impl Workspace {
         result
     }
 
+    fn interaction_source_current(&self, admitted: bool, epoch: u64, selection: u64) -> bool {
+        admitted && self.chat.panel_active() && self.chat.epoch() == epoch && self.chat.selection_revision() == selection
+    }
+
     pub fn interaction(&mut self, request: &InteractionRequest, admitted: bool, cx: &mut App) {
-        let current = admitted && !self.models.pending() && self.chat.panel_active() && self.chat.epoch() == request.connection_epoch
-            && self.chat.selection_revision() == request.selection && self.panel.read(cx).admits(request);
+        let current = self.interaction_source_current(admitted, request.connection_epoch, request.selection)
+            && self.panel.read(cx).admits(request);
         if !current || self.owner.borrow_mut().request(request.method, request.params.clone(), request.ticket).is_err() {
             self.panel.update(cx, |view, cx| view.rejected(request.ticket, cx));
         }
@@ -1113,7 +1218,7 @@ impl Workspace {
             self.slash_mode_action(request.action, content, window, cx);
             return;
         }
-        if (self.rewind_holds_selection() || self.slash_modes.busy() || self.commands.pending() || self.models.pending())
+        if (self.rewind_holds_selection() || self.slash_modes.busy() || self.commands.pending())
             && request.action == WorkspaceAction::ApproveTrust { return; }
         self.command_notice = None;
         let result = match request.action {
@@ -1145,11 +1250,11 @@ impl Workspace {
                 self.open_picker(CommandNavigation::Model { provider_id: None }, &route, content, cx).map(|_| 0)
             }
             WorkspaceAction::Model(token, action) => {
-                self.observe_prepared_models(true);
+                if self.parked_model_selection().is_none() { self.observe_models(true); }
                 let allowed = match action {
-                    ModelAction::Close => self.model_selection(),
-                    ModelAction::Refresh => self.model_action_selection(cx).filter(|_| !self.models.pending()),
-                    ModelAction::Choose(_) | ModelAction::Current(_) => self.model_action_selection(cx),
+                    ModelAction::Close => self.model_selection().or_else(|| self.parked_model_selection()),
+                    ModelAction::Refresh => self.model_selection().filter(|_| !self.models.pending()),
+                    ModelAction::Choose(_) | ModelAction::Current(_) => self.model_action_selection(),
                 };
                 let selection = allowed.filter(|s| Some(*s) == self.model_scope.as_ref()
                     && content.read(cx).active_backend_media_route(cx) == Some(s.route.as_str())).cloned();
@@ -1162,7 +1267,10 @@ impl Workspace {
                 {
                     content.update(cx, |view, cx| view.park_model_choice_focus(&selection.route, opening, window, cx));
                 }
-                if result.is_ok() && action == ModelAction::Close { self.model_scope = None; }
+                if result.is_ok() && action == ModelAction::Close {
+                    self.model_command = None;
+                    self.model_scope = None;
+                }
                 self.sync_selection_hold();
                 result.map(|_| 0)
             }
@@ -1195,7 +1303,7 @@ impl Workspace {
             if owner.connection_epoch() != self.chat.epoch() || owner.mode() != AgentMode::Interactive { return None; }
         }
         if self.media_dialog.read(cx).is_open() || self.reference_preparing() || self.removed.is_some()
-            || self.models.pending() || self.commands.pending() || self.slash_modes.busy() || self.chat.mutation_pending()
+            || self.commands.pending() || self.slash_modes.busy() || self.chat.mutation_pending()
         { return None; }
         let selection = self.media_selection()?.clone();
         if selection.route != target.route || selection.revision != target.selection { return None; }
@@ -1249,7 +1357,7 @@ impl Workspace {
         let Some(context) = self.media_context(content, window, cx).filter(|c|
             c.selection.route == event.route && c.selection.revision == event.selection && c.draft == event.draft)
         else { return; };
-        if self.models.pending() || self.commands.pending() || self.reference_preparing() || self.removed.is_some()
+        if self.commands.pending() || self.reference_preparing() || self.removed.is_some()
             || content.read(cx).backend_media(&context.selection.route, cx).is_none_or(|base| {
                 if event.dropped { self.media.prepare_drop(context, base, event.paths.clone()).is_err() }
                 else { self.media.prepare(context, base, event.paths.clone()).is_err() }
@@ -1263,7 +1371,7 @@ impl Workspace {
     }
 
     pub fn open_media(&mut self, revision: u64, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
-        if self.models.pending() || self.media.is_busy() || self.reference_preparing() || self.removed.is_some() { return; }
+        if self.media.is_busy() || self.reference_preparing() || self.removed.is_some() { return; }
         let Some(c) = self.media_context(content, window, cx).filter(|c| c.selection.revision == revision) else { return; };
         let Some(media) = content.read(cx).backend_media(&c.selection.route, cx).filter(|m| !m.is_empty()) else { return; };
         self.retire_model_display();
@@ -1340,7 +1448,7 @@ impl Workspace {
     }
 
     fn reference_selection(&self, content: &Entity<MainView>, cx: &App) -> Option<&Selection> {
-        self.media_selection().filter(|s| !self.commands.pending() && !self.models.pending()
+        self.media_selection().filter(|s| !self.commands.pending()
             && !self.media_active(cx) && content.read(cx).active_backend_media_route(cx) == Some(s.route.as_str()))
     }
 
@@ -1687,10 +1795,7 @@ impl Workspace {
             // Process every retirement even if the descriptor would return
             // to the same value later in this batch, before the next paint.
             changed |= self.recheck_auth_text(cx);
-            changed |= self.observe_prepared_models(model_visible);
-            let current = self.chat.selection().filter(|s| self.active && model_visible && self.chat.draft_selection_ready()
-                && Some(*s) == self.model_scope.as_ref());
-            self.models.owner_event(&event, current);
+            self.model_owner_event(&event, model_visible);
             if let Some(outcome) = self.slash_owner_event(&event, history_input_allowed, content, window, cx) {
                 self.finish_command(outcome, content, window, cx);
             }
@@ -1760,20 +1865,9 @@ impl Workspace {
                             self.restore_queue_edit(ticket, &capture.draft, content, window, cx);
                         }
                     }
-                    BackendEvent::SendFinished { route, receipt, outcome, failure, current } => {
+                    BackendEvent::SendFinished { route, receipt, outcome, failure, current, allocated_backend } => {
                         let editor = content.update(cx, |view, cx| view.completed_backend_draft_receipt(&route, window, cx));
-                        let ack = self.drafts.acknowledge_send(&route, &receipt, &outcome, editor.as_ref());
-                        if matches!(ack, SendAck::ClearPending) {
-                            self.accepted_drafts.push((route.clone(), receipt.draft.clone()));
-                            if receipt.target.session_path.is_none()
-                                && let SendOutcome::Accepted(Some(target)) = &outcome {
-                                self.consumed_drafts.insert(route.clone());
-                                self.draft_debounce.remove(&route);
-                                if self.chat.route() == Some(route.as_str()) {
-                                    let _ = self.chat.renew_allocated_draft_authority(&route, target);
-                                }
-                            }
-                        }
+                        let ack = self.settle_send_draft(&route, &receipt, &outcome, allocated_backend.as_deref(), editor.as_ref());
                         if current {
                             if matches!(outcome, SendOutcome::NotSent) && failure == Some(SendFailure::ModelUnavailable) {
                                 self.model_recovery = self.chat.selection().filter(|s| s.route == route
@@ -1825,7 +1919,9 @@ impl Workspace {
                 self.notice = Some("待处理会话已结束或身份未核验。");
             }
         }
-        if self.model_scope.is_some() && self.model_scope.as_ref() != self.model_selection() {
+        changed |= self.advance_draft_authority_renewal();
+        self.reconcile_draft_authority_renewal();
+        if self.model_scope.is_some() && self.model_scope.as_ref() != self.model_selection().or_else(|| self.parked_model_selection()) {
             self.retire_model_display();
             changed = true;
         }
@@ -1865,7 +1961,13 @@ impl Workspace {
             && !self.chat.selection().is_some_and(|s| self.drafts.discarding(&s.target.cwd, &s.route)) {
             changed |= self.chat.advance_draft_start();
         }
-        changed |= self.advance_prepared_models(model_visible, cx);
+        // A queued click already passed the original drawer input/IME path.
+        // Exact slash parameters still need the shown input path before adopting a choice.
+        let exact_input = self.model_command.is_some() && model_visible && history_input_allowed
+            && !content.update(cx, |view, cx| view.navigation_blocked(window, cx, false));
+        if !(model_visible && self.parked_model_selection().is_some()) {
+            changed |= self.advance_models(model_visible, exact_input);
+        }
         if let Some(selection) = self.model_command.as_ref().map(|intent| intent.selection.clone())
             && self.chat.selection() == Some(&selection) && self.models.take_applied_parameter(&selection)
         {
@@ -1977,6 +2079,8 @@ impl Workspace {
         // cleanup does not race a newly submitted allocation selection.
         let selection = self.chat.selection().map(|s| (s, self.chat.draft_selection_ready()));
         for s in self.drafts.pending_clears() {
+            if matches!(&self.draft_authority_renewal, Some(DraftAuthorityRenewal::Waiting { bound, .. })
+                if s.route == bound.route && s.target.cwd == bound.target.cwd) { continue; }
             match self.drafts.flush_clear(&mut self.owner.borrow_mut(), &tickets, &s, selection) {
                 Ok(Some(_)) => { changed = true; break; }
                 Ok(None) => {}
@@ -2224,12 +2328,12 @@ impl Workspace {
     }
 
     fn queue_send_allowed(&self) -> bool {
-        !self.commands.pending() && !self.models.pending() && self.chat.queue_send_allowed()
+        !self.commands.pending() && self.chat.queue_send_allowed()
     }
 
     fn queue_edit_draft(&self, content: &Entity<MainView>, cx: &App) -> Option<DraftReceipt> {
         let selection = self.media_selection()?;
-        if self.media_active(cx) || self.reference_preparing() || self.commands.pending() || self.models.pending() {
+        if self.media_active(cx) || self.reference_preparing() || self.commands.pending() {
             return None;
         }
         content.read(cx).queue_edit_draft(&selection.route, cx)
@@ -2381,7 +2485,7 @@ impl Workspace {
         Some(QueueDetail { status, label, start, notice, rows })
     }
 
-    pub fn project_chat(&mut self, content: &Entity<MainView>, route: &str, cx: &mut App) {
+    pub fn project_chat(&mut self, content: &Entity<MainView>, route: &str, cx: &mut App) -> Option<Admit> {
         if self.chat.interactive() && !route.is_empty() && !self.projected_draft_routes.contains(route) {
             self.projected_draft_routes.insert(route.to_owned());
         }
@@ -2394,7 +2498,7 @@ impl Workspace {
             self.dirty = true;
         }
         self.recheck_auth_text(cx);
-        if !std::mem::take(&mut self.dirty) { return; }
+        if !std::mem::take(&mut self.dirty) { return None; }
         let history = self.chat.history();
         let history_state = if let Some(browser) = history {
             if browser.loaded() || browser.is_context_preview() { BackendHistory::Ready }
@@ -2492,7 +2596,6 @@ impl Workspace {
             for entry in view.entries() {
                 let Some(key) = view.render_key(&entry.id) else { continue; };
                 match entry.role {
-                    Role::Compaction => { notes.insert(key, BackendNote::Compaction); }
                     Role::Assistant => {
                         if let Some(detail) = view.assistant_error(&entry.id) { notes.insert(key, BackendNote::AssistantError(detail)); }
                     }
@@ -2568,11 +2671,11 @@ impl Workspace {
             || self.drafts.transaction_pending_for(s) || self.chat.current_queue_edit_pending());
         let draft_entity = content.read(cx).backend_draft_entity(route, cx);
         let media_available = self.media_selection().filter(|s| s.route == route)
-            .filter(|_| !self.models.pending() && !self.media.is_busy() && self.removed.is_none()).map(|s| s.revision);
-        let command_admitted = !self.models.pending() && !self.reference_preparing() && self.media_selection().is_some_and(|s| s.route == route);
+            .filter(|_| !self.media.is_busy() && self.removed.is_none()).map(|s| s.revision);
+        let command_admitted = !self.reference_preparing() && self.media_selection().is_some_and(|s| s.route == route);
         let send_ready = self.chat.can_send() && draft_ready && !self.media.is_busy()
             && !self.reference_preparing() && self.removed.is_none() && !self.commands.pending()
-            && !self.models.pending() && !self.slash_modes.busy();
+            && !self.slash_modes.busy();
         let admission = if !self.active { Admit::Unavailable }
             else if self.chat.can_stop() && send_ready { Admit::StopAndSend }
             else if self.chat.can_stop() { Admit::Stop }
@@ -2592,14 +2695,14 @@ impl Workspace {
         // Window/composer visibility is checked at activation; the projected
         // freeze state is stable across layout and settings transitions.
         let (can_mode, can_model, can_think, can_yolo) = self.status_control_admission(route, freeze_draft, cx);
-        let prepared = selection.and_then(|s| self.prepared_model_status(s));
+        let model_status = selection.and_then(|s| self.model_runtime_status(s));
         let session_controls = crate::chat_view::SessionControls {
             project,
             mode: selection.and_then(|_| self.chat.status_mode()),
-            model: prepared.and_then(|p| p.model.as_deref()).or_else(|| selection
-                .filter(|s| s.target.session_path.is_some()).and_then(|_| self.chat.status_model())).unwrap_or_default().into(),
-            thinking: prepared.and_then(|p| p.thinking.as_deref()).or_else(|| selection
-                .filter(|s| s.target.session_path.is_some()).and_then(|_| self.chat.status_thinking())).unwrap_or_default().into(),
+            model: model_status.map_or_else(|| selection.filter(|s| s.target.session_path.is_some())
+                .and_then(|_| self.chat.status_model()), |p| p.model.as_deref()).unwrap_or_default().into(),
+            thinking: model_status.map_or_else(|| selection.filter(|s| s.target.session_path.is_some())
+                .and_then(|_| self.chat.status_thinking()), |p| p.thinking.as_deref()).unwrap_or_default().into(),
             can_mode,
             can_model,
             can_think,
@@ -2619,7 +2722,7 @@ impl Workspace {
             view.set_backend_media_scope(media_available, cx);
             view.set_history_input(
                 (self.active && history.is_some() && self.chat.route() == Some(route)).then_some(self.chat.selection_revision()),
-                history.is_some_and(|b| b.pending() && (!b.is_complete_mode() || !b.loaded())), cx);
+                history.is_some_and(|b| b.pending() && (!b.is_complete_mode() || (!b.loaded() && !b.is_context_preview()))), cx);
             let rail = history.filter(|_| self.active && self.chat.route() == Some(route))
                 .and_then(|browser| self.history_navigation.rail(browser, self.chat.selection_revision()));
             let rail_changed = view.set_history_rail(rail);
@@ -2673,12 +2776,13 @@ impl Workspace {
             if self.chat.gates_need_retry() {
                 actions.push((WorkspaceAction::RefreshGates, "重读信任与权限状态".into()));
             }
-            if !self.models.pending() && !self.commands.pending() && self.chat.can_approve_trust() {
+            if !self.commands.pending() && self.chat.can_approve_trust() {
                 actions.push((WorkspaceAction::ApproveTrust, format!("信任此目录：{}", self.chat.cwd()).into()));
             }
         }
-        let model_scope = self.model_selection().filter(|s| s.route == route);
-        let runnable_models = self.model_action_selection(cx).is_some_and(|s| s.route == route);
+        let readable_models = self.model_selection().is_some_and(|s| s.route == route);
+        let model_scope = self.model_selection().or_else(|| self.parked_model_selection()).filter(|s| s.route == route);
+        let runnable_models = self.model_action_selection().is_some_and(|s| s.route == route);
         let model_controls = model_scope.filter(|s| Some(*s) == self.model_scope.as_ref())
             .and_then(|_| self.models.controls());
         let model_search = model_scope.filter(|s| Some(*s) == self.model_scope.as_ref())
@@ -2688,7 +2792,7 @@ impl Workspace {
         let thinking_scale = model_scope.filter(|s| Some(*s) == self.model_scope.as_ref())
             .and_then(|_| self.models.thinking_scale());
         let recovery = model_scope.is_some_and(|s| Some(s) == self.model_recovery.as_ref());
-        if recovery && runnable_models && !self.models.pending() && model_controls.is_none() {
+        if recovery && readable_models && !self.models.pending() && model_controls.is_none() {
             actions.push((WorkspaceAction::OpenModels, "检查可用模型（保留草稿）".into()));
         }
         let model_label = model_controls.map(|(label, options)| {
@@ -2710,8 +2814,8 @@ impl Workspace {
             auth_revision: u64::MAX,
             history_pending,
             model_label,
-            model_actions_enabled: runnable_models,
-            model_choices_enabled: self.models.choices_enabled(),
+            model_actions_enabled: readable_models && !self.models.pending(),
+            model_choices_enabled: runnable_models && self.models.choices_enabled(),
             resume_label,
             auth_label: None,
             auth_text: None,
@@ -2725,6 +2829,7 @@ impl Workspace {
             view.set_thinking_scale(thinking_scale, cx);
         });
         content.update(cx, |view, cx| view.set_model_search_completion(route, completed_search, cx));
+        Some(admission)
     }
 
     pub(super) fn project_auth(&mut self, cx: &mut App) {

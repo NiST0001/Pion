@@ -125,7 +125,7 @@ impl Projection {
     pub(super) fn same(&self, other: &Self) -> bool {
         (self.selection, self.ticket, self.display_ticket, &self.active, self.busy) ==
             (other.selection, other.ticket, other.display_ticket, &other.active, other.busy)
-            && Rc::ptr_eq(&self.jump, &other.jump)
+            && Arc::ptr_eq(&self.index, &other.index) && Rc::ptr_eq(&self.jump, &other.jump)
     }
 }
 
@@ -256,6 +256,13 @@ pub(crate) struct Rail {
 
 impl RenderOnce for Rail {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.render_rail(window, cx, |window, cx| window.is_window_active() && window.is_visible()
+            && gpui_base::active_focus_trap(window, cx).is_none())
+    }
+}
+
+impl Rail {
+    fn render_rail(self, window: &mut Window, cx: &mut App, window_allows_input: fn(&Window, &App) -> bool) -> gpui::Div {
         let Self { projection, state, forced, frame, gesture } = self;
         let mut model = state.borrow_mut();
         if model.owner != Some(projection.selection) {
@@ -304,8 +311,7 @@ impl RenderOnce for Rail {
             model.visible = ids;
         }
         let source_pending = projection.active == ActiveEntry::SourcePending;
-        let effect_visible = window.is_window_active() && window.is_visible()
-            && gpui_base::active_focus_trap(window, cx).is_none();
+        let effect_visible = window_allows_input(window, cx);
         let interactive = effect_visible && !projection.busy && !source_pending;
         if !effect_visible || projection.busy && !source_pending { model.retire_effects(); }
         if !interactive { model.hovered = None; }
@@ -322,9 +328,11 @@ impl RenderOnce for Rail {
         let mut track = div().id("history-preview-rail").absolute().left(px(GAP)).top(px(top))
             .w(px(TRACK_WIDTH)).flex().flex_col().gap(px(gap)).occlude()
             .on_scroll(move |event, window, cx| {
-                let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
-                if !window.is_window_active() || !dy.is_finite() || dy == 0. { return; }
+                // The track owns wheel hits even while showing a retained index.
                 cx.stop_propagation();
+                if !interactive || !window_allows_input(window, cx) { return; }
+                let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
+                if !dy.is_finite() || dy == 0. { return; }
                 let mut rail = scroll.borrow_mut();
                 let current = rail.start.unwrap_or(max_start).min(max_start);
                 let steps = ((dy.abs() / 36.).round() as usize).clamp(1, limit);
@@ -359,8 +367,7 @@ impl RenderOnce for Rail {
                 .on_hover(move |over, window, cx| {
                     let mut state = hover.borrow_mut();
                     if state.owner != Some(selection) || !state.visible.contains(&hover_id) { return; }
-                    if *over && interactive && window.is_window_active() && window.is_visible()
-                        && gpui_base::active_focus_trap(window, cx).is_none() && state.hovered.as_ref() != Some(&hover_id) {
+                    if *over && interactive && window_allows_input(window, cx) && state.hovered.as_ref() != Some(&hover_id) {
                         state.hovered = Some(hover_id.clone());
                         window.refresh();
                     } else if !*over && state.hovered.as_ref() == Some(&hover_id) {
@@ -374,11 +381,17 @@ impl RenderOnce for Rail {
                     .border_0().bg(gpui::transparent_black())
                     .focus_visible(move |d| d.border_1().border_color(rgb(0xffffff))
                         .bg(if forced { rgb(0x000000) } else { gpui::rgba(0) }))
-                    .child(mark_face(&frame, pose, active, forced, selection, &mark.entry_id)).on_click(move |event, window, cx| {
-                        if source_pending || !primary_activation(event) || !window.is_window_active() || !window.is_visible()
+                    .child(mark_face(&frame, pose, active, forced, selection, &mark.entry_id))
+                    .capture_any_mouse_down(|event, window, _| {
+                        // Keep the editor's caret/IME on pointer press; Tab still focuses the button.
+                        if event.button == gpui::MouseButton::Left { window.prevent_default(); }
+                    })
+                    .on_click(move |event, window, cx| {
+                        if !primary_activation(event) || !window_allows_input(window, cx)
                             || matches!(event, gpui::ClickEvent::Keyboard(_) if !focus.is_focused(window)) { return; }
                         if let Some(gesture) = guard(window, cx) {
-                            sink.borrow_mut().get_or_insert_with(|| Jump { selection, ticket, entry_id: entry_id.clone(), gesture });
+                            // A new activation supersedes an intent waiting for the full body.
+                            *sink.borrow_mut() = Some(Jump { selection, ticket, entry_id: entry_id.clone(), gesture });
                             cx.stop_propagation();
                             window.refresh();
                         }
@@ -530,31 +543,46 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn rail_publishes_individual_mark_extents_and_inherited_clip() {
+    fn rail_paints_clipped_marks_and_owns_pointer_input_without_stealing_focus() {
         use crate::chat_view::ChatFrameState;
-        use gpui::{WindowBounds, WindowOptions, bounds, point, size};
+        use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollHandle,
+            WindowBounds, WindowOptions, bounds, point, size};
         use pion_native_dev::history_index::Landmark;
+        use std::cell::Cell;
 
-        struct Probe(ChatFrameState);
+        struct Probe {
+            frame: ChatFrameState,
+            state: Rc<RefCell<State>>,
+            jump: Rc<RefCell<Option<Jump>>>,
+            gesture: Rc<Cell<Option<HistoryReadingGesture>>>,
+            editor_focus: FocusHandle,
+            transcript: ScrollHandle,
+            pending: bool,
+        }
         impl gpui::Render for Probe {
-            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
                 let frame = ChatGlassFrame::new(true);
                 let index = Arc::new(HistoryIndex {
-                    landmarks: (1..=3).map(|i| Landmark {
+                    landmarks: (1..=4).map(|i| Landmark {
                         entry_id: i.to_string(), entry_index: i - 1, ordinal: i,
                         snippet: String::new(), message_timestamp: None,
                     }).collect(),
-                    total: 3, leaf_id: None, source_revision: "fixture".into(),
+                    total: 4, leaf_id: None, source_revision: "fixture".into(),
                 });
-                let projection = Projection { selection: 1, ticket: 1, display_ticket: 1, index, active: ActiveEntry::Measured(Some("2".into())),
-                    busy: false, jump: Default::default() };
-                let rail = Rail { projection, state: Rc::new(RefCell::new(State {
-                    owner: Some(1), size: (96., 100.), ..State::default()
-                })), forced: false, frame: frame.clone(), gesture: Rc::new(|_, _| None) };
+                let active = if self.pending { ActiveEntry::SourcePending } else { ActiveEntry::Measured(Some("2".into())) };
+                let projection = Projection { selection: 1, ticket: 2, display_ticket: 1, index, active,
+                    busy: self.pending, jump: self.jump.clone() };
+                let gesture = self.gesture.clone();
+                let rail = Rail { projection, state: self.state.clone(), forced: false, frame: frame.clone(),
+                    gesture: Rc::new(move |_, _| gesture.get()) };
+                // Headless has no active/visible platform window; synthesize only that gate.
+                let rail = rail.render_rail(window, cx, |_, _| true);
                 // Clip through the second face and exclude the third entirely.
                 let pane = div().w(px(96.)).h(px(50.)).overflow_hidden()
+                    .child(div().absolute().size_full().id("rail-probe-transcript").track_focus(&self.editor_focus)
+                        .overflow_y_scroll().track_scroll(&self.transcript).child(div().h(px(200.)).flex_none()))
                     .child(div().absolute().top_0().left_0().w(px(96.)).h(px(100.)).child(rail));
-                frame.finish(div().size_full().child(pane), self.0.clone())
+                frame.finish(div().size_full().child(pane), self.frame.clone())
             }
         }
 
@@ -564,19 +592,75 @@ mod tests {
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds(
                 point(px(0.), px(0.)), size(px(400.), px(300.)),
             ))), ..Default::default() };
-            let _window = cx.open_window(options, |_, cx| cx.new(|_| Probe(snapshot.clone()))).unwrap();
-            let snapshot = snapshot.borrow();
-            assert!(snapshot.glass.is_empty(), "the rail has no shared backing");
-            let [first, second] = snapshot.history_marks.as_slice() else { panic!("expected two visible faces"); };
-            assert_eq!((first.surface.width, second.surface.width), (18., 24.));
-            for mark in [first, second] {
-                assert_eq!((mark.surface.height, mark.surface.corner_radius), (6., 3.));
-                assert_eq!(mark.surface.x + mark.surface.width * 0.5, GAP + TRACK_WIDTH * 0.5);
-                assert_eq!(mark.clip, [0., 0., 96., 50.]);
-            }
-            assert_eq!(second.surface.y - first.surface.y, PITCH + MAX_SLOT_GAP);
-            assert!(second.surface.y < 50. && second.surface.y + second.surface.height > 50.);
-            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+            let win = cx.open_window(options, |_, cx| cx.new(|cx| Probe {
+                frame: snapshot.clone(), state: Rc::new(RefCell::new(State {
+                    owner: Some(1), size: (96., 100.), ..State::default()
+                })), jump: Default::default(), gesture: Rc::new(Cell::new(Some(HistoryReadingGesture::default()))),
+                editor_focus: cx.focus_handle(), transcript: ScrollHandle::new(), pending: false,
+            })).unwrap();
+            gpui::AnyWindowHandle::from(win).update(cx, |root, window, cx| {
+                let view = root.downcast::<Probe>().ok().unwrap();
+                let (editor, jump, gesture, state, transcript) = {
+                    let probe = view.read(cx);
+                    (probe.editor_focus.clone(), probe.jump.clone(), probe.gesture.clone(), probe.state.clone(), probe.transcript.clone())
+                };
+                let (first, second) = {
+                    let snapshot = snapshot.borrow();
+                    assert!(snapshot.glass.is_empty(), "the rail has no shared backing");
+                    let [first, second] = snapshot.history_marks.as_slice() else { panic!("expected two visible faces"); };
+                    assert_eq!((first.surface.width, second.surface.width), (18., 24.));
+                    for mark in [first, second] {
+                        assert_eq!((mark.surface.height, mark.surface.corner_radius), (6., 3.));
+                        assert_eq!(mark.surface.x + mark.surface.width * 0.5, GAP + TRACK_WIDTH * 0.5);
+                        assert_eq!(mark.clip, [0., 0., 96., 50.]);
+                    }
+                    assert_eq!(second.surface.y - first.surface.y, PITCH + MAX_SLOT_GAP);
+                    assert!(second.surface.y < 50. && second.surface.y + second.surface.height > 50.);
+                    (point(px(30.), px(first.surface.y + 3.)), point(px(30.), px(second.surface.y - 3.)))
+                };
+                let click = |position, window: &mut Window, cx: &mut App| {
+                    let down = window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left, position, click_count: 1, ..Default::default()
+                    }), cx);
+                    assert!(down.default_prevented);
+                    assert!(editor.is_focused(window));
+                    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left, position, click_count: 1, ..Default::default()
+                    }), cx);
+                };
+                editor.focus(window, cx);
+                let current_jump = || jump.borrow().as_ref().map(|j| (j.selection, j.ticket, j.entry_id.clone(), j.gesture));
+                click(first, window, cx);
+                assert_eq!(current_jump().unwrap().2, "1");
+                let newer = HistoryReadingGesture { scope: 3, generation: 2 };
+                gesture.set(Some(newer));
+                click(second, window, cx);
+                assert_eq!(current_jump(), Some((1, 2, "2".into(), newer)), "last explicit activation replaces the waiting jump");
+                gesture.set(None);
+                click(first, window, cx);
+                assert_eq!(current_jump(), Some((1, 2, "2".into(), newer)), "a rejected activation leaves the slot alone");
+
+                let wheel = |position, window: &mut Window, cx: &mut App| window.dispatch_event(PlatformInput::Scroll(ScrollEvent {
+                    position, delta: ScrollDelta::Pixels(point(px(0.), px(-36.))), ..Default::default()
+                }), cx).propagate;
+                let draw = |window: &mut Window, cx: &mut App| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                };
+                view.update(cx, |probe, _| probe.pending = true);
+                draw(window, cx);
+                assert_eq!(snapshot.borrow().history_marks[1].surface.width, 24., "retained current mark stays visible");
+                assert!(!wheel(first, window, cx));
+                assert_eq!(state.borrow().start, Some(0));
+                assert_eq!(transcript.offset().y, px(0.));
+                view.update(cx, |probe, _| probe.pending = false);
+                draw(window, cx);
+                assert!(!wheel(first, window, cx));
+                assert_eq!(state.borrow().start, Some(1));
+                assert_eq!(transcript.offset().y, px(0.));
+                wheel(point(px(80.), first.y), window, cx);
+                assert!(transcript.offset().y < px(0.), "wheel outside the track still reaches the transcript");
+            }).unwrap();            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
         });
     }
 }

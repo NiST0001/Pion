@@ -1,6 +1,6 @@
 use super::*;
 use crate::backend_interactions::PickerSurface;
-use gpui::{AnyWindowHandle, MouseDownEvent, MouseUpEvent, PlatformInput, Point, Render, ScrollDelta,
+use gpui::{AnyWindowHandle, KeyDownEvent, KeyUpEvent, MouseDownEvent, MouseUpEvent, PlatformInput, Point, Render, ScrollDelta,
     ScrollSource, TouchPhase, WindowBounds, WindowOptions, canvas, size};
 use std::cell::RefCell;
 use ModelSearchKind::{Model, Thinking};
@@ -8,7 +8,7 @@ use ModelSearchKind::{Model, Thinking};
 type PaintWitness = (Bounds<Pixels>, Bounds<Pixels>);
 
 #[derive(Default)]
-struct ModelLayouts(RefCell<Vec<(WorkspaceAction, Bounds<Pixels>)>>);
+pub(crate) struct ModelLayouts(pub RefCell<Vec<(WorkspaceAction, Bounds<Pixels>)>>);
 impl gpui::Global for ModelLayouts {}
 
 pub(in crate::backend_interactions) fn record_model_layout(action: WorkspaceAction, bounds: Bounds<Pixels>, cx: &App) {
@@ -90,19 +90,47 @@ fn long_catalog_lays_out_only_aperture_cards_and_ghost_has_no_input() {
             let first_id = initial[0].0.model_row_index().unwrap();
             panel.read(cx).model_row_focus[&first_id].clone().focus(window, cx);
             draw(window, cx);
+            let patch = |change: &dyn Fn(&mut WorkspaceControls), cx: &mut App| panel.update(cx, |panel, cx| {
+                let mut controls = panel.controls.clone().unwrap();
+                change(&mut controls);
+                panel.set_controls(Some(controls), cx);
+            });
+            // Real Button state survives stable publications for either input lane.
+            window.dispatch_event(down(first), cx);
+            patch(&|controls| controls.actions.push((action(COUNT), "Appended model".into())), cx);
+            draw(window, cx);
+            window.dispatch_event(up(first), cx);
+            let enter = Keystroke::parse_with_os("enter", cx.platform_info().os).unwrap();
+            let key_down = || PlatformInput::KeyDown(KeyDownEvent { keystroke: enter.clone(), is_held: false, prefer_character_input: false });
+            let key_up = || PlatformInput::KeyUp(KeyUpEvent { keystroke: enter.clone() });
+            window.dispatch_event(key_down(), cx);
+            patch(&|controls| controls.actions.push((WorkspaceAction::RetryDraft, "Unrelated".into())), cx);
+            draw(window, cx);
+            window.dispatch_event(key_up(), cx);
+
+            // Query and content changes are checked even between paints (A→B→A).
+            window.dispatch_event(down(first), cx);
+            panel.update(cx, |panel, cx| {
+                let search = ModelSearch { opening: 3, kind: Model };
+                panel.set_model_query(search, "absent", cx);
+                panel.set_model_query(search, "", cx);
+            });
+            draw(window, cx);
+            window.dispatch_event(up(first), cx);
+            window.dispatch_event(key_down(), cx);
+            patch(&|controls| controls.actions[1].1 = "Different target content".into(), cx);
+            patch(&|controls| controls.actions[1].1 = "Synthetic model 0".into(), cx);
+            draw(window, cx);
+            window.dispatch_event(key_up(), cx);
+
             window.dispatch_event(down(first), cx);
             picker.set_offset(point(px(0.), px(-stride * JUMP as f32)));
             let scrolled = draw(window, cx);
             assert!(scrolled.len() <= 4);
             assert!(panel.read(cx).model_row_focus[&first_id].is_focused(window));
-            // A new directory page retires old presses, preserving the stable
-            // focused row even while it is outside the current aperture.
+            // Clipping retires a press independently of any catalog update;
+            // the visible aperture still preserves the original focus handle.
             let focus = panel.read(cx).model_row_focus[&first_id].clone();
-            panel.update(cx, |panel, cx| {
-                let mut controls = panel.controls.clone().unwrap();
-                controls.actions.push((action(COUNT), "Appended model".into()));
-                panel.set_controls(Some(controls), cx);
-            });
             draw(window, cx);
             assert_eq!(panel.read(cx).model_row_focus[&first_id], focus);
             assert!(focus.is_focused(window));
@@ -148,7 +176,7 @@ fn long_catalog_lays_out_only_aperture_cards_and_ghost_has_no_input() {
             assert_eq!(filtered.len(), 1);
             assert_eq!(filtered[0].0, action(COUNT - 1));
         }).unwrap();
-        assert_eq!(&*requests.borrow(), &[(REVISION, action(JUMP))], "only the fresh visible button emits its captured action");
+        assert_eq!(&*requests.borrow(), &[(REVISION, action(0)), (REVISION, action(0)), (REVISION, action(JUMP))]);
         cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
     });
 }
