@@ -226,10 +226,6 @@ impl HistoryLive {
         self.disk.invalidate_source();
         if !self.disk.pending() { self.retire_evidence(); }
     }
-    pub fn reject(&mut self, ticket: u64) {
-        self.disk.reject(ticket);
-        if self.pending_probes.as_ref().is_some_and(|probes| probes.ticket == ticket) { self.retire_evidence(); }
-    }
     #[cfg(test)]
     fn admission_failed(&mut self, ticket: u64) { drop(self.take_admission_failure(ticket)); }
     pub(super) fn take_admission_failure(&mut self, ticket: u64) -> impl Send + use<> {

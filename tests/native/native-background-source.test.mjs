@@ -9,7 +9,8 @@ test('launcher delegates its sole window and holds both shutdown barriers', () =
   const main = source('native/gpui/src/main.rs')
   assert.equal((main.match(/\bglass_window::run_with_preferences\(/g) ?? []).length, 1)
   assert.match(main, /let render_options = launch_render_options\(probe,/)
-  assert.match(main, /render_options\.glass_reflections = glass_reflections\([\s\S]*?render_options\.reflection_quality = ReflectionQuality::Coarse;/)
+  assert.match(main, /render_options\.glass_reflections = lighting_switch\(GLASS_REFLECTIONS_ENV,[\s\S]*?render_options\.ui_lights = lighting_switch\(UI_LIGHTS_ENV,/)
+  assert.doesNotMatch(main, /ReflectionQuality|reflection_quality|frost_sampling|screen_glass/)
   assert.match(main, /glass_window::run_with_preferences\(render_options, preferences,[\s\S]*?move \|\|\s*\{\s*close_owner\.borrow_mut\(\)\.request_shutdown\(\)/)
   assert.match(main, /business_owner\.borrow_mut\(\)\.request_shutdown\(\);\s*(?:\/\/[^\n]*\n\s*)*let diagnostic_close/)
   assert.match(main, /let diagnostic_close = sidecar\.shutdown\(\);\s*let business_close = business_owner\.borrow_mut\(\)\.finish_blocking\(\);\s*diagnostic_close\?;/)
@@ -19,6 +20,21 @@ test('launcher delegates its sole window and holds both shutdown barriers', () =
   assert.match(main, /if probe \{ Preferences::default\(\) \} else \{ Preferences::from_env\(\)\? \}/)
   assert.match(main, /if !probe \{[\s\S]*wayland_preflight\(\)\?/)
   assert.match(main, /paths\.validate\(\)/)
+})
+
+test('window controls keep gesture rollback without retired optical selectors or Post reservations', () => {
+  for (const path of [
+    'native/raytrace/src/panel.rs', 'native/raytrace/src/panel_layout.rs',
+    'native/raytrace/src/control_spec.rs', 'native/raytrace/src/appearance.rs',
+    'native/raytrace/src/renderer_settings.rs', 'native/raytrace/src/window.rs',
+    'native/gpui/src/glass_window.rs', 'native/gpui/src/glass_window/startup.rs'
+  ]) assert.doesNotMatch(source(path), /FrostSampling|frost_sampling|screen_glass|reflection_quality|PostFrostAdmission|preflight_panel_edit|begin_panel_drag|end_panel_drag|后模糊/, path)
+  for (const path of ['native/raytrace/src/window.rs', 'native/gpui/src/glass_window.rs']) {
+    const window = source(path)
+    assert.match(window, /drag_snapshot\.take\(\)/)
+    assert.match(window, /restore_settings\(&before\)/)
+    assert.match(window, /finish_panel_drag\(false\)/)
+  }
 })
 
 test('window startup preserves the explicit forced-colors choice for both the editor and material', () => {

@@ -295,6 +295,7 @@ impl Tree {
         backend.facts.get(route)
     }
 
+    #[cfg(test)]
     pub(super) fn registered_session<'a>(&'a self, key: &'a SessionKey) -> Option<(&'a str, &'a str)> {
         // Only the active host's verified facts grant row actions.
         self.active_facts(key)?;

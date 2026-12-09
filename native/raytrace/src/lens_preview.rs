@@ -7,8 +7,7 @@ const LIGHT_SUPPORT: &str = include_str!("shaders/light_support.wgsl");
 const UI_MATERIAL: &str = include_str!("shaders/ui_material.wgsl");
 const LENS_AREA: &str = include_str!("shaders/lens_area.wgsl");
 const LENS_ENTRY: &str = "lens_main";
-const QUALITY_OVERRIDE: &str = "LENS_REFLECTION_QUALITY";
-// The first vec4<u32> retains surface index, packed light damage, and media mode.
+// The first vec4<u32> retains surface index, two reserved lanes, and media mode.
 // Two crop vec4s (32 B total), [x, y, width, height] in render pixels; zeros disable each crop.
 pub(super) const LENS_COMPOSER_CROP_OFFSET: u64 = 16;
 pub(super) const LENS_INPUT_SIZE: u64 = LENS_COMPOSER_CROP_OFFSET + 32;
@@ -20,42 +19,10 @@ const FROST_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 // Half-resolution start, then enough levels to bracket sigma=32 framebuffer px.
 const FROST_MAX_LEVELS: u32 = 6;
 
-const FULL_OPTICS: &str = include_str!(concat!(env!("OUT_DIR"), "/lens_full.wgsl"));
-const FULL_UNCACHED: &str = include_str!(concat!(env!("OUT_DIR"), "/lens_full_uncached.wgsl"));
-const TRANSMISSION: &str = include_str!(concat!(env!("OUT_DIR"), "/lens_transmission.wgsl"));
-const CACHE_BINDING: u32 = 19;
-const CACHE_HEADER_BYTES: u64 = 16;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LensRecipe { FullCached, FullUncached, Transmission }
-
-impl LensRecipe {
-    fn select(glass_reflections: bool, limits: &wgpu::Limits) -> Self {
-        if !glass_reflections {
-            Self::Transmission
-        } else if limits.max_storage_buffers_per_shader_stage >= 4 && limits.max_bindings_per_bind_group > CACHE_BINDING {
-            Self::FullCached
-        } else {
-            Self::FullUncached
-        }
-    }
-
-    fn quality_override(self, quality: ReflectionQuality) -> Option<(&'static str, f64)> {
-        // wgpu carries scalar overrides as f64; every tier is an exact u32.
-        (self != Self::Transmission).then_some((QUALITY_OVERRIDE, f64::from(quality as u32)))
-    }
-
-    fn source(self) -> &'static str {
-        match self {
-            Self::FullCached => FULL_OPTICS,
-            Self::FullUncached => FULL_UNCACHED,
-            Self::Transmission => TRANSMISSION,
-        }
-    }
-}
-
+const SCREEN: &str = include_str!(concat!(env!("OUT_DIR"), "/lens_screen.wgsl"));
+const SCREEN_REFLECTIONS_OVERRIDE: &str = "LENS_GLASS_REFLECTIONS";
 #[cfg(test)]
-pub(super) fn source() -> String { FULL_OPTICS.to_owned() }
+pub(super) fn source() -> String { SCREEN.to_owned() }
 
 pub(super) fn resolve_source() -> String {
     [
@@ -72,12 +39,37 @@ pub(super) fn resolve_source() -> String {
     .join("\n")
 }
 
+/// Only settings consumed by lens compilation. Resolve and device limits are shared separately.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct LensRecipeKey {
+    glass_reflections: bool,
+}
+
+impl From<RenderOptions> for LensRecipeKey {
+    fn from(options: RenderOptions) -> Self {
+        Self {
+            glass_reflections: options.glass_reflections,
+        }
+    }
+}
+
+impl LensRecipeKey {
+    pub(super) fn opposite(self) -> Self {
+        Self { glass_reflections: !self.glass_reflections, ..self }
+    }
+}
+
+pub(super) struct LensResolve {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+}
+
+#[derive(Clone)]
 pub(super) struct LensPipelines {
     pub(super) compute: wgpu::ComputePipeline,
     pub(super) resolve: wgpu::RenderPipeline,
     optical_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
-    cache_dummy: Option<wgpu::Buffer>,
 }
 
 fn buffer_entry(
@@ -144,6 +136,9 @@ impl FrostPipelines {
             label: Some("lens frost linear clamp"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            // Screen Frost blends levels in one tap; reduction samples
+            // level 0 of a one-mip view.
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
         Self { seed, reduce, seed_layout, reduce_layout, sampler }
@@ -289,16 +284,26 @@ impl FrostFrame {
 }
 
 impl LensPipelines {
-    pub(super) fn lamp_cache_supported(&self) -> bool { self.cache_dummy.is_some() }
-
     pub(super) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, options: RenderOptions) -> Self {
-        let glass_reflections = options.glass_reflections;
+        Self::create_optics(device, options.into(), Self::create_resolve(device, format))
+    }
+
+    pub(super) fn with_reflection_mode(&self, device: &wgpu::Device, options: RenderOptions) -> Self {
+        Self::create_optics(device, options.into(), self.share_resolve())
+    }
+
+    pub(super) fn share_resolve(&self) -> LensResolve {
+        // Direct sight, coating, and display filtering use the same resolve.
+        LensResolve { pipeline: self.resolve.clone(), layout: self.resolve_layout.clone() }
+    }
+
+    pub(super) fn create_optics(device: &wgpu::Device, key: LensRecipeKey, resolve: LensResolve) -> Self {
+        let LensRecipeKey { glass_reflections } = key;
+        let LensResolve { pipeline: resolve, layout: resolve_layout } = resolve;
         let c = wgpu::ShaderStages::COMPUTE;
-        let f = wgpu::ShaderStages::FRAGMENT;
         let read = wgpu::BufferBindingType::Storage { read_only: true };
         let uniform = wgpu::BufferBindingType::Uniform;
-        let recipe = LensRecipe::select(glass_reflections, &device.limits());
-        let mut optical_entries = vec![
+        let optical_entries = vec![
             buffer_entry(0, c, uniform, chat_glass::ChatGlass::UNIFORM_SIZE),
             buffer_entry(1, c, read, std::mem::size_of::<GpuPrimitive>() as u64),
             buffer_entry(2, c, read, std::mem::size_of::<GpuMaterial>() as u64),
@@ -315,35 +320,30 @@ impl LensPipelines {
             buffer_entry(17, c, read, UI_LIGHT_STRIDE),
             buffer_entry(18, c, uniform, STYLE_SIZE),
         ];
-        let cache_dummy = (recipe == LensRecipe::FullCached).then(|| {
-            optical_entries.push(buffer_entry(CACHE_BINDING, c,
-                wgpu::BufferBindingType::Storage { read_only: false }, CACHE_HEADER_BYTES));
-            // wgpu zero-initializes the header; with no table every tile is a miss.
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("disabled lens lamp cache"), size: CACHE_HEADER_BYTES,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
-            })
-        });
         let optical_layout = layout(device, optical_entries);
         let lens_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(if glass_reflections { "lens preview optics" } else { "lens preview transmission" }),
-            source: wgpu::ShaderSource::Wgsl(recipe.source().into()),
+            source: wgpu::ShaderSource::Wgsl(SCREEN.into()),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(LENS_ENTRY), bind_group_layouts: &[Some(&optical_layout)], immediate_size: 0,
         });
-        // The off module has no external reflection evaluator or lamp workgroup
-        // storage. The same resolve still consumes the light buffer and coverage.
-        let quality = recipe.quality_override(options.reflection_quality);
+        let reflections = [(SCREEN_REFLECTIONS_OVERRIDE, f64::from(u32::from(glass_reflections)))];
         let compute = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(LENS_ENTRY), layout: Some(&pipeline_layout), module: &lens_module,
             entry_point: Some(LENS_ENTRY), cache: None,
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: quality.as_slice(),
+                constants: &reflections,
                 ..Default::default()
             },
         });
+        Self { compute, resolve, optical_layout, resolve_layout }
+    }
 
+    fn create_resolve(device: &wgpu::Device, format: wgpu::TextureFormat) -> LensResolve {
+        let f = wgpu::ShaderStages::FRAGMENT;
+        let read = wgpu::BufferBindingType::Storage { read_only: true };
+        let uniform = wgpu::BufferBindingType::Uniform;
         let resolve_layout = layout(
             device,
             vec![
@@ -393,13 +393,7 @@ impl LensPipelines {
             multiview_mask: None,
             cache: None,
         });
-        Self {
-            compute,
-            resolve,
-            optical_layout,
-            resolve_layout,
-            cache_dummy,
-        }
+        LensResolve { pipeline: resolve, layout: resolve_layout }
     }
 
     pub(super) fn optical_group(
@@ -416,10 +410,9 @@ impl LensPipelines {
         lights: &wgpu::Buffer,
         style: &wgpu::Buffer,
         frost: &FrostFrame,
-        cache: Option<&wgpu::Buffer>,
     ) -> wgpu::BindGroup {
         self.optical_group_with_composer(device, u, buffers, background, hdr, reflected, guide,
-            lens_input, material, lights, style, frost, background, frost, cache)
+            lens_input, material, lights, style, frost, background, frost)
     }
 
     /// The crop must be a separate texture from the optical storage outputs.
@@ -440,11 +433,8 @@ impl LensPipelines {
         frost: &FrostFrame,
         composer_view: &wgpu::TextureView,
         composer_frost: &FrostFrame,
-        cache: Option<&wgpu::Buffer>,
     ) -> wgpu::BindGroup {
         use wgpu::BindingResource::{Buffer, Sampler, TextureView};
-        let cache_entry = self.cache_dummy.as_ref().map(|dummy|
-            (CACHE_BINDING, cache.unwrap_or(dummy).as_entire_binding()));
         let entries = [
             (0, u.as_entire_binding()),
             (1, buffers.primitives.as_entire_binding()),
@@ -468,7 +458,7 @@ impl LensPipelines {
             (15, material.as_entire_binding()),
             (17, lights.as_entire_binding()),
             (18, style.as_entire_binding()),
-        ].into_iter().chain(cache_entry)
+        ].into_iter()
             .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource }).collect::<Vec<_>>();
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("lens preview optics"),
@@ -516,6 +506,10 @@ impl LensPipelines {
 mod layout_tests;
 
 #[cfg(test)]
+#[path = "lens_screen_shader_tests.rs"]
+mod screen_shader_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -528,23 +522,6 @@ mod tests {
         assert_eq!(FrostFrame::byte_size((3840, 2160)), Some(22_112_160));
         assert_eq!(FrostFrame::byte_size((1, u32::MAX)), Some(8 * (1u64 << 31) * 63 / 32));
         assert_eq!(FrostFrame::byte_size((u32::MAX, u32::MAX)), None);
-    }
-
-    #[test]
-    fn cache_is_optional_on_the_original_device() {
-        use LensRecipe::*;
-        for (storage, bindings, full) in [(3, 20, FullUncached), (4, 19, FullUncached), (4, 20, FullCached)] {
-            let limits = wgpu::Limits { max_storage_buffers_per_shader_stage: storage,
-                max_bindings_per_bind_group: bindings, ..Default::default() };
-            let on = LensRecipe::select(true, &limits);
-            let off = LensRecipe::select(false, &limits);
-            assert_eq!((on, off), (full, Transmission));
-            for (quality, value) in [(ReflectionQuality::Full, 0.0), (ReflectionQuality::Balanced, 1.0),
-                (ReflectionQuality::Performance, 2.0), (ReflectionQuality::Minimal, 3.0), (ReflectionQuality::Coarse, 4.0)] {
-                assert_eq!(on.quality_override(quality), Some(("LENS_REFLECTION_QUALITY", value)));
-                assert_eq!(off.quality_override(quality), None);
-            }
-        }
     }
 
     #[test]
@@ -563,7 +540,6 @@ mod tests {
                 let expected: &[u32] = match ep.name.as_str() {
                     "frost_seed" => &[0, 1, 2, 3, 4],
                     "frost_reduce" => &[3, 5, 7],
-                    LENS_ENTRY if module.overrides.is_empty() => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 15, 18],
                     LENS_ENTRY => expected_bindings,
                     "fs_main" => &[0, 1, 2, 3, 4, 5, 14, 15, 17, 18],
                     "vs_main" => &[],
@@ -583,10 +559,7 @@ mod tests {
                     assert_eq!(binding.group, 0);
                     bindings.push(binding.binding);
                     if let naga::AddressSpace::Storage { access } = global.space {
-                        let expected_access = if binding.binding == CACHE_BINDING {
-                            naga::StorageAccess::LOAD | naga::StorageAccess::STORE
-                        } else { naga::StorageAccess::LOAD };
-                        assert_eq!(access, expected_access);
+                        assert_eq!(access, naga::StorageAccess::LOAD);
                         storage.push(binding.binding);
                     }
                 }
@@ -607,36 +580,13 @@ mod tests {
             (module, info)
         }
 
-        use naga::{Expression::Literal, Literal::{Bool, U32}, ShaderStage::{Compute, Fragment, Vertex}};
+        use naga::ShaderStage::{Compute, Fragment, Vertex};
         let bindings = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 15, 17, 18];
-        let cached = validate(LensRecipe::FullCached.source(),
-            &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 15, 17, 18, 19], &[1, 2, 17, 19]);
-        let uncached = validate(LensRecipe::FullUncached.source(), bindings, &[1, 2, 17]);
-        let (through, _) = validate(LensRecipe::Transmission.source(), bindings, &[1, 2, 17]);
-        assert!(through.overrides.is_empty());
-        for (recipe, (full, info)) in [(LensRecipe::FullCached, cached), (LensRecipe::FullUncached, uncached)] {
-            assert_eq!(full.overrides.len(), 2);
-            for (name, ty, init) in [("LENS_GLASS_REFLECTIONS", naga::Scalar::BOOL, Bool(true)),
-                (QUALITY_OVERRIDE, naga::Scalar::U32, U32(0))] {
-                let (_, o) = full.overrides.iter().find(|(_, o)| o.name.as_deref() == Some(name)).unwrap();
-                assert_eq!(full.types[o.ty].inner, naga::TypeInner::Scalar(ty));
-                assert_eq!(full.global_expressions[o.init.unwrap()], Literal(init));
-            }
-            for quality in ReflectionQuality::ALL {
-                let constants = recipe.quality_override(quality).into_iter().map(|(k, v)| (k.into(), v)).collect();
-                let (specialized, _) = naga::back::pipeline_constants::process_overrides(&full, &info,
-                    Some((Compute, LENS_ENTRY)), &constants).unwrap();
-                // Entry-point compaction drops unreachable overrides. Both must survive
-                // as constants, and selecting a tier must never disable reflections.
-                for (name, expected) in [(QUALITY_OVERRIDE, U32(quality as u32)), ("LENS_GLASS_REFLECTIONS", Bool(true))] {
-                    let (_, c) = specialized.constants.iter().find(|(_, c)| c.name.as_deref() == Some(name)).unwrap();
-                    assert_eq!(specialized.global_expressions[c.init], Literal(expected));
-                }
-            }
-            assert_eq!(full.entry_points.len(), 1);
-            assert_eq!(full.entry_points[0].name, LENS_ENTRY);
-            assert_eq!(full.entry_points[0].stage, Compute);
-        }
+        let (screen, _) = validate(SCREEN, bindings, &[1, 2, 17]);
+        assert_eq!(screen.entry_points.len(), 1);
+        assert_eq!(screen.entry_points[0].name, LENS_ENTRY);
+        assert_eq!(screen.entry_points[0].stage, Compute);
+        assert_eq!(screen.overrides.len(), 1);
         let (frost, _) = validate(FROST_SOURCE, &[0, 1, 2, 3, 4, 5, 7], &[]);
         assert_eq!(frost.entry_points.len(), 2);
         for (name, workgroup_size) in [("frost_seed", [8, 4, 1]), ("frost_reduce", [8, 8, 1])] {

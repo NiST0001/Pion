@@ -120,6 +120,7 @@ impl DockCloseLights {
 pub(crate) struct WorkspaceStyle {
     pub settings: bool,
     pub oneiron: bool,
+    pub ui_lights: bool,
     pub forced: bool,
     pub visible: bool,
     pub enabled: bool,
@@ -358,7 +359,7 @@ fn close_arrow_lights(index: usize, axis: Axis, [a, tip, b]: [Point<Pixels>; 3],
 
 fn close_button(axis: Axis, CloseTarget { tab, second, along }: CloseTarget, epoch: u64, style: WorkspaceStyle, dock: &DockHandle, lights: &DockCloseLights, cx: &mut Context<RootView>) -> Div {
     let slot = close_slot(axis, along);
-    let WorkspaceStyle { forced, visible, enabled, reduced, now, .. } = style;
+    let WorkspaceStyle { forced, visible, enabled, reduced, now, ui_lights, .. } = style;
     let admitted = visible && enabled && dock.admits_close(tab, epoch);
     let button = Button::new((ElementId::from("dock-close-pane"), tab.key()))
         .absolute().inset_0().size_full().rounded(px(3.)).occlude()
@@ -402,10 +403,12 @@ fn close_button(axis: Axis, CloseTarget { tab, second, along }: CloseTarget, epo
             if !forced && let Some(outline) = close_arrow_outline(points) {
                 window.paint_path(outline, rgba(0x000000ee));
             }
-            if mix == 1. { return; }
+            if ui_lights && mix == 1. { return; }
             let radius = if forced && hovered { 1. } else { 0.625 };
             let mut ink = if forced { rgb(0xffffff) } else { rgba(0xd4d4d484) };
-            ink.a *= 1. - mix;
+            // With no emitter to fill the opening, the ordinary glyph keeps its
+            // reversible hover feedback and remains visible at full gain.
+            ink.a = if ui_lights { ink.a * (1. - mix) } else { ink.a + (1. - ink.a) * mix };
             if let Some(path) = close_arrow_path(points, radius, None) { window.paint_path(path, ink); }
         },
     ).absolute().inset_0().size_full())

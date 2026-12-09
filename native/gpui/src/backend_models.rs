@@ -640,7 +640,8 @@ impl BackendModels {
             || display.shown.as_ref().is_some_and(|page| page.backend.is_none());
     }
 
-    /// Only a submitted write owns selection; reads still drain in the wire slot.
+    /// Test probe for a setter in the owner slot, even after its display retires.
+    #[cfg(test)]
     pub(crate) fn apply_pending(&self) -> bool {
         matches!(&self.flight, Some((_, Flight::Apply(_))))
     }

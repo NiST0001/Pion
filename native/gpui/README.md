@@ -1,6 +1,6 @@
 # 原生开发 wrapper 与业务库
 
-> GPUI 与独立窗口共用确定性玻璃光学：单套正权重低通背景金字塔供透射作类高斯重建，零模糊精确旁路。最近玻璃的平面和倒角共用单一有限面 GGX，页签与斜边无附加浅瓣；倒角透射按有限路径出射、内反射及实际弦长累积磨砂方差。后方倒影 W 按像素足迹积分倒角覆盖：保留分离、有限且无遮挡的背景路径，以及侧栏→透明接合顶栏或输入框→后壁的一段真实有限穿玻璃弦段和首界面响应。不透明或未获几何认证的路径为暗。窄角向核心保留随背景运动出现的亮峰，无壁纸亮部提取；平面磨砂保持；直视灯在玻璃滤镜之后按最终目标像素覆盖率合成于前景，共用曝光与输出转换，再绘文字与 F12。无全屏 Bloom、跨帧玻璃历史或预热。
+> GPUI、独立窗口及 probe 统一采用用户确认性能达标的唯一 Screen 配方。原 SDF／L4 法线乘有界虚拟厚度作单次 UV／RGB 偏移，透射保持原四采样正权 mip Frost，零模糊精确旁路；反射保持背景屏幕近似和有限 UI 灯形状屏幕光瓣，以及实际灯面 Z、接收朝向与 clip 距离。`RenderOptions` 仅保 `render_scale`、`glass_reflections`、`ui_lights`。旧物理参考、Full／Coarse、Post 与灯缓存退出，原直视灯、guide、去重、输入／IME、帧预算和 owner 保持。用户拒绝的 mirror／compactbell 修整保持撤回；用户性能确认与历史 CPU／GPU／窗口收据分别记账。见[唯一 Screen 记录](../../docs/native/history/gpui-screen-space-glass.md)。
 
 [`src/main.rs`](src/main.rs) 是 `pion-native-dev` 统一开发 wrapper，由 [`scripts/dev-native.mjs`](../../scripts/dev-native.mjs) 启动。当前 Linux Wayland 窗口调用 `glass_window::run_with_preferences`，GPUI 承载 `gpui-base::Textarea` 和按钮；背景与输入框底板复用 `raytrace::Renderer`，F12 在 GPUI 内容之后叠加。默认保持诊断预览，业务 owner 休眠；Node 诊断 sidecar 与诊断/业务各自的实际关闭屏障继续保留。独立光追 bin 使用同一渲染器，入口及渲染细节见 [`../raytrace/README.md`](../raytrace/README.md)。
 
@@ -14,7 +14,7 @@
 - `backend_workspace/`：`chat_projection`、`queue_interaction`、`composer_media`、`owner_pump` 分持正文、队列、媒体与原回执分派；根模块继续持同一 Workspace owner。
 - `chat_view/`：历史行生命周期、实高／锚点／预热及实测玻璃；`controls/scroll.rs` 共用普通纵向滚动容器接线。
 
-当前结构和定向验证见[收敛记录](../../docs/native/history/gpui-structure-reuse-cleanup.md)，下文的历史诊断说明与旧收据保持原范围。
+当前结构和定向验证见[收敛记录](../../docs/native/history/gpui-structure-reuse-cleanup.md)。下文历史诊断布局与旧收据保持原快照范围，现行玻璃契约统一以[渲染说明](../raytrace/README.md)的 Screen 路径为准。
 
 `src/composer_view.rs` 保持内存草稿，文本发送仅在显式交互模式开放；预览的附件按钮通过 `src/system/file_picker.rs` 私有持真实系统选择请求并仅保存本地路径，实际 receiver 收口前保 owner/退出屏障。`src/controls/icons.rs` 统一纯白几何十字/发送箭头；稳定按钮槽的 `ButtonGeometry` 一次实测共用中心/姿态，图标与玻璃同源且命中框固定，实际 framebuffer/scale 保分数 DPI 对齐。`src/controls/` 复用纯 `ui::animation` 保附件 hover 轻放大/90° 旋转与几何居中十字，移除按压/快击压扁；附件 HDR core 仅真实 picker 选择期启用，常态/hover/归位期功率0而白十字继续显示；选择期转180°并保持、选择或取消立即关光并归0，unknown 冻结原 owner与光源状态；减少动效/forced-colors 静态；`src/glass_window.rs` 按实际布局映射玻璃，借用 GPUI 的设备、队列和 target，不另建可见窗口。`../gpui-wgpu/` 保留固定上游与 Apache-2.0 来源，补同帧回调与 atlas 黑描边；设备与原窗口关闭屏障独立于业务 owner。细节及历史验证见[输入框接线](../../docs/native/gpui-glass-composer.md)。
 
@@ -32,7 +32,7 @@ API key 提交、登录与登出复用原 `ProviderAuthService`。原生 PTY 默
 
 拖入工作区可预览四边切分或不同分区间的中心交换。分隔玻璃占用竖向 16 / 横向 14 logical px 的实际布局空间；拖动非按钮区域或聚焦后按对应方向键调整相邻分区尺寸。分隔玻璃、选中会话圆玻璃与聊天气泡等共用现有裁剪临时光学表面列表，每帧合计至多 64 个描述符，沿用已支持的通道，无纯色填充或新增 pass；forced-colors 使用静态高对比分隔条。关闭按钮沿可见分隔条的中线居中成对排列，竖条上方为 ‹、下方为 ›，横条沿长度左右排且箭头分别指向上、下分区；仅一个按钮时位于中点。箭头加约 1 logical px 的黑色外描边，中心留出实际灯芯；强制色彩保高对比白箭头。指针移入后红光 160ms 渐亮，移出后 220ms 渐暗，反向从当前显示亮度接续；激活只关闭本区，原页签仍可在剩余分区选择，草稿保留。窗口过窄时暂显当前页签的单区，保留分区尺寸与偏好，空间恢复后还原分区。
 
-`src/chat_view.rs` 绘本地聊天样本：用户在右、AI 在左，正文 19 logical px，各有头像框。状态页头、详情抽屉与编辑行共用对话页单块 Composer 玻璃 3000，状态区无额外底色。102 logical px 单行编辑区加 52/38 px 状态页头时，收起外沿分别为 77/70 px 半圆端帽；抽屉展开或编辑多行沿用初始半径，按实测尺寸收限。宽裕时外壳最大宽随初始总高同比例变化，窄窗保常规 24 px 边距。折展沿宿主帧时钟，页头随玻璃自然升降，阶段标签横向布局保持；完整详情视口下沿锚在编辑行上方，详情动效仅改裁剪与透明度。展开与滚动按路由留在内存。`chat_wave.rs` 的金波沿实测阶段滑动，独立蓝波追随局部指针。相对固定导线的振幅加倍，紧凑栏按标签净空收限；基准功率仍为 2.56/2.32，静止导线仅描绘和实测灯芯分离的像素区间。状态抽屉复用 135/85ms 折展。两波与导线间合为一张预裁剪的有限微发光薄膜，与有限渐变胶囊灯一起参与 GGX 反射和直视合成，无额外光晕。
+`src/chat_view.rs` 绘本地聊天样本：用户在右、AI 在左，正文 19 logical px，各有头像框。状态页头、详情抽屉与编辑行共用对话页单块 Composer 玻璃 3000，状态区无额外底色。102 logical px 单行编辑区加 52/38 px 状态页头时，收起外沿分别为 77/70 px 半圆端帽；抽屉展开或编辑多行沿用初始半径，按实测尺寸收限。宽裕时外壳最大宽随初始总高同比例变化，窄窗保常规 24 px 边距。折展沿宿主帧时钟，页头随玻璃自然升降，阶段标签横向布局保持；完整详情视口下沿锚在编辑行上方，详情动效仅改裁剪与透明度。展开与滚动按路由留在内存。`chat_wave.rs` 的金波沿实测阶段滑动，独立蓝波追随局部指针。相对固定导线的振幅加倍，紧凑栏按标签净空收限；基准功率仍为 2.56/2.32，静止导线仅描绘和实测灯芯分离的像素区间。状态抽屉复用 135/85ms 折展。两波与导线间合为一张预裁剪的有限微发光薄膜，与有限渐变胶囊灯一起沿 Screen 屏幕光瓣参与反射及原直视合成，无额外光晕。
 
 详情与本地回放保键盘操作、语义标签和下划线焦点，IME 组合守原输入所有权。减少动效改即时折展及静态步进；forced-colors 保高对比提示并撤灯，隐藏、失焦或 F12 门控状态动效。真实 picker 按发起会话静态投影并接管回放，撤除波灯；等待或未知时禁重播，原请求 owner 保持。灯或玻璃输入变化时，光学全帧 dispatch 一次并直接 resolve 到当帧目标；光学命中时跳过 dispatch。静态壁纸仅在输入已接纳且未变、复制与预算门满足时建立或复用精确底图。
 
@@ -46,7 +46,7 @@ F12 对象选择器按名称提供全局及已登记的稳定实例，包括基�
 
 统一启动器默认使用工作树 `native/gpui/ui-preferences.local.json`（Git 忽略）；配置 `uiPreferences` 或 `--ui-preferences ABS` 可显式覆盖，probe 跳过设置。直接运行 bin 未指定路径时只保内存，无 HOME 回退。version 1 JSON 保存全局、稀疏实例覆盖及六条 Scene Ramp 的稳定 ID、next_id 和插值；退休键 `source_diffuse_range`、`source_diffuse_ramp`、`diffuse_range_ramp` 按未知原始数据保留，确认保存时亦保留且不应用；首次坏读保源并禁写，界面仍可编辑内存。确认变更或拖动松开时保存，取消回滚且不保存预览；同目录独占临时文件、sync、rename，参与式锁与外部修改检查守发布，关闭未知沿原 owner 保留。启动只读；兼容的页签顺序和分区布局仅在明确提交并成功写入后跨启动恢复；明确关闭分区时保存布局，临时单区显示不写入偏好。写入失败保本窗内存状态。过时的已知传输键读取时忽略，仅在确认保存时清除，未知键和值原样保留。 `reflection_strength`、`reflection_roughness` 键及用户值继续使用。
 
-源空间扩散、旧镜面、混合和过渡收据各守原快照。
+旧 `frost_sampling` JSON 原样兼容留存，无运行作用和 F12 控件，保显式 0、未知数据、稀疏偏好及坏读保源。动态灯／玻璃反射仍沿原环境启动值、已存显式 0／1 优先、全局／局部 Defaults 和确认保存链；各入口统一 Screen。本轮清理的集中验证结果待补，源空间扩散、旧镜面、混合和过渡收据各守原快照。
 
 ## 历史探针
 

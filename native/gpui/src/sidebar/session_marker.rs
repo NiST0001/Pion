@@ -23,6 +23,7 @@ const FADE_OUT: f64 = 0.22;
 struct Geometry {
     mask: Bounds<Pixels>,
     center: Point<Pixels>,
+    corner_light: bool,
 }
 
 struct Fade {
@@ -71,6 +72,15 @@ pub(super) struct HoverFades(Rc<RefCell<Fades>>);
 impl HoverFades {
     pub(super) fn clear(&mut self) {
         *self.0.borrow_mut() = Fades::default();
+    }
+
+    pub(super) fn retire_corner_lights(&mut self) {
+        let mut fades = self.0.borrow_mut();
+        for slot in &mut fades.slots {
+            if slot.as_ref().is_some_and(|fade| fade.geometry.corner_light) {
+                *slot = None;
+            }
+        }
     }
 
     /// Call from the sidebar's first prepaint, with the light/tick reset.
@@ -285,6 +295,8 @@ impl SidebarView {
         let fades = self.session_fades.clone();
         let selected = selected && session && disclosure.is_none();
         let oneiron_card = self.oneiron && session;
+        let corner_light = oneiron_card && !self.forced_colors;
+        let show_marker = !corner_light || self.ui_lights;
         let marker = canvas(
             move |slot, window, cx| {
                 let viewport = window.viewport_size();
@@ -312,7 +324,7 @@ impl SidebarView {
                 let animate = window.is_window_active() && view.running;
                 let forced = view.forced_colors;
                 let immediate = view.reduced || forced || !animate;
-                let geometry = Geometry { mask: row, center: slot.center() };
+                let geometry = Geometry { mask: row, center: slot.center(), corner_light };
                 // Selection remains a static state cue while inactive; pointer
                 // feedback keeps the original input admission.
                 let card = oneiron_card.then(|| CardFace::new(slot))
@@ -396,12 +408,13 @@ impl SidebarView {
                 }
             }
         }).size(px(MARK_BOX)).flex_none();
-        let button = button.relative().child(marker.absolute().inset_0().size_full()).child(label_mark);
-
-        // Repaint on native entry/exit, even when this was the only idle row.
-        // The callback carries no authority to admit a stale or blocked row.
-        button
-            .on_hover(move |_, _, cx| { let _ = hover_owner.update(cx, |_, cx| cx.notify()); })
+        // With corner lights off, skip this card's measure, paint and hover wakeup.
+        // The button and its label still follow the normal input and selection path.
+        button.relative().when(show_marker, |button| button
+            .child(marker.absolute().inset_0().size_full())
+            // Repaint on native entry/exit; the callback grants no hover admission.
+            .on_hover(move |_, _, cx| { let _ = hover_owner.update(cx, |_, cx| cx.notify()); }))
+            .child(label_mark)
     }
 }
 
@@ -489,6 +502,7 @@ mod tests {
             Geometry {
                 mask,
                 center: mask.center(),
+                corner_light: false,
             },
         )
     }
@@ -609,6 +623,27 @@ mod tests {
         fades.advance(FADE_OUT / 2., false);
         set(&fades, None, None);
         assert_eq!(sample(&fades, "a"), (0.5, 0.25));
+    }
+
+    #[test]
+    fn switching_off_corner_lights_retires_only_the_card_fade_and_its_tick() {
+        let mut fades = HoverFades::default();
+        let (id, mut geometry) = target("card");
+        geometry.corner_light = true;
+        let card = (id, geometry);
+        let group = target("group");
+        let retarget = |fades: &HoverFades| fades.0.borrow_mut().retarget(Some(card.clone()), Some(group.clone()));
+        retarget(&fades);
+        fades.advance(FADE_IN / 2., false);
+        retarget(&fades);
+        fades.retire_corner_lights();
+        assert!(fades.0.borrow().slots.iter().flatten().all(|fade| fade.id != card.0));
+        assert_eq!(sample(&fades, "group"), (0.5, 0.));
+        assert!(fades.moving());
+        fades.advance(FADE_IN, false);
+        fades.0.borrow_mut().retarget(None, Some(group));
+        assert_eq!(sample(&fades, "group"), (1., 0.));
+        assert!(!fades.moving());
     }
 
     #[test]

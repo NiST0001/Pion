@@ -26,12 +26,6 @@ mod antialias;
 #[cfg(test)]
 mod shader_tests;
 #[cfg(test)]
-mod reflection_sampling_tests;
-#[cfg(test)]
-mod global_lamp_sampling_tests;
-#[cfg(test)]
-mod global_bevel_sampling_tests;
-#[cfg(test)]
 mod dot_matrix_motion_tests;
 #[cfg(test)]
 mod glass_tests;

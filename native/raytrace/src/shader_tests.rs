@@ -56,7 +56,7 @@ fn authored_svg_is_one_contained_linear_background_pass() {
     assert!(source.contains("return (pixel - (size - extent) * 0.5) / extent"));
     assert!(source.contains("return vec4<f32>(color_at(uv), 1.0)"));
     assert!(!source.contains("textureStore") && !source.contains("p.time"));
-    assert!(include_str!("renderer.rs").contains("let frost_dirty = background_dirty || !optics.frame.frost_valid"));
+    assert!(include_str!("renderer.rs").contains("needs_frost_dispatch("));
 }
 
 #[test]
@@ -115,6 +115,52 @@ fn media_display_transform_preserves_sdr_grays() {
     }
 }
 
+#[test]
+fn media_sample_exact_texels_match_four_read_reference() {
+    // Simulated textureLoad results in linear straight RGBA, including colored
+    // texels whose alpha is zero. The 3x3 source exercises odd-sized centers.
+    let pixels: [[[f32; 4]; 3]; 3] = [
+        [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]],
+        [[0.0, 0.0, 1.0, 1.0], [0.0, 1.0, 0.0, 0.5], [1.0, 0.0, 0.0, 0.5]],
+        [[1.0, 1.0, 0.0, 1.0], [0.0, 1.0, 1.0, 0.25], [1.0, 1.0, 1.0, 1.0]],
+    ];
+    let sample = |view: [f32; 2], position: [f32; 2], shortcut: bool| {
+        let scale = (view[0] / 3.0).max(view[1] / 3.0);
+        let bounded = [0, 1].map(|i| {
+            (((position[i] + 0.5) - view[i] * 0.5) / scale + 1.5 - 0.5).clamp(0.0, 2.0)
+        });
+        let [x, y] = bounded.map(|p| p.floor() as usize);
+        let [fx, fy] = bounded.map(f32::fract);
+        let mut reads = 0;
+        let mut load = |x: usize, y: usize| {
+            reads += 1;
+            pixels[y.min(2)][x.min(2)]
+        };
+        let a = load(x, y);
+        let rgba = if shortcut && [fx, fy] == [0.0, 0.0] {
+            a
+        } else {
+            let [b, c, d] = [load(x + 1, y), load(x, y + 1), load(x + 1, y + 1)];
+            let mix = |a: f32, b: f32, t: f32| a * (1.0 - t) + b * t;
+            std::array::from_fn(|i| mix(mix(a[i], b[i], fx), mix(c[i], d[i], fx), fy))
+        };
+        ([rgba[0] * rgba[3], rgba[1] * rgba[3], rgba[2] * rgba[3]], reads)
+    };
+    let tiny = 1.0 / 1_048_576.0;
+    for (view, position, expected_rgb, expected_reads) in [
+        ([3.0, 3.0], [0.0, 0.0], [0.0; 3], 1), // transparent red at its center
+        ([3.0, 3.0], [1.0, 1.0], [0.0, 0.5, 0.0], 1),
+        ([3.0, 3.0], [tiny, 0.0], [(1.0 - tiny) * tiny, tiny * tiny, 0.0], 4),
+        ([6.0, 5.0], [5.0, 4.0], [1.0; 3], 1), // x clamps to the last texel, y lands exactly
+        ([6.0, 4.0], [2.5, 1.5], [0.0, 0.5, 0.0], 1), // fractional raster position maps to a center
+        ([6.0, 4.0], [0.0, 0.0], [0.1875, 0.0, 0.0625], 4), // x clamps, y remains fractional
+        ([6.0, 4.0], [1.0, 0.0], [117.0, 52.0, 39.0].map(|v| v / 512.0), 4),
+    ] {
+        assert_eq!(sample(view, position, false), (expected_rgb, 4), "{view:?} {position:?}");
+        assert_eq!(sample(view, position, true), (expected_rgb, expected_reads), "{view:?} {position:?}");
+    }
+}
+
 fn validate_shader(name: &str, source: &str) -> naga::Module {
     validate_shader_with_caps(name, source, naga::valid::Capabilities::empty())
 }
@@ -151,12 +197,14 @@ fn active_shaders_parse_and_validate() {
 
     let (lens, resolve) = crate::renderer::material_shader_sources();
     let module = validate_shader("lens", &lens);
+    assert!(module.functions.iter().any(|(_, f)| f.name.as_deref() == Some("media_sample_position")));
+    let (_, raster) = module.global_variables.iter().find(|(_, v)| v.name.as_deref() == Some("raster_background")).unwrap();
+    assert_eq!(raster.binding, Some(naga::ResourceBinding { group: 0, binding: 3 }));
     assert_struct_span(&module, "UiMaterial", size_of::<GpuUiMaterial>());
     assert_struct_span(&module, "UiLight", size_of::<GpuUiLight>());
     assert_struct_span(&module, "UiAppearance", size_of::<GpuUiAppearance>());
     assert_float_lane(&module, "UiAppearance", "extra", offset_of!(GpuUiAppearance, extra));
     assert_float_lane(&module, "Uniforms", "glass_optics", offset_of!(GpuUniforms, glass_optics));
-    assert_struct_span(&module, "LensGradedSource", 112);
     assert_struct_span(&module, "UiStyle", size_of::<GpuUiStyle>());
     // Optics appends the measured descriptors immediately after the shared header.
     let lens_bytes = size_of::<GpuUniforms>() + 64 * 48;
@@ -173,15 +221,7 @@ fn active_shaders_parse_and_validate() {
         if count.get() == 64));
     let lens_entry = module.entry_points.iter().find(|entry| entry.name == "lens_main").unwrap();
     assert_eq!(lens_entry.stage, naga::ShaderStage::Compute);
-    let (_, cache) = module.global_variables.iter().find(|(_, v)| v.name.as_deref() == Some("lamp_cache")).unwrap();
-    assert_eq!(cache.binding, Some(naga::ResourceBinding { group: 0, binding: 19 }));
-    assert_eq!(cache.space, naga::AddressSpace::Storage {
-        access: naga::StorageAccess::LOAD | naga::StorageAccess::STORE,
-    });
-    let naga::TypeInner::Array { base, size: naga::ArraySize::Dynamic, stride: 4 } = module.types[cache.ty].inner else {
-        panic!("lamp cache must be a runtime array of u32 words");
-    };
-    assert_eq!(module.types[base].inner, naga::TypeInner::Scalar(naga::Scalar::U32));
+    assert!(!module.global_variables.iter().any(|(_, v)| v.name.as_deref() == Some("lamp_cache")));
 
     let resolve = validate_shader("resolve", &resolve);
     assert_struct_span(&resolve, "Uniforms", lens_bytes);
@@ -205,7 +245,7 @@ fn active_shaders_parse_and_validate() {
     use naga::{ImageClass, ImageDimension, ScalarKind, StorageAccess, StorageFormat, TypeInner};
     let sampled = ImageClass::Sampled { kind: ScalarKind::Float, multi: false };
     let storage = ImageClass::Storage { format: StorageFormat::Rgba16Float, access: StorageAccess::STORE };
-    for (shader, binding, arrayed, class) in [(&module, 7, true, sampled), (&module, 8, false, sampled),
+    for (shader, binding, arrayed, class) in [(&module, 3, false, sampled), (&module, 7, true, sampled), (&module, 8, false, sampled),
         (&module, 10, true, sampled), (&frost, 3, true, storage), (&frost, 4, false, sampled), (&frost, 5, true, sampled)] {
         let var = shader.global_variables.iter().find_map(|(_, var)| {
             var.binding.as_ref().filter(|b| b.group == 0 && b.binding == binding).map(|_| var)
@@ -235,143 +275,22 @@ fn assert_lens_input(module: &naga::Module, binding: u32) {
 }
 
 #[test]
-fn lamp_cache_keeps_both_f32_insertion_points() {
-    let optics = include_str!("shaders/lens_optics.wgsl");
-    let main = optics.split_once("fn lens_main(").unwrap().1;
-    let mut suffix = main;
-    for step in [
-        "if (LENS_GLASS_REFLECTIONS) { cache_entry = lens_lamp_cache_entry(tile.xy); }",
-        "let evaluate_lamp = LENS_GLASS_REFLECTIONS && !cache_read;",
-        "let prepare_lamp_mask = has_mask && !cache_read;",
-        "if (has_chat || has_mask) {",
-        "if (evaluate_lamp && scoped_lamp_near) {",
-        "let t = lens_transmit(",
-        "chat_lamp += weight * lens_lamp_chat(point, sample_chat);",
-        "reflected = lens_lamp_cache_load_rgb(cache_word);",
-        "lens_lamp_cache_store_rgb(cache_word, reflected);",
-        "reflected += lens_rear_footprint(",
-        "if (cache_read) {\n            chat_lamp = lens_lamp_cache_load_rgb(cache_word + 3u);\n        } else {",
-        "lens_lamp_cache_store_rgb(cache_word + 3u, chat_lamp);",
-        "reflected += chat_lamp;",
-        "reflected += chat_rear(chat,",
-        "reflected += chat_rear(mounted,",
-        "var reflection = lens_hdr(reflected);",
-    ] {
-        suffix = suffix.split_once(step).unwrap_or_else(|| panic!("missing or reordered: {step}")).1;
-    }
-    // Even two positive half-ULP lamp terms can vanish individually on
-    // either side of W0, yet survive if merged into a single cached RGB.
-    let r0 = f32::EPSILON / 2.0;
-    let r1 = r0;
-    let w0 = 1.0f32;
-    let w1 = f32::EPSILON / 4.0;
-    let baseline = ((r0 + w0) + r1) + w1;
-    let from_cache = |word| f32::from_bits(word);
-    assert_eq!(baseline.to_bits(), (((from_cache(r0.to_bits()) + w0) + from_cache(r1.to_bits())) + w1).to_bits());
-    assert_ne!(baseline.to_bits(), (((r0 + r1) + w0) + w1).to_bits());
-}
-
-#[test]
-fn coarse_chat_facet_requires_single_paint_owner_and_keeps_clip_mass() {
-    let optics = include_str!("shaders/lens_optics.wgsl");
-    let main = optics.split_once("fn lens_main(").unwrap().1.lines().map(|line| line.split("//").next().unwrap())
-        .flat_map(str::split_whitespace).collect::<Vec<_>>().join(" ");
-    assert!(main.contains("let pixel_lo = xy - half_pixel; let pixel_hi = xy + half_pixel;"));
-    assert!(main.contains("let chat_only = coverage_overlap == 0u && chat.id != 0u; var check_chat_roll = chat_only && !split;"));
-    assert!(main.contains("let coarse_chat = evaluate_lamp && LENS_REFLECTION_QUALITY == LENS_QUALITY_COARSE && \
-        !has_mounted && chat_only && !seam_pixel && chat_strength > 0.0 && chat.shape.edge > 0.0; \
-        check_chat_roll = check_chat_roll || coarse_chat; var chat_roll_pixel = false; if (check_chat_roll) { \
-        let center = chat.surface.center.xy; let far = max(abs(pixel_lo - center), abs(pixel_hi - center)); \
-        chat_roll_pixel = lens_side(far, chat.shape) > -chat.shape.edge; }"));
-    let route = main.split_once("var chat_facet_done = false; ").unwrap().1.split_once(" let card_lamp_roll").unwrap().0;
-    assert!(route.starts_with("if (coarse_chat && chat_roll_pixel) {"));
-    // A sliver of 63 painted over a full 31 retains a bit in each word;
-    // even if the center selects 31, its one-hot mask cannot certify the pixel.
-    assert!(route.contains("let patch_index = chat.id - CHAT_GUIDE_BASE; var owner_mask = vec2u(0u); \
-        owner_mask[patch_index / 32u] = 1u << (patch_index % 32u); if (all(chat.mask == owner_mask)) {"));
-    // A lone subpixel clip can miss the center. Pass world bounds and let
-    // the helper integrate against the whole pixel (no second coverage weight).
-    assert!(!route.contains("chat.face.covered"));
-    assert!(route.contains("lens_lamp_filtered_facet(xy, 1.0 / size.y, chat.surface.center.xy, chat.surface.center.z, \
-        chat.shape, optical.xy, CHAT_SLOT, indices, max(pixel_lo, chat.surface.clip.xy), min(pixel_hi, chat.surface.clip.zw))"));
-    // (black,1) is final too. On failure keep the original split/steep taps or full center.
-    assert!(route.ends_with("if (facet.w == 1.0) { chat_lamp = facet.xyz; chat_facet_done = true; } } }"));
-    assert!(main.contains("let tap_chat_lamp = !chat_facet_done && evaluate_lamp && !has_mounted && (split || card_lamp_roll);"));
-    assert!(main.contains("if (tap_chat_lamp && sample_chat.face.covered) { chat_lamp += weight * lens_lamp_chat(point, sample_chat);"));
-    assert!(main.contains("if (!chat_facet_done && !has_mounted && !split && !card_lamp_roll && chat.face.covered) { chat_lamp = lens_lamp_chat(xy, chat);"));
-
-    // Independent sharp-mirror (rough=0) witness, in physical pixels. Capsule
-    // (9,0)..(0,9), r=.9. Reflection stays in the meridian: the tangent
-    // coordinate varies by <=1/sqrt(2), well inside its ±9/sqrt(2) ends.
-    use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
-    let (center, edge, height, radius) = (6.72299, 4.0, 800.0, 0.9);
-    let depth = (2.0*center - 9.0)*FRAC_1_SQRT_2;
-    let (shallow, deep) = (depth - FRAC_1_SQRT_2, depth + FRAC_1_SQRT_2);
-    assert!((depth - 3.14378).abs() < 0.00001 && shallow > 0.20*edge && deep < edge);
-    // L4 normal has tan(theta)=(q/v)^3. Intersect the reflected ray at
-    // 2*theta with the actual lamp plane; signed distance to the capsule
-    // axis increases with depth as both the tilt and the plane gap shrink.
-    let miss = |d: f64| {
-        let q = 1.0 - d/edge;
-        let v = (1.0 - q.powi(4)).sqrt().sqrt();
-        let t = (q/v).powi(3);
-        d - ((0.495 - 0.295)*height + edge*(1.0-v))*2.0*t/(1.0-t*t)
-    };
-    assert!(miss(depth).abs() < 0.001*radius); // center sees unit radiance
-    assert!(miss(shallow) < -radius && miss(deep) > radius);
-    let boundary = |offset| {
-        let (mut lo, mut hi) = (shallow, deep);
-        for _ in 0..48 {
-            let mid = (lo+hi)*0.5;
-            if miss(mid) < offset { lo = mid; } else { hi = mid; }
-        }
-        (lo+hi)*0.5
-    };
-    let (d0, d1) = (boundary(-radius), boundary(radius));
-    let lit_area = |clip_y: f64| {
-        let h = (clip_y - (center-0.5)).clamp(0.0,1.0);
-        // Intersect x+y<s with the 1 by h rectangle by subtracting triangles.
-        let triangle = |x: f64| 0.5*x.max(0.0).powi(2);
-        let below = |d| {
-            let s = (d-shallow)*SQRT_2;
-            triangle(s) - triangle(s-1.0) - triangle(s-h) + triangle(s-1.0-h)
-        };
-        below(d1)-below(d0) // unit *full* pixel area, no renormalization
-    };
-    for eps in [1.0/64.0, 1.0/1024.0, 1.0/16384.0] {
-        let full = lit_area(center+0.5+eps);
-        let cut = lit_area(center+0.5-eps);
-        assert!(full > 0.1 && full < 0.3); // the old center rule returns 1 here
-        assert!(cut < full && full-cut <= eps, "eps={eps}: {cut} vs {full}");
-    }
-}
-
-#[test]
 fn composer_crop_follows_only_visible_transmission_taps() {
-    let optics = include_str!("shaders/lens_optics.wgsl");
-    let sharp = optics.split_once("fn lens_background_texel(").unwrap().1
+    let shared = include_str!("shaders/lens_background.wgsl");
+    let sharp = shared.split_once("fn lens_background_texel(").unwrap().1
         .split_once("fn lens_background(p:").unwrap().0;
     assert!(sharp.contains("select(lens_source.crop, lens_source.topbar_crop, topbar)"));
     assert!(sharp.contains("all(q >= vec2i(0)) && all(q < vec2i(crop.zw))"));
     assert!(sharp.contains("return textureLoad(raster_background, p, 0).rgb;"));
     assert_eq!(sharp.matches("lens_background_texel(").count(), 4);
     assert!(sharp.contains("return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);"));
-
-    let tap = optics.split_once("var band = SOURCE_WALL;").unwrap().1;
-    assert!(tap.contains("let chat_front = chat_in_front(sample_chat, z_max);"));
-    assert!(tap.contains("let composer_front = owner == 0u && !chat_front;"));
-    assert!(tap.contains("if ((composer_source && composer_front) || use_stacked || use_foreground) { band = SOURCE_LOWER; }"));
-    assert!(tap.contains("let use_bar = bar_source && owner == 3u && !chat_front;"));
-    assert!(tap.contains("size, indices, faces, depths, sample_chat, base, band);"));
-    assert!(tap.contains("128.0 + display_key, display_key > 0.0"));
-    assert!(tap.contains("select(full_bar_key, -0.75, other_t)"));
-    assert!(tap.contains("guide.w += 0.5 * clamp(foreground_weight, 0.0, 1.0);"));
-    assert!(tap.contains("display_key = COMPOSER_MIX - clamp(composer_weight, 0.0, 1.0);"));
-    assert!(tap.contains("reflection.a = clamp(transient_weight, 0.0, 1.0);"));
-    let rear = optics.split_once("fn lens_rear_prefilter(").unwrap().1.split_once("\n}").unwrap().0;
-    assert!(rear.contains("lens_background(sharp_position)"));
-    assert!(rear.contains("textureSampleLevel(frost_scene,"));
+    let screen = include_str!("shaders/lens_screen.wgsl");
+    assert!(screen.contains("fn screen_band("));
+    assert!(screen.contains("hit.owner == 3003u && screen_inside_crop(pixel, lens_source.topbar_crop)"));
+    assert!(screen.contains("guide.w += 0.5 * clamp(foreground_replay_weight"));
+    assert!(screen.contains("key = round((COMPOSER_MIX - clamp(composer_weight"));
 }
+
 
 #[test]
 fn transcript_scope_precedes_paint_ownership_and_clips_finite_light_paths() {
@@ -379,12 +298,10 @@ fn transcript_scope_precedes_paint_ownership_and_clips_finite_light_paths() {
     let composer = shared.split_once("fn chat_composer_clip(").unwrap().1.split_once("fn chat_composer_coverage(").unwrap().0;
     assert!(composer.contains("lens_source.base.x") && composer.contains("lens_registered(p, 0u)") &&
         composer.contains("lens_shape(p)"));
-    let chat = include_str!("shaders/chat_glass.wgsl");
-    let hit = chat.split_once("fn chat_lens_hit(").unwrap().1.split_once("fn chat_sample_hit(").unwrap().0;
+    let hit = include_str!("shaders/chat_hit.wgsl").split_once("fn chat_lens_hit(").unwrap().1.split_once("fn chat_sample_hit(").unwrap().0;
     assert!(hit.find("if (hidden) { continue; }").unwrap() < hit.find("hit.mask[group]").unwrap());
     assert!(hit.contains("let full = authored_full && scope_bits == 0u;") && hit.contains("chat_face(slab, shape, xy)"));
     assert!(shared.contains("lens_registered(p, 3u)") && shared.contains("CHAT_BODY_TRANSCRIPT_RAISED"));
-    assert!(chat.contains("chat_visible_spans(pane, span, a.xy, delta.xy)"));
     let direct = include_str!("shaders/lens_direct_visibility.wgsl");
     assert!(direct.contains("var clip = chat_scope(scope);") && direct.contains("if (!partial && kind == 2u"));
     assert!(direct.contains("direct_clear_scopes(lamp,gap,spill)"));
@@ -398,9 +315,9 @@ fn replay_frost_seeds_and_samples_each_band_in_its_own_layer() {
     assert!(frost.contains("let crop = select(lower, bar, topbar)"));
     assert!(frost.contains("textureStore(out_scene, gid.xy, gid.z"));
     assert!(frost.contains("frost_input(low, gid.z)"));
-    let shader = include_str!("shaders/lens_optics.wgsl");
+    let shader = include_str!("shaders/lens_screen.wgsl");
     assert!(shader.contains("band == SOURCE_TOPBAR && (mask & SOURCE_LOWER) != 0u"));
-    assert!(shader.contains("lens_t_sample(composer_frost, layer"));
+    assert!(shader.contains("screen_frost_four(composer_frost, layer"));
     let host = include_str!("renderer_transcript.rs");
     assert!(host.contains("(true, true) => Self::Both"));
     assert!(host.contains("checked_mul(u64::from(self.layers()))"));
@@ -408,44 +325,12 @@ fn replay_frost_seeds_and_samples_each_band_in_its_own_layer() {
 
 #[test]
 fn oneiron_topbar_omits_only_the_lower_straight_rear_wall_band() {
-    use naga::{BinaryOperator as B, Expression as E, Literal as L, Statement, UnaryOperator as U};
-    let source = include_str!("shaders/lens_optics.wgsl");
-    let helper = source.split_once("fn lens_rear_straight_side_kept(").unwrap().1.split_once("\n}").unwrap().0;
-    let module = validate_shader("topbar-rear-side", &format!("fn kept({helper}\n}}"));
-    let function = &module.functions.iter().next().unwrap().1;
-    let result = function.body.iter().find_map(|s| match s {
-        Statement::Return { value } => *value, _ => None,
-    }).unwrap();
-    fn eval(h: naga::Handle<E>, expressions: &naga::Arena<E>, args: &[u32; 4]) -> u32 {
-        match expressions[h] {
-            E::FunctionArgument(i) => args[i as usize],
-            E::Literal(L::U32(v)) => v,
-            E::Literal(L::Bool(v)) => u32::from(v),
-            E::Unary { op: U::LogicalNot, expr } => u32::from(eval(expr, expressions, args) == 0),
-            E::Binary { op: B::Equal, left, right } => u32::from(eval(left, expressions, args) == eval(right, expressions, args)),
-            E::Relational { fun: naga::RelationalFunction::All, argument } => {
-                let E::Compose { ref components, .. } = expressions[argument] else { panic!("expected side predicate vector") };
-                u32::from(components.iter().all(|h| eval(*h, expressions, args) != 0))
-            },
-            ref other => panic!("unexpected topbar rear-side expression: {other:?}"),
-        }
-    }
-    for id in 3000..=3004 {
-        for oneiron in 0..=1 {
-            for axis in 0..=1 {
-                for side in 0..=1 {
-                    let args = [id, oneiron, axis, side];
-                    let keep = !(id == 3003 && oneiron == 1 && axis == 1 && side == 0);
-                    assert_eq!(eval(result, &function.expressions, &args) != 0, keep, "{args:?}");
-                }
-            }
-        }
-    }
-    let rear = source.split_once("fn lens_rear_footprint(").unwrap().1.split_once("// @lens:end").unwrap().0;
-    assert!(rear.contains("lens_rear_straight_side_kept(p.data.w, ui_style.appearances[0].extra.z == 1.0, axis, i)"));
-    let transmission = include_str!(concat!(env!("OUT_DIR"), "/lens_transmission.wgsl"));
-    assert!(!transmission.contains("lens_rear_straight_side_kept"));
+    let source = include_str!("shaders/lens_screen.wgsl");
+    assert!(source.contains("hit.owner == 3003u && xy.y < hit.primitive.a.y"));
+    assert!(source.contains("normal.y < 0.0 && abs(normal.x) < 1.0e-5"));
+    assert!(source.contains("if (bevel > 0.0 && !lower_bar)"));
 }
+
 
 #[test]
 fn oneiron_chamfer_is_an_opt_in_finite_octagonal_lens() {
@@ -453,23 +338,6 @@ fn oneiron_chamfer_is_an_opt_in_finite_octagonal_lens() {
     assert!(geometry.contains("p.data.w == 3000u && ui_style.appearances[0].extra.z == 1.0"));
     assert!(geometry.contains("(q.x + q.y + shape.corner) * inverseSqrt(2.0)"));
     assert!(geometry.contains("lens_side_gradient(abs(p), shape)"));
-    let source = include_str!("shaders/lens_optics.wgsl");
-    assert!(source.contains("let gradient = lens_signed_gradient(pos.xy, shape)"));
-    assert!(source.contains("lens_clipped_next_cut(w.center, w.shape, w.lo, w.hi"));
-    assert!(source.contains("return lens_clipped_rear(ctx, softness, shape, half_pixel)"));
-    let lamps = include_str!("shaders/lens_bevel_lamp.wgsl");
-    assert!(lamps.contains("size.x + size.y - corner - sqrt(2.0) * inset - abs(t)"));
-    assert!(lamps.contains("if (ctx.shape.clipped) { return lens_lamp_clipped_pixel(ctx); }"));
-    let chat_geometry = include_str!("shaders/chat_geometry.wgsl");
-    assert!(chat_geometry.contains("let chamfered = slab.half.w == CHAT_SESSION_CARD"));
-    assert!(chat_geometry.contains("corner, roll, -slab.half.x, chamfered"));
-    let chat = include_str!("shaders/chat_glass.wgsl");
-    assert!(chat.contains("if (hit.shape.clipped) { radial = lens_signed_gradient(local, hit.shape); }"));
-    assert!(lamps.contains("hit.face.height), hit.face.normal, optical.xy, slot"));
-    assert!(source.contains("let chat_strength = bitcast<f32>(u.reserved0[1].x);"));
-    assert!(source.contains("let card_lamp_roll = !has_mounted && steep && chat.shape.clipped && chat.face.covered && chat_strength > 0.0;"));
-    assert!(source.contains("sample_chat.face = lens_face(point - chat.surface.center.xy, chat.shape);"));
-
     use crate::glass_surface::session_card_cut;
     assert_eq!(session_card_cut(200.0, 60.0), 9.0);
     assert_eq!(session_card_cut(200.0, 30.0), 6.0);
@@ -504,85 +372,6 @@ fn oneiron_chamfer_is_an_opt_in_finite_octagonal_lens() {
         let y = hy - 0.5 * chamfer - depth / 2.0_f64.sqrt();
         assert!((side(x, y) + depth).abs() < 1e-12);
     }
-}
-
-// CPU oracle for the original endpoint scan and the source-only ordered merge.
-// Keep strict > comparisons: coincident cuts (including signed zero) form one band.
-#[test]
-fn graded_source_cut_merge_preserves_boundary_bands() {
-    let bands = |source: &[f32], dynamic: [f32; 2], mut y: f32, end: f32, ordered: bool| {
-        let mut cuts = source.to_vec();
-        if ordered {
-            for i in 1..cuts.len() {
-                let value = cuts[i];
-                let mut j = i;
-                while j > 0 && cuts[j-1] > value { cuts[j] = cuts[j-1]; j -= 1; }
-                cuts[j] = value;
-            }
-            cuts.dedup_by(|a, b| !(*a > *b));
-        }
-        let mut cursor = 0;
-        let mut result = Vec::new();
-        for _ in 0..=source.len()+2 {
-            if y >= end { break; }
-            let mut next = end;
-            if ordered {
-                while cursor < cuts.len() {
-                    if cuts[cursor] > y { next = next.min(cuts[cursor]); break; }
-                    cursor += 1;
-                }
-                for cut in dynamic { if cut > y { next = next.min(cut); } }
-            } else {
-                for &cut in cuts[..2].iter().chain(dynamic.iter()).chain(cuts[2..].iter()) {
-                    if cut > y { next = next.min(cut); }
-                }
-            }
-            assert!(next > y);
-            result.push((y, next));
-            y = next;
-        }
-        assert!(y >= end);
-        result
-    };
-    let near = f32::from_bits(1.0f32.to_bits()-1);
-    for (source, dynamic, start, end) in [
-        (vec![0.0, 1.0, 0.5, 0.5, 1.0], [0.5, 1.0], -0.1, 1.1),
-        (vec![0.0, 1.0, -0.0, 0.5], [-0.0, 0.0], -0.1, 1.1),
-        (vec![-0.0, 0.0], [0.0, -0.0], -0.1, 0.1),
-        (vec![0.0, 1.0, near, near], [near, 1.0], near, 1.0),
-        (vec![0.0, 1.0, near], [1.0, near], 1.0, near), // Empty crop.
-    ] {
-        let old = bands(&source, dynamic, start, end, false);
-        let merged = bands(&source, dynamic, start, end, true);
-        assert_eq!(old, merged); // Signed zero has the same strict-order boundary.
-    }
-    let shader = include_str!("shaders/lens_area.wgsl");
-    assert!(shader.contains("if (!(span > 0.0 && a > 0.0)) { return 0.0; }"));
-    assert!(shader.contains("if (cuts[i] > cuts[unique-1u])"));
-    assert!(shader.contains("if (src.cuts[cursor] > y0)"));
-}
-
-#[test]
-fn graded_source_invariants_keep_near_parallel_clip_fallback() {
-    for side in [0.0f32, -0.0, 1.0e-20, -1.0e-20, 1.0e-19, -1.0e-19, 1.0, -1.0] {
-        let fast = side.abs() >= 1.0e-19;
-        let inv = 1.0 / if fast { side } else { 1.0 };
-        assert!(inv.is_finite()); // Zero-span/parallel preparations stay unused by the guard.
-        if side == 0.0 { continue; }
-        // A near-edge sliver retains subtraction before reciprocal/division.
-        let bounds = [1.0f32, f32::from_bits(1.0f32.to_bits()+1)];
-        let ordered = if side < 0.0 { [bounds[1], bounds[0]] } else { bounds };
-        let extent = ordered.map(|b| {
-            let delta = b - 1.0;
-            if fast { delta * inv } else { delta / side }
-        });
-        assert!(extent.iter().all(|v| v.is_finite()));
-        assert!(extent[0] <= extent[1]);
-        if !fast { assert_eq!(extent.map(f32::to_bits), ordered.map(|b| ((b-1.0)/side).to_bits())); }
-    }
-    let shader = include_str!("shaders/lens_area.wgsl");
-    assert!(shader.contains("if (!fast_side.x) { extent = b/side.x; }"));
-    assert!(shader.contains("if (!fast_side.y) { extent = b/side.y; }"));
 }
 
 fn luma(c: [f32; 3]) -> f32 { c[0]*0.2126 + c[1]*0.7152 + c[2]*0.0722 }

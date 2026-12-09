@@ -235,7 +235,7 @@ try {
     ...(usesDefaultWorkspace ? ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'TMPDIR', 'SHELL'] : []),
     'VK_ICD_FILENAMES', 'VK_DRIVER_FILES', 'DRI_PRIME', 'LIBGL_DRIVERS_PATH',
     'PION_NATIVE_REDUCED_MOTION', 'PION_NATIVE_FORCED_COLORS', 'PION_FRAME_PROFILE',
-    ...(!launch.probe ? ['PION_NATIVE_GLASS_REFLECTIONS'] : [])
+    ...(!launch.probe ? ['PION_NATIVE_UI_LIGHTS', 'PION_NATIVE_GLASS_REFLECTIONS'] : [])
   ].includes(key)))
   checkInterrupted()
   stage?.check()

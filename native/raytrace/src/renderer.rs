@@ -18,12 +18,9 @@ mod composer_source_tests;
 mod lens;
 #[path = "chat_glass.rs"]
 mod chat_glass;
-#[path = "lamp_cache.rs"]
-mod lamp_cache;
-#[path = "lamp_regions.rs"]
-mod lamp_regions;
-#[path = "renderer_lamp.rs"]
-mod renderer_lamp;
+#[path = "renderer_reflections.rs"]
+mod reflections;
+pub use reflections::{PreparedReflections, ReflectionPreparation};
 
 #[cfg(test)]
 pub(crate) const LENS_UNIFORM_SIZE: usize = chat_glass::ChatGlass::UNIFORM_SIZE as usize;
@@ -33,26 +30,18 @@ pub(crate) fn material_shader_sources() -> (String, String) {
     (lens::source(), lens::resolve_source())
 }
 
-/// Sampling budget for external reflections only. Immutable for this renderer and its lamp cache.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u32)] // LENS_REFLECTION_QUALITY shader ABI
-pub enum ReflectionQuality { #[default] Full = 0, Balanced = 1, Performance = 2, Minimal = 3, Coarse = 4 }
-
-#[cfg(test)]
-impl ReflectionQuality {
-    const ALL: [Self; 5] = [Self::Full, Self::Balanced, Self::Performance, Self::Minimal, Self::Coarse];
-}
-
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderOptions {
     pub render_scale: f32,
-    /// Pipeline recipe for external glass reflection (lamp R and rear-wall W).
-    /// Transmission, including internal bounces, is always enabled.
+    /// Screen-space glass reflection recipe.
     pub glass_reflections: bool,
-    pub reflection_quality: ReflectionQuality,
+    /// Admit layout-owned UI emitters, including the attachment Cross.
+    pub ui_lights: bool,
 }
 impl Default for RenderOptions {
-    fn default() -> Self { Self { render_scale: 1.0, glass_reflections: true, reflection_quality: ReflectionQuality::Full } }
+    fn default() -> Self {
+        Self { render_scale: 1.0, glass_reflections: true, ui_lights: true }
+    }
 }
 impl RenderOptions {
     pub fn validate(&self) -> Result<(), String> {
@@ -61,13 +50,16 @@ impl RenderOptions {
         }
         Ok(())
     }
+
 }
 
 struct Pipelines {
     lens: lens::LensPipelines,
+    // Opposite reflection recipe at the same target format; no frame images.
+    alternate_lens: Option<lens::LensPipelines>,
     frost: lens::FrostPipelines,
 }
-/// The only primitive records read by lens_optics, at their actual BVH-ordered indices.
+/// The primitive records read by screen glass, at their actual BVH-ordered indices.
 #[derive(Clone, Copy)]
 struct LensPrimitiveSlots([Option<(u32, GpuPrimitive)>; 4]);
 
@@ -93,46 +85,6 @@ impl LensPrimitiveSlots {
     }
 }
 
-// Packed half-open tile rectangles: changed OLD+NEW, plus two unions for
-// stationary sources centered above/below the viewport midpoint.
-type LampDamage = [[u32; 2]; 3];
-const MAX_DAMAGE_LIGHTS: usize = 128;
-
-fn lamp_damage(size: (u32, u32), old: &[(u64, GpuUiLight)], ids: impl ExactSizeIterator<Item = u64>,
-    new: &[GpuUiLight]) -> Option<LampDamage> {
-    let (w, h) = size;
-    if old.len() != new.len() || ids.len() != new.len() || new.len() > MAX_DAMAGE_LIGHTS || !(128..=8192).contains(&h)
-        || w < 128 || w > 4 * h { return None; }
-    let mut rects: [Option<[f64; 4]>; 3] = [None; 3];
-    let mut changed = false;
-    for ((&(old_id, a), &b), id) in old.iter().zip(new).zip(ids) {
-        if old_id != id { return None; }
-        let differs = bytemuck::bytes_of(&a) != bytemuck::bytes_of(&b);
-        if differs && !(a.optical_enabled() || b.optical_enabled()) { continue; }
-        changed |= differs;
-        for light in [a, b].into_iter().take(if differs { 2 } else { 1 }).filter(|l| l.optical_enabled()) {
-            let r = light.optical_receiver_bounds(differs)?;
-            let i = if differs { 0 } else if r[1] + r[3] >= 0.0 { 1 } else { 2 };
-            rects[i] = Some(rects[i].map_or(r, |s| [r[0].min(s[0]), r[1].min(s[1]), r[2].max(s[2]), r[3].max(s[3])]));
-        }
-    }
-    if !changed { return None; }
-    let pack = |x, y| x | (y << 16);
-    let tiles = |x: f64, n: u32| x.clamp(0.0, f64::from(n.div_ceil(8))) as u32;
-    let mut packed = rects.map(|r| r.map_or([0; 2], |[lx, ly, hx, hy]| {
-        let height = f64::from(h);
-        let x = |v| (v - f64::from(0.8_f32)) * height + f64::from(w);
-        let y = |v: f64| (0.5 - v) * height;
-        // 0.5 raster px for the pixel-wide lamp gate, plus two px for
-        // f32 endpoint and raster arithmetic (bounded operands, <=8192 height).
-        let lo = |v: f64, n| tiles(((v - 2.5) / 8.0).floor(), n);
-        let hi = |v: f64, n| tiles(((v + 2.5) / 8.0).floor() + 1.0, n);
-        [pack(lo(x(lx), w), lo(y(hy), h)), pack(hi(x(hx), w), hi(y(ly), h))]
-    }));
-    if packed[0] == [0; 2] { packed[0] = [1, 0]; } // Empty, but enables the gate.
-    Some(packed)
-}
-
 struct SceneBuffers {
     primitives: wgpu::Buffer,
     materials: wgpu::Buffer,
@@ -140,7 +92,6 @@ struct SceneBuffers {
 }
 struct FrameResources {
     lens_optics: wgpu::BindGroup,
-    lamps: renderer_lamp::FrameLamps,
     lens_resolve: wgpu::BindGroup,
     frost: lens::FrostFrame,
     background_texture: wgpu::Texture,
@@ -159,7 +110,6 @@ struct FrameResources {
     size: (u32, u32),
     frost_valid: bool,
     lens_valid: bool,
-    lens_contact_opacity: [Option<f32>; 2],
 }
 
 // Owned as a unit: the shared forced-colors launch never constructs this graph.
@@ -214,8 +164,6 @@ pub struct Renderer {
     glass_brightness: f32,
     ui_lights: Vec<crate::ui_material::UiLight>,
     ui_lights_upload: Option<Vec<GpuUiLight>>,
-    // None is an accepted, untracked large table; Some([]) is genuinely dark.
-    accepted_optical_lights: Option<Vec<(u64, GpuUiLight)>>,
     ui_light_spans: UiLightSpans,
     ui_dirty: bool,
     // Requests a resolve on the next normal frame without retiring HDR/R/guide.
@@ -225,6 +173,7 @@ pub struct Renderer {
     errors: Arc<Mutex<Option<String>>>,
     device_loss: Arc<std::sync::OnceLock<String>>,
     options: RenderOptions,
+    startup_options: RenderOptions,
     glass: bool,
 
     exposure_ev: f32,
@@ -232,7 +181,7 @@ pub struct Renderer {
     glass_roughness: f32,
     background_blur: f32,
     glass_dispersion: f32,
-    // Presence of v1 global fields with entry-specific defaults, independent of their values.
+    // Presence of sparse v1 global fields, independent of their values.
     global_appearance_mask: u64,
     glass_edge_width: f32,
     glass_surface: Option<crate::glass_surface::GlassSurface>,
@@ -267,8 +216,6 @@ pub struct Renderer {
     #[cfg(test)]
     last_optical_passes: [bool; 3],
     // Accepted uniform payload; chat candidates further restrict early return.
-    #[cfg(test)]
-    last_lamp_damage: Option<LampDamage>,
 }
 // Legacy renderer-internal optical probes inspect frame textures directly.
 // This test-only access keeps those full-optics fixtures unchanged.
@@ -389,15 +336,8 @@ impl Renderer {
             .then(|| crate::gpu_timings::GpuTimings::new(&device, &queue));
         if let Some(error) = scope.pop().await { return Err(format!("GPU initialization validation: {error}")); }
         let optics = optics.transpose()?;
-        let mode = match (forced_colors_only, options.glass_reflections, options.reflection_quality) {
-            (true, _, _) => "forced colors; optics uninitialized",
-            (false, false, _) => "deterministic lens; transmission-only module",
-            (false, true, ReflectionQuality::Full) => "deterministic lens; full reflection module",
-            (false, true, ReflectionQuality::Balanced) => "deterministic lens; full reflection module; balanced sampling (global lamps + rear wall)",
-            (false, true, ReflectionQuality::Performance) => "deterministic lens; full reflection module; performance sampling (global lamps + rear wall)",
-            (false, true, ReflectionQuality::Minimal) => "deterministic lens; full reflection module; minimal sampling (global lamps + rear wall)",
-            (false, true, ReflectionQuality::Coarse) => "deterministic lens; full reflection module; coarse sampling (global lamps + rear wall)",
-        };
+        let mode = if forced_colors_only { "forced colors; optics uninitialized" }
+            else { "screen-space SDF glass; bounded displacement and mip Frost" };
         eprintln!("[pion-raytrace] {:?} {:?}; {mode}", info.backend, info.device_type);
         let defaults = crate::panel::PanelValues::default();
         Ok(Self {
@@ -407,10 +347,10 @@ impl Renderer {
             ui_material_input: Default::default(), ui_material_color: [1.0;3], ui_lights_input: Vec::new(), ui_light_gains: None,
             overrides: Default::default(), target_index: 0, ui_brightness: defaults.ui_brightness,
             ui_color: defaults.ui_color, glass_brightness: defaults.glass_brightness,
-            ui_lights: Vec::new(), ui_lights_upload: None, accepted_optical_lights: Some(Vec::new()),
-            ui_light_spans: UiLightSpans::from_gpu(&[], options.glass_reflections),
+            ui_lights: Vec::new(), ui_lights_upload: None,
+            ui_light_spans: UiLightSpans::from_gpu(&[]),
             ui_dirty: false, display_dirty: false,
-            scene, errors, device_loss, options, glass: defaults.glass,
+            scene, errors, device_loss, options, startup_options: options, glass: defaults.glass,
             exposure_ev: defaults.exposure, reflection_strength: defaults.reflection_strength,
             glass_roughness: defaults.reflection_roughness, background_blur: defaults.background_blur,
             glass_dispersion: defaults.glass_dispersion, global_appearance_mask: 0,
@@ -426,8 +366,6 @@ impl Renderer {
             cpu_timings: diagnostics.then(crate::cpu_timings::CpuTimings::default), gpu_timings,
             #[cfg(test)]
             last_optical_passes: [false; 3],
-            #[cfg(test)]
-            last_lamp_damage: None,
         })
     }
     pub(crate) fn request_capture(&mut self, options: crate::capture::CaptureOptions) -> Result<(), String> {
@@ -477,25 +415,30 @@ impl Renderer {
         self.chat_dirty = false;
         Ok(())
     }
-    /// Optional host-owned resolve cache shares the renderer's frame image ceiling.
+    /// Optional host-owned resolve cache (exclusive with replay) shares the
+    /// renderer's frame image ceiling. Replay uses this same admission check.
     pub fn admits_host_frame_image(&self, bytes: u64) -> bool {
         let Some(optics) = &self.optics else { return false; };
-        frame_image_bytes(optics.frame.size)
-            .and_then(|base| base.checked_add(optics.frame.lamps.allocated_bytes())?.checked_add(bytes))
-            .is_some_and(|total| total <= FRAME_IMAGE_BUDGET)
+        fits_frame_images(optics.frame.size, Some(bytes), Some(0))
     }
     pub fn needs_frame(&self, moving: bool) -> bool {
         let Some(Optics { frame, .. }) = &self.optics else { return false; };
         moving || self.was_moving || self.capture_pending.as_ref().is_some_and(|request|
             request.expected_size.is_none_or(|size| size == (self.config.width, self.config.height)))
-            || self.display_dirty || !frame.lens_valid || !frame.frost_valid || self.ui_dirty || self.geometry_dirty
+            || self.display_dirty || !frame.lens_valid || !frame.frost_valid
+            || self.ui_dirty || self.geometry_dirty
             || self.ui_lights_upload.is_some() || self.ui_light_gains.is_none()
             || self.scene_dirty || self.materials_dirty || (self.glass && self.chat_dirty)
             || self.chat_coating() != self.accepted_chat_coating
             || background_dirty(frame, self.image_background.is_some(), self.dot_matrix.as_ref(), self.scene_seconds)
     }
+    /// Live switches with the startup render scale.
+    pub fn render_options(&self) -> RenderOptions { self.options }
+
     fn global_panel_values(&self, paused: bool) -> crate::panel::PanelValues {
-        crate::panel::PanelValues { ramps: crate::ramps::RampSet { scene: self.scene.ramps }, paused, glass: self.glass, glass_edge_width: self.glass_edge_width, glass_color: self.glass_color,
+        crate::panel::PanelValues { ramps: crate::ramps::RampSet { scene: self.scene.ramps }, paused, glass: self.glass,
+            ui_lights: self.options.ui_lights, glass_reflections: self.options.glass_reflections,
+            glass_edge_width: self.glass_edge_width, glass_color: self.glass_color,
             glass_opacity: self.glass_opacity, sharpen: self.sharpen, reflection_strength: self.reflection_strength,
             reflection_roughness: self.glass_roughness, background_blur: self.background_blur, glass_dispersion: self.glass_dispersion,
             exposure: self.exposure_ev,
@@ -509,6 +452,12 @@ impl Renderer {
     pub fn apply_panel_edit(&mut self, edit: crate::panel::PanelEdit) -> Result<(), String> {
         use crate::panel::Control;
         if self.apply_instance_edit(edit)? { return Ok(()); }
+        let mut options = self.options;
+        if settings::apply_render_switch(&mut options, edit)? {
+            self.set_live_options(options)?;
+            self.global_appearance_mask |= edit.control.bit();
+            return Ok(());
+        }
         if let Some(target) = edit.control.ramp_target() {
             let ramp=edit.ramp.filter(pion_ui::ScalarRamp::validate).ok_or("invalid Ramp payload")?;
             let mut ramps=self.scene.ramps;
@@ -523,7 +472,11 @@ impl Renderer {
         match edit.control {
             Control::Target | Control::UiBrightness | Control::UiRed | Control::UiGreen | Control::UiBlue | Control::GlassBrightness => unreachable!("appearance edit dispatched above"),
             Control::CurveBrightnessRamp | Control::CurveWidthRamp | Control::CurveSaturationRamp | Control::ParticleBrightnessRamp | Control::ParticleSizeRamp | Control::ParticleSaturationRamp => return Err("Ramp payload requires its typed target".into()),
-            Control::Paused => { boolean()?; }
+            Control::Paused => {
+                boolean()?;
+                self.ui_dirty = true;
+                self.sync_appearances()
+            }
             Control::CurveBrightness | Control::CurveWidth | Control::CurveSaturation | Control::ParticleBrightness | Control::ParticleSize | Control::ParticleSaturation | Control::MotionSpeed => {
                 let mut parameters = self.scene.parameters;
                 match edit.control {
@@ -570,18 +523,95 @@ impl Renderer {
             | Control::GlassDispersion =>
                 unreachable!("appearance edit dispatched above"),
             Control::Defaults => {
-                let defaults = crate::panel::PanelValues::default();
-                self.set_global_appearance(&defaults);
-                self.ui_light_gains = None;
-                self.sharpen = defaults.sharpen;
-                self.exposure_ev = defaults.exposure;
-                self.aa = AntiAliasing::default();
-                self.scene.set_ramps(Default::default());
-                self.scene.set_parameters(SceneParameters::default());
+                self.set_live_options(self.startup_options)?;
+                self.reset_global_appearance()
             }
+            Control::UiLights | Control::GlassReflections => unreachable!("global switches dispatched above"),
         }
+    }
+    fn reset_global_appearance(&mut self) -> Result<(), String> {
+        let defaults = crate::panel::PanelValues::default();
+        self.set_global_appearance(&defaults);
+        self.ui_light_gains = None;
+        self.sharpen = defaults.sharpen;
+        self.exposure_ev = defaults.exposure;
+        self.aa = AntiAliasing::default();
+        self.scene.set_ramps(Default::default());
+        self.scene.set_parameters(SceneParameters::default());
         self.ui_dirty = true;
-        self.sync_appearances()?;
+        self.sync_appearances()
+    }
+
+    fn set_live_options(&mut self, next: RenderOptions) -> Result<(), String> {
+        self.check_error()?;
+        next.validate()?;
+        let current = self.options;
+        let reflection_changed = current.glass_reflections != next.glass_reflections;
+        let lighting_changed = reflection_changed || current.ui_lights != next.ui_lights;
+        if !lighting_changed { return Ok(()); }
+
+        let spans = if !next.ui_lights {
+            UiLightSpans::from_gpu(&[])
+        } else if let Some(gpu) = &self.ui_lights_upload {
+            UiLightSpans::from_gpu(gpu)
+        } else {
+            let gpu = self.ui_lights.iter().map(|light| light.gpu()).collect::<Result<Vec<_>, _>>()?;
+            UiLightSpans::from_gpu(&gpu)
+        };
+        if let Some(optics) = &self.optics {
+            let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
+            let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let new_lens = (reflection_changed && optics.pipelines.alternate_lens.is_none()).then(||
+                optics.pipelines.lens.with_reflection_mode(&self.device, next));
+            let lens = new_lens.as_ref().unwrap_or_else(|| if reflection_changed {
+                optics.pipelines.alternate_lens.as_ref().expect("opposite lens recipe")
+            } else { &optics.pipelines.lens });
+            let frame = &optics.frame;
+            let media = self.image_background.as_ref().map(|image| image.view());
+            let optical = frame.optical_group(&self.device, lens, &optics.uniform, &optics.lens_input_uniform,
+                &optics.ui_material_buffer, &optics.ui_lights_buffer, &optics.ui_style_buffer, &optics.buffers, media);
+            let resolve = frame.resolve_group(&self.device, lens, &optics.uniform, &optics.lens_input_uniform,
+                &optics.buffers, &optics.ui_material_buffer, &optics.ui_lights_buffer, &optics.ui_style_buffer);
+            let validation = pollster::block_on(scope.pop());
+            let internal = pollster::block_on(internal.pop());
+            let oom = pollster::block_on(oom.pop());
+            self.check_error()?;
+            // A failed creation can also cause validation errors in dependent bindings.
+            let error = oom.or(internal).map(|error| format!("F12 optics creation: {error}"))
+                .or_else(|| validation.map(|error| format!("F12 optics validation: {error}")));
+            if let Some(error) = error {
+                // Restore callers may report bad preferences nonfatally. GPU
+                // creation faults still belong to the original renderer owner.
+                record_error(&self.errors, error.clone());
+                return Err(error);
+            }
+            let optics = self.optics.as_mut().expect("active optics");
+            let frame = &mut optics.frame;
+            if reflection_changed {
+                let alternate = optics.pipelines.alternate_lens.take().or(new_lens).expect("validated opposite lens recipe");
+                optics.pipelines.alternate_lens = Some(std::mem::replace(&mut optics.pipelines.lens, alternate));
+            }
+            (frame.lens_optics, frame.lens_resolve) = (optical, resolve);
+            if let Some(source) = &mut frame.transcript {
+                source.invalidate_optics();
+            }
+            // The backdrop Frost seed/reduce inputs and bindings are unchanged.
+            frame.lens_valid = false;
+        }
+        if !next.ui_lights {
+            // Keep attachment geometry, but retire both emitter snapshots
+            // and their upload. Enabling waits for a fresh layout snapshot.
+            self.ui_material_input.emission = None;
+            self.ui_material_snapshot.emission = None;
+            self.ui_lights_input.clear();
+            self.ui_lights.clear();
+            self.ui_lights_upload = Some(Vec::new());
+        }
+        self.ui_light_spans = spans;
+        self.options.ui_lights = next.ui_lights;
+        self.options.glass_reflections = next.glass_reflections;
+        self.display_dirty = true; // Also retires the host's resolved underlay via needs_frame.
         Ok(())
     }
     pub fn set_scene_time(&mut self, seconds: f64) {
@@ -598,7 +628,9 @@ impl Renderer {
     pub fn begin_drag(&mut self, uv: [f32; 2], grab_radius: f32) -> bool {
         let Some(Optics { frame, .. }) = &self.optics else { return false; };
         let aspect = frame.size.0 as f32/frame.size.1 as f32;
-        let ready = if self.image_background.is_some() { frame.frost_valid } else { frame.background_valid };
+        let ready = if self.image_background.is_some() {
+            frame.frost_valid
+        } else { frame.background_valid };
         let began = ready && world_from_uv(uv, aspect)
             .is_some_and(|point| {let enabled=self.enabled_glasses();self.interaction.begin_filtered(&self.scene,point,grab_radius,enabled)});
         if began {
@@ -872,7 +904,7 @@ impl Renderer {
             let buffer = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("ui-lights"),
                 size: capacity as u64 * stride, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
             let lens = optics.optical_group(&self.device, &buffer, self.image_background.as_ref().map(|image| image.view()));
-            let resolve = optics.frame.resolve_group(&self.device, &optics.pipelines, &optics.uniform,
+            let resolve = optics.frame.resolve_group(&self.device, &optics.pipelines.lens, &optics.uniform,
                 &optics.lens_input_uniform, &optics.buffers, &optics.ui_material_buffer, &buffer, &optics.ui_style_buffer);
             if let Some(error) = pollster::block_on(scope.pop()) { return Err(format!("UI lights validation: {error}")); }
             self.check_error()?;
@@ -884,8 +916,8 @@ impl Renderer {
         }
         self.ui_lights.clear();
         self.ui_lights.extend_from_slice(lights);
-        // Pending light data invalidates optics without reapplying scene appearance.
-        self.ui_light_spans = UiLightSpans::from_gpu(&gpu, self.options.glass_reflections);
+        // Schedule resolve (and reflected optics, if enabled) without reapplying scene appearance.
+        self.ui_light_spans = UiLightSpans::from_gpu(&gpu);
         self.ui_lights_upload = Some(gpu);
         Ok(true)
     }
@@ -1035,7 +1067,6 @@ impl Renderer {
             }
             if let Some(optics) = &mut self.optics {
                 optics.frame.lens_valid = false;
-                optics.frame.lamps.retire();
                 optics.frame.transcript = None;
             }
             self.queue.submit(Some(encoder.finish()));
@@ -1046,8 +1077,6 @@ impl Renderer {
             self.accepted_render_sequence = render_sequence;
             self.last_accepted_optics_dispatch = None;
             // Resume the optical pass; the untouched backdrop and pyramid can be reused.
-            #[cfg(test)]
-            { self.last_lamp_damage = None; }
             return Ok(());
         }
         let image_background = self.image_background.is_some();
@@ -1083,27 +1112,20 @@ impl Renderer {
             if !gpu.is_empty() { self.queue.write_buffer(&optics.ui_lights_buffer, 0, bytemuck::cast_slice(gpu)); }
         }
         let background_dirty = background_dirty(&optics.frame, image_background, self.dot_matrix.as_ref(), self.scene_seconds);
-        let frost_dirty = background_dirty || !optics.frame.frost_valid;
+        let frost_dirty = needs_frost_dispatch(background_dirty, optics.frame.frost_valid);
         let chat_upload = self.glass && self.chat_dirty;
         if chat_upload { self.chat_glass.upload(&self.queue, &optics.uniform); }
         // The GPUI paint span belongs only to this scene. Refresh it even when all
         // material knobs are static; its departure also restores wallpaper-only HDR.
         let source_changed = transcript.is_some() || optics.frame.transcript.is_some();
-        let optical_invalid = source_changed || frost_dirty || !optics.frame.lens_valid || self.ui_dirty || self.geometry_dirty || self.materials_dirty || chat_upload;
+        let optical_invalid = lens_inputs_invalid(optics.frame.lens_valid, source_changed, background_dirty || frost_dirty,
+            self.ui_dirty || self.geometry_dirty || self.materials_dirty || chat_upload);
         let optics = self.optics.as_ref().expect("optical target");
-        let damage = if image_background && !optical_invalid && !self.scene_dirty && !self.chat_dirty
-            && !self.display_dirty && self.chat_coating() == self.accepted_chat_coating && self.capture_pending.is_none() {
-            self.plan_lamp_damage(optics.frame.size, &lens_slots)
-        } else { None };
         // Like media, wallpapers use SDR resolve and the finite rear wall.
         // Dawn and contained SVG canvases already match the viewport here;
         // direct sight, Frost and reflection share that raster.
-        let (contact_opacity, _damage) = self.write_uniforms(optics, image_background || dots_active, &lens_slots, damage, crops, foreground_id, transcript_frost);
-        let lens_dirty = optical_invalid || self.ui_lights_upload.is_some() || optics.frame.lens_contact_opacity != contact_opacity;
-        if lens_dirty {
-            let replay = renderer_lamp::ForegroundReplay::from_admitted(foreground_id, crops.lower);
-            self.prepare_frame_lamps(&lens_slots, _damage.is_some(), replay);
-        }
+        self.write_uniforms(optics, image_background || dots_active, &lens_slots, crops, foreground_id, transcript_frost);
+        let lens_dirty = optical_invalid || self.ui_lights_upload.is_some();
         let optics = self.optics.as_mut().expect("optical target");
 
         if let Some(timing) = &mut timing { timing.mark(1); }
@@ -1112,6 +1134,7 @@ impl Renderer {
         let mut gpu_frame = if !capture_pending {
             self.gpu_timings.as_mut().and_then(|timings| timings.begin(crate::gpu_timings::FrameInfo {
                 viewport: optics.frame.size, sequence: render_sequence, moving,
+                recipe: u32::from(self.options.glass_reflections) * 2 + u32::from(self.options.ui_lights),
             }))
         } else { None };
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("raytrace-frame") });
@@ -1146,7 +1169,7 @@ impl Renderer {
         }
         // One full-raster optics dispatch on invalidation, zero on a cache hit.
         if lens_dirty {
-            let group = optics.frame.transcript.as_ref().map_or(&optics.frame.lens_optics, |source| &source.optics);
+            let group = optics.frame.transcript.as_ref().map_or(&optics.frame.lens_optics, TranscriptFrame::optical_binding);
             compute(&mut encoder, &optics.pipelines.lens.compute, group, optics.frame.size,
                 gpu_frame.as_mut().map(|frame| frame.compute_writes(Stage::LensOptics)));
         }
@@ -1192,7 +1215,7 @@ impl Renderer {
         // From this point an error can leave any of the encoded textures changed.
         // Only acceptance below re-arms reuse; a retry overwrites the whole raster.
         optics.frame.lens_valid = false;
-        if frost_dirty { optics.frame.frost_valid = false; }
+        if background_dirty || frost_dirty { optics.frame.frost_valid = false; }
         if background_dirty { optics.frame.background_valid = false; }
         self.material_progress.submit_calls += 1;
         self.queue.submit(Some(commands));
@@ -1254,27 +1277,22 @@ impl Renderer {
         let optics = self.optics.as_mut().expect("optical target");
         optics.buffers.accepted_lens_slots = Some(lens_slots);
         self.last_accepted_optics_dispatch = Some(lens_dirty);
-        if lens_dirty { optics.frame.lamps.accept(); }
         if background_dirty {
             if let Some(dots) = &mut self.dot_matrix { dots.accept(optics.frame.size, self.scene_seconds); }
             optics.frame.background_valid = true;
         }
-        optics.frame.frost_valid = true;
+        if frost_dirty { optics.frame.frost_valid = true; }
         optics.frame.lens_valid = true;
-        optics.frame.lens_contact_opacity = contact_opacity;
         #[cfg(test)]
         {
             self.last_optical_passes = [background_dirty, frost_dirty, lens_dirty];
-            self.last_lamp_damage = _damage;
         }
         self.display_dirty = false;
         self.ui_dirty = false;
         self.scene_dirty = false;
         self.geometry_dirty = false;
         self.materials_dirty = false;
-        if let Some(upload) = self.ui_lights_upload.take() {
-            renderer_lamp::remember_lights(&mut self.accepted_optical_lights, self.ui_lights.iter().map(|l| l.id), upload);
-        }
+        self.ui_lights_upload = None;
         if chat_upload { self.chat_dirty = false; }
         self.accepted_chat_coating = self.chat_coating();
         self.submitted_scene_seconds = self.scene_seconds;
@@ -1295,32 +1313,13 @@ impl Renderer {
         [r, g, b, self.glass_opacity].map(f32::to_bits)
     }
 
-    fn plan_lamp_damage(&self, size: (u32, u32), slots: &LensPrimitiveSlots) -> Option<LampDamage> {
-        let new = self.ui_lights_upload.as_deref()?;
-        if self.ui_material_snapshot.emission.is_some_and(|e| e.power > 0.0)
-            || (self.glass && self.chat_glass.count() > 8) { return None; }
-        for (slot, record) in slots.0.iter().enumerate() {
-            let Some((index, p)) = record else { continue; };
-            let kind = if slot == 1 { crate::gpu_types::ELLIPSE_GLASS } else { crate::gpu_types::ROUNDED_BOX };
-            if *index as usize >= self.scene.primitives.len() || p.data[0] != kind
-                || p.data[1] as usize >= self.scene.materials.len() || p.data[3] != 3000 + slot as u32
-                || !p.a.into_iter().chain(p.b).all(|v| v.abs() <= 8.0)
-                || !p.b[..3].iter().all(|v| *v >= 1.0 / 65536.0)
-                || (slot == 1 && p.b[0].max(p.b[1]) > 64.0 * p.b[0].min(p.b[1])) {
-                return None;
-            }
-        }
-        lamp_damage(size, self.accepted_optical_lights.as_deref()?, self.ui_lights.iter().map(|l| l.id), new)
-    }
-
-    fn write_uniforms(&self, optics: &Optics, image_background: bool, slots: &LensPrimitiveSlots, damage: Option<LampDamage>,
-        crops: ReplayCrops, foreground_id: u32, transcript_frost: ReplayFrost)
-        -> ([Option<f32>; 2], Option<LampDamage>) {
+    fn write_uniforms(&self, optics: &Optics, image_background: bool, slots: &LensPrimitiveSlots,
+        crops: ReplayCrops, foreground_id: u32, transcript_frost: ReplayFrost) {
 
         let image_mode = u32::from(image_background);
         let hard_pixels = image_background && self.dot_matrix.as_ref().is_some_and(DotMatrix::is_dawn_procedural);
         let [index_composer, index_attachment, index_rail, index_bar] = slots.indices();
-        let mut lens_input = [if self.composer_visible { index_composer } else { u32::MAX }, 0, 0, image_mode];
+        let lens_input = [if self.composer_visible { index_composer } else { u32::MAX }, 0, 0, image_mode];
         let mut style = GpuUiStyle::new(index_rail, index_bar);
         style.set_light_spans(self.ui_light_spans);
         let color = self.ui_material_color.map(pion_ui::color::srgb_to_linear);
@@ -1354,10 +1353,10 @@ impl Renderer {
             chat_extra[0] = self.glass_brightness.to_bits();
             chat_extra[1] = self.chat_glass.foreground_start();
         }
-        let mut uniforms = GpuUniforms {
+        let uniforms = GpuUniforms {
             // The final four scene materials are the original F12 glass slots.
-            // They share absorption, IOR and physical transmission; authored overrides
-            // live in the style uniforms and chat always reads the global values.
+            // They retain the shared IOR layout; authored overrides live in the
+            // style uniforms and chat always reads the global values.
             viewport: [optics.frame.size.0, optics.frame.size.1, chat_count,
                 if chat_count != 0 { (self.scene.materials.len() - 4) as u32 } else { 0 }],
             look: [self.exposure_ev.exp2(), 0.0, 0.0, 0.0],
@@ -1372,30 +1371,9 @@ impl Renderer {
                 if foreground_id != 0 { self.foreground_transcript_sigma() } else { 0.0 }, transcript_frost as u32 as f32],
             ..GpuUniforms::zeroed()
         };
-        let registered = |index: u32, slot: usize| {
-            let (actual_index, p) = slots.0[slot].as_ref()?;
-            (*actual_index == index && p.data[0] == crate::gpu_types::ROUNDED_BOX
-                && (p.data[1] as usize) < self.scene.materials.len()
-                && p.b[..3].iter().all(|&half| half > 0.0)
-                && style.appearances[slot].optical[3] > 0.0).then_some(p)
-        };
-        let contact = registered(index_rail, 2).filter(|_| style.appearances[2].optical[0] > 0.0)
-            .map_or([None; 2], |rail| [
-                registered(lens_input[0], 0).map(|_| style.appearances[0].coating[3]),
-                registered(index_bar, 3).filter(|bar| Scene::panels_mate(rail, bar))
-                    .map(|_| style.appearances[3].coating[3]),
-            ]);
-        // Only final, resolved contact opacity participates in these optics.
-        let damage = damage.filter(|_| optics.frame.lens_contact_opacity == contact);
-        if let Some([changed, upper, lower]) = damage {
-            lens_input[1..3].copy_from_slice(&changed);
-            uniforms.counts[1..3].copy_from_slice(&upper);
-            uniforms.reserved1[2..4].copy_from_slice(&lower);
-        }
         let source = [lens_input, crops.lower, crops.topbar];
         self.queue.write_buffer(&optics.lens_input_uniform, 0, bytemuck::bytes_of(&source));
         self.queue.write_buffer(&optics.uniform, 0, bytemuck::bytes_of(&uniforms));
-        (contact, damage)
     }
     /// Ok means this device's submitted work completed; a retained GPU error is
     /// reported separately. Err means completion is unknown and the owner must
@@ -1414,16 +1392,28 @@ impl Renderer {
             .map_err(|error| format!("{stage}: GPU completion unknown: {error}"))
     }
     fn check_error(&self) -> Result<(), String> {
-        if let Some(reason) = self.device_loss.get() { return Err(format!("GPU completion unknown: device lost ({reason})")); }
-        let error = self.errors.lock().map_err(|_| "GPU error state poisoned")?;
-        match &*error { Some(error) => Err(error.clone()), None => Ok(()) }
+        check_device_error(&self.errors, &self.device_loss)
     }
+}
+
+fn check_device_error(errors: &Mutex<Option<String>>, device_loss: &std::sync::OnceLock<String>) -> Result<(), String> {
+    if let Some(reason) = device_loss.get() { return Err(format!("GPU completion unknown: device lost ({reason})")); }
+    let error = errors.lock().map_err(|_| "GPU error state poisoned")?;
+    match &*error { Some(error) => Err(error.clone()), None => Ok(()) }
 }
 #[path = "../../gpui-wgpu/src/device_poll.rs"]
 mod device_poll;
 
 fn background_dirty(frame: &FrameResources, media: bool, dots: Option<&DotMatrix>, seconds: f64) -> bool {
     !media && (!frame.background_valid || dots.is_some_and(|dots| dots.dirty(frame.size, seconds)))
+}
+
+fn needs_frost_dispatch(background_dirty: bool, frost_valid: bool) -> bool {
+    background_dirty || !frost_valid
+}
+
+fn lens_inputs_invalid(lens_valid: bool, source_changed: bool, backdrop_changed: bool, scene_optics_dirty: bool) -> bool {
+    !lens_valid || source_changed || backdrop_changed || scene_optics_dirty
 }
 
 fn phase_step(phase: f64, delta: f64, speed: f32) -> f64 {
@@ -1454,10 +1444,9 @@ fn validate_lens_limits(limits: &wgpu::Limits, owner: &str) -> Result<(), String
     if limits.max_storage_buffers_per_shader_stage < 3 {
         return Err(format!("{owner} requires three storage buffers per shader stage"));
     }
-    // Preserve one hardware admission floor for both recipes. Only full
-    // reflection stages source geometry for every receiver in the 8x8 group.
-    if limits.max_compute_workgroup_storage_size < 14_360 {
-        return Err(format!("{owner} requires 14360 bytes of compute workgroup storage"));
+    // Screen shares only its two descriptor-mask atomics across a workgroup.
+    if limits.max_compute_workgroup_storage_size < 8 {
+        return Err(format!("{owner} requires 8 bytes of compute workgroup storage"));
     }
     // Optics and resolve use frame (including chat), lens input, material and style.
     let uniform_bytes = chat_glass::ChatGlass::UNIFORM_SIZE;
@@ -1493,6 +1482,10 @@ fn frame_size(width: u32, height: u32, options: &RenderOptions, limits: &wgpu::L
     }
     Ok(size)
 }
+fn fits_frame_images(size: (u32, u32), replay: Option<u64>, host: Option<u64>) -> bool {
+    frame_image_bytes(size).and_then(|base| base.checked_add(replay?)?.checked_add(host?))
+        .is_some_and(|bytes| bytes <= FRAME_IMAGE_BUDGET)
+}
 fn frame_image_bytes(size: (u32, u32)) -> Option<u64> {
     let pixels = u64::from(size.0) * u64::from(size.1);
     let stride: u64 = [BACKGROUND_FORMAT, HDR_FORMAT, REFLECTED_FORMAT, GUIDE_FORMAT].iter()
@@ -1508,7 +1501,8 @@ fn storage<T: Pod + Zeroable>(device: &wgpu::Device, label: &str, data: &[T]) ->
 impl Optics {
     fn new(device: &wgpu::Device, scene: &Scene, format: wgpu::TextureFormat,
         options: RenderOptions, size: (u32, u32)) -> Result<Self, String> {
-        let pipelines = Pipelines { lens: lens::LensPipelines::new(device, format, options), frost: lens::FrostPipelines::new(device) };
+        let pipelines = Pipelines { lens: lens::LensPipelines::new(device, format, options),
+            alternate_lens: None, frost: lens::FrostPipelines::new(device) };
         let uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("raytrace-uniform"), size: chat_glass::ChatGlass::UNIFORM_SIZE, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let lens_input_uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("lens surface and source"), size: lens::LENS_INPUT_SIZE, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let ui_material_buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("ui-material"), size: std::mem::size_of::<GpuUiMaterial>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -1523,7 +1517,7 @@ impl Optics {
     }
 
     fn optical_group(&self, device: &wgpu::Device, lights: &wgpu::Buffer, media: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
-        self.frame.optical_group(device, &self.pipelines, &self.uniform, &self.lens_input_uniform,
+        self.frame.optical_group(device, &self.pipelines.lens, &self.uniform, &self.lens_input_uniform,
             &self.ui_material_buffer, lights, &self.ui_style_buffer, &self.buffers, media)
     }
 
@@ -1597,29 +1591,30 @@ impl FrameResources {
         let hv = hdr.create_view(&Default::default());
         let rv = reflected.create_view(&Default::default());
         let gv = guide.create_view(&Default::default());
-        let lens_optics = pipelines.lens.optical_group(device, uniform, buffers, source, &hv, &rv, &gv, lens_input, material, lights, style, &frost, None);
+        let lens_optics = pipelines.lens.optical_group(device, uniform, buffers, source, &hv, &rv, &gv,
+            lens_input, material, lights, style, &frost);
         let lens_resolve = pipelines.lens.resolve_group(device, uniform, &hv, &gv, &rv,
             lens_input, buffers, material, lights, style);
-        Self { lens_optics, lamps: Default::default(), lens_resolve, frost, background_texture, background_view,
+        Self { lens_optics, lens_resolve, frost, background_texture, background_view,
             background_valid: false, transcript: None, hdr, hdr_view: hv,
             #[cfg(test)] reflected,
             reflected_view: rv,
             #[cfg(test)] guide,
             guide_view: gv, size, frost_valid: false,
-            lens_valid: false, lens_contact_opacity: [None; 2] }
+            lens_valid: false }
     }
 
-    fn optical_group(&self, device: &wgpu::Device, pipelines: &Pipelines, uniform: &wgpu::Buffer,
+    fn optical_group(&self, device: &wgpu::Device, lens: &lens::LensPipelines, uniform: &wgpu::Buffer,
         lens_input: &wgpu::Buffer, material: &wgpu::Buffer, lights: &wgpu::Buffer, style: &wgpu::Buffer,
         buffers: &SceneBuffers, media: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
-        pipelines.lens.optical_group(device, uniform, buffers, media.unwrap_or(&self.background_view),
-            &self.hdr_view, &self.reflected_view, &self.guide_view, lens_input, material, lights, style, &self.frost, self.lamps.buffer())
+        lens.optical_group(device, uniform, buffers, media.unwrap_or(&self.background_view),
+            &self.hdr_view, &self.reflected_view, &self.guide_view, lens_input, material, lights, style, &self.frost)
     }
 
-    fn resolve_group(&self, device: &wgpu::Device, pipelines: &Pipelines, uniform: &wgpu::Buffer,
+    fn resolve_group(&self, device: &wgpu::Device, lens: &lens::LensPipelines, uniform: &wgpu::Buffer,
         lens_input: &wgpu::Buffer, buffers: &SceneBuffers,
         material: &wgpu::Buffer, lights: &wgpu::Buffer, style: &wgpu::Buffer) -> wgpu::BindGroup {
-        pipelines.lens.resolve_group(device, uniform, &self.hdr_view,
+        lens.resolve_group(device, uniform, &self.hdr_view,
             &self.guide_view, &self.reflected_view, lens_input, buffers, material, lights, style)
     }
 }
@@ -1635,6 +1630,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lens_cache_retires_for_changed_same_frame_inputs() {
+        assert!(!lens_inputs_invalid(true, false, false, false));
+        for inputs in [(false, false, false, false), (true, true, false, false),
+            (true, false, true, false), (true, false, false, true)] {
+            assert!(lens_inputs_invalid(inputs.0, inputs.1, inputs.2, inputs.3));
+        }
+    }
+
+    #[test]
     fn idle_material_ordinal_only_advances_on_a_queue_empty_observation() {
         let mut progress = MaterialProgress { submit_calls: 1, submit_returns: 1, ..Default::default() };
         progress.observed_poll(wgpu::PollStatus::Poll);
@@ -1644,45 +1648,6 @@ mod tests {
         progress.submit_returns = progress.submit_calls;
         progress.observed_poll(wgpu::PollStatus::Poll);
         assert_eq!(progress.last_observed_idle, Some(1));
-    }
-
-    fn damage_contains([a, b]: [u32; 2], x: u32, y: u32) -> bool {
-        ((a & 65535)..(b & 65535)).contains(&x) && ((a >> 16)..(b >> 16)).contains(&y)
-    }
-
-    #[test]
-    fn lamp_damage_includes_old_and_new_at_their_own_scale() {
-        use crate::ui_material::{UiLight, UiLightShape};
-        let ring = |viewport, center, power| UiLight { id: 12, viewport, center, power, color: [1.0; 3],
-            shape: UiLightShape::Ring { radius: 18.0, stroke: 1.75 } }.gpu().unwrap();
-        let old = ring([800.0, 450.0], [390.0, 220.0], 1.0);
-        let new = ring([1600.0, 900.0], [960.0, 500.0], 1.0);
-        let plan = |new| lamp_damage((1600, 900), &[(12, old)], [12].into_iter(), &[new]);
-        let r = plan(new).unwrap()[0];
-        assert!(damage_contains(r, 28, 55)); // Old reach: 512 physical px, not the new 256.
-        assert!(damage_contains(r, 151, 62)); // New reach.
-        assert!(!damage_contains(r, 198, 62));
-        let dark = ring([1600.0, 900.0], [1500.0, 500.0], 0.0);
-        assert_eq!(plan(dark).unwrap()[0], plan(ring([1600.0, 900.0], [960.0, 500.0], 0.0)).unwrap()[0]);
-        assert!(plan(old).is_none());
-        assert!(plan(ring([1600.0, 900.0], [-1.0e15, 0.0], 1.0)).is_none());
-        assert!(lamp_damage((1600, 900), &[(12, old)], [13].into_iter(), &[new]).is_none());
-        assert!(lamp_damage((1600, 900), &[(12, old)], [].into_iter(), &[]).is_none());
-        assert!(lamp_damage((1600, 128), &[(12, old)], [12].into_iter(), &[new]).is_none());
-    }
-
-    #[test]
-    fn lamp_damage_counts_typical_1600_by_900_tiles() {
-        use crate::ui_material::UiLight;
-        let viewport = [1600.0, 900.0];
-        let wave = |y| UiLight::graded_segment(6150, [690.0, 752.0], [902.0, y], viewport,
-            [1.0, 0.35, 0.02], 1.75, [2.56, 0.2]).unwrap().gpu().unwrap();
-        let tab = UiLight::topbar_tab(1200.0, [0.0, 91.0], viewport, 80.0).unwrap();
-        let old = [(6150, wave(742.0)), (tab.id, tab.gpu().unwrap())];
-        let damage = lamp_damage((1600, 900), &old, old.iter().map(|&(id, _)| id), &[wave(736.0), old[1].1]).unwrap();
-        let skipped = (0..113).flat_map(|y| (0..200).map(move |x| (x, y)))
-            .filter(|&(x, y)| !damage.iter().any(|&r| damage_contains(r, x, y))).count();
-        assert_eq!(skipped, 14_234);
     }
 
     #[test]
@@ -1709,8 +1674,8 @@ mod tests {
     }
 
     mod lens_preview {
+        mod screen_glass { include!("lens_screen_gpu_tests.rs"); }
         include!("lens_preview_gpu_tests.rs");
-        include!("lens_contact_cache_gpu_tests.rs");
 
         #[test]
         #[ignore = "explicit headless readback on a hardware Vulkan GPU"]
@@ -1778,7 +1743,7 @@ mod tests {
         limits.max_buffer_size -= 1;
         assert!(validate_lens_limits(&limits, "test").is_err());
         limits.max_buffer_size += 1;
-        limits.max_compute_workgroup_storage_size = 14_359;
+        limits.max_compute_workgroup_storage_size = 7;
         assert!(validate_lens_limits(&limits, "test").is_err());
         limits.max_compute_workgroup_storage_size += 1;
         assert!(validate_lens_limits(&limits, "test").is_ok());
@@ -1888,7 +1853,8 @@ mod tests {
     fn real_gpu_display_edits_reuse_lens_cache() {
         use crate::panel::{Control::*, PanelDraw, PanelEdit};
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-        let (_, mut r, errors) = lens_hardware_fixture(format);
+        let options = RenderOptions::default();
+        let (_, mut r, errors) = lens_hardware_fixture_with_options(format, options);
         let target = frame_texture(&r.device, "display dirty regression", (128, 64), format,
             wgpu::TextureUsages::RENDER_ATTACHMENT);
         let view = target.create_view(&Default::default());
@@ -1938,6 +1904,23 @@ mod tests {
         render(&mut r, false);
         assert_eq!(r.last_optical_passes, [false, false, true]);
         assert!(!r.needs_frame(false));
+
+        // At a fixed wallpaper time each switch still refreshes lens, but
+        // leaves the accepted backdrop pyramid in place in either direction.
+        r.set_dawn_procedural_background(619).unwrap();
+        render(&mut r, false);
+        assert_eq!(r.last_optical_passes, [true; 3]);
+
+        for (control, value) in [(GlassReflections, 0.0), (UiLights, 0.0),
+            (UiLights, 1.0), (GlassReflections, 1.0)] {
+            r.apply_panel_edit(PanelEdit::scalar(control, value)).unwrap();
+            render(&mut r, false);
+            assert_eq!(r.last_optical_passes, [false, false, true], "{}", control.key());
+        }
+        r.set_dawn_procedural_seed(620).unwrap();
+        r.apply_panel_edit(PanelEdit::scalar(GlassReflections, 0.0)).unwrap();
+        render(&mut r, false);
+        assert_eq!(r.last_optical_passes, [true; 3], "switch must not revive invalid Frost");
     }
 
     #[test]
@@ -1976,7 +1959,8 @@ mod tests {
         let source = include_str!("renderer.rs");
         let render = source.split("fn render_target(").nth(1).unwrap().split("fn write_uniforms(").next().unwrap();
         let order = ["dots.encode(", "wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)", ".frost.encode(",
-            "&optics.pipelines.lens.compute", "optics.frame.background_valid = false", "self.queue.submit(Some(commands))",
+            "&optics.pipelines.lens.compute", "raytrace-resolve",
+            "optics.frame.background_valid = false", "self.queue.submit(Some(commands))",
             "self.poll_device(wgpu::PollType::Poll, \"material frame poll\")", "dots.accept(",
             "optics.frame.background_valid = true", "optics.frame.frost_valid = true"];
         for pair in order.windows(2) { assert!(render.find(pair[0]).unwrap() < render.find(pair[1]).unwrap()); }
@@ -1988,14 +1972,16 @@ mod tests {
         let limits = wgpu::Limits { max_texture_dimension_2d: 16384, max_compute_workgroup_storage_size: 0,
             ..wgpu::Limits::downlevel_defaults() };
         let size = (1714, 1382);
-        for reflection_quality in ReflectionQuality::ALL {
-            for glass_reflections in [false, true] {
-                let options = RenderOptions { reflection_quality, glass_reflections, ..options };
+        for glass_reflections in [false, true] {
+            for ui_lights in [false, true] {
+                let options = RenderOptions { glass_reflections, ui_lights, ..options };
                 assert_eq!(startup_optical_size(size, &options, &limits, true), Ok(None));
             }
         }
         assert!(startup_optical_size(size, &options, &limits, false).is_err());
-        let limits = wgpu::Limits { max_compute_workgroup_storage_size: 16384, ..limits };
+        let limits = wgpu::Limits { max_compute_workgroup_storage_size: 7, ..limits };
+        assert!(startup_optical_size(size, &options, &limits, false).is_err());
+        let limits = wgpu::Limits { max_compute_workgroup_storage_size: 8, ..limits };
         assert_eq!(startup_optical_size(size, &options, &limits, false), Ok(Some(size)));
         assert!(startup_optical_size((16384, 16384), &options, &limits, false).is_err());
         assert_eq!(startup_optical_size((16384, 16384), &options, &limits, true), Ok(None));
@@ -2028,5 +2014,42 @@ mod tests {
         assert!(frame_size(3840, 2160, &options, &large).is_ok());
         let half = RenderOptions { render_scale: 0.5, ..RenderOptions::default() };
         assert_eq!(frame_size(1280, 800, &half, &large).unwrap(), (640, 400));
+    }
+
+    #[test]
+    fn frame_budget_charges_wall_replay_layers_atlas_and_host_cache() {
+        let size = (4360, 4280);
+        let wall = lens::FrostFrame::byte_size(size).unwrap();
+        let base = frame_image_bytes(size).unwrap();
+        assert_eq!(base, u64::from(size.0) * u64::from(size.1) * 40 + wall);
+        assert_eq!(FRAME_IMAGE_BUDGET, 1024 * 1024 * 1024);
+        let atlas = pion_ui::replay_atlas::MAX_LOCAL_BYTES;
+        for frost in [ReplayFrost::None, ReplayFrost::Lower, ReplayFrost::Topbar, ReplayFrost::Both] {
+            let replay = atlas + frost.byte_size(size).unwrap();
+            let host = FRAME_IMAGE_BUDGET - base - replay;
+            assert!(fits_frame_images(size, Some(replay), Some(host)));
+            assert!(!fits_frame_images(size, Some(replay + 1), Some(host)));
+            assert!(!fits_frame_images(size, Some(replay), Some(host + 1)));
+            assert!(!fits_frame_images(size, None, Some(host)));
+            assert!(!fits_frame_images(size, Some(replay), None));
+            assert!(!fits_frame_images(size, Some(u64::MAX), Some(host)));
+        }
+        assert_eq!(ReplayFrost::Lower.byte_size(size), Some(wall));
+        assert_eq!(ReplayFrost::Topbar.byte_size(size), Some(wall));
+        assert_eq!(ReplayFrost::Both.byte_size(size), Some(wall * 2));
+        assert_eq!(frame_image_bytes((u32::MAX, u32::MAX)), None);
+    }
+
+    #[test]
+    fn wall_frost_tracks_background_and_validity_for_every_effect_pair() {
+        for glass_reflections in [false, true] {
+            for ui_lights in [false, true] {
+                assert!(RenderOptions { glass_reflections, ui_lights, ..Default::default() }.validate().is_ok());
+                assert!(!needs_frost_dispatch(false, true));
+                assert!(needs_frost_dispatch(true, true));
+                assert!(needs_frost_dispatch(false, false));
+                assert!(lens_inputs_invalid(true, false, needs_frost_dispatch(true, true), false));
+            }
+        }
     }
 }

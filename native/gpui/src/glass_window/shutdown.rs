@@ -12,6 +12,7 @@ pub(super) fn request(owner: &Graphics, app: &AsyncApp) {
         state.content_glass.borrow_mut().retire();
         // Cancel the drag without applying its edit or submitting more GPU work.
         state.cancel_panel();
+        state.pending_reflections.take();
         if let Some(pause) = &state.gpu_paused { pause.set(true); }
     }
     let owner = owner.clone();
@@ -83,6 +84,10 @@ async fn drain(owner: &Graphics, cx: &AsyncApp) {
         // Even on unknown completion, hand the same helper/pipe owner back intact.
         (video, receipt)
     }));
+    // The compilation observer owns the real background job. Keep the event
+    // loop live, and wait for that job before taking the original renderer.
+    let reflection = owner.borrow_mut().reflection_task.take();
+    if let Some(task) = reflection { task.await; }
     let gpu_result = if gpu_identity_changed {
         Err("shared GPU identity changed; no completion receipt for this window".into())
     } else if let Some((device, errors)) = gpu.as_ref() {

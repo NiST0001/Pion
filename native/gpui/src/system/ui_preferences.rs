@@ -19,6 +19,8 @@ const RETIRED_TRANSPORT_KEYS: &[&str] = &[
     "realtime", "realtime_paths", "live_budget", "target_samples", "resample",
     "hybrid_reflection",
 ];
+// Removed glass recipes stay opaque across saves and Defaults.
+const RETIRED_RECIPE_KEYS: &[&str] = &["frost_sampling", "reflection_quality", "screen_glass"];
 // Old scene controls have no effect on the retained sources. Preserve their
 // JSON verbatim, even across explicit F12 saves.
 const RETIRED_SCENE_KEYS: &[&str] = &[
@@ -267,14 +269,13 @@ fn parse_wallpaper(value: &Value) -> Result<WallpaperSettings, String> {
 fn publish_new(temp: &Path, path: &Path) -> Result<(), String> {
     fs::hard_link(temp, path).map_err(|e| format!("preferences initial publish: {e}"))
 }
-fn number(v: &Value) -> Result<f32,String> { let n = v.as_f64().ok_or("expected number")?; let x = n as f32; if !x.is_finite() { return Err("invalid number".into()); } Ok(x) }
 fn uint(v: &Value) -> Result<u32,String> { v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| "expected u32".into()) }
 fn scalar_valid(c: Control, x: f32) -> bool {
     use Control::*;
     if !x.is_finite() { return false; }
     if c == GlassDispersion { return Control::GLASS_DISPERSION_RANGE.contains(&x); }
     let (lo,hi,integer) = match c {
-        Paused | AntiAlias | Glass => (0.,1.,true),
+        Paused | AntiAlias | Glass | UiLights | GlassReflections => (0.,1.,true),
         UiBrightness | GlassBrightness | ReflectionStrength => (0.,4.,false),
         MotionSpeed => (0.,3.,false),
         AaStrength | GlassRed | GlassGreen | GlassBlue | UiRed | UiGreen | UiBlue | Opacity | BackgroundBlur => (0.,1.,false),
@@ -287,10 +288,19 @@ fn object(v: &Value) -> Result<&Map<String,Value>,String> { v.as_object().ok_or_
 fn parse_edits(v: &Value, id: u64) -> Result<Vec<PanelEdit>,String> {
     let mut edits = Vec::new();
     for (key, value) in object(v)? {
-        if RETIRED_TRANSPORT_KEYS.contains(&key.as_str()) || RETIRED_SCENE_KEYS.contains(&key.as_str()) { continue; }
+        if RETIRED_TRANSPORT_KEYS.contains(&key.as_str()) || RETIRED_RECIPE_KEYS.contains(&key.as_str())
+            || RETIRED_SCENE_KEYS.contains(&key.as_str()) { continue; }
         let Some(c) = Control::from_key(key) else { continue; };
         if !persistent_controls().contains(&c) || !supported(id,c) { return Err(format!("unsupported preference {key}")); }
-        let x = number(value)?;
+        let n = value.as_f64().ok_or("expected number")?;
+        // Validate discrete values before f32 narrowing can round them to a valid index.
+        let invalid = match c {
+            Control::UiLights | Control::GlassReflections => n != 0.0 && n != 1.0,
+            _ => false,
+        };
+        if invalid { return Err(format!("invalid preference {key}")); }
+        let x = n as f32;
+        if !x.is_finite() { return Err("invalid number".into()); }
         if !scalar_valid(c,x) { return Err(format!("invalid preference {key}")); }
         edits.push(PanelEdit::scalar(c,x));
     }
@@ -321,7 +331,8 @@ fn write_edits(o: &mut Map<String,Value>, edits: &[PanelEdit], id: u64) -> Resul
         if !scalar_valid(e.control,e.value) { return Err("invalid scalar edit".into()); }
         o.insert(key.into(),json!(e.value));
     }
-    o.retain(|k,_| !RETIRED_TRANSPORT_KEYS.contains(&k.as_str()) && (RETIRED_SCENE_KEYS.contains(&k.as_str())
+    o.retain(|k,_| !RETIRED_TRANSPORT_KEYS.contains(&k.as_str()) && (RETIRED_RECIPE_KEYS.contains(&k.as_str())
+        || RETIRED_SCENE_KEYS.contains(&k.as_str())
         || Control::from_key(k).map_or(true, |c| !persistent_controls().contains(&c) || seen.contains(k.as_str()))));
     Ok(())
 }
@@ -465,9 +476,133 @@ mod tests {
         }
     }
     #[test]
+    fn missing_optics_toggles_stay_sparse_and_startup_is_read_only() {
+        let p = path();
+        assert_eq!(Store::open(Some(p.clone())).load(), Some(SettingsSnapshot::default()));
+        assert!(!p.exists());
+
+        let bytes = br#"{"version":1,"globals":{},"instances":{}}"#;
+        fs::write(&p, bytes).unwrap();
+        let mut store = Store::open(Some(p.clone()));
+        let mut snapshot = store.load().unwrap();
+        assert_eq!(snapshot, SettingsSnapshot::default());
+        assert_eq!(fs::read(&p).unwrap().as_slice(), bytes);
+
+        snapshot.globals.push(PanelEdit::scalar(Control::Exposure, 1.0));
+        store.save(&snapshot).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
+        assert_eq!(saved, json!({"version":1,"globals":{"exposure":1.0},"instances":{}}));
+        fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn explicit_optics_toggles_roundtrip_independently_and_preserve_opaque_json() {
+        let p = path();
+        let bytes = br#"{"version":1,"globals":{"glass_reflections":0,"ui_lights":1,"future":[3]},
+            "instances":{"3000":{"future":7},"99999":{"ui_lights":"opaque"}},"future":{"keep":true}}"#;
+        fs::write(&p, bytes).unwrap();
+        let toggles = |lights, reflections| SettingsSnapshot {
+            globals: vec![PanelEdit::scalar(Control::GlassReflections, reflections), PanelEdit::scalar(Control::UiLights, lights)],
+            instances: vec![],
+        };
+        let mut store = Store::open(Some(p.clone()));
+        assert_eq!(store.load(), Some(toggles(1.0, 0.0)));
+        assert_eq!(fs::read(&p).unwrap().as_slice(), bytes);
+
+        let mut expected: Value = serde_json::from_slice(bytes).unwrap();
+        for (lights, reflections) in [(0.0, 1.0), (1.0, 0.0)] {
+            let snapshot = toggles(lights, reflections);
+            store.save(&snapshot).unwrap();
+            expected["globals"]["ui_lights"] = json!(lights);
+            expected["globals"]["glass_reflections"] = json!(reflections);
+            let saved: Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
+            assert_eq!(saved, expected);
+            assert_eq!(Store::open(Some(p.clone())).load(), Some(snapshot));
+        }
+        fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn optics_options_reject_instance_preferences() {
+        let p = path();
+        let mut store = Store::open(Some(p.clone()));
+        for (control, key, value) in [(Control::UiLights, "ui_lights", 1.0),
+            (Control::GlassReflections, "glass_reflections", 1.0)] {
+            let mut doc = json!({"version":1,"globals":{},"instances":{"3001":{}}});
+            doc["instances"]["3001"][key] = json!(value);
+            assert_eq!(parse_document(&doc).unwrap_err(), format!("unsupported preference {key}"));
+            let snapshot = SettingsSnapshot {
+                globals: vec![],
+                instances: vec![(3001, vec![PanelEdit::scalar(control, value)])],
+            };
+            assert!(store.save(&snapshot).is_err());
+        }
+        assert!(!p.exists());
+        fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn retired_post_selector_stays_opaque_and_cannot_select_an_allocation_recipe() {
+        use pion_raytrace_lab::renderer::RenderOptions;
+        let p = path();
+        let original = json!({"version":1,"globals":{"frost_sampling":4,"reflection_quality":"Full","screen_glass":false,"future":[3]},
+            "instances":{"3001":{"frost_sampling":0,"future":7},"99999":{"frost_sampling":"opaque"}}});
+        fs::write(&p, serde_json::to_vec(&original).unwrap()).unwrap();
+        let mut store = Store::open(Some(p.clone()));
+        let legacy = store.load().unwrap();
+        assert_eq!(legacy, SettingsSnapshot::default());
+        let launch = RenderOptions { render_scale: 0.75, ui_lights: false, glass_reflections: true };
+        assert_eq!(launch.with_saved_render_options(&legacy).unwrap(), launch);
+        let explicit_zero = SettingsSnapshot { globals: vec![PanelEdit::scalar(Control::GlassReflections, 0.0)], instances: vec![] };
+        store.save(&explicit_zero).unwrap();
+        assert!(!launch.with_saved_render_options(&store.load().unwrap()).unwrap().glass_reflections);
+        let mut expected = original.clone();
+        expected["globals"]["glass_reflections"] = json!(0.0);
+        assert_eq!(serde_json::from_slice::<Value>(&fs::read(&p).unwrap()).unwrap(), expected);
+        assert_eq!(Store::open(Some(p.clone())).load(), Some(explicit_zero));
+        // A global Defaults snapshot removes authored switches while retaining opaque data.
+        store.save(&SettingsSnapshot::default()).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&fs::read(&p).unwrap()).unwrap(), original);
+        assert_eq!(Store::open(Some(p.clone())).load(), Some(legacy));
+        fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn retired_frost_sampling_values_remain_opaque() {
+        let p = path();
+        for raw in ["0", "4", "4.00000001", "3.99999999", "3.00000001", "2.00000001", "1e-50", "-1e-50", "5", "true", "null", r#""4""#, r#"{"future":[0,4]}"#, "[0,4]"] {
+            let content = format!(r#"{{"version":1,"globals":{{"frost_sampling":{raw}}},"instances":{{}}}}"#);
+            fs::write(&p, &content).unwrap();
+            let mut store = Store::open(Some(p.clone()));
+            assert!(store.error().is_none(), "{raw}");
+            assert_eq!(store.load(), Some(SettingsSnapshot::default()));
+            store.save(&SettingsSnapshot::default()).unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&fs::read(&p).unwrap()).unwrap(), serde_json::from_str::<Value>(&content).unwrap());
+        }
+        fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn active_display_preferences_still_validate() {
-        for invalid in [json!(0.5), json!(true), json!(null)] {
-            assert!(parse_document(&json!({"version":1,"globals":{"anti_alias":invalid},"instances":{}})).is_err());
+        let nan = json!(f64::NAN);
+        assert_eq!(nan, Value::Null); // NaN has no JSON number representation.
+        for key in ["anti_alias", "ui_lights", "glass_reflections"] {
+            for invalid in [json!(0.5), json!(true), nan.clone()] {
+                let mut doc = json!({"version":1,"globals":{},"instances":{}});
+                doc["globals"][key] = invalid;
+                assert!(parse_document(&doc).is_err());
+            }
+        }
+        for (key, control) in [("ui_lights", Control::UiLights), ("glass_reflections", Control::GlassReflections)] {
+            let mut doc = json!({"version":1,"globals":{},"instances":{}});
+            for raw in ["1.00000001", "1e-50", "-1e-50"] {
+                doc["globals"][key] = serde_json::from_str(raw).unwrap();
+                assert_eq!(parse_document(&doc).unwrap_err(), format!("invalid preference {key}"), "{raw}");
+            }
+            for (valid, expected) in [(json!(0), 0.0), (json!(1.0), 1.0)] {
+                doc["globals"][key] = valid;
+                assert_eq!(parse_document(&doc).unwrap().globals, vec![PanelEdit::scalar(control, expected)]);
+            }
         }
         let wrong_target = json!({"version":1,"globals":{},"instances":{"3001":{"aa_strength":0.5}}});
         assert!(parse_document(&wrong_target).is_err());
@@ -517,7 +652,7 @@ mod tests {
         fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
     #[test]
-    fn old_transport_is_pruned_only_on_confirmed_save_and_only_in_owned_maps() {
+    fn old_transport_is_read_only_until_confirmed_save() {
         let p = path();
         let mut original = json!({"version":1,"globals":{
             "anti_alias":0,"aa_radius":1.5,"sharpen":3.0,"reflection_strength":0.8,"future_global":{"denoise":7}},
@@ -554,7 +689,7 @@ mod tests {
             assert!(saved["instances"]["3002"].get(key).is_none());
         }
         assert!(saved["instances"].get("100").is_none());
-        assert_eq!(saved["instances"]["101"],json!({"future_field":true}));
+        assert_eq!(saved["instances"]["101"], json!({"future_field":true}));
         for key in ["99999","03002","future"] { assert_eq!(saved["instances"][key],original["instances"][key]); }
         for key in ["aa_samples","future_root"] { assert_eq!(saved[key],original[key]); }
         assert_eq!(saved["globals"]["future_global"],original["globals"]["future_global"]);

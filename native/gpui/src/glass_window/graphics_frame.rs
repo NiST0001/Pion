@@ -73,6 +73,24 @@ pub(super) struct LayoutInputs {
     lights: Option<Vec<UiLight>>,
 }
 
+impl LayoutInputs {
+    pub(super) fn retire_lighting(&mut self) {
+        self.control = None;
+        self.lights = None;
+    }
+
+    fn sync_lights<I: Iterator<Item = UiLight> + Clone>(&mut self, enabled: bool,
+        items: impl FnOnce() -> I, publish: impl FnOnce(&[UiLight]) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        if enabled {
+            sync_layout_list(&mut self.lights, items(), publish)
+        } else {
+            // A known empty snapshot retires old lamps without sampling producers.
+            sync_layout_list(&mut self.lights, std::iter::empty(), publish)
+        }
+    }
+}
+
 // Exact, already resolved colour, before GPUI and F12. No optical history,
 // reprojection, or sampling of a previously presented surface.
 #[derive(Default)]
@@ -164,6 +182,8 @@ impl GraphicsState {
         if frame.phase == FramePhase::Underlay || !self.static_wallpaper { self.settle_clock(); }
         if let Some(error) = &self.error { return Err(error.clone()); }
         let moving = self.moving();
+        // Startup restore can happen after this frame's GPUI prepaint.
+        let ui_lights = self.options.ui_lights && !self.lights_need_prepaint;
         let renderer = self.renderer.as_mut().expect("initialized material renderer");
         debug_assert!(renderer.uses_device(frame.context.device.as_ref()));
         if frame.phase == FramePhase::Underlay {
@@ -202,7 +222,6 @@ impl GraphicsState {
                 let control = self.attachment.borrow();
                 let ui_material = measured.filter(|_| !self.oneiron).and(control.geometry).map_or(UiMaterialSnapshot::default(), |geometry| {
                     let button = geometry.glass;
-                    let icon = geometry.icon;
                     UiMaterialSnapshot {
                         glass: Some(GlassSurface {
                             x: button.origin.x.into(), y: button.origin.y.into(),
@@ -210,11 +229,14 @@ impl GraphicsState {
                             viewport_width: viewport[0], viewport_height: viewport[1],
                             corner_radius: f32::from(button.size.width.min(button.size.height)) * 0.5,
                         }),
-                        emission: Some(UiEmission {
-                            center: [f32::from(icon.origin.x + icon.size.width * 0.5), f32::from(icon.origin.y + icon.size.height * 0.5)],
-                            viewport,
-                            rotation: geometry.frame.rotation, scale: geometry.frame.scale, size: icon.size.width.into(),
-                            power: control.emission_power(self.preferences.forced_colors),
+                        emission: ui_lights.then(|| {
+                            let icon = geometry.icon;
+                            UiEmission {
+                                center: [f32::from(icon.origin.x + icon.size.width * 0.5), f32::from(icon.origin.y + icon.size.height * 0.5)],
+                                viewport,
+                                rotation: geometry.frame.rotation, scale: geometry.frame.scale, size: icon.size.width.into(),
+                                power: control.emission_power(self.preferences.forced_colors),
+                            }
                         }),
                     }
                 });
@@ -269,15 +291,16 @@ impl GraphicsState {
                     cards.iter().take(budget.cards).copied().map(normalize_patch), transcript.map(normalize_front),
                     |patches, front, cards, transcript| renderer.set_oneiron_layout_glass_body_scoped(patches, front, cards, transcript))?;
                 // One ordered replacement per viewport, from all admitted hosts.
-                let close = self.dock_close_lights.get();
                 let forced = self.preferences.forced_colors;
                 let composer_active = renderer.oneiron_composer_active();
-                let corners = measured.filter(|m| m.corner_gain > 0. && composer_active && !forced && self.active && !self.panel.is_open())
-                    .into_iter().flat_map(|m| crate::controls::orange_corner_lights(m.bounds, px(m.corner_radius), m.clip,
-                        size(px(viewport[0]), px(viewport[1])), 12_640, m.corner_gain));
-                let lamps_changed = sync_layout_list(&mut inputs.lights, topbar.lights.iter().chain(&sidebar.lights)
-                    .chain(&chat.status_lights).chain(&chat.history_mark_lights).chain(close.iter().flatten()).map(|light| UiLight { viewport, ..*light })
-                    .chain(corners), |lights| renderer.set_ui_lights(lights))?;
+                let lamps_changed = inputs.sync_lights(ui_lights, || {
+                    let corners = measured.filter(|m| m.corner_gain > 0. && composer_active && !forced && self.active && !self.panel.is_open())
+                        .into_iter().flat_map(move |m| crate::controls::orange_corner_lights(m.bounds, px(m.corner_radius), m.clip,
+                            size(px(viewport[0]), px(viewport[1])), 12_640, m.corner_gain));
+                    topbar.lights.iter().chain(&sidebar.lights).chain(&chat.status_lights).chain(&chat.history_mark_lights)
+                        .copied().chain(self.dock_close_lights.get().into_iter().flatten())
+                        .map(move |light| UiLight { viewport, ..light }).chain(corners)
+                }, |lights| renderer.set_ui_lights(lights))?;
                 // Query dirty state after all producer updates. Renderer owns optical,
                 // display, and capture invalidation; a moving lamp is still dirty.
                 let source = popup.and_then(|(popup, expected_front_count)| {
@@ -298,7 +321,7 @@ impl GraphicsState {
                         |rect, _| renderer.admits_topbar_transcript_source(rect, source)));
                 // Never replay a resolved status-tick cache containing an old transcript.
                 let dirty = source.is_some() || bar_source.is_some() || renderer.had_transcript_source() || renderer.needs_frame(moving);
-                let cacheable = !dirty && self.static_wallpaper && self.status_animating && !forced
+                let cacheable = !dirty && !self.lights_need_prepaint && self.static_wallpaper && self.status_animating && !forced
                     && !self.page_animating && !sidebar.animating && !topbar.animating
                     && !control.needs_frame() && !self.panel.is_open()
                     && frame.target.format().block_copy_size(None).is_some_and(|stride|
@@ -322,9 +345,9 @@ impl GraphicsState {
                         profile.rendered(renderer.last_accepted_optics_dispatch());
                     }
                     if !forced {
-                        // A status tick can reuse a prepaint snapshot. Count
-                        // eligible lamp snapshots and actual admissions separately.
-                        profile.sampled_lamps(lamps_changed, self.status_animating && !chat.status_lights.is_empty());
+                        // Disabled lights admit a known empty list. Do not count
+                        // retained producer snapshots as continuous lamp activity.
+                        profile.sampled_lamps(lamps_changed, ui_lights && self.status_animating && !chat.status_lights.is_empty());
                     }
                 }
             } else {
@@ -336,9 +359,11 @@ impl GraphicsState {
             }
         } else {
             if self.panel.is_open() {
-                let values = renderer.panel_values(self.paused);
+                let values = super::reflection_task::display_values(renderer.panel_values(self.paused),
+                    self.pending_reflections.as_ref(), renderer.selected_target() == 0);
                 let mut panel = self.panel.draw(self.logical_size, &values, self.preferences.forced_colors);
-                let status = if self.ui_store.error().is_some() { Some("设置读取失败，保存已停用") }
+                let status = if self.panel_edit_notice.is_some() { self.panel_edit_notice }
+                    else if self.ui_store.error().is_some() { Some("设置读取失败，保存已停用") }
                     else if self.ui_store.disabled() { Some("设置保存未启用") }
                     else if self.ui_save_error.is_some() { Some("设置保存失败，后续修改可重试") }
                     else { None };
@@ -353,7 +378,8 @@ impl GraphicsState {
             }
             // A hidden video is not part of the complete high-contrast scene.
             // In ordinary colors, a video placeholder still cannot admit the workspace.
-            return Ok(self.preferences.forced_colors || self.video.is_none() || self.video_has_frame);
+            return Ok(!self.lights_need_prepaint
+                && (self.preferences.forced_colors || self.video.is_none() || self.video_has_frame));
         }
         Ok(false)
     }
@@ -412,6 +438,28 @@ mod tests {
         // A new layout snapshot can map to the same effective renderer inputs.
         assert!(!sync_layout_list(&mut accepted, std::iter::empty(), |items| { assert!(items.is_empty()); Ok(false) }).unwrap());
         assert_eq!(accepted, Some(vec![]));
+    }
+
+    #[test]
+    fn disabled_lights_clear_once_and_reenable_from_a_fresh_snapshot() {
+        use pion_raytrace_lab::ui_material::UiLightShape;
+        let light = UiLight { id: 1, center: [20., 20.], viewport: [100., 100.],
+            color: [1.; 3], power: 1., shape: UiLightShape::Disc { radius: 2. } };
+        let mut inputs = LayoutInputs::default();
+        let off = || -> std::iter::Once<UiLight> { panic!("disabled lights sampled producers") };
+        inputs.sync_lights(true, || std::iter::once(light), |_| Ok(true)).unwrap();
+        assert!(inputs.sync_lights(false, off, |_| Err("rejected".into())).is_err());
+        assert_eq!(inputs.lights.as_deref(), Some(&[light][..]));
+        assert!(inputs.sync_lights(false, off, |items| { assert!(items.is_empty()); Ok(true) }).unwrap());
+        assert_eq!(inputs.lights.as_deref(), Some(&[][..]));
+        assert!(!inputs.sync_lights(false, off, |_| panic!("repeated empty publication")).unwrap());
+        inputs.control = Some(UiMaterialSnapshot::default());
+        inputs.size = Some((100, 100));
+        inputs.retire_lighting();
+        assert!(inputs.control.is_none() && inputs.lights.is_none());
+        assert_eq!(inputs.size, Some((100, 100)));
+        let fresh = UiLight { center: [40., 40.], ..light };
+        assert!(inputs.sync_lights(true, || std::iter::once(fresh), |items| { assert_eq!(items, &[fresh]); Ok(true) }).unwrap());
     }
 
     fn read_bgra(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Texture) -> Vec<u8> {

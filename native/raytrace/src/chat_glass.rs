@@ -1,4 +1,4 @@
-//! Bounded descriptor suffix of the existing frame uniform; see chat_glass.wgsl.
+//! Bounded descriptor suffix of the shared frame uniform; see chat_hit.wgsl.
 use crate::{glass_surface::{ChatGlassSurface, session_card_cut}, gpu_types::GpuUniforms, scene};
 use bytemuck::{Pod, Zeroable};
 
@@ -181,14 +181,6 @@ impl ChatGlass {
         self.patches.last().filter(|p| p.half[3] == MOUNTED).map_or(0, |_| self.count())
     }
 
-    #[cfg(test)]
-    pub(super) fn use_legacy_mounted_profile(&mut self) {
-        let p = self.patches.last_mut().filter(|p| p.half[3] == MOUNTED).expect("mounted test disc");
-        p.center[2] = MOUNTED_REAR_Z + MOUNTED_MAX_HALF_Z;
-        p.half[2] = MOUNTED_MAX_HALF_Z;
-        p.center[3] = p.half[0];
-    }
-
     pub(super) fn upload(&self, queue: &wgpu::Queue, uniform: &wgpu::Buffer) {
         if self.patches.is_empty() { return; }
         // viewport.z bounds the live prefix; the absent/retired tail is never read.
@@ -337,12 +329,12 @@ mod tests {
 
     #[test]
     fn foreground_shader_uses_finite_geometry_and_retained_transmission() {
-        let chat = include_str!("shaders/chat_glass.wgsl");
-        let optics = include_str!("shaders/lens_optics.wgsl");
-        assert!(chat.contains("let start = chat_foreground_start();"));
-        assert!(optics.contains("keep == 0u || chat_foreground(chat.surface)"));
-        assert!(optics.contains("chat_segment_hits(pane, origin, end, start)"));
-        assert!(optics.contains("disc = chat_sample_hit(point, mounted.mask)"));
+        let hit = include_str!("shaders/chat_hit.wgsl");
+        let screen = include_str!("shaders/lens_screen.wgsl");
+        assert!(hit.contains("let start = chat_foreground_start();"));
+        assert!(screen.contains("chat_sample_hit(xy, mounted_mask)"));
+        assert!(screen.contains("chat_in_front(mounted, hit.z)"));
+        assert!(screen.contains("hit.surface.half.w == CHAT_FOREGROUND"));
     }
 
     #[test]

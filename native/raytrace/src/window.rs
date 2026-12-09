@@ -3,7 +3,7 @@ use std::{collections::HashSet, ptr::NonNull, sync::Arc, time::Instant};
 
 use pion_ui::effects::motion::MotionClock;
 
-use crate::{capture::CaptureOptions, panel::{Control, Panel, PanelEdit, PanelKey}, preferences::Preferences, renderer::{RenderOptions, Renderer}};
+use crate::{appearance::SettingsSnapshot, capture::CaptureOptions, panel::{Control, Panel, PanelEdit, PanelKey}, preferences::Preferences, renderer::{RenderOptions, Renderer}};
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle, WindowHandle};
 use wayland_client::{delegate_noop, protocol::{wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_surface}, Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
@@ -38,6 +38,7 @@ struct State {
     running: bool, error: Option<String>, renderer: Option<Renderer>, options: RenderOptions,
     capture: Option<CaptureOptions>, comparison: bool,
     preferences: Preferences, panel: Panel, held: HashSet<u32>,
+    drag_snapshot: Option<SettingsSnapshot>,
 }
 impl State {
     fn effective_scale(&self) -> i32 {
@@ -70,8 +71,10 @@ impl State {
         let (x, y) = self.pointer_position?;
         if x.is_finite() && y.is_finite() { Some([x as f32, y as f32]) } else { None }
     }
-    fn apply_edit(&mut self, edit: Option<PanelEdit>) {
-        let Some(edit) = edit else { return; };
+    fn apply_edit(&mut self, edit: Option<PanelEdit>) -> bool {
+        let Some(edit) = edit else { return false; };
+        if !self.running { return false; }
+        self.dirty = true; self.urgent = true;
         self.settle_clock();
         if edit.control == Control::Paused { self.paused = edit.value > 0.5; }
         if edit.control == Control::Defaults && self.renderer.as_ref().is_some_and(|r| r.selected_target() == 0) { self.paused = false; }
@@ -79,11 +82,26 @@ impl State {
             if let Err(e) = r.apply_panel_edit(edit) { self.error = Some(e); self.running = false; }
         }
         self.settle_clock();
+        self.running
+    }
+    fn finish_panel_drag(&mut self, committed: bool) {
+        let Some(before) = self.drag_snapshot.take() else { return; };
+        if !committed && self.running
+            && self.renderer.as_ref().is_some_and(|r| r.settings_snapshot(self.paused) != before)
+        {
+            // Restore sparse sources as well as values on capture cancellation.
+            self.settle_clock();
+            self.paused = before.globals.iter().any(|edit| edit.control == Control::Paused && edit.value > 0.5);
+            if let Some(r) = self.renderer.as_mut() {
+                if let Err(e) = r.restore_settings(&before) { self.error = Some(e); self.running = false; }
+            }
+            self.settle_clock();
+        }
         self.dirty = true; self.urgent = true;
     }
     fn cancel_panel(&mut self) {
-        let edit = self.panel.cancel_drag();
-        self.apply_edit(edit);
+        let _ = self.panel.cancel_drag();
+        self.finish_panel_drag(false);
         self.scroll_last = None;
         self.axis = VerticalAxisFrame::default();
     }
@@ -172,12 +190,12 @@ impl State {
         let modified = shift || [29, 97, 56, 100, 125, 126].iter().any(|k| self.held.contains(k));
         if key == 88 && !modified && self.held.len() == 1 {
             self.cancel_panel(); self.cancel_drag();
-            let edit = self.panel.toggle(); self.apply_edit(edit);
+            let _ = self.panel.toggle();
             self.dirty = true; self.urgent = true; return;
         }
         if key == 1 {
             if self.panel.is_dragging() { self.cancel_panel(); }
-            else if self.panel.is_open() { let edit = self.panel.toggle(); self.apply_edit(edit); self.dirty = true; self.urgent = true; }
+            else if self.panel.is_open() { self.cancel_panel(); let _ = self.panel.toggle(); self.dirty = true; self.urgent = true; }
             else if self.renderer.as_ref().is_some_and(Renderer::is_dragging) { self.cancel_drag(); self.urgent = true; }
             else { self.running = false; }
             return;
@@ -191,7 +209,9 @@ impl State {
         let Some(r) = self.renderer.as_ref() else { return; };
         let values = r.panel_values(self.paused);
         let edit = self.panel.key(action, shift, &values, self.desired);
-        self.apply_edit(edit); self.dirty = true; self.urgent = true;
+        if self.drag_snapshot.is_some() && !self.panel.is_dragging() { self.cancel_panel(); }
+        else { self.apply_edit(edit); }
+        self.dirty = true; self.urgent = true;
     }
 }
 
@@ -305,7 +325,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, on
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
     let registry = conn.display().get_registry(&qh, ());
-    let mut s = State { compositor: None, wm: None, surface: None, xdg: None, top: None, seat: None, keyboard: None, focused: false, pointer: None, pointer_focused: false, pointer_position: None, started: Instant::now(), clock: MotionClock::default(), scene_time: 0.0, scroll_last: None, axis: VerticalAxisFrame::default(), outputs: Vec::new(), preferred_scale: None, scale: 1, desired, pending_size: desired, suspended: false, pending_suspended: false, configured: false, resized: false, dirty: true, urgent: true, paused: comparison, callback: None, callback_urgent_used: false, running: true, error: None, renderer: None, options, capture, comparison, preferences, panel: Panel::default(), held: HashSet::new() };
+    let mut s = State { compositor: None, wm: None, surface: None, xdg: None, top: None, seat: None, keyboard: None, focused: false, pointer: None, pointer_focused: false, pointer_position: None, started: Instant::now(), clock: MotionClock::default(), scene_time: 0.0, scroll_last: None, axis: VerticalAxisFrame::default(), outputs: Vec::new(), preferred_scale: None, scale: 1, desired, pending_size: desired, suspended: false, pending_suspended: false, configured: false, resized: false, dirty: true, urgent: true, paused: comparison, callback: None, callback_urgent_used: false, running: true, error: None, renderer: None, options, capture, comparison, preferences, panel: Panel::default(), held: HashSet::new(), drag_snapshot: None };
     let result = (|| -> Result<(), String> {
         queue.roundtrip(&mut s).map_err(|e| format!("Wayland registry: {e}"))?;
         let compositor = s.compositor.as_ref().ok_or("Wayland compositor unavailable")?;
@@ -332,6 +352,9 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, on
         }
         Ok(())
     })();
+    // Dispatch/draw errors end the capture without attempting GPU rollback.
+    s.running = false;
+    s.cancel_panel();
     close.close();
     // Stop issuing work, then wait for the actual device before releasing its surface.
     let finish = match s.renderer.as_ref().map_or(Ok(None), Renderer::finish) {
@@ -400,7 +423,7 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
                 if height > 0 { s.pending_size.1 = height as u32; } else { s.pending_size.1 = s.desired.1; }
                 s.pending_suspended = states.chunks_exact(4).any(|b| u32::from_ne_bytes([b[0], b[1], b[2], b[3]]) == 9);
             }
-            xdg_toplevel::Event::Close => s.running = false,
+            xdg_toplevel::Event::Close => { s.cancel_panel(); s.running = false; }
             _ => {}
         }
     }
@@ -411,7 +434,7 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
             x.ack_configure(serial);
             if s.desired != s.pending_size {
                 s.cancel_panel(); s.cancel_drag(); s.desired = s.pending_size;
-                let edit = s.panel.reflow(s.desired); s.apply_edit(edit);
+                let _ = s.panel.reflow(s.desired);
                 s.resized = true; s.urgent = true;
             }
             if !s.suspended && s.pending_suspended { s.cancel_panel(); s.cancel_drag(); }
@@ -471,19 +494,27 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
             wl_pointer::Event::Motion { surface_x, surface_y, .. } if s.pointer_focused => {
                 s.pointer_position = Some((surface_x, surface_y));
                 if s.panel.is_dragging() {
-                    if let Some(position) = s.position() { let edit = s.panel.pointer_move(position, s.desired); s.apply_edit(edit); }
+                    if let Some(position) = s.position() {
+                        let edit = s.panel.pointer_move(position, s.desired);
+                        if s.panel.is_dragging() { s.apply_edit(edit); }
+                        else { s.cancel_panel(); }
+                    }
                 } else if let Some(uv) = s.uv() {
                     if s.renderer.as_mut().is_some_and(|r| r.is_dragging() && r.drag_to(uv)) { s.dirty = true; }
                 }
             }
-            wl_pointer::Event::Button { button, state: WEnum::Value(state), .. } if s.pointer_focused && s.configured && !s.suspended => {
+            wl_pointer::Event::Button { button, state: WEnum::Value(state), .. } if s.running && s.pointer_focused && s.configured && !s.suspended => {
                 match (button, state) {
                     (272, wl_pointer::ButtonState::Pressed) => {
                         // An active panel transaction consumes repeated downs even outside its bounds.
                         if s.panel.is_dragging() { return; }
-                        if let (Some(position), Some(r)) = (s.position(), s.renderer.as_ref()) {
+                        if let (Some(position), Some(r)) = (s.position(), s.renderer.as_mut()) {
                             let values = r.panel_values(s.paused);
                             let (consumed, edit) = s.panel.pointer_down(position, s.desired, &values);
+                            if s.panel.is_dragging() && edit.is_some() {
+                                // The hit only starts panel capture; the renderer still has the pre-drag settings.
+                                s.drag_snapshot = Some(r.settings_snapshot(s.paused));
+                            }
                             s.apply_edit(edit);
                             if consumed { s.cancel_drag(); s.dirty = true; s.urgent = true; return; }
                         }
@@ -496,7 +527,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     }
                     (272, wl_pointer::ButtonState::Released) => {
                         if s.panel.is_dragging() {
-                            if let Some(position) = s.position() { let edit = s.panel.pointer_up(position, s.desired); s.apply_edit(edit); }
+                            if let Some(position) = s.position() {
+                                let edit = s.panel.pointer_up(position, s.desired);
+                                let committed = s.apply_edit(edit);
+                                s.finish_panel_drag(committed);
+                            } else { s.cancel_panel(); }
                             return;
                         }
                         s.settle_clock();

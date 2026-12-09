@@ -61,12 +61,16 @@ impl GraphicsState {
                 eprintln!("[pion-gpu-profile] stage=startup status=no_samples reason=TIMESTAMP_QUERY_unsupported");
             }
         }
+        // A saved Reference/legacy choice must avoid the Post graph's allocation
+        // and device floor, while Defaults keeps the original launch preference.
+        let render_options = settings.as_ref().and_then(|snapshot|
+            self.options.with_saved_render_options(snapshot).ok()).unwrap_or(self.options);
         let renderer = if self.preferences.forced_colors {
             pollster::block_on(Renderer::new_shared_forced_colors(&context.adapter,
-                device, queue, frame.size, frame.format, self.options, loss))?
+                device, queue, frame.size, frame.format, render_options, loss))?
         } else {
             pollster::block_on(Renderer::new_shared_with_loss(&context.adapter,
-                device, queue, frame.size, frame.format, self.options, gpu_frame_profile, loss))?
+                device, queue, frame.size, frame.format, render_options, gpu_frame_profile, loss))?
         };
         if let (Some(start), Some(build)) = (self.startup_probe, build) {
             let info = context.adapter.get_info();
@@ -77,12 +81,15 @@ impl GraphicsState {
 
         // Even if a background upload fails, finish still owns this renderer and its queue.
         let renderer = self.renderer.insert(renderer);
-        let preferences = settings.map(|snapshot| renderer.restore_settings(&snapshot).map(|()|
+        let preferences = settings.map(|snapshot| renderer.restore_startup_settings(&snapshot, self.options).map(|()|
             snapshot.globals.iter().any(|edit| edit.control == Control::Paused && edit.value > 0.5)));
         if !self.preferences.forced_colors {
             if let Some(image) = image { renderer.set_image_background(image.width, image.height, &image.rgba)?; }
             if let Some(wallpaper) = wallpaper { install_wallpaper(renderer, &wallpaper, &self.wallpaper_settings)?; }
         }
+        // The first prepaint used startup defaults. Adopt the renderer's restored
+        // options before admitting any of its layout-owned lighting inputs.
+        self.sync_render_options();
         match preferences {
             Some(Ok(paused)) => { self.paused = paused; self.ui_store_ready = true; }
             Some(Err(error)) => {

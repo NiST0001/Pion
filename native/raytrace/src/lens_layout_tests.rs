@@ -30,38 +30,21 @@ fn checked_vulkan_stage_layout() {
     use std::{io::Write, process::{Command, Stdio}};
     let resolve = resolve_source();
     let plain_bindings = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 15, 17, 18];
-    let full_bindings = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 15, 17, 18, 19];
-    use ReflectionQuality::{Balanced, Coarse, Full, Minimal, Performance};
     let mut lens_modules = std::collections::HashSet::new();
-    for (wgsl, entry, bindings, off, quality) in [
-        (MIXED, "mixed", &[0,1][..], false, None),
-        (FROST_SOURCE, "frost_seed", &[0,1,2,3,4], false, None),
-        (FROST_SOURCE, "frost_reduce", &[3,5,7], false, None),
-        (TRANSMISSION, LENS_ENTRY, plain_bindings, false, None),
-        (FULL_UNCACHED, LENS_ENTRY, plain_bindings, true, None),
-        (FULL_UNCACHED, LENS_ENTRY, plain_bindings, false, Some(Full)),
-        (FULL_UNCACHED, LENS_ENTRY, plain_bindings, false, Some(Balanced)),
-        (FULL_UNCACHED, LENS_ENTRY, plain_bindings, false, Some(Performance)),
-        (FULL_UNCACHED, LENS_ENTRY, plain_bindings, false, Some(Minimal)),
-        (FULL_UNCACHED, LENS_ENTRY, plain_bindings, false, Some(Coarse)),
-        (FULL_OPTICS, LENS_ENTRY, full_bindings, true, None),
-        (FULL_OPTICS, LENS_ENTRY, full_bindings, false, Some(Full)),
-        (FULL_OPTICS, LENS_ENTRY, full_bindings, false, Some(Balanced)),
-        (FULL_OPTICS, LENS_ENTRY, full_bindings, false, Some(Performance)),
-        (FULL_OPTICS, LENS_ENTRY, full_bindings, false, Some(Minimal)),
-        (FULL_OPTICS, LENS_ENTRY, full_bindings, false, Some(Coarse)),
-        (&resolve, "vs_main", &[0,1,2,3,4,5,14,15,17,18], false, None),
-        (&resolve, "fs_main", &[0,1,2,3,4,5,14,15,17,18], false, None),
+    for (wgsl, entry, bindings, off) in [
+        (MIXED, "mixed", &[0,1][..], false),
+        (FROST_SOURCE, "frost_seed", &[0,1,2,3,4], false),
+        (FROST_SOURCE, "frost_reduce", &[3,5,7], false),
+        (SCREEN, LENS_ENTRY, plain_bindings, false),
+        (SCREEN, LENS_ENTRY, plain_bindings, true),
+        (&resolve, "vs_main", &[0,1,2,3,4,5,14,15,17,18], false),
+        (&resolve, "fs_main", &[0,1,2,3,4,5,14,15,17,18], false),
     ] {
         let module = naga::front::wgsl::parse_str(wgsl).unwrap();
         let info = Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
         let stage = module.entry_points.iter().find(|ep| ep.name == entry).unwrap().stage;
         let mut constants = naga::back::PipelineConstants::default();
         if off { constants.insert("LENS_GLASS_REFLECTIONS".into(), 0.0); }
-        if let Some(quality) = quality {
-            assert!(!off, "a historical off reference is not a quality tier");
-            constants.insert(QUALITY_OVERRIDE.into(), f64::from(quality as u32));
-        }
         let (module, info) = pipeline_constants::process_overrides(&module, &info, Some((stage, entry)), &constants).unwrap();
         for (version, env, init) in [(5, "vulkan1.2", spv::ZeroInitializeWorkgroupMemoryMode::Polyfill),
                                      (6, "vulkan1.3", spv::ZeroInitializeWorkgroupMemoryMode::Native)] {
@@ -77,13 +60,13 @@ fn checked_vulkan_stage_layout() {
                 .stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("spirv-val");
             child.stdin.take().unwrap().write_all(bytemuck::cast_slice(&words)).unwrap();
             let out = child.wait_with_output().unwrap();
-            assert!(out.status.success(), "{env} {entry} bindings={bindings:?} reflection_off={off} quality={quality:?}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success(), "{env} {entry} bindings={bindings:?} reflection_off={off}: {}", String::from_utf8_lossy(&out.stderr));
             if entry == LENS_ENTRY {
-                assert!(lens_modules.insert((env, words)), "duplicate {env} lens binary: bindings={bindings:?} off={off} quality={quality:?}");
+                assert!(lens_modules.insert((env, words)), "duplicate {env} lens binary: bindings={bindings:?} off={off}");
             }
         }
     }
-    assert_eq!(lens_modules.len(), 2 * (2 * (ReflectionQuality::ALL.len() + 1) + 1));
+    assert_eq!(lens_modules.len(), 4);
 }
 
 #[cfg(target_os = "linux")]
@@ -125,10 +108,6 @@ fn isolated_software_gpu() -> SoftwareGpu {
     });
     SoftwareGpu { _instance: instance, name: info.name, device, queue, errors }
 }
-
-#[cfg(target_os = "linux")]
-#[path = "lens_transmission_tests.rs"]
-mod transmission;
 
 #[cfg(target_os = "linux")]
 #[test]

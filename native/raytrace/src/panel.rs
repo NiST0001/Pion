@@ -7,7 +7,7 @@ use crate::panel_layout::{Category, CATEGORIES, SECTION_COUNT, sections};
 // Keep the legacy discriminants as well as the keys in appearance.rs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
-pub enum Control { CurveBrightnessRamp, CurveWidthRamp, CurveSaturationRamp, ParticleBrightnessRamp, ParticleSizeRamp, ParticleSaturationRamp, Paused, CurveBrightness, CurveWidth, CurveSaturation, ParticleBrightness, ParticleSize, ParticleSaturation, MotionSpeed, AntiAlias, AaStrength, AaThreshold, AaRadius, Glass, EdgeWidth, GlassRed, GlassGreen, GlassBlue, Opacity, ReflectionStrength, ReflectionRoughness, BackgroundBlur, Exposure, Sharpen, UiRed, UiGreen, UiBlue, Defaults, Target, UiBrightness, GlassBrightness, GlassDispersion }
+pub enum Control { CurveBrightnessRamp, CurveWidthRamp, CurveSaturationRamp, ParticleBrightnessRamp, ParticleSizeRamp, ParticleSaturationRamp, Paused, CurveBrightness, CurveWidth, CurveSaturation, ParticleBrightness, ParticleSize, ParticleSaturation, MotionSpeed, AntiAlias, AaStrength, AaThreshold, AaRadius, Glass, EdgeWidth, GlassRed, GlassGreen, GlassBlue, Opacity, ReflectionStrength, ReflectionRoughness, BackgroundBlur, Exposure, Sharpen, UiRed, UiGreen, UiBlue, Defaults, Target, UiBrightness, GlassBrightness, GlassDispersion, UiLights, GlassReflections }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PanelValues {
     pub ramps: RampSet,
@@ -18,6 +18,8 @@ pub struct PanelValues {
     pub background_blur: f32, pub glass_dispersion: f32, pub exposure: f32,
     pub glass_edge_width: f32, pub glass_color: [f32; 3], pub glass_opacity: f32, pub sharpen: f32,
     pub ui_brightness: f32, pub ui_color: [f32; 3], pub glass_brightness: f32,
+    pub ui_lights: bool, pub glass_reflections: bool,
+    /// Selected global or measured element target.
     pub target_index: u32,
     // Fields authored at this target (theme-sensitive fields for the global target).
     pub override_mask: u64,
@@ -37,7 +39,7 @@ impl Default for PanelValues {
             background_blur: Self::BACKGROUND_BLUR_DEFAULT, glass_dispersion: Self::GLASS_DISPERSION_DEFAULT,
             exposure: 0.0, glass_edge_width: crate::scene::GLASS_EDGE_WIDTH_DEFAULT,
             glass_color: [1.0; 3], glass_opacity: 0.0, sharpen: 2.0, ui_brightness: 1.0, ui_color: [1.0; 3],
-            glass_brightness: 1.0, target_index: 0, override_mask: 0 }
+            glass_brightness: 1.0, ui_lights: true, glass_reflections: true, target_index: 0, override_mask: 0 }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -126,6 +128,7 @@ fn label(c: Control) -> &'static str { match c {
     Control::ReflectionRoughness => "反射粗糙度", Control::BackgroundBlur => "毛玻璃模糊", Control::GlassDispersion => "色散强度",
     Control::Exposure => "曝光", Control::Defaults => "恢复默认",
     Control::Target => "对象", Control::UiBrightness => "光源亮度", Control::UiRed => "光源颜色 R (倍率)", Control::UiGreen => "光源颜色 G (倍率)", Control::UiBlue => "光源颜色 B (倍率)", Control::GlassBrightness => "透射亮度",
+    Control::UiLights => "动态灯光", Control::GlassReflections => "玻璃反射",
 } }
 fn value(c: Control, v: &PanelValues) -> f32 { match c {
     Control::CurveBrightnessRamp | Control::CurveWidthRamp | Control::CurveSaturationRamp | Control::ParticleBrightnessRamp | Control::ParticleSizeRamp | Control::ParticleSaturationRamp => 0.0,
@@ -145,6 +148,8 @@ fn value(c: Control, v: &PanelValues) -> f32 { match c {
     Control::Target => v.target_index as f32, Control::UiBrightness => v.ui_brightness,
     Control::UiRed => v.ui_color[0], Control::UiGreen => v.ui_color[1], Control::UiBlue => v.ui_color[2],
     Control::GlassBrightness => v.glass_brightness,
+    Control::UiLights => v.ui_lights as u8 as f32,
+    Control::GlassReflections => v.glass_reflections as u8 as f32,
 } }
 impl PanelValues { pub fn get(&self, control: Control) -> f32 { value(control, self) } }
 fn fraction(c: Control, v: f32) -> f32 {
@@ -257,7 +262,8 @@ impl Panel {
             let Some(next) = from_fraction(c, (position[0] - x) / w) else { return (true, None); };
             let r = range(c).expect("slider range");
             let before = if before.is_finite() && (r.min..=r.max).contains(&before) { before } else { next };
-            let inherited = (values.target_index != 0 || c.has_theme_default()) && !values.has_override(c);
+            let inherited = (values.target_index != 0 || c.has_theme_default())
+                && !values.has_override(c);
             self.drag = Some(Drag { control: c, before, last: next, inherited });
             (true, Some(PanelEdit::scalar(c, next)))
         } else {
@@ -357,9 +363,12 @@ impl Panel {
             self.target_index = index;
         }
     }
+    fn control_visible(&self, id: u64, c: Control) -> bool {
+        id == 0 || crate::appearance::supported(id, c)
+    }
     fn visible_sections(&self) -> impl Iterator<Item = &'static crate::panel_layout::Section> {
         let id = self.target_id();
-        sections(self.category).iter().filter(move |s| id == 0 || s.controls.iter().any(|&c| crate::appearance::supported(id, c)))
+        sections(self.category).iter().filter(move |s| s.controls.iter().any(|&c| self.control_visible(id, c)))
     }
     fn layout(&self) -> ListLayout {
         let mut items = vec![Item::new(Focus::Control(Control::Target), 0.0, SHORT_ROW)];
@@ -370,7 +379,7 @@ impl Panel {
             top += SECTION_ROW;
             let fold = &self.folds[section.id];
             if fold.amount <= 0.0 { continue; }
-            let rows = section.controls.iter().copied().filter(|&c| id == 0 || crate::appearance::supported(id, c))
+            let rows = section.controls.iter().copied().filter(|&c| self.control_visible(id, c))
                 .map(|c| (c, if slider(c) { ROW } else { SHORT_ROW }));
             let shown = rows.clone().map(|(_, h)| h).sum::<f32>() * fold.amount;
             let end = top + shown;
@@ -539,7 +548,12 @@ impl Panel {
             }
             if slider(c) {
                 let (x, w) = track(size); let f = fraction(c, v);
-                let display = if matches!(c, Control::GlassRed | Control::GlassGreen | Control::GlassBlue) { format!("{:.0}", (v * 255.0).round()) } else if c == Control::AaThreshold { format!("{v:.4}") } else if c == Control::EdgeWidth { format!("{v:.3}") } else { format!("{v:.2}") };
+                let display = match c {
+                    Control::GlassRed | Control::GlassGreen | Control::GlassBlue => format!("{:.0}", (v * 255.0).round()),
+                    Control::AaThreshold => format!("{v:.4}"),
+                    Control::EdgeWidth => format!("{v:.3}"),
+                    _ => format!("{v:.2}"),
+                };
                 text(&mut out, [p.x+(p.width-72.0).max(20.0), y+6.0], display, muted, 13.0, view);
                 rect(&mut out, Rect { x, y:y+32.0, width:w, height:3.0 }, muted, view);
                 rect(&mut out, Rect { x, y:y+32.0, width:w*f, height:3.0 }, accent, view);
@@ -815,7 +829,8 @@ mod numeric_tests {
             glass: true, glass_edge_width: 0.005, glass_color: [1.0; 3],
             glass_opacity: 0.0, reflection_strength: 0.4, reflection_roughness: 0.1,
             background_blur: 0.0, glass_dispersion: 0.5, exposure: 0.0, sharpen: 2.0,
-            ui_brightness: 1.0, ui_color: [1.0; 3], glass_brightness: 1.0, target_index: 0, override_mask: 0,
+            ui_brightness: 1.0, ui_color: [1.0; 3], glass_brightness: 1.0,
+            ui_lights: true, glass_reflections: true, target_index: 0, override_mask: 0,
         });
     }
     #[test]
@@ -833,7 +848,38 @@ mod numeric_tests {
         let controls: Vec<_> = p.items().iter().filter_map(|item| match item.focus {
             Focus::Control(c) => Some(c), _ => None,
         }).collect();
-        assert_eq!(controls, [Target, Exposure, UiBrightness, UiRed, UiGreen, UiBlue, Sharpen, AntiAlias, AaStrength, AaThreshold, AaRadius]);
+        assert_eq!(controls, [Target, Exposure, UiBrightness, UiRed, UiGreen, UiBlue, Sharpen, AntiAlias,
+            AaStrength, AaThreshold, AaRadius, UiLights, GlassReflections]);
+    }
+    #[test]
+    fn global_effects_toggle_by_click_and_keyboard() {
+        use Control::*;
+        let size = (800, 800);
+        let mut values = PanelValues::default();
+        let mut p = Panel::default();
+        p.toggle();
+        let view = p.list_viewport(size);
+        for (control, other) in [(UiLights, GlassReflections), (GlassReflections, UiLights)] {
+            let focus = Focus::Control(control);
+            let row = p.items().into_iter().find(|item| item.focus == focus).unwrap();
+            let pos = [view.x + 20.0, view.y + row.top + 8.0];
+            let (hit, edit) = p.pointer_down(pos, size, &values);
+            assert!(hit && !p.is_dragging());
+            assert_eq!(p.focus, Some(focus));
+            let edit = edit.unwrap();
+            assert_eq!(edit, PanelEdit::scalar(control, 0.0));
+            values.set_appearance(edit.control, edit.value);
+            assert_eq!((values.get(control), values.get(other)), (0.0, 1.0));
+
+            let edit = p.key(PanelKey::Activate, false, &values, size).unwrap();
+            assert_eq!(edit, PanelEdit::scalar(control, 1.0));
+            values.set_appearance(edit.control, edit.value);
+            assert_eq!((values.get(control), values.get(other)), (1.0, 1.0));
+        }
+
+        values.target_index = 1;
+        assert_eq!(p.key(PanelKey::Activate, false, &values, size), None);
+        assert!(p.items().iter().all(|item| !matches!(item.focus, Focus::Control(UiLights | GlassReflections))));
     }
     #[test]
     fn compact_viewport_keeps_control_space() {

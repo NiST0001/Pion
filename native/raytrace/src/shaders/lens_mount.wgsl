@@ -40,3 +40,20 @@ fn lens_topbar_plane(light: UiLight) -> f32 {
     let overlap_z = bar.a.z + top.height + travel * max(ray.z, 0.0) / (-ray.y);
     return min(raised, max(seat + light.shape.w, overlap_z));
 }
+
+// Shared by direct visibility and the lightweight reflected source lobe.
+fn direct_light_plane(light: UiLight) -> f32 {
+    if (light.shape.x == 2.0 && light.shape.y < 0.0 && ui_style.appearances[0].extra.z == 1.0) {
+        let index = lens_source.base.x;
+        if (index < min(u.counts.x,arrayLength(&primitives))) {
+            let p = primitives[index];
+            if (lens_registered(p,0u)) { return lens_corner_mount_plane(light,p.a.z+p.b.z); }
+        }
+    }
+    if (ui_is_trapezoid(light) && light.position.w > 0.0) {
+        let indices = vec4u(lens_source.base.x,ui_material.indices.x,ui_style.indices.xy);
+        joined = lens_join(indices,min(u.counts.x,arrayLength(&primitives)));
+        return lens_topbar_plane(light);
+    }
+    return UI_EMITTER_PLANE_Z;
+}

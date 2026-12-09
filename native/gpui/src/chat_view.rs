@@ -922,6 +922,7 @@ pub struct ChatView {
     status_anchor: Option<f64>,
     status_immediate: bool,
     quiet_status: bool,
+    ui_lights_disabled: bool,
     hover: Hover,
     session_controls: Option<SessionControls>,
     session_generation: [u64; SessionControl::ALL.len()],
@@ -929,6 +930,17 @@ pub struct ChatView {
 }
 
 impl ChatView {
+    pub(super) fn ui_lights_enabled(&self) -> bool { !self.ui_lights_disabled }
+
+    pub(super) fn set_ui_lights_enabled(&mut self, enabled: bool) {
+        if enabled == self.ui_lights_enabled() {
+            return;
+        }
+        self.ui_lights_disabled = !enabled;
+        self.hover.retire();
+        self.status_anchor = None;
+    }
+
     pub(super) fn set_quiet_status(&mut self, quiet: bool) {
         if self.quiet_status == quiet { return; }
         self.quiet_status = quiet;
@@ -1694,7 +1706,7 @@ impl ChatView {
     }
 
     pub(super) fn status_pointer(&mut self, event: &StatusPointer, admitted: bool) -> bool {
-        if self.backend.is_some() { return false; }
+        if self.backend.is_some() || !self.ui_lights_enabled() { return false; }
         let bot = self.bot_mode;
         if !admitted || !self.view().wave_active(bot) {
             return self.hover.retire();
@@ -1779,7 +1791,7 @@ impl ChatView {
         let bot = self.bot_mode;
         let count = if bot { BOT_STAGES.len() } else { 1 };
         let previous = self.status_anchor;
-        let quiet = self.quiet_status;
+        let decorative_wave = !self.quiet_status && self.ui_lights_enabled();
         let hover = self.hover.clone();
         let view = self.view();
         let receipt_changed = if bot {
@@ -1787,8 +1799,8 @@ impl ChatView {
             view.status.sync_picker(picker);
             changed
         } else { false }; // Session picker events arrive once, tagged with their issuing route.
-        let wave_visible = !quiet && view.wave_active(bot);
-        let replay_visible = quiet && bot && view.status.replay.is_some();
+        let wave_visible = decorative_wave && view.wave_active(bot);
+        let replay_visible = !decorative_wave && bot && view.status.replay.is_some();
         let RouteView { status, disclosure, .. } = view;
         let hover_changed = (mode_changed || receipt_changed || !wave_visible) && hover.retire();
         // A picker change supersedes replay before the frame can spend time.
@@ -1810,7 +1822,7 @@ impl ChatView {
         } else if wave_visible && previous.is_none() && next_anchor.is_some() {
             status.wave.aim(status.stage, count, false);
         }
-        // Quiet Oneiron stages retain explicit local replay without advancing
+        // Quiet stages retain explicit local replay without advancing
         // decorative wave or hover clocks. Disclosure keeps its host timing.
         let replay_changed = replay_visible && dt > 0. && status.advance_replay(dt, count);
         self.status_anchor = next_anchor.filter(|_| wave_visible || (replay_visible && status.replay.is_some()) || disclosure.moving());
@@ -1862,6 +1874,7 @@ impl ChatView {
     /// The floating parent writes its bottom clearance before requesting the
     /// transcript's layout. Inline callers use zero or `None`. The editor
     /// adapter belongs to this pane's mounted Composer, even in inline layout.
+    #[cfg(test)]
     pub(crate) fn transcript_with_clearance(&mut self, frame: &ChatGlassFrame, forced: bool, blocked: bool,
         link_owner: gpui::WeakEntity<crate::composer_view::MainView>, clearance: Option<Rc<Cell<Pixels>>>,
         editor_wheel: Option<SmoothScrollHandle>,
@@ -2095,6 +2108,7 @@ impl ChatView {
         completion: Option<CompletionDetail>,
     ) -> Div {
         let quiet = self.quiet_status;
+        let ui_lights = self.ui_lights_enabled();
         let backend = self.backend.as_ref().map(|backend| {
             (backend.status_label(), backend.busy, backend.activities.len())
         });
@@ -2152,7 +2166,7 @@ impl ChatView {
         let shape = ComposerShape::new(header_height);
         let detail_height = space.detail * amount;
         let state = &view.status;
-        let wave_active = !quiet && backend.is_none() && view.wave_active(bot);
+        let wave_active = ui_lights && !quiet && backend.is_none() && view.wave_active(bot);
         let lamps = frame.status_lamps(forced, blocked || !header_effects, !wave_active);
         let pointer = (header_effects && !forced && !blocked && wave_active)
             .then(|| -> status_hover::PointerListener { Rc::new(pointer) });
@@ -2185,7 +2199,9 @@ impl ChatView {
                         .text_color(ink(forced, if index == active { FOREGROUND } else { MUTED }))
                         .when(index == active, |d| d.font_weight(gpui::FontWeight::SEMIBOLD)).child(*label)))
             } else {
-                stage_track(labels, active, state.wave_frame(BOT_STAGES.len()), forced, header_height, lamps, hover, pointer)
+                let wave = state.wave_frame(BOT_STAGES.len());
+                let wave = if ui_lights { wave } else { wave.marker_only() };
+                stage_track(labels, active, wave, forced, header_height, lamps, hover, pointer)
             };
             (track, count, label, description)
         } else {
@@ -3368,6 +3384,22 @@ mod tests {
         chat.set_route(true, "a");
         assert_eq!(chat.advance_status(1000., true, false, None), (false, true));
         assert_eq!(chat.view().status.replay, elapsed);
+    }
+
+    #[test]
+    fn disabled_status_lights_stop_idle_ticks_but_keep_replay_and_disclosure() {
+        let mut chat = ChatView::default();
+        chat.set_route(true, "tide");
+        assert_eq!(chat.advance_status(0., true, false, None), (false, true));
+        chat.set_ui_lights_enabled(false);
+        assert_eq!(chat.advance_status(1., true, false, None), (false, false));
+        chat.replay_status(None);
+        assert_eq!(chat.advance_status(2., true, false, None), (false, true));
+        chat.advance_status(2.02, true, false, None);
+        assert!(chat.view().status.replay.is_some_and(|elapsed| elapsed > 0.));
+        chat.view().status.replay = None;
+        chat.toggle_detail();
+        assert_eq!(chat.advance_status(3., true, false, None), (false, true));
     }
 
     #[test]

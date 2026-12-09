@@ -1227,6 +1227,12 @@ impl MainView {
         cx.notify();
     }
 
+    pub(crate) fn set_ui_lights_enabled(&mut self, enabled: bool) {
+        if enabled == self.chat.ui_lights_enabled() { return; }
+        self.chat.set_ui_lights_enabled(enabled);
+        if !enabled { self.retire_corner_focus(); }
+    }
+
     fn retire_corner_focus(&self) {
         self.corner_focus.borrow_mut().retire();
         if let Some(measured) = self.bounds.borrow_mut().as_mut() { measured.corner_gain = 0.; }
@@ -2199,8 +2205,9 @@ impl MainView {
         // Base's unmark_text can be silent. Let the existing host frame wake
         // layout, where the drawer and route ownership are rechecked.
         if search_exit_ready { cx.notify(); }
-        // The existing host frame callback drives both status and corner optics.
-        let corner_moving = self.advance_corner_focus(now, reduced, window, cx);
+        // Corner focus only animates a finite light. Keep the status controls
+        // and picker on the same clock when that source is disabled.
+        let corner_moving = self.chat.ui_lights_enabled() && self.advance_corner_focus(now, reduced, window, cx);
         let effects = self.status_effects(window, cx);
         if !effects { self.retire_status(); }
         let status_moving = if self.status_header(window).is_some() {

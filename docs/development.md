@@ -24,13 +24,15 @@ GPUI 工作树的 `./dev.sh` 经 `scripts/dev-native.mjs` → `native/gpui` 的 
 
 所有显卡默认使用常规材质。仅显式设置 `PION_NATIVE_FORCED_COLORS=1` 才启用黑底高对比：保留编辑器、IME 和 F12，跳过玻璃与光学背景。未设置或 `0` 都使用常规配色；其他值报错。此开关只作用于本次启动。RTX 5090 搭配 NVIDIA 620.73.04 在常规材质下曾触发 [Xid 109 驱动超时](native/history/gpui-dev-startup-cold-warm.md#后续rtx-5090-驱动超时与兼容启动)，原因仍待定位。
 
-常规材质的非 probe GPUI 暂时固定使用 `Coarse`。这是现有保留反射的最低采样算法，覆盖全窗的有限灯光反射 R 与当帧后壁倒影 W。GPUI 启动时不再读取 `PION_NATIVE_GLASS_QUALITY`。透射 T、磨砂、直视灯、AA 和前景仍按原生分辨率渲染。独立光追窗口默认使用 `Full` 参考采样。
+GPUI、独立窗口及 probe 统一采用用户确认性能达标的 Screen 玻璃。`lens_screen` 共用原 shape／chat／source／mount，原 SDF／L4 法线乘有界虚拟厚度作单次屏幕 UV／RGB 偏移，沿原固定 4-tap 正权 mip 采样磨砂（零模糊走清晰采样）；反射沿背景屏幕近似与有限 UI 灯形状屏幕光瓣，保真实灯面 Z、接收朝向和 clip 距离。原 direct lamp、resolve、guide、Lower／Topbar 正文 replay、锐利前景、输入／IME、预算及 owner 保持。
 
-`PION_NATIVE_GLASS_REFLECTIONS` 独立于强制色彩：`1` 开启 R/W，`0` 关闭两者，保留磨砂透射、直视灯芯与背景。启动开关不迁移 F12 偏好或项目信任；设备表现与帧率待实测。设备丢失时另列普通材质提交数及最近已观察到队列空闲的材质序号，详见[黑窗排查记录](native/history/gpui-dev-startup-cold-warm.md#0907-编译器修正后仍丢设备)。
+`RenderOptions` 仅保 `render_scale`、`glass_reflections`、`ui_lights`。无 Screen flag、frost／quality 运行分叉或独立物理参考入口；旧 Full／Coarse、实体 exit／TIR、GGX／W 积分、Post／Kawase 和灯缓存退出。用户拒绝的 compactbell／单次镜面修整保持撤回。性能确认与既有 CPU／GPU／窗口收据分开，本轮清理的离线构建、定向回归和小尺寸 GPU 核验已完成；见[Screen 玻璃记录](native/history/gpui-screen-space-glass.md)。
+
+`PION_NATIVE_UI_LIGHTS` 与 `PION_NATIVE_GLASS_REFLECTIONS` 各自严格接受 `0`／`1`，GPUI 当前缺省均为 `0`，且独立于强制色彩。前者关闭时跳过宿主灯表汇总与角灯生成、附件 HDR 十字及灯专属状态动效／帧请求，renderer 保空灯表；普通文字反馈、折展、回放、picker 与背景时钟保持。后者关闭时省去 Screen 的轻量灯反射与后壁屏幕近似。在 GPUI 工作树运行 `./dev.sh`，打开 F12 →「渲染」→「效果」，目标选「全局」，即可独立切换「动态灯光」和「玻璃反射」，沿原确认保存链恢复到下次启动。旧偏好缺键时才取上述环境变量，无键缺省均关闭；已保存的显式 `0`／`1` 优先。全局 Defaults 清两项显式值并回到本次启动初值，局部 Defaults 保持全局开关。环境变量自身不写偏好或项目信任；真实窗口开关交互另行验收。反射切换沿唯一 Screen 配方。窗口、背景和磨砂透射保持。设备丢失时另列普通材质提交数及最近已观察到队列空闲的材质序号，详见[黑窗排查记录](native/history/gpui-dev-startup-cold-warm.md#0907-编译器修正后仍丢设备)。
 
 Oneiron Composer 的四枚橙色切角灯仅调整 Z：取 3000 实际正面与原灯面的中点，距正面最多 120 logical px。端点 XY、宽度和功率保持原值；输入框自身正面、切边及外露的下层玻璃均受这组灯照明，直视时显示同一灯体。会话卡灯保持原样。
 
-完整光学下，壁纸和媒体留在玻璃后方；图片／视频经 sRGB 解码并居中 cover。透射用单套正权重低通背景金字塔作类高斯重建，零模糊精确旁路。最近玻璃的平面和倒角共用有限面 GGX，无页签或斜边附加浅瓣。倒角透射按有限实体求出射和有界内反射，磨砂方差随实际弦长累计。后方倒影 W 在像素足迹内积分倒角覆盖：保留分离、有限且无遮挡的背景路径，以及侧栏→透明接合顶栏或输入框→后壁的一段真实有限穿玻璃弦段及首界面响应。不透明或未获几何认证的路径为暗；窄角向核心保留随背景运动出现的亮峰，无壁纸亮部提取。平面磨砂透射保持。无全屏 Bloom 或跨帧玻璃历史。反射强度 0–4、默认 0.4，边宽 0.004–0.070、默认 0.005，独立板全厚 0.15；顶栏与侧栏接合时按[光追说明](../native/raytrace/README.md)处理相对深度与单层透射。玻璃 tint 在 tone、AA、锐化后混合并保护反射；玻璃滤镜完成后，直视灯按最终目标像素覆盖率合成于前景，共用曝光与输出转换，再绘文字与 F12。锐化 0–10、默认 2，零值精确旁路。[接线记录](native/gpui-glass-composer.md)的验证仅覆盖所属快照。
+壁纸和媒体留在玻璃后方；图片／视频经 sRGB 解码并居中 cover。反射强度 0–4、默认 0.4，边宽 0.004–0.070、默认 0.005，独立板全厚 0.15；顶栏与侧栏接合按[渲染说明](../native/raytrace/README.md)处理相对深度及归属。玻璃 tint 在 tone、AA、锐化后混合并保护反射；直视灯在玻璃滤镜后按最终目标像素覆盖率合成，共用曝光与输出转换，再绘文字与 F12。锐化 0–10、默认 2，零值精确旁路。无全屏 Bloom 或跨帧玻璃历史。[接线记录](native/gpui-glass-composer.md)的验证仅覆盖所属快照。
 
 内部命令 `node scripts/dev-native.mjs --diagnostics` 打开诊断预览，输入框仅本地编辑；原生业务入口见下文。Node 诊断与业务的独立关闭屏障保留；JPEG worker 前置分流，probe 无 GPU/字体初始化。预览交互、可访问性与动效见[功能约束](feature-contracts.md#界面与主题)。
 
@@ -41,8 +43,12 @@ Oneiron Composer 的四枚橙色切角灯仅调整 Z：取 3000 实际正面与�
 - **背景**（`dot_background`）：全视口绘制程序化黎明或本机 SVG。图片／视频作为独立纹理采样，上传未单列 GPU 计时。旧曲线／粒子背景光栅、雾平流／合成／深度积分和点阵 Bloom 已退出。
 - **壁纸磨砂**（`frost_pyramid`）：为当帧背景生成低通 mip 链，供玻璃磨砂透射及后壁倒影采样；程序化黎明同样使用。
 - **正文磨砂**（`transcript_frost`）：悬浮 Composer 需要磨砂时另建一条链，把当帧重放正文和壁纸一同纳入过滤。
-- **玻璃光学**（`lens_optics`）：同一次计算包含透射 T、灯光反射 R 和后壁倒影 W。
+- **玻璃光学**（`lens_optics`）：唯一 Screen 配方执行固定屏幕采样核及轻量反射。
 - **最终合成**（`resolve`）：将光学结果与显示 AA、锐化、涂层等处理写入当前目标。
+
+所有入口的 F12 均退出旧「磨砂采样」控件。旧 `frost_sampling` JSON 原样兼容留存，无运行作用；显式 0、未知值、稀疏偏好及坏读保源保持。材质 RGB、不透明度、反射强度、粗糙度、模糊、色散及局部／全局继承保持。启动和 resize 沿原图形错误路径，零自动降尺度。
+
+排查玻璃成本时分开看 `transcript_frost` 与 `lens_optics`；Screen 保原同源 Frost 层和正文重放准入。日志按原视口／动静／pass mask、`reflections` 和 `ui_lights` 分组，无 Screen／物理或 Frost 档位分组及 `post_frost` 阶段。旧实体与 Post 成本收据见[透射成本](native/history/gpui-glass-transmission-cost-cleanup.md)、[快速磨砂](native/history/gpui-fast-frost-sampling.md)及[后模糊](native/history/gpui-post-transmission-frost.md)，均限历史快照。
 
 这些区间仅统计底板 GPU pass。CPU 布局与命令准备、正文重放／复制、GPUI 前景 GPU、队列等待、pass 间隙与合成器呈现需单独观察；CPU 等待与 GPU 工作可能重叠。分段耗时较短时，仍应核宿主交帧节拍和合成器反馈，判断低帧率落在哪一段。
 

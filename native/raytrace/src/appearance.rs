@@ -29,6 +29,7 @@ keys! {
     ReflectionStrength => "reflection_strength", ReflectionRoughness => "reflection_roughness", BackgroundBlur => "background_blur",
     Exposure => "exposure", Sharpen => "sharpen", GlassDispersion => "glass_dispersion",
     UiBrightness => "ui_brightness", UiRed => "ui_red", UiGreen => "ui_green", UiBlue => "ui_blue", GlassBrightness => "glass_brightness",
+    UiLights => "ui_lights", GlassReflections => "glass_reflections",
 }
 
 pub fn supported(id: u64, control: Control) -> bool {
@@ -55,6 +56,7 @@ impl PanelValues {
             GlassDispersion => self.glass_dispersion = x,
             UiBrightness => self.ui_brightness = x, GlassBrightness => self.glass_brightness = x,
             UiRed => self.ui_color[0] = x, UiGreen => self.ui_color[1] = x, UiBlue => self.ui_color[2] = x,
+            UiLights => self.ui_lights = x != 0.0, GlassReflections => self.glass_reflections = x != 0.0,
             _ => unreachable!("validated appearance control"),
         }
     }
@@ -100,6 +102,25 @@ impl UiOverrides {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn effect_keys_are_unique_and_global_only() {
+        assert_eq!(GlassDispersion as u32, 36);
+        let mut overrides = UiOverrides::default();
+        for (control, key, ordinal, value) in [
+            (UiLights, "ui_lights", 37, 1.0), (GlassReflections, "glass_reflections", 38, 1.0),
+        ] {
+            assert_eq!(control as u32, ordinal);
+            assert_eq!(control.key(), key);
+            assert_eq!(Control::from_key(key), Some(control));
+            assert_eq!(persistent_controls().iter().filter(|c| c.key() == key).count(), 1);
+            assert!(supported(0, control));
+            for &(id, _) in UI_TARGETS.iter().skip(1) {
+                assert!(!supported(id, control));
+                assert!(overrides.set(id, control, value).is_err());
+            }
+        }
+        assert!(overrides.entries().is_empty());
+    }
     #[test]
     fn source_color_is_independent_and_sparse() {
         let mut overrides = UiOverrides::default();

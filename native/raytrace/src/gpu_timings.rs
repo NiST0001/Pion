@@ -24,6 +24,8 @@ pub(crate) struct FrameInfo {
     pub viewport: (u32, u32),
     pub sequence: u64,
     pub moving: bool,
+    /// Two-bit effect group: `glass_reflections * 2 + ui_lights`.
+    pub recipe: u32,
 }
 
 #[derive(Default)]
@@ -58,6 +60,7 @@ impl GpuFrame {
         let (start, end) = self.indices(stage);
         wgpu::RenderPassTimestampWrites { query_set: &self.queries, beginning_of_pass_write_index: Some(start), end_of_pass_write_index: Some(end) }
     }
+
 }
 
 enum State {
@@ -104,7 +107,7 @@ impl PassStats {
 
 // Use the encoded pass mask, not a prediction from the viewport or motion flag.
 #[derive(PartialEq, Eq)]
-struct Workload { viewport: (u32, u32), moving: bool, mask: u16 }
+struct Workload { viewport: (u32, u32), moving: bool, mask: u16, recipe: u32 }
 struct Group {
     key: Workload,
     seq_min: u64,
@@ -145,7 +148,13 @@ impl Group {
         }
         let (width, height) = self.key.viewport;
         let moving = if self.key.moving { self.frames } else { 0 };
-        eprintln!("[pion-raytrace] gpu pass_intervals_only static_idle={static_idle} frames={} viewport={width}x{height} seq_min/max={}/{} moving={moving}/{}{}", self.frames, self.seq_min, self.seq_max, self.frames, phases);
+        let recipe = self.key.recipe;
+        let reflections = recipe & 2 != 0;
+        let ui_lights = recipe & 1 != 0;
+        eprintln!(
+            "[pion-raytrace] gpu pass_intervals_only static_idle={static_idle} frames={} viewport={width}x{height} seq_min/max={}/{} moving={moving}/{}{} reflections={reflections} ui_lights={ui_lights}",
+            self.frames, self.seq_min, self.seq_max, self.frames, phases,
+        );
     }
 }
 
@@ -160,7 +169,7 @@ struct Aggregate {
 impl Aggregate {
     fn record(&mut self, info: FrameInfo, mask: u16, bytes: &[u8], period: f32) {
         self.since.get_or_insert_with(Instant::now);
-        let key = Workload { viewport: info.viewport, moving: info.moving, mask };
+        let key = Workload { viewport: info.viewport, moving: info.moving, mask, recipe: info.recipe };
         let i = if let Some(i) = self.groups.iter().position(|g| g.key == key) {
             i
         } else {
@@ -311,11 +320,11 @@ mod tests {
         assert_eq!(SIZE, 1280);
         assert_eq!(SIZE * 3 * 2, 7680);
         assert!(STAGES <= u16::BITS as usize);
-        let frost = Stage::FrostPyramid as usize;
-        let resolve = Stage::Resolve as usize;
-        let transcript = Stage::TranscriptFrost as usize;
-        assert_eq!((frost, resolve, transcript), (0, 2, 4));
-        assert_eq!(LABELS[3..], ["dot_background", "transcript_frost"]);
+        let indices = [Stage::FrostPyramid, Stage::LensOptics, Stage::Resolve,
+            Stage::DotBackground, Stage::TranscriptFrost].map(|stage| stage as usize);
+        assert_eq!(indices, [0, 1, 2, 3, 4]);
+        assert_eq!(LABELS, ["frost_pyramid", "lens_optics", "resolve", "dot_background", "transcript_frost"]);
+        let [frost, _, resolve, _, transcript] = indices;
         let mut bytes = vec![0; SIZE as usize];
         for (i, end) in [(frost, 21u64), (resolve, 1u64), (transcript, 0u64)] {
             let offset = i * STRIDE as usize;
@@ -323,7 +332,7 @@ mod tests {
             bytes[offset + 8..offset + 16].copy_from_slice(&end.to_ne_bytes());
         }
         let mut a = Aggregate::default();
-        let frame = FrameInfo { viewport: (1, 1), sequence: 7, moving: true };
+        let frame = FrameInfo { viewport: (1, 1), sequence: 7, moving: true, recipe: 0 };
         let mask = (1 << frost) | (1 << resolve) | (1 << transcript);
         a.record(frame, mask, &bytes, 1.0);
         // Ignore stale pairs for cache hits even when the slot is reused.
@@ -341,10 +350,36 @@ mod tests {
         let cached = &a.groups[1];
         assert_eq!((cached.passes[frost].count, cached.passes[frost].invalid), (0, 0));
         assert_eq!((cached.passes[transcript].count, cached.passes[transcript].invalid), (0, 0));
-        for width in 3..=(MAX_GROUPS as u32 - 1) {
-            a.record(FrameInfo { viewport: (width, 1), ..frame }, mask, &bytes, 1.0);
+    }
+    #[test]
+    fn recipes_keep_samples_separate_at_the_group_limit() {
+        let mut a = Aggregate::default();
+        let frame = FrameInfo { viewport: (1, 1), sequence: 0, moving: true, recipe: 0 };
+        let lens = Stage::LensOptics as usize;
+        let mask = 1 << lens;
+        let offset = lens * STRIDE as usize;
+        let mut bytes = vec![0; SIZE as usize];
+        for sequence in 0..9u64 {
+            let recipe = sequence as u32 & 3;
+            let end = (sequence + 1) * 1_000_000;
+            bytes[offset + 8..offset + 16].copy_from_slice(&end.to_ne_bytes());
+            let viewport = if sequence == 8 { (2, 1) } else { frame.viewport };
+            a.record(FrameInfo { recipe, sequence, moving: sequence < 4, viewport }, mask, &bytes, 1.0);
         }
-        assert_eq!((a.groups.len(), a.group_overflow_frames), (MAX_GROUPS, 1));
+        // Four effect pairs in each motion group fill the cap; an existing group still accepts samples.
+        a.record(FrameInfo { sequence: 9, ..frame }, mask, &bytes, 1.0);
+        assert_eq!((a.groups.len(), a.group_overflow_frames), (8, 1));
+        for (index, group) in a.groups.iter().enumerate() {
+            assert_eq!(group.key.recipe, index as u32 & 3);
+            let samples = group.passes[lens].samples.as_slice();
+            if index == 0 {
+                assert_eq!((group.seq_min, group.seq_max, group.frames), (0, 9, 2));
+                assert_eq!(samples, &[1.0, 9.0]);
+            } else {
+                assert_eq!(group.frames, 1);
+                assert_eq!(samples, &[index as f64 + 1.0]);
+            }
+        }
     }
     #[test]
     fn percentiles_use_bounded_valid_samples_and_nearest_rank() {

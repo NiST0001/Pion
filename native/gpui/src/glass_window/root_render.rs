@@ -50,11 +50,12 @@ impl Render for RootView {
             }
         }
         self.graphics.borrow_mut().update_window(window);
+        super::reflection_task::schedule(cx, &self.graphics);
         self.graphics.borrow().selected_session_glass.set(None);
         if self.divider_grab.is_some() && (!self.dock.resizing() || !self.divider_current(window)) {
             self.cancel_divider();
         }
-        let (reduced, open, eligible, sidebar) = {
+        let (reduced, open, eligible, sidebar, ui_lights, lights_need_prepaint) = {
             let mut g = self.graphics.borrow_mut();
             // Consume the confirmed drop once, independently of F12 readiness or edits.
             let order = g.topbar.borrow_mut().pending_committed_order.take();
@@ -66,7 +67,8 @@ impl Render for RootView {
             if let Some(layout)=self.dock.take_commit() {
                 if let Err(error)=g.ui_store.save_dock_layout(&layout) { eprintln!("[pion-native] dock layout save failed; retaining local layout: {error}"); }
             }
-            (g.preferences.reduced_motion, g.panel.is_open(), g.active && !g.closing, g.sidebar.clone())
+            (g.preferences.reduced_motion, g.panel.is_open(), g.active && !g.closing, g.sidebar.clone(),
+                g.options.ui_lights, g.lights_need_prepaint)
         };
         let media_open = self.media_dialog_open(cx);
         if !self.resume_drawer_allowed(window, cx) && let Some(backend) = &mut self.backend {
@@ -105,6 +107,7 @@ impl Render for RootView {
         let oneiron = self.graphics.borrow().oneiron;
         let dialog = self.sidebar.update(cx, |view, cx| {
             view.set_shell_style(oneiron, if oneiron { crate::topbar::TOPBAR_HEIGHT } else { 0. }, cx);
+            view.set_ui_lights_enabled(ui_lights, cx);
             view.advance(window, reduced, open, marks_blocked, cx);
             project_glass.set(None);
             view.project_dialog(&project_glass, window, cx)
@@ -124,6 +127,7 @@ impl Render for RootView {
             .then(|| self.window_control_allowed(window, cx));
         self.topbar.update(cx, |view, cx| {
             view.set_window_chrome(window_chrome, cx);
+            view.set_ui_lights_enabled(ui_lights, cx);
             view.set_input_guard(blocked, window, cx);
             if (chat_requested && !blocked && !self.settings_open) || footer_selecting { view.select(TabId::Chat,window,cx); }
             view.advance(window, reduced, open, self.settings_open, cx);
@@ -227,6 +231,8 @@ impl Render for RootView {
         let (hidden, page_moving, status_moving) = self.content.update(cx, |view, cx| {
             view.set_topbar_inset(topbar_inset, cx);
             view.set_composer_corner_blocked(corner_blocked, cx);
+            // High contrast already substitutes its own non-optical status cues.
+            view.set_ui_lights_enabled(ui_lights || forced);
             view.advance_page(self.settings_open, title, settings_body, window, reduced, open, cx)
         });
         {
@@ -284,7 +290,7 @@ impl Render for RootView {
                 git: workbench.as_ref().map(|view| view.read(cx).git()),
             };
             let workspace = dock_view::workspace(&self.dock, self.content.clone(), surfaces, self.topbar.read(cx).selected_tab(),
-                dock_view::WorkspaceStyle { settings: self.settings_open, forced, visible: window.is_visible(), enabled: !blocked, reduced, now, oneiron, topbar_inset },
+                dock_view::WorkspaceStyle { settings: self.settings_open, forced, visible: window.is_visible(), enabled: !blocked, reduced, now, oneiron, topbar_inset, ui_lights },
                 &divider_glass, &close_lights, &mut self.divider_focus, cx);
             div().relative().size_full().flex().flex_col().child(workspace).children(recents)
         };
@@ -332,6 +338,7 @@ impl Render for RootView {
         // stock Input Paste action (Ctrl+V) upstream of Textarea's handler.
         #[cfg(target_os = "linux")]
         let workspace = workspace.capture_action(cx.listener(Self::composer_paste));
+        let light_prepaint = lights_need_prepaint.then(|| graphics.clone());
         let workspace = workspace.key_context(if tab_keys { "PionGlassWorkspace PionGlassTabKeys" } else { WORKSPACE_KEYS })
             .when(self.backend.is_some(), |workspace| workspace.capture_key_down(cx.listener(
                 |this: &mut Self, event: &KeyDownEvent, window, cx| {
@@ -353,7 +360,11 @@ impl Render for RootView {
             // GPUI runs capture listeners in paint order. Register F12 first:
             // the underlay has no hitbox, and an open panel owns the whole
             // window's wheel stream, including packets outside the panel.
-            .child(canvas(|_, _, _| (), move |_, _, window, _| {
+            .child(canvas(move |_, _, _| {
+                // The underlay runs after the retained producers in this tree
+                // have measured and painted with the new switch value.
+                if let Some(graphics) = &light_prepaint { graphics.borrow_mut().lights_need_prepaint = false; }
+            }, move |_, _, window, _| {
                 // Window capture precedes child hitboxes even when a tab
                 // Button or an occluding layer owns the hovered hitbox.
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {

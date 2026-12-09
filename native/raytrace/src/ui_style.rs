@@ -22,9 +22,9 @@ pub(crate) struct GpuUiAppearance {
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct GpuUiStyle {
     /// Primitive indices for slots 2 and 3 (sidebar and topbar); u32::MAX means absent.
-    /// Z: resolve span width (0 = full table). W: certified small-table count + 1 (0 = off).
+    /// Z: resolve span width (0 = full table). W: reserved.
     pub indices: [u32; 4],
-    // Resolve span boxes, or one small-table lamp receiver box at [0].
+    // Resolve span boxes for large finite-light tables.
     light_span_bounds: [[f32; 4]; 4],
     /// Composer, attachment, sidebar, topbar (IDs 3000..=3003).
     pub appearances: [GpuUiAppearance; 4],
@@ -47,7 +47,7 @@ impl GpuUiStyle {
 
     pub(crate) fn set_light_spans(&mut self, spans: UiLightSpans) {
         self.indices[2] = spans.width;
-        self.indices[3] = spans.receiver_count_plus_one;
+        self.indices[3] = 0;
         self.light_span_bounds = spans.bounds;
     }
 }
@@ -82,7 +82,7 @@ mod tests {
         assert_eq!(style.indices, [17, u32::MAX, 0, 0]);
         assert_eq!(GpuUiStyle::new(u32::MAX, 23).indices, [u32::MAX, 23, 0, 0]);
         assert_eq!(style.light_span_bounds, [[0.0; 4]; 4]);
-        let spans = UiLightSpans { width: 3, receiver_count_plus_one: 0, bounds: [[-1.0, -2.0, 3.0, 4.0]; 4] };
+        let spans = UiLightSpans { width: 3, bounds: [[-1.0, -2.0, 3.0, 4.0]; 4] };
         style.set_light_spans(spans);
         assert_eq!(style.indices, [17, u32::MAX, 3, 0]);
         assert_eq!(style.light_span_bounds, spans.bounds);

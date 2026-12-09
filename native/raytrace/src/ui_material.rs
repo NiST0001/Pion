@@ -67,71 +67,21 @@ pub(crate) struct GpuUiLight {
 }
 
 /// Bounds for the exact effective GPU light table. Resolve spans and small
-/// reflection receiver bounds are mutually exclusive uses of the same lanes.
+/// The remaining style index lane stays reserved.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct UiLightSpans {
     pub(crate) width: u32,
-    pub(crate) receiver_count_plus_one: u32,
     pub(crate) bounds: [[f32; 4]; 4],
-}
-
-impl GpuUiLight {
-    // Same enabled test and outer receiver gate as lens_light_sum /
-    // lens_lamp_near_pixel. Call only for enabled slots.
-    pub(crate) fn optical_receiver_bounds(self, changed: bool) -> Option<[f64; 4]> {
-        if changed && !matches!(self.shape[0], 1.0 | 2.0 | 5.0) { return None; }
-        let [lx, ly, hx, hy] = self.params;
-        if !self.params.into_iter().all(|v| v.abs() <= 8.0) || lx > hx || ly > hy
-            || !(1.0 / 8192.0..=1.0 / 128.0).contains(&self.shape[3]) {
-            return None;
-        }
-        let support = 256.0 * f64::from(self.shape[3]);
-        Some([f64::from(lx) - support, f64::from(ly) - support,
-              f64::from(hx) + support, f64::from(hy) + support])
-    }
-
-    /// Placement and mask predicates see identical packed inputs. Require a
-    /// definitely lit slot on both sides, even on devices flushing denormals.
-    pub(crate) fn same_lit_geometry(&self, next: &Self) -> bool {
-        let lit = |l: &Self| l.optical_enabled() && l.color.into_iter().all(|c|
-            c == 0.0 || (f32::MIN_POSITIVE..=1.0e4).contains(&c));
-        lit(self) && lit(next) && bytemuck::bytes_of(&Self { color: next.color, ..*self }) == bytemuck::bytes_of(next)
-    }
-
-    /// Narrow color-only damage certificate: ordinary finite disc, ring or
-    /// uniform capsule (including clipping). Reject collapsed packed geometry.
-    pub(crate) fn regular_color_bounds(self) -> Option<[f64; 4]> {
-        let [x, y, ex, ey] = self.position;
-        let [kind, profile, stroke, _] = self.shape;
-        let dimension = 1.0 / 65536.0..=8.0;
-        if !self.position.into_iter().all(|v| v.abs() <= 8.0) ||
-            !(self.params[0] < self.params[2] && self.params[1] < self.params[3]) { return None; }
-        match kind {
-            0.0 if dimension.contains(&profile) && stroke == 0.0 => {},
-            1.0 if dimension.contains(&stroke) && dimension.contains(&profile) && stroke < 2.0 * profile => {},
-            // The mount changes Z only. same_lit_geometry also compares its packed stand-off.
-            2.0 if profile <= 0.0 && dimension.contains(&stroke) &&
-                dimension.contains(&(ex - x).abs().max((ey - y).abs())) => {},
-            _ => return None,
-        }
-        self.optical_receiver_bounds(false)
-    }
-
-    pub(crate) fn optical_enabled(self) -> bool {
-        let [r, g, b, power] = self.color;
-        power > 0.0 && (r > 0.0 || g > 0.0 || b > 0.0)
-    }
 }
 
 impl UiLightSpans {
     // An inverted box denotes an empty span, even for very large apertures.
     const EMPTY: [f32; 4] = [f32::MAX, f32::MAX, -f32::MAX, -f32::MAX];
 
-    pub(crate) fn from_gpu(lights: &[GpuUiLight], glass_reflections: bool) -> Self {
+    pub(crate) fn from_gpu(lights: &[GpuUiLight]) -> Self {
         if lights.len() <= 8 {
-            // Resolve already scans small tables directly; the transmission-only
-            // module has no use for a reflection receiver box.
-            return if glass_reflections { Self::small_receivers(lights) } else { Self::default() };
+            // Resolve scans small tables directly.
+            return Self::default();
         }
         if u32::try_from(lights.len()).is_err() {
             return Self::default();
@@ -150,26 +100,10 @@ impl UiLightSpans {
                 *span = [span[0].min(lx), span[1].min(ly), span[2].max(hx), span[3].max(hy)];
             }
         }
-        Self { width: width as u32, receiver_count_plus_one: 0, bounds }
+        Self { width: width as u32, bounds }
     }
 
-    fn small_receivers(lights: &[GpuUiLight]) -> Self {
-        let mut bounds = [Self::EMPTY; 4];
-        for light in lights.iter().copied().filter(|light| light.optical_enabled()) {
-            let Some([lx, ly, hx, hy]) = light.optical_receiver_bounds(false) else {
-                return Self::default();
-            };
-            // With |params| <= 8, support <= 2 and pixel radius <= 1,
-            // 256 * shape.w is exact. 2^-17 covers endpoint rounding on
-            // both paths (including pixel expansion, reassociation and FTZ).
-            const PAD: f64 = 1.0 / 131072.0;
-            let [lx, ly, hx, hy] = [(lx - PAD) as f32, (ly - PAD) as f32,
-                (hx + PAD) as f32, (hy + PAD) as f32];
-            let b = &mut bounds[0];
-            *b = [b[0].min(lx), b[1].min(ly), b[2].max(hx), b[3].max(hy)];
-        }
-        Self { width: 0, receiver_count_plus_one: lights.len() as u32 + 1, bounds }
-    }
+
 }
 
 impl UiLight {
@@ -532,50 +466,17 @@ mod tests {
         lights[4] = visible;
         lights[8] = visible;
         lights[9] = tail;
-        let spans = UiLightSpans::from_gpu(&lights, true);
-        assert_eq!(UiLightSpans::from_gpu(&lights[..8], true).width, 0);
-        assert_eq!(UiLightSpans::from_gpu(&lights[..8], false).receiver_count_plus_one, 0);
-        assert_eq!(UiLightSpans::from_gpu(&lights, false).bounds, spans.bounds);
+        let spans = UiLightSpans::from_gpu(&lights);
+        assert_eq!(UiLightSpans::from_gpu(&lights[..8]).width, 0);
         assert_eq!(spans.width, 3);
         assert_eq!(spans.bounds, [UiLightSpans::EMPTY, visible.params, visible.params, tail.params]);
         assert_ne!(visible.params, disc.gpu().unwrap().params);
 
         lights[5] = tail;
-        assert_eq!(UiLightSpans::from_gpu(&lights, true).bounds[1], [
+        assert_eq!(UiLightSpans::from_gpu(&lights).bounds[1], [
             visible.params[0].min(tail.params[0]), visible.params[1].min(tail.params[1]),
             visible.params[2].max(tail.params[2]), visible.params[3].max(tail.params[3]),
         ]);
-    }
-
-    #[test]
-    fn small_receiver_spans_cover_original_bounds() {
-        let mut light = GpuUiLight { position: [0.0; 4], shape: [2.0, 0.0, 0.02, 1.0 / 8192.0],
-            color: [1.0; 4], params: [-8.0, -0.03125, 7.9, 0.03125] };
-        for inv_height in [1.0 / 8192.0, 1.0 / 1037.0, 1.0 / 128.0] {
-            light.shape[3] = inv_height;
-            let spans = UiLightSpans::from_gpu(&[light], true);
-            assert_eq!((spans.width, spans.receiver_count_plus_one), (0, 2));
-            assert_eq!(spans.bounds[1..], [UiLightSpans::EMPTY; 3]);
-            for radius in [0.0, 0.5 / 83.0, 1.0] {
-                let reach = 256.0 * inv_height + radius;
-                for axis in 0..2 {
-                    assert!(spans.bounds[0][axis] - radius < light.params[axis] - reach);
-                    assert!(spans.bounds[0][2 + axis] + radius > light.params[2 + axis] + reach);
-                }
-            }
-        }
-        let uniform = UiLightSpans::from_gpu(&[light], true);
-        light.shape[1] = 1.0; // The emission profile does not change receiver bounds.
-        let faded = UiLightSpans::from_gpu(&[light; 8], true);
-        assert_eq!((faded.width, faded.receiver_count_plus_one), (0, 9));
-        assert_eq!(faded.bounds, uniform.bounds);
-        assert_eq!(UiLightSpans::from_gpu(&[light; 9], true).receiver_count_plus_one, 0);
-        light.shape[3] = 0.01; // legal light, uncertified margin
-        assert_eq!(UiLightSpans::from_gpu(&[light], true).receiver_count_plus_one, 0);
-        light.color[3] = 0.0;
-        let dark = UiLightSpans::from_gpu(&[light], true);
-        assert_eq!(dark.receiver_count_plus_one, 2);
-        assert_eq!(dark.bounds[0], UiLightSpans::EMPTY);
     }
 
     #[test]

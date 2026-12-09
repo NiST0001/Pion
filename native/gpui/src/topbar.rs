@@ -284,6 +284,7 @@ pub struct TopbarView {
     panel_open: bool,
     settings: bool,
     forced: bool,
+    ui_lights: bool,
     window_chrome: Option<bool>,
     chrome_hover: [ScalarTransition; 3],
     oneiron: oneiron::Oneiron,
@@ -337,7 +338,7 @@ impl TopbarView {
             hold_frame_pending: false, hold_ready: false, title_fade: None, reduced_motion: false,
             target: 0, transition: ScalarTransition::default(), position: 0.0,
             clock: MotionClock::default(), started: Instant::now(),
-            panel_open: false, settings: false, forced,
+            panel_open: false, settings: false, forced, ui_lights: true,
             window_chrome: None, chrome_hover: Default::default(),
             oneiron: Default::default(),
             tab_scroll: ScrollHandle::new(),
@@ -800,6 +801,13 @@ impl TopbarView {
 
     fn drag_ink(&self) -> gpui::Rgba { rgb(if self.forced { 0xffffff } else { 0xa8a8a8 }) }
 
+    pub(super) fn set_ui_lights_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.ui_lights != enabled {
+            self.ui_lights = enabled;
+            cx.notify();
+        }
+    }
+
     /// The host calls this before consulting `shared.animating`.
     pub fn advance(&mut self, window: &Window, reduced_motion: bool, panel_open: bool, settings: bool, cx: &mut Context<Self>) {
         let (visible, active) = self.surface_state(window);
@@ -818,7 +826,8 @@ impl TopbarView {
         self.reduced_motion = reduced_motion;
         if hold_style_changed { cx.notify(); }
         let changed = std::mem::take(&mut self.layout_changed);
-        let snap = reduced_motion || self.forced || settings || changed
+        let media_lamp_off = !self.oneiron.enabled && !self.ui_lights;
+        let snap = reduced_motion || self.forced || settings || changed || media_lamp_off
             || self.gesture.as_ref().is_some_and(|(g, _)| g.dragging());
         let moving = !snap && visible && active && !panel_open;
         let target = if self.dock.profile() {
@@ -842,7 +851,7 @@ impl TopbarView {
         let mut shared = self.shared.borrow_mut();
         shared.animating = moving && self.transition.active(now);
         if !shared.animating { self.clock.advance(elapsed, false); }
-        if !visible || self.forced || settings { shared.lights.clear(); }
+        if !visible || self.forced || settings || media_lamp_off { shared.lights.clear(); }
         if reduced_motion || self.forced { shared.held_title = None; }
         if !visible { shared.glass = None; }
         drop(shared);
@@ -864,6 +873,8 @@ impl Render for TopbarView {
         let visible = self.surface_state(window).0;
         let forced = self.forced;
         let oneiron = self.oneiron.enabled;
+        let media_lamp = self.ui_lights && !forced && !oneiron;
+        let media_text_selection = !self.ui_lights && !forced && !oneiron;
         let measured = self.measured.clone();
         let on_move = cx.listener(|this, event: &MouseMoveEvent, window, cx| {
             if this.gesture.is_none() {
@@ -938,7 +949,8 @@ impl Render for TopbarView {
         let tabs = {
             let profile = self.dock.profile();
             let enabled = self.accepts_input(window);
-            let animate_hover = (profile || oneiron) && enabled && !forced && !self.reduced_motion;
+            let hover_feedback = (profile || oneiron || media_text_selection) && enabled;
+            let animate_hover = hover_feedback && !forced && !self.reduced_motion;
             self.tab_hover_displayed = self.tab_hover.each_mut().map(|fade| {
                 if animate_hover {
                     if fade.active(now) { window.request_animation_frame(); }
@@ -1022,7 +1034,7 @@ impl Render for TopbarView {
                         *measured.borrow_mut() = Some(Layout {
                             slots: *slots, clip: (profile || oneiron).then_some(mask), bar, viewport: viewport_size, scale,
                         });
-                        if !settings && !forced && !oneiron {
+                        if !settings && media_lamp {
                             state.lights.extend(project(&slots.map(slot)[..count], position).lamp(glass, clip_x));
                         }
                     }
@@ -1032,8 +1044,13 @@ impl Render for TopbarView {
                 }).absolute().inset_0().size_full();
                 let mut highlight = fg;
                 highlight.a = self.tab_hover_displayed[identity];
-                let base_ink = if (profile || oneiron) && enabled { title_ink.blend(highlight) } else { title_ink };
-                let text_ink = if oneiron && !forced { oneiron::selected_title_ink(base_ink, selection) } else { base_ink };
+                let base_ink = if hover_feedback { title_ink.blend(highlight) } else { title_ink };
+                // Leave room for the existing hover gradient on the selected media tab.
+                let text_ink = if media_text_selection && selected {
+                    oneiron::selected_title_ink(base_ink, 0.8)
+                } else if oneiron && !forced {
+                    oneiron::selected_title_ink(base_ink, selection)
+                } else { base_ink };
                 tabs = tabs.child(Button::new((gpui::ElementId::from("topbar-tab"), id.key())).relative().flex_1()
                     .min_w(px(if oneiron && compact { 68. } else if profile || oneiron { 76. } else { 0. })).max_w(px(if oneiron { 104. } else { 88. })).h_full()
                     .track_focus(&self.focus[identity])
@@ -1044,16 +1061,8 @@ impl Render for TopbarView {
                     .disabled(!enabled)
                     // Keep the workspace group reachable from Home/Bot even
                     // when the active-route underline belongs to a nav button.
-                    .when(profile, |b| b.role(Role::Tab).aria_selected(selected).tab_stop(enabled && current).px(px(0.))
-                        .when(enabled, |b| b.cursor_pointer())
-                        .when(static_feedback && enabled, |b| b.hover(move |s| s.font_weight(gpui::FontWeight::SEMIBOLD)))
-                        .when(!static_feedback && enabled, |b| b.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                            let now = this.started.elapsed().as_secs_f64();
-                            this.tab_hover[identity] = ScalarTransition::new(this.tab_hover_displayed[identity]);
-                            this.tab_hover[identity].retarget(now, if *hovered { 1. } else { 0. }, if *hovered { 0.160 } else { 0.220 });
-                            cx.notify();
-                        }))))
-                    .when(oneiron && !profile && enabled, |b| b.cursor_pointer()
+                    .when(profile, |b| b.role(Role::Tab).aria_selected(selected).tab_stop(enabled && current).px(px(0.)))
+                    .when(hover_feedback, |b| b.cursor_pointer()
                         .when(static_feedback, |b| b.hover(|s| s.font_weight(gpui::FontWeight::SEMIBOLD)))
                         .when(!static_feedback, |b| b.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                             let now = this.started.elapsed().as_secs_f64();

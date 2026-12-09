@@ -156,7 +156,10 @@ impl GraphicsState {
     }
     fn needs_non_status_frame(&self) -> bool {
         !self.closing && !self.preferences.forced_colors && self.error.is_none()
-            && (self.page_animating || self.topbar.borrow().animating || self.sidebar.borrow().animating || self.panel.motion_animating() || self.attachment.borrow().needs_frame() || self.pending_video.is_some() || self.moving() || ((self.video.is_none() || self.video_has_frame) && self.renderer.as_ref().is_some_and(|r| r.needs_frame(false))))
+            && (self.page_animating || ((self.oneiron || self.options.ui_lights) && self.topbar.borrow().animating)
+                || self.sidebar.borrow().animating || self.panel.motion_animating() || self.attachment.borrow().needs_frame()
+                || self.pending_video.is_some() || self.moving()
+                || ((self.video.is_none() || self.video_has_frame) && self.renderer.as_ref().is_some_and(|r| r.needs_frame(false))))
     }
 }
 
@@ -178,11 +181,15 @@ pub(super) fn schedule_tick(window: &Window, graphics: &Graphics, workspace: gpu
             if let Some(error) = error { state.fail(error); }
             let video_tick = state.video.as_ref().is_some_and(|video| video.needs_tick(state.media_playing()));
             let sidebar = state.sidebar.borrow();
+            // Status demand already excludes disabled lamp-only motion. This
+            // wakeup still drives picker, disclosure and ordinary hover feedback.
             let workspace_tick = (state.status_animating || sidebar.session_hover_tick
-                || state.dock_close_lights.animating()) && !state.closing && !state.panel.is_open()
+                || state.dock_close_lights.animating()) && !state.panel.is_open()
                 && !state.preferences.reduced_motion && !state.preferences.forced_colors
                 && window.is_visible() && window.is_window_active();
-            (state.error.is_some(), state.needs_non_status_frame(), workspace_tick, video_tick)
+            // Startup restore can change the mode after prepaint, even in an idle window.
+            let redraw = state.lights_need_prepaint || state.needs_non_status_frame();
+            (state.error.is_some(), redraw, workspace_tick, video_tick)
         };
         if failed { shutdown::request(&graphics, &cx.to_async()); return; }
         schedule_svg(window, cx, &graphics);

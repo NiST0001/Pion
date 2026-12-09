@@ -86,7 +86,7 @@ mod glass_window;
 use pion_native_dev::{agent_client::ReadOnlyPaths, read_only_owner::ReadOnlyOwner};
 use pion_raytrace_lab::preferences::Preferences;
 #[cfg(target_os = "linux")]
-use pion_raytrace_lab::renderer::{ReflectionQuality, RenderOptions};
+use pion_raytrace_lab::renderer::RenderOptions;
 use std::{cell::RefCell, rc::Rc};
 use std::path::PathBuf;
 
@@ -206,22 +206,23 @@ fn wayland_preflight() -> Result<(), String> {
 }
 
 const GLASS_REFLECTIONS_ENV: &str = "PION_NATIVE_GLASS_REFLECTIONS";
+const UI_LIGHTS_ENV: &str = "PION_NATIVE_UI_LIGHTS";
 
-fn glass_reflections(value: Option<&std::ffi::OsStr>) -> Result<bool, String> {
+// Temporary GPUI performance comparison; authored appearance stays untouched.
+fn lighting_switch(name: &str, value: Option<&std::ffi::OsStr>) -> Result<bool, String> {
     match value {
-        None => Ok(true),
+        None => Ok(false),
         Some(value) if value == "0" => Ok(false),
         Some(value) if value == "1" => Ok(true),
-        Some(_) => Err(format!("{GLASS_REFLECTIONS_ENV} must be 0 or 1")),
+        Some(_) => Err(format!("{name} must be 0 or 1")),
     }
 }
 
-fn launch_render_options(probe: bool, read_reflections: impl FnOnce() -> Option<std::ffi::OsString>) -> Result<RenderOptions, String> {
+fn launch_render_options(probe: bool, read: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<RenderOptions, String> {
     let mut render_options = RenderOptions::default();
     if !probe {
-        render_options.glass_reflections = glass_reflections(read_reflections().as_deref())?;
-        // Lowest sampling budget that retains both lamp and rear-wall reflections.
-        render_options.reflection_quality = ReflectionQuality::Coarse;
+        render_options.glass_reflections = lighting_switch(GLASS_REFLECTIONS_ENV, read(GLASS_REFLECTIONS_ENV).as_deref())?;
+        render_options.ui_lights = lighting_switch(UI_LIGHTS_ENV, read(UI_LIGHTS_ENV).as_deref())?;
     }
     Ok(render_options)
 }
@@ -230,8 +231,10 @@ fn run() -> Result<(), String> {
     let DevArguments { node, entry, probe, background_image, background_video, background_mode, ui_preferences, read_only_paths, read_only_cwd, interactive } = arguments()?;
     let preferences = if probe { Preferences::default() } else { Preferences::from_env()? };
     if !cfg!(target_os = "linux") { return Err("This initial development launcher currently supports Linux Wayland only".into()); }
-    let render_options = launch_render_options(probe, || std::env::var_os(GLASS_REFLECTIONS_ENV))?;
+    let render_options = launch_render_options(probe, |name| std::env::var_os(name))?;
     if !probe {
+        eprintln!("[pion-native] lighting comparison: ui_lights={} glass_reflections={} (preferences unchanged)",
+            render_options.ui_lights, render_options.glass_reflections);
         #[cfg(target_os = "linux")]
         wayland_preflight()?;
     }
@@ -273,27 +276,34 @@ mod arguments_tests {
     use super::*;
 
     #[test]
-    fn window_uses_coarse_sampling_and_probe_keeps_full_without_reading_env() {
-        for (value, enabled) in [(None, true), (Some("0"), false), (Some("1"), true)] {
-            let options = launch_render_options(false, || value.map(Into::into)).unwrap();
-            assert_eq!(options.reflection_quality, ReflectionQuality::Coarse);
-            assert_eq!(options.glass_reflections, enabled);
-            assert_eq!(options.render_scale, 1.0);
+    fn window_and_probe_share_glass_with_independent_lighting_defaults() {
+        for (reflection, reflected) in [(None, false), (Some("0"), false), (Some("1"), true)] {
+            for (lights, lit) in [(None, false), (Some("0"), false), (Some("1"), true)] {
+                let options = launch_render_options(false, |name| match name {
+                    GLASS_REFLECTIONS_ENV => reflection.map(Into::into),
+                    UI_LIGHTS_ENV => lights.map(Into::into),
+                    _ => panic!("unexpected render option environment key: {name}"),
+                }).unwrap();
+                assert_eq!(options.glass_reflections, reflected);
+                assert_eq!(options.ui_lights, lit);
+                assert_eq!(options.render_scale, 1.0);
+            }
         }
-        assert!(launch_render_options(false, || Some("01".into())).is_err());
-        let probe = launch_render_options(true, || panic!("probe read reflection environment")).unwrap();
-        assert_eq!(probe.reflection_quality, ReflectionQuality::Full);
+        let probe = launch_render_options(true, |_| panic!("probe read render option environment")).unwrap();
+        assert!(probe.glass_reflections && probe.ui_lights);
     }
 
     #[test]
-    fn glass_reflections_default_on_and_parse_strictly() {
+    fn lighting_switches_default_off_and_parse_strictly() {
         use std::ffi::OsStr;
-        assert!(glass_reflections(None).unwrap());
-        assert!(!glass_reflections(Some(OsStr::new("0"))).unwrap());
-        assert!(glass_reflections(Some(OsStr::new("1"))).unwrap());
-        for invalid in ["", "2", "01", " 1", "true"] {
-            assert_eq!(glass_reflections(Some(OsStr::new(invalid))).unwrap_err(),
-                "PION_NATIVE_GLASS_REFLECTIONS must be 0 or 1");
+        for name in [GLASS_REFLECTIONS_ENV, UI_LIGHTS_ENV] {
+            assert!(!lighting_switch(name, None).unwrap());
+            assert!(!lighting_switch(name, Some(OsStr::new("0"))).unwrap());
+            assert!(lighting_switch(name, Some(OsStr::new("1"))).unwrap());
+            for invalid in ["", "2", "01", " 1", "true"] {
+                assert_eq!(lighting_switch(name, Some(OsStr::new(invalid))).unwrap_err(),
+                    format!("{name} must be 0 or 1"));
+            }
         }
     }
 

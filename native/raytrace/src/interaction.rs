@@ -54,7 +54,7 @@ impl Interaction {
     }
 }
 
-/// Same fixed orthographic projection as lens_optics.wgsl, applied to logical UV.
+/// Same fixed orthographic projection as lens_screen.wgsl, applied to logical UV.
 pub fn world_from_uv(uv: [f32; 2], aspect: f32) -> Option<[f32; 2]> {
     if !uv.iter().all(|v| v.is_finite()) || !aspect.is_finite() || aspect <= 0.0 { return None; }
     let point = [(uv[0]-1.0)*aspect+0.8, 0.5-uv[1]];

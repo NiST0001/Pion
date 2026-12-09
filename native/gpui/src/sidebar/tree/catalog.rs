@@ -6,7 +6,9 @@ use pion_ui::animation::Disclosure;
 
 use crate::project_catalog::{CatalogBranch, ProjectCatalog};
 
-use super::{DisplayRow, NodeKey, Row, Session, SessionFacts, SessionKey, SidebarOrganizerProjection, Tree};
+use super::{DisplayRow, NodeKey, Session, SessionFacts, SessionKey, SidebarOrganizerProjection, Tree};
+#[cfg(test)]
+use super::Row;
 
 struct CatalogRoot {
     cwd: Rc<str>,

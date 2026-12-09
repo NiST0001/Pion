@@ -544,7 +544,7 @@ fn topbar_local_crop_full_height_preserves_the_composer_and_popup_slots() {
 #[test]
 #[ignore = "explicit headless readback on a hardware Vulkan GPU"]
 fn topbar_ink_never_changes_lower_frost_pixels() {
-    topbar_frost_pixels(RenderOptions { reflection_quality: ReflectionQuality::Coarse, ..Default::default() });
+    topbar_frost_pixels(RenderOptions::default());
 }
 
 #[test]
@@ -653,7 +653,7 @@ fn foreground_replay_pixels_with_reflections() { check_foreground_replay(true); 
 
 fn check_foreground_replay(glass_reflections: bool) {
     let (_, mut r, errors) = tests::lens_hardware_fixture_with_options(DISPLAY,
-        RenderOptions { glass_reflections, reflection_quality: ReflectionQuality::Coarse, ..Default::default() });
+        RenderOptions { glass_reflections, ..Default::default() });
     r.resize(SIZE.0, SIZE.1).unwrap();
     r.set_svg_dot_background(1, 1, &[41, 63, 87, 255], DotAnimation::Dawn).unwrap();
     r.set_oneiron_ui(true).unwrap();

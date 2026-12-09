@@ -103,7 +103,7 @@ export async function checkSdkPatch(path) {
   await executable(binary, `#!/bin/sh
 pwd -P > '${cwdRecord}'
 printf '%s\\n' "\${HOME-}" "\${XDG_CONFIG_HOME-}" "\${XDG_DATA_HOME-}" "\${XDG_CACHE_HOME-}" > '${envRecord}'
-printf '%s\\n' "\${OPENAI_API_KEY+x}" "\${CUSTOM_PROVIDER_TOKEN+x}" "\${HTTPS_PROXY+x}" "\${http_proxy+x}" "\${WAYLAND_DISPLAY+x}" "\${DISPLAY+x}" "\${DBUS_SESSION_BUS_ADDRESS+x}" "\${PION_NATIVE_GLASS_REFLECTIONS-}" "\${PION_NATIVE_GLASS_QUALITY-unset}" > '${inheritedRecord}'
+printf '%s\\n' "\${OPENAI_API_KEY+x}" "\${CUSTOM_PROVIDER_TOKEN+x}" "\${HTTPS_PROXY+x}" "\${http_proxy+x}" "\${WAYLAND_DISPLAY+x}" "\${DISPLAY+x}" "\${DBUS_SESSION_BUS_ADDRESS+x}" "\${PION_NATIVE_UI_LIGHTS-unset}" "\${PION_NATIVE_GLASS_REFLECTIONS-unset}" "\${PION_NATIVE_GLASS_QUALITY-unset}" > '${inheritedRecord}'
 printf '%s\\n' "$@" > '${record}'
 for arg in "$@"; do
   case "$arg" in
@@ -818,19 +818,19 @@ linuxTest('interactive launch inherits providers, proxies and desktop environmen
     const app = await recordingLauncher(root, root, { overrides: {
       OPENAI_API_KEY: 'fixture-only', CUSTOM_PROVIDER_TOKEN: 'fixture-only',
       HTTPS_PROXY: 'http://fixture.invalid', http_proxy: 'http://fixture.invalid',
-      VITE_FAKE_SECRET: 'fixture-only', PION_NATIVE_GLASS_REFLECTIONS: '1', PION_NATIVE_GLASS_QUALITY: 'full',
+      VITE_FAKE_SECRET: 'fixture-only', PION_NATIVE_UI_LIGHTS: '0', PION_NATIVE_GLASS_REFLECTIONS: '1', PION_NATIVE_GLASS_QUALITY: 'full',
       WAYLAND_DISPLAY: 'wayland-fixture', DISPLAY: ':42', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/fixture/bus'
     } })
     await stubBundler(root)
     const manual = workspace('/explicit/sidecar.mjs', '/isolated/profile', '/isolated/sdk', '/explicit/runtime.mjs')
     for (const args of [[], ['--interactive', ...manual]]) {
       await app.launch(...args)
-      assert.equal(await readFile(app.inheritedRecord, 'utf8'), 'x\nx\nx\nx\nx\nx\nx\n1\nfull\n')
+      assert.equal(await readFile(app.inheritedRecord, 'utf8'), 'x\nx\nx\nx\nx\nx\nx\n0\n1\nfull\n')
     }
     for (const args of [['--diagnostics'], ['--probe-only'], manual]) {
       await app.launch(...args)
-      const reflections = args[0] === '--probe-only' ? '' : '1'
-      assert.equal(await readFile(app.inheritedRecord, 'utf8'), `\n\n\n\nx\n\n\n${reflections}\nunset\n`)
+      const lighting = args[0] === '--probe-only' ? 'unset\nunset' : '0\n1'
+      assert.equal(await readFile(app.inheritedRecord, 'utf8'), `\n\n\n\nx\n\n\n${lighting}\nunset\n`)
     }
   } finally { await rm(root, { recursive: true, force: true }) }
 })

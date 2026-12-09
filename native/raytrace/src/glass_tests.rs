@@ -25,29 +25,36 @@ fn rounded_projection_agrees_with_the_swept_field() {
 
 #[test]
 fn lens_uses_distinct_registered_surfaces_and_protects_reflection_and_core() {
-    let optics = include_str!("shaders/lens_optics.wgsl");
+    let optics = include_str!("shaders/lens_screen.wgsl");
     let resolve = include_str!("shaders/resolve.wgsl");
-    assert!(optics.contains("vec4u(lens_input.x, ui_material.indices.x, ui_style.indices.xy)"));
+    assert!(optics.contains("vec4u(lens_source.base.x, ui_material.indices.x, ui_style.indices.xy)"));
     assert!(include_str!("shaders/lens_geometry.wgsl").contains("p.data.w == 3000u + slot"));
     assert!(optics.contains("if (!lens_registered(p, slot)) { continue; }"));
-    assert!(optics.contains("if (z > nearest_z)"));
-    assert!(optics.contains("guide = vec4f(front.normal.xy, LENS_CAMERA_Z - z, f32(id))"));
+    assert!(optics.contains("z > hit.z"));
+    assert!(optics.contains("guide = vec4f(center.face.normal.xy, LENS_CAMERA_Z - center.z, f32(center.owner))"));
     assert!(optics.contains("transmitted + reflected"));
-    assert!(optics.contains("var reflection = lens_hdr(reflected)"));
-    assert!(optics.contains("textureStore(out_reflection, pixel, reflection)"));
+    assert!(optics.contains("textureStore(out_reflection, q, vec4f(screen_hdr(reflected), reflection_alpha))"));
     assert!(resolve.contains("reflected*max(u.look.x,0.0)+front.exposed"));
 }
 
 #[test]
 fn lens_samples_original_media_and_adds_the_finite_light_core_separately() {
-    let optics = include_str!("shaders/lens_optics.wgsl");
+    let optics = include_str!("shaders/lens_background.wgsl");
     let (optical_module, display_module) = crate::renderer::material_shader_sources();
     let media = include_str!("shaders/media_sample.wgsl");
     assert!(optics.contains("if (lens_input.w != 0u) { return media_sample_position(p); }"));
     assert!(media.contains("max(view.x / source.x, view.y / source.y)"));
+    let (mapping, after_a) = media.split_once("let a = textureLoad(raster_background, base, 0);").unwrap();
+    assert!(mapping.contains("let fraction = fract(bounded);"));
+    let fractional = after_a.trim_start().strip_prefix("if (all(fraction == vec2f(0.0))) {\n        return a.rgb * a.a;\n    }").unwrap();
     assert_eq!(media.matches("textureLoad(raster_background,").count(), 4);
-    assert!(media.contains("return color.rgb * color.a;"));
-    assert!(optical_module.contains("lens_regular_coverage("));
+    assert_eq!(fractional.matches("textureLoad(raster_background,").count(), 3);
+    for (texel, offset) in [("b", "1, 0"), ("c", "0, 1"), ("d", "1, 1")] {
+        assert!(fractional.contains(&format!("let {texel} = textureLoad(raster_background, min(base + vec2i({offset}), hi), 0);")));
+    }
+    assert!(fractional.contains("let color = mix(mix(a, b, fraction.x), mix(c, d, fraction.x), fraction.y);"));
+    assert!(fractional.contains("return color.rgb * color.a;"));
+    assert!(optical_module.contains("screen_frost_four("));
     assert!(!optical_module.contains("fn lens_core("));
     assert!(display_module.contains("fn lens_core("));
     assert!(!display_module.contains("fn lens_direct("));

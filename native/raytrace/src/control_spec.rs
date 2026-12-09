@@ -26,7 +26,18 @@ pub(crate) fn slider_range(control: Control) -> Option<ValueRange> {
     Some(ValueRange { min, max, step })
 }
 
-/// Authored values use inclusive bounds; the step is only for panel interaction.
+/// Authored values use inclusive bounds.
 pub(crate) fn accepts_continuous(control: Control, value: f32) -> bool {
     slider_range(control).is_some_and(|range| (range.min..=range.max).contains(&value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authored_values_preserve_non_step_values() {
+        assert!(accepts_continuous(Control::AaThreshold, 0.0625));
+        assert!(!accepts_continuous(Control::AaThreshold, f32::NAN));
+    }
 }

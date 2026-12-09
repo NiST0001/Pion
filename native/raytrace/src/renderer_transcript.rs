@@ -62,7 +62,7 @@ pub(super) type TranscriptPaint<'a> = (ReplayCrops, Paint<'a>);
 // Bit mask in glass_optics.w. Lower and Topbar match LensSourceBand and
 // frost_seed. A lone band occupies layer 0; if both need Frost, Topbar is at 1.
 #[repr(u32)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ReplayFrost { None = 0, Lower = 1, Topbar = 2, Both = 3 }
 
 impl ReplayFrost {
@@ -89,8 +89,19 @@ pub(super) struct TranscriptFrame {
     crop: wgpu::Texture,
     frost: Option<lens::FrostFrame>,
     lights: wgpu::Buffer,
-    cache: Option<wgpu::Buffer>,
-    pub(super) optics: wgpu::BindGroup,
+    optics: Option<wgpu::BindGroup>,
+}
+
+impl TranscriptFrame {
+    /// The new lens recipe or lamp table needs a fresh binding. Retain the
+    /// crop and Frost allocations; encode still paints and seeds them afresh.
+    pub(super) fn invalidate_optics(&mut self) {
+        self.optics = None;
+    }
+
+    pub(super) fn optical_binding(&self) -> &wgpu::BindGroup {
+        self.optics.as_ref().expect("encoded replay optics")
+    }
 }
 
 #[cfg(test)]
@@ -208,7 +219,7 @@ impl Renderer {
             else { self.last_foreground_id() == Some(foreground_id) };
         if !owns_source { return false; }
         let Some(size) = self.native_replay_size() else { return false; };
-        let frost = ReplayFrost::for_bands(self.transcript_needs_owner_frost(foreground_id), false);
+        let frost = self.replay_frost_for(true, false, foreground_id);
         self.replay_clear_of_topbar(foreground_id, None, size)
             && rect.is_none_or(|rect| local_rect(rect, size) && self.replay_clear_of_topbar(foreground_id, Some(rect), size))
             && self.admits_replay_bytes(crop_bytes, frost, size)
@@ -227,9 +238,13 @@ impl Renderer {
         self.element_values(3003).background_blur > 0.0
     }
 
+    fn replay_frost_for(&self, lower: bool, topbar: bool, owner: u32) -> ReplayFrost {
+        ReplayFrost::for_bands(lower && self.transcript_needs_owner_frost(owner),
+            topbar && self.topbar_transcript_frost())
+    }
+
     pub(super) fn replay_frost(&self, crops: ReplayCrops, owner: u32) -> ReplayFrost {
-        ReplayFrost::for_bands(crops.lower[2] != 0 && self.transcript_needs_owner_frost(owner),
-            crops.topbar[2] != 0 && self.topbar_transcript_frost())
+        self.replay_frost_for(crops.lower[2] != 0, crops.topbar[2] != 0, owner)
     }
 
     /// Recheck exact native rects, the shared crop atlas footprint and the
@@ -321,9 +336,9 @@ impl Optics {
         let [width, height] = atlas.size;
         let size = (width, height);
         let wallpaper = &frame.background_view;
-        let cache = frame.lamps.buffer();
-        if frame.transcript.as_ref().is_none_or(|s| (s.crop.width(), s.crop.height()) != size || s.lights != self.ui_lights_buffer
-            || s.cache.as_ref() != cache || s.frost.as_ref().map_or(0, lens::FrostFrame::layers) != layers) {
+        if frame.transcript.as_ref().is_none_or(|s| s.optics.is_none()
+            || (s.crop.width(), s.crop.height()) != size || s.lights != self.ui_lights_buffer
+            || s.frost.as_ref().map_or(0, lens::FrostFrame::layers) != layers) {
             let old = frame.transcript.take();
             let (crop, reuse) = match old {
                 Some(s) if (s.crop.width(), s.crop.height()) == size => (s.crop, s.frost),
@@ -343,8 +358,8 @@ impl Optics {
             let group = self.pipelines.lens.optical_group_with_composer(device, &self.uniform, &self.buffers,
                 wallpaper, hdr, &frame.reflected_view, &frame.guide_view,
                 &self.lens_input_uniform, &self.ui_material_buffer, &self.ui_lights_buffer, &self.ui_style_buffer,
-                &frame.frost, &source, frost.as_ref().unwrap_or(&frame.frost), cache);
-            frame.transcript = Some(TranscriptFrame { crop, frost, lights: self.ui_lights_buffer.clone(), cache: cache.cloned(), optics: group });
+                &frame.frost, &source, frost.as_ref().unwrap_or(&frame.frost));
+            frame.transcript = Some(TranscriptFrame { crop, frost, lights: self.ui_lights_buffer.clone(), optics: Some(group) });
         }
         let source = frame.transcript.as_ref().unwrap();
         fn at(texture: &wgpu::Texture, origin: wgpu::Origin3d) -> wgpu::TexelCopyTextureInfo<'_> {

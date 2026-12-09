@@ -16,6 +16,7 @@ mod history_bottom_style;
 mod oneiron_home;
 pub(crate) mod project_picker;
 mod replay_layout;
+mod reflection_task;
 mod root_render;
 mod shutdown;
 mod startup;
@@ -102,31 +103,69 @@ struct GraphicsState {
     clock: MotionClock,
     preferences: Preferences,
     options: RenderOptions,
+    lights_need_prepaint: bool,
     panel: Panel,
     ui_store: Store,
     ui_store_ready: bool,
     ui_save_error: Option<String>,
+    panel_edit_notice: Option<&'static str>,
     drag_snapshot: Option<SettingsSnapshot>,
+    pending_reflections: Option<reflection_task::Pending>,
+    reflection_task: Option<gpui::Task<()>>,
 }
 impl GraphicsState {
-    fn apply(&mut self, edit: Option<PanelEdit>) {
-        if self.closing { return; }
-        let Some(edit) = edit else { return; };
+    fn apply(&mut self, edit: Option<PanelEdit>) -> bool {
+        if self.closing || self.error.is_some() { return false; }
+        let Some(edit) = edit else { return false; };
+        if let Some(error) = self.observe_startup_error() {
+            self.fail(error);
+            return false;
+        }
+        self.panel_edit_notice = None;
+        match self.defer_reflection_edit(edit) {
+            Ok(true) => return false,
+            Ok(false) => {}
+            Err(error) => { self.fail(error); return false; }
+        }
         self.settle_clock();
+        if self.error.is_some() { return false; }
         if edit.control == Control::Paused {
             self.paused = edit.value > 0.5;
         }
         if edit.control == Control::Defaults && self.renderer.as_ref().is_some_and(|r| r.selected_target() == 0) { self.paused = false; }
         if let Some(renderer) = &mut self.renderer {
-            if let Err(error) = renderer.apply_panel_edit(edit) { self.fail(error); }
+            let result = renderer.apply_panel_edit(edit);
+            self.sync_render_options();
+            // Check the shared device's error owner before callers can save the edit.
+            if let Some(error) = result.err().or_else(|| self.observe_startup_error()) { self.fail(error); }
         }
         self.settle_clock();
+        self.error.is_none()
+    }
+    fn sync_render_options(&mut self) {
+        let Some(renderer) = &self.renderer else { return; };
+        let previous = std::mem::replace(&mut self.options, renderer.render_options());
+        let lights_changed = previous.ui_lights != self.options.ui_lights;
+        let lighting_changed = lights_changed || previous.glass_reflections != self.options.glass_reflections;
+        if lighting_changed {
+            self.underlay = AcceptedUnderlay::default();
+        }
+        if lighting_changed { self.layout_inputs.retire_lighting(); }
+        if lights_changed && !self.preferences.forced_colors {
+            self.lights_need_prepaint = true;
+            self.topbar.borrow_mut().lights.clear();
+            self.sidebar.borrow_mut().lights.clear();
+            let mut chat = self.chat_frame.borrow_mut();
+            chat.status_lights.clear();
+            chat.history_mark_lights.clear();
+            self.dock_close_lights = Default::default();
+        }
     }
     fn snapshot(&self) -> Option<SettingsSnapshot> {
         self.renderer.as_ref().map(|renderer| renderer.settings_snapshot(self.paused))
     }
     fn save_confirmed(&mut self) {
-        if !self.ui_store_ready || self.ui_store.disabled() || self.error.is_some() { return; }
+        if !self.ui_store_ready || self.ui_store.disabled() || self.error.is_some() || self.drag_snapshot.is_some() { return; }
         if let Some(snapshot) = self.snapshot() {
             match self.ui_store.save(&snapshot) {
                 Ok(()) => self.ui_save_error = None,
@@ -134,14 +173,39 @@ impl GraphicsState {
             }
         }
     }
+    fn finish_panel_drag(&mut self, committed: bool) {
+        let Some(before) = self.drag_snapshot.take() else { return; };
+        let changed = self.snapshot().as_ref() != Some(&before);
+        if !committed && changed && !self.closing && self.error.is_none() {
+            // Restore the original sparse snapshot on cancelled gestures.
+            if let Some(error) = self.observe_startup_error() { self.fail(error); }
+            else {
+                self.settle_clock();
+                if self.error.is_none() {
+                    self.paused = before.globals.iter().any(|edit| edit.control == Control::Paused && edit.value > 0.5);
+                    if let Some(renderer) = &mut self.renderer {
+                        let result = renderer.restore_settings(&before);
+                        self.sync_render_options();
+                        if let Some(error) = result.err().or_else(|| self.observe_startup_error()) { self.fail(error); }
+                    }
+                    self.settle_clock();
+                }
+            }
+        }
+        if committed && (changed || self.ui_save_error.is_some()) { self.save_confirmed(); }
+        self.finish_reflections();
+    }
     fn cancel_panel(&mut self) {
-        let edit = self.panel.cancel_drag(); self.apply(edit);
-        self.drag_snapshot = None;
+        let _ = self.panel.cancel_drag();
+        self.finish_panel_drag(false);
         self.scroll_last = None;
     }
     fn fail(&mut self, error: String) {
         self.content_glass.borrow_mut().retire();
-        if self.error.is_none() { eprintln!("[pion-native] graphics stopped: {error}"); self.error = Some(error); }
+        if self.error.is_none() {
+            eprintln!("[pion-native] graphics stopped: {error}"); self.error = Some(error);
+            self.cancel_panel();
+        }
     }
 }
 
@@ -197,6 +261,10 @@ fn is_chat_mode_chord(stroke: &gpui::Keystroke) -> bool {
 
 fn is_chat_mode_press(event: &KeyDownEvent) -> bool {
     !event.is_held && !event.prefer_character_input && is_chat_mode_chord(&event.keystroke)
+}
+
+fn is_held_panel_activation(event: &KeyDownEvent) -> bool {
+    event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space")
 }
 
 fn init_workspace_keys(cx: &mut App) {
@@ -1053,6 +1121,10 @@ impl RootView {
             return;
         }
         cx.stop_propagation();
+        if is_held_panel_activation(event) {
+            window.prevent_default();
+            return;
+        }
         if mods.control || mods.alt || mods.platform || mods.function { return; }
         if key == "escape" {
             if event.is_held { return; }
@@ -1070,13 +1142,13 @@ impl RootView {
             "enter" | "space" => PanelKey::Activate, _ => return,
         };
         if key == "tab" { g.cancel_panel(); }
-        if let Some(renderer) = &g.renderer {
-            let values = renderer.panel_values(g.paused); let size = g.logical_size;
+        if let Some(values) = g.f12_values() {
+            let size = g.logical_size;
             let before = g.snapshot();
             let edit = g.panel.key(action, mods.shift, &values, size);
             let persist = edit.is_some_and(|e| e.control != Control::Target);
-            g.apply(edit);
-            if persist && (before != g.snapshot() || g.ui_save_error.is_some()) { g.save_confirmed(); }
+            if g.drag_snapshot.is_some() && !g.panel.is_dragging() { g.finish_panel_drag(false); }
+            else if g.apply(edit) && persist && (before != g.snapshot() || g.ui_save_error.is_some()) { g.save_confirmed(); }
         }
         cx.notify();
     }
@@ -1100,15 +1172,18 @@ impl RootView {
         }
         cx.stop_propagation();
         if event.button == MouseButton::Right { g.cancel_panel(); }
-        else if event.button == MouseButton::Left && !g.panel.is_dragging() {
-            if let Some(renderer) = &g.renderer {
-                let values = renderer.panel_values(g.paused); let size = g.logical_size;
+        else if event.button == MouseButton::Left && !g.panel.is_dragging() && !g.closing && g.error.is_none() {
+            if let Some(values) = g.f12_values() {
+                let size = g.logical_size;
                 let before = g.snapshot();
                 let (_, edit) = g.panel.pointer_down(position(event.position), size, &values);
-                let persist = edit.is_some_and(|e| e.control != Control::Target);
-                g.apply(edit);
-                if g.panel.is_dragging() { g.drag_snapshot = before; }
-                else if persist && (before != g.snapshot() || g.ui_save_error.is_some()) { g.save_confirmed(); }
+                if g.panel.is_dragging() {
+                    g.drag_snapshot = before;
+                    g.apply(edit);
+                } else {
+                    let persist = edit.is_some_and(|e| e.control != Control::Target);
+                    if g.apply(edit) && persist && (before != g.snapshot() || g.ui_save_error.is_some()) { g.save_confirmed(); }
+                }
             }
         }
         cx.notify();
@@ -1118,18 +1193,19 @@ impl RootView {
         if !g.panel.is_open() { return; }
         cx.stop_propagation();
         if event.button == MouseButton::Left {
-            let size = g.logical_size; let edit = g.panel.pointer_up(position(event.position), size); g.apply(edit);
-            if let Some(before) = g.drag_snapshot.take() {
-                if Some(before) != g.snapshot() || g.ui_save_error.is_some() { g.save_confirmed(); }
-            }
+            let size = g.logical_size;
+            let edit = g.panel.pointer_up(position(event.position), size);
+            let committed = g.apply(edit);
+            g.finish_panel_drag(committed);
         }
         cx.notify();
     }
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let mut g = self.graphics.borrow_mut();
         if g.panel.is_dragging() {
-            let size = g.logical_size; let edit = g.panel.pointer_move(position(event.position), size); g.apply(edit);
-            if !g.panel.is_dragging() { g.drag_snapshot = None; }
+            let size = g.logical_size; let edit = g.panel.pointer_move(position(event.position), size);
+            if g.panel.is_dragging() { g.apply(edit); }
+            else { g.finish_panel_drag(false); }
             cx.notify();
         }
     }
@@ -1207,13 +1283,15 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
         Ok(settings) => (settings, None),
         Err(error) => (WallpaperSettings::default(), Some(format!("背景配置读取失败，原配置保留：{error}"))),
     };
+    let panel = Panel::default();
     let graphics = Rc::new(RefCell::new(GraphicsState {
         status_animating: false, static_wallpaper, underlay: AcceptedUnderlay::default(), layout_inputs: LayoutInputs::default(),
         renderer: None, gpu_watch: None, gpu_paused: None, window: None, background, wallpaper_settings, oneiron, pending_wallpaper: None, svg: None, svg_task_running: false, video, pending_video: None, video_has_frame: false, video_frame_reports: 0, tick_pending: false, gpu_errors: None, gpu_device: None, gpu_identity_changed: false, registration_error: None, error_generation: 0, error: None, format: None,
         bounds: bounds.clone(), chat_frame: chat_frame.clone(), content_glass: Default::default(), divider_glass: Default::default(),
         dock_close_lights: Default::default(), project_glass: OverlayGlass::default(), media_glass: OverlayGlass::default(), history_bottom_glass: Default::default(), selected_session_glass: Default::default(), session_card_glass: Default::default(), session_menu_glass: Default::default(), composer_hidden: false, page_animating: false, attachment: attachment.clone(), picker: picker.clone(), sidebar: sidebar_state.clone(), sidebar_glass: Default::default(), topbar: topbar_state.clone(), logical_size: (1280, 800), scale: 1.0, active: true, paused: false,
         closing: false, finished: false, reported_frame: false, startup_probe, started: Instant::now(), scroll_last: None, clock: MotionClock::default(), preferences, options,
-        panel: Panel::default(), ui_store, ui_store_ready: false, ui_save_error: None, drag_snapshot: None,
+        lights_need_prepaint: false, panel, ui_store, ui_store_ready: false, ui_save_error: None, panel_edit_notice: None, drag_snapshot: None,
+        pending_reflections: None, reflection_task: None,
     }));
     let state = graphics.clone();
     let registration = Rc::new(RefCell::new(None)); let app_registration = registration.clone();
@@ -1989,6 +2067,21 @@ mod tests {
             // calloop resets its stop flag when run starts; quit on its first turn.
             cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
         });
+    }
+
+    #[test]
+    fn panel_consumes_activation_repeats_but_leaves_arrow_repeats() {
+        for (key, consume_repeat) in [("enter", true), ("space", true), ("left", false),
+            ("right", false), ("up", false), ("down", false)] {
+            let mut event = KeyDownEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            assert!(!is_held_panel_activation(&event), "fresh {key}");
+            event.is_held = true;
+            assert_eq!(is_held_panel_activation(&event), consume_repeat, "held {key}");
+        }
     }
 
     #[test]

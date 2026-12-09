@@ -132,6 +132,7 @@ pub struct SidebarView {
     session_marks_blocked: bool,
     top_inset: f32,
     oneiron: bool,
+    ui_lights: bool,
     mounted: bool,
     focus: FocusHandle,
     bot_chat: bool,
@@ -161,7 +162,7 @@ impl SidebarView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, shared: SidebarState, forced_colors: bool) -> Self {
         Self { shared, tree: Tree::demo(), backend_favorites: Default::default(), project: project::ProjectNavigation::new(window, cx, forced_colors),
             session_fades: Default::default(), hover_last: None, fold_last: None,
-            session_marks_blocked: false, top_inset: 0., oneiron: false,
+            session_marks_blocked: false, top_inset: 0., oneiron: false, ui_lights: true,
             mounted: true, focus: cx.focus_handle(), bot_chat: true,
             session_scroll: SmoothScrollHandle::new(ScrollHandle::new()),
             row_menu: None, row_press: None,
@@ -308,6 +309,19 @@ impl SidebarView {
         if (self.oneiron, self.top_inset) == (oneiron, top_inset) { return; }
         self.oneiron = oneiron;
         self.top_inset = top_inset;
+        cx.notify();
+    }
+
+    pub(super) fn set_ui_lights_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.ui_lights == enabled { return; }
+        self.ui_lights = enabled;
+        if !enabled {
+            self.session_fades.retire_corner_lights();
+            let mut shared = self.shared.borrow_mut();
+            shared.lights.clear();
+            // The same tick also serves the group wash and legacy media marks.
+            shared.session_hover_tick &= self.session_fades.moving();
+        }
         cx.notify();
     }
 

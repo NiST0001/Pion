@@ -1,0 +1,239 @@
+// Small opt-in screen-glass integration matrix. Mount as a CHILD module of
+// renderer::tests::lens_preview to reuse its private Probe/readback owners:
+// `mod screen_glass { include!("lens_screen_gpu_tests.rs"); }`
+// This file deliberately leaves the physical reference matrix untouched.
+use super::{edit, lane, media_at, readback, Frame, Probe, FORMAT};
+use crate::{
+    glass_surface::GlassSurface,
+    panel::{Control, PanelDraw, PanelEdit},
+    renderer::{RenderOptions, Renderer, tests::{finish_hardware_fixture, lens_hardware_fixture_with_options}},
+    ui_material::{UiLight, UiLightShape},
+};
+
+const WIDTH: u32 = 97;
+const HEIGHT: u32 = 65;
+const VIEWPORT: [f32; 2] = [WIDTH as f32, HEIGHT as f32];
+fn at(x: u32, y: u32) -> usize { (y * WIDTH + x) as usize }
+fn slab(x: f32, y: f32, width: f32, height: f32) -> GlassSurface {
+    GlassSurface { x, y, width, height, corner_radius: 6.,
+        viewport_width: VIEWPORT[0], viewport_height: VIEWPORT[1] }
+}
+fn setup(r: &mut Renderer) {
+    r.resize(WIDTH, HEIGHT).unwrap();
+    r.set_oneiron_ui(true).unwrap();
+    r.set_glass_panels(None, None).unwrap();
+    r.set_glass_surface(slab(12., 19., 73., 39.)).unwrap();
+    r.set_ui_lights(&[]).unwrap();
+    for (control, value) in [
+        (Control::Glass, 1.), (Control::GlassBrightness, 1.),
+        (Control::Opacity, 0.), (Control::ReflectionStrength, 0.),
+        (Control::BackgroundBlur, 0.), (Control::GlassDispersion, 0.),
+        (Control::AntiAlias, 0.), (Control::Sharpen, 0.), (Control::Exposure, 0.),
+        (Control::EdgeWidth, 0.07),
+    ] { edit(r, control, value); }
+}
+fn finite(frame: &Frame) {
+    assert_eq!(frame.rgba.len(), (WIDTH * HEIGHT * 4) as usize);
+    for values in [&frame.hdr, &frame.reflected, &frame.guide] {
+        assert_eq!(values.len(), (WIDTH * HEIGHT) as usize);
+        assert!(values.iter().flatten().all(|v| v.is_finite()));
+    }
+}
+
+#[test]
+#[ignore = "explicit headless screen-glass readback on a hardware Vulkan GPU"]
+fn screen_glass_odd_media_zero_blur_frost_and_transparency() {
+    let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
+        RenderOptions { glass_reflections: false, ui_lights: false, ..Default::default() });
+    setup(&mut r);
+    let pixels = media_at(WIDTH, HEIGHT, |x, y| {
+        let gray = if (x / 2 + y / 2) % 2 == 0 { 32 } else { 224 };
+        [gray, gray, gray, 255]
+    });
+    r.update_media_background(1, 1, WIDTH, HEIGHT, &pixels).unwrap();
+    let probe = Probe::new(&r);
+    edit(&mut r, Control::Glass, 0.);
+    let bare = probe.draw(&mut r, "screen: glass disabled");
+    edit(&mut r, Control::Glass, 1.);
+    let clear = probe.draw(&mut r, "screen: clear plane");
+    finite(&clear);
+    assert_eq!(clear.guide[at(48, 38)][3].floor(), 3000.);
+    for y in 31..46 { for x in 30..67 {
+        let i = at(x, y);
+        for channel in 0..3 {
+            assert!((clear.hdr[i][channel] - bare.hdr[i][channel]).abs() < 0.01,
+                "zero-blur flat face changed media at {x},{y}, channel {channel}");
+        }
+    }}
+    // Air includes the final texel of the odd-sized dispatch.
+    for (x, y) in [(0, 0), (96, 0), (0, 64), (96, 64)] {
+        let i = at(x, y);
+        assert_eq!(clear.guide[i], [0.; 4]);
+        assert_eq!(&clear.rgba[4*i..4*i+4], &bare.rgba[4*i..4*i+4]);
+    }
+    edit(&mut r, Control::BackgroundBlur, 0.5);
+    let frosted = probe.draw(&mut r, "screen: fixed lightweight Frost");
+    finite(&frosted);
+    assert_eq!(clear.guide, frosted.guide);
+    let contrast = |f: &Frame| (32..44).flat_map(|y| (32..64).map(move |x| (x, y)))
+        .map(|(x, y)| (f.hdr[at(x, y)][0] - f.hdr[at(x+1, y)][0]).abs()).sum::<f32>();
+    assert!(contrast(&clear) > 1., "source contrast witness missing");
+    assert!(contrast(&frosted) < 0.95 * contrast(&clear), "Frost failed to soften the plane");
+    edit(&mut r, Control::BackgroundBlur, 0.);
+    assert_eq!(probe.draw(&mut r, "screen: zero blur restored").bytes, clear.bytes);
+
+    // Transparent source RGB is deliberately poisoned. Production media alpha
+    // handling must remove it before clear/Frost reads, including finite borders.
+    let transparent = |poison| media_at(WIDTH, HEIGHT, |x, y| {
+        if x < 4 || y < 3 || x > 92 || y > 61 || (x / 7 + y / 5) % 3 == 0 {
+            poison
+        } else { [72, 139, 201, 96] }
+    });
+    for (step, blur) in [0., 0.5].into_iter().enumerate() {
+        edit(&mut r, Control::BackgroundBlur, blur);
+        let sequence = 2 + 2 * step as u64;
+        r.update_media_background(1, sequence, WIDTH, HEIGHT, &transparent([255, 0, 0, 0])).unwrap();
+        let red = probe.draw(&mut r, "screen: transparent red poison");
+        r.update_media_background(1, sequence + 1, WIDTH, HEIGHT, &transparent([0, 0, 255, 0])).unwrap();
+        let blue = probe.draw(&mut r, "screen: transparent blue poison");
+        finite(&blue);
+        // The inherited clear-media contract interpolates straight RGBA,
+        // then premultiplies; mixed-alpha fractional edge samples can retain
+        // that interpolation. Exact flat texels and the premultiplied Frost
+        // pyramid must ignore RGB hidden behind zero alpha.
+        let mut compared = 0;
+        for i in 0..red.hdr.len() {
+            if red.hdr[i][3] == 2. && red.guide[i][..2] == [0., 0.] {
+                assert_eq!(red.hdr[i], blue.hdr[i], "transparent RGB on full plane {i}, blur={blur}");
+                compared += 1;
+            }
+        }
+        assert!(compared > 100, "full clear/Frost plane witness missing");
+        assert!(blue.hdr.iter().any(|p| p[2] > 0.01), "partial-alpha media disappeared");
+    }
+    finish_hardware_fixture(&r, &errors);
+}
+
+#[test]
+#[ignore = "explicit headless screen-glass readback on a hardware Vulkan GPU"]
+fn screen_glass_background_reflection_prepare_roundtrip_and_dispersion() {
+    let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
+        RenderOptions { glass_reflections: false, ui_lights: true, ..Default::default() });
+    setup(&mut r);
+    r.update_media_background(1, 1, WIDTH, HEIGHT, &media_at(WIDTH, HEIGHT, |x, y| {
+        let v = if (x / 2 + y / 3) % 2 == 0 { 24 } else { 232 };
+        [v, v, v, 255]
+    })).unwrap();
+    edit(&mut r, Control::ReflectionStrength, 0.8);
+    r.set_ui_lights(&[UiLight { id: 501, center: [27., 29.], viewport: VIEWPORT,
+        power: 1., color: [1., 0.3, 0.05],
+        shape: UiLightShape::Segment { end: [65., 29.], stroke: 3. } }]).unwrap();
+    let probe = Probe::new(&r);
+    let off = probe.draw(&mut r, "screen: reflection off");
+    assert!(off.reflected.iter().all(|p| p[..3] == [0.; 3]));
+    let job = r.prepare_reflections(true).unwrap().expect("cold on recipe must prepare");
+    let prepared = std::thread::spawn(move || job.run()).join().expect("reflection worker panicked").unwrap();
+    assert!(!r.render_options().glass_reflections, "worker changed renderer before adoption");
+    assert!(r.complete_reflections(prepared, true).unwrap());
+    assert!(r.render_options().glass_reflections);
+    let on = probe.draw(&mut r, "screen: approximate reflections on");
+    finite(&on);
+    assert_eq!(off.guide, on.guide);
+    assert!(on.reflected.iter().any(|p| p[0] + p[1] + p[2] > 0.001), "on recipe produced no reflection");
+    assert!(r.prepare_reflections(false).unwrap().is_none(), "warm off must use alternate cache");
+    r.apply_panel_edit(PanelEdit::scalar(Control::GlassReflections, 0.)).unwrap();
+    assert!(!r.render_options().glass_reflections);
+    assert_eq!(probe.draw(&mut r, "screen: cached off").bytes, off.bytes);
+
+    edit(&mut r, Control::GlassDispersion, 0.);
+    let mono = probe.draw(&mut r, "screen: achromatic");
+    edit(&mut r, Control::GlassDispersion, 1.);
+    let rgb = probe.draw(&mut r, "screen: positive dispersion");
+    finite(&rgb);
+    assert_eq!(mono.guide, rgb.guide);
+    assert_eq!(mono.reflected, rgb.reflected);
+    // Wide central face and air remain achromatic. Non-flat edge samples must
+    // actually move BOTH outer wavelengths; a no-op shader fails this witness.
+    for (x, y) in [(0, 0), (96, 64), (40, 36), (55, 39)] {
+        let i = at(x, y);
+        for c in 0..3 { assert!((mono.hdr[i][c] - rgb.hdr[i][c]).abs() < 0.001); }
+    }
+    let edge = |x: u32, y: u32| (12..85).contains(&x) && (19..58).contains(&y)
+        && (!(24..73).contains(&x) || !(29..48).contains(&y));
+    for channel in [0, 2] {
+        assert!((0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y))).any(|(x, y)| {
+            let i = at(x, y);
+            edge(x, y) && rgb.guide[i][3].floor() == 3000.
+                && (mono.hdr[i][channel] - rgb.hdr[i][channel]).abs() > 0.001
+        }), "non-flat screen dispersion missing in channel {channel}");
+    }
+    assert!(mono.hdr.iter().zip(&rgb.hdr).all(|(a, b)| (a[1]-b[1]).abs() < 0.001 && a[3] == b[3]));
+    finish_hardware_fixture(&r, &errors);
+}
+
+#[test]
+#[ignore = "explicit headless screen-glass readback on a hardware Vulkan GPU"]
+fn screen_glass_current_lower_topbar_source_and_owner_removal() {
+    let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
+        RenderOptions { glass_reflections: false, ui_lights: false, ..Default::default() });
+    setup(&mut r);
+    r.set_glass_panels(None, Some(slab(8., 0., 89., 14.))).unwrap();
+    // The production replay gate admits the same native wallpaper path as
+    // GPUI; explicit media retains its independent source contract.
+    r.set_dawn_procedural_background(619).unwrap();
+    let probe = Probe::new(&r);
+    let wall = probe.draw(&mut r, "screen: wall-only source");
+    let lower = [5, 19, 87, 43];
+    let topbar = [8, 0, 13, 18];
+    assert!(r.admits_topbar_transcript_source(topbar, Some((lower, 0))));
+    let mut calls = 0;
+    r.render_into_with_local_replays(false, &PanelDraw::default(), 1., false,
+        &probe.target, &probe.view, Some((lower, 0)), Some(topbar), |encoder, source| {
+            calls += 1;
+            // Synthetic ink is only the source paint. Production crop admission,
+            // atlas packing, lens source selection and guide removal stay active.
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("screen replay cyan ink"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: source, resolve_target: None, depth_slice: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.05, g: 0.8, b: 0.65, a: 1.,
+                    }), store: wgpu::StoreOp::Store },
+                })], ..Default::default()
+            });
+            Ok(())
+        }).unwrap();
+    assert_eq!(calls, 1);
+    assert!(r.had_transcript_source());
+    // Reuse the production fixture's exact-texture unpack + mapping helper;
+    // avoid another draw, which would intentionally retire the same-frame source.
+    let n = (WIDTH * HEIGHT) as usize;
+    let raw = readback(&r, 48*n, |encoder, dst| {
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&probe.unpack);
+            pass.set_bind_group(0, &probe.inputs, &[]);
+            pass.dispatch_workgroups(WIDTH.div_ceil(8), HEIGHT.div_ceil(8), 1);
+        }
+        encoder.copy_buffer_to_buffer(&probe.unpacked, 0, dst, 0, (48*n) as u64);
+    });
+    let pixel = |plane: usize, i: usize| -> [f32; 4] {
+        let offset = 16*(plane*n+i);
+        std::array::from_fn(|c| lane(&raw[offset..offset+16], c))
+    };
+    for ((x, y), owner) in [((48, 38), 3000.), ((14, 7), 3003.)] {
+        let i = at(x, y);
+        let guide = pixel(0, i);
+        let replay_owner = owner + if owner == 3003. { 0.5 } else { 0. };
+        assert_eq!(guide[3], replay_owner, "actual replay owner/removal coverage {x},{y}");
+        assert!(pixel(1, i)[1] > wall.hdr[i][1] + 0.1, "current replay ink missing for {owner}");
+    }
+    for (x, y) in [(40, 7), (96, 64), (2, 30)] {
+        let i = at(x, y);
+        assert_eq!(pixel(0, i), wall.guide[i], "crop leaked guide removal at {x},{y}");
+        assert_eq!(pixel(1, i), wall.hdr[i], "crop leaked cyan source at {x},{y}");
+    }
+    let retired = probe.draw(&mut r, "screen: replay retired");
+    assert_eq!(retired.bytes, wall.bytes, "same-frame replay left stale ink or owner");
+    finish_hardware_fixture(&r, &errors);
+}

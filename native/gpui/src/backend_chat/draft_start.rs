@@ -96,15 +96,6 @@ impl BackendChat {
             && self.admission.attempt.is_none() && matches!(self.draft_start(), Some(DraftStart::Retry | DraftStart::Unknown))
     }
 
-    pub(crate) fn retry_draft_start(&mut self) -> Result<(), &'static str> {
-        if !self.can_retry_draft_start() { return Err("draft start retry unavailable"); }
-        let scope = self.selected.clone().ok_or("missing draft selection")?;
-        if !self.selected_on_host() {
-            self.activate(Some((scope.route.clone(), scope.target)))?;
-        }
-        self.arm_draft_start(scope.route)
-    }
-
     fn arm_draft_start(&mut self, route: String) -> Result<(), &'static str> {
         self.error = None;
         self.draft_starts.insert(route, DraftStart::Armed(self.revision));
@@ -234,8 +225,8 @@ mod tests {
     }
 
     #[test]
-    fn draft_trust_read_failure_retires_start_until_explicit_retry() {
-        use crate::backend_chat::{history_load_tests::TestWire, OwnerEvent, Response};
+    fn draft_trust_read_failure_allows_explicit_send_after_gate_refresh() {
+        use crate::backend_chat::{history_load_tests::TestWire, ConversationMode, DraftReceipt, OwnerEvent, Response};
         let mut chat = BackendChat::new(Rc::new(RefCell::new(ReadOnlyOwner::new_interactive(1))), "/project".into()).unwrap();
         let wire = TestWire::default();
         chat.history_test_wire = Some(wire.clone());
@@ -261,18 +252,23 @@ mod tests {
         assert!(chat.pending.is_empty() && !chat.model_runtime_pending() && !chat.advance_draft_start());
         assert!(wire.borrow().is_empty());
 
-        chat.retry_draft_start().unwrap();
+        assert!(chat.gates_need_retry() && !chat.can_send());
+        chat.refresh_gates().unwrap();
         let (method, _, retry) = wire.borrow_mut().pop_front().unwrap();
         assert_eq!(method, Method::TrustGet);
-        assert!(chat.model_runtime_pending() && !chat.advance_draft_start());
         chat.handle_event(reply(method, retry, Ok(json!({"cwd":"/project","requiresTrust":false,"source":"not-required","decision":"trusted"}))));
-        assert!(chat.advance_draft_start());
-        let (method, params, _) = wire.borrow_mut().pop_front().unwrap();
-        assert_eq!((method, params), (Method::ConversationStart, json!({"target":scope.target.wire(scope.revision), "mode":"build"})));
-        assert!(chat.draft_start_pending() && chat.model_runtime_pending() && !chat.advance_draft_start());
-        assert!(wire.borrow().is_empty());
+        assert!(!chat.advance_draft_start() && wire.borrow().is_empty());
+        assert!(chat.can_send());
         assert_eq!(chat.selection(), Some(&scope));
         assert_eq!(chat.drafts.get(route), Some(&scope.target));
+
+        let draft = DraftReceipt { revision: 1, text: "keep this draft".into(), attachment_ids: vec![], reference_ids: vec![] };
+        let send = chat.send(route, draft.clone(), ConversationMode::Build).unwrap();
+        let (method, params, ticket) = wire.borrow_mut().pop_front().unwrap();
+        assert_eq!((method, ticket), (Method::ConversationSend, send));
+        assert_eq!(params, json!({"target":scope.target.wire(scope.revision), "message":draft.text, "mode":"build", "kind":"send"}));
+        assert_eq!(chat.admission.attempt.as_ref().unwrap().draft, draft);
+        assert!(!chat.draft_start_pending() && wire.borrow().is_empty());
     }
 
     #[test]

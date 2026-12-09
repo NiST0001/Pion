@@ -3,6 +3,10 @@ use super::*;
 use crate::{appearance::{self, SettingsSnapshot, UiOverrides, UI_TARGETS}, control_spec, panel::{Control, PanelEdit, PanelValues}, ui_material::UiLight};
 use std::borrow::Cow;
 
+fn admitted_ui_lights(enabled: bool, lights: &[UiLight]) -> &[UiLight] {
+    if enabled { lights } else { &[] }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct LightGain { power: f32, color: [f32; 3] }
 impl LightGain {
@@ -63,12 +67,50 @@ fn resolve_element_values(oneiron_ui: bool, id: u64, global: &PanelValues, overr
     values
 }
 
+fn is_render_option(control: Control) -> bool {
+    matches!(control, Control::UiLights | Control::GlassReflections)
+}
+
+pub(super) fn apply_render_switch(options: &mut RenderOptions, edit: PanelEdit) -> Result<bool, String> {
+    let flag = match edit.control {
+        Control::UiLights => &mut options.ui_lights,
+        Control::GlassReflections => &mut options.glass_reflections,
+        _ => return Ok(false),
+    };
+    validate_global(edit)?;
+    *flag = edit.value == 1.0;
+    Ok(true)
+}
+
+fn restore_global_options(mut options: RenderOptions, edits: &[PanelEdit]) -> Result<(RenderOptions, u64), String> {
+    let mut keys = std::collections::HashSet::new();
+    let mut authored = 0;
+    for &edit in edits {
+        if edit.inherit || !appearance::supported(0, edit.control) || !keys.insert(edit.control.key()) {
+            return Err("invalid global settings entry".into());
+        }
+        if !apply_render_switch(&mut options, edit)? {
+            validate_global(edit)?;
+        }
+        if is_render_option(edit.control) { authored |= edit.control.bit(); }
+    }
+    Ok((options, authored))
+}
+
+impl RenderOptions {
+    /// Apply saved switches before GPU allocation; missing keys keep launch defaults.
+    pub fn with_saved_render_options(self, settings: &SettingsSnapshot) -> Result<Self, String> {
+        restore_global_options(self, &settings.globals).map(|(options, _)| options)
+    }
+}
+
 fn global_settings_edits(values: &PanelValues) -> Vec<PanelEdit> {
     // The typed snapshot retains retired background values for legacy callers.
     // GPUI preserves their on-disk keys and values separately from live edits.
-    // A present v1 appearance key is authoritative, even at its old default.
+    // An explicit key is authoritative, even at its default or zero. Leave
+    // untouched options sparse, since an absent key follows this host's defaults.
     appearance::persistent_controls().iter().copied()
-        .filter(|&c| !c.has_theme_default() || values.has_override(c))
+        .filter(|&c| !(c.has_theme_default() || is_render_option(c)) || values.has_override(c))
         .map(|c| c.ramp_target().map_or_else(|| PanelEdit::scalar(c, values.get(c)), |r| PanelEdit::ramp(c, *values.ramps.get(r))))
         .collect()
 }
@@ -122,13 +164,16 @@ impl Renderer {
             instances: self.overrides.entries(),
         }
     }
+    /// The graph was seeded from saved render options; Defaults still follows the launch choice.
+    pub fn restore_startup_settings(&mut self, settings: &SettingsSnapshot, launch: RenderOptions) -> Result<(), String> {
+        launch.validate()?;
+        self.startup_options = launch;
+        self.restore_settings(settings)
+    }
+
     pub fn restore_settings(&mut self, settings: &SettingsSnapshot) -> Result<(),String> {
         let mut overrides = UiOverrides::default();
-        let mut keys = std::collections::HashSet::new();
-        for edit in &settings.globals {
-            if edit.inherit || !appearance::supported(0,edit.control) || !keys.insert(edit.control.key()) { return Err("invalid global settings entry".into()); }
-            validate_global(*edit)?;
-        }
+        let (options, option_mask) = restore_global_options(self.startup_options, &settings.globals)?;
         let mut targets = std::collections::HashSet::new();
         for (id, edits) in &settings.instances {
             if !targets.insert(*id) { return Err("duplicate instance settings".into()); }
@@ -138,12 +183,21 @@ impl Renderer {
                 overrides.set(*id,edit.control,edit.value)?;
             }
         }
-        let target = self.target_index; self.target_index = 0;
+        // Admit and commit the final recipe together, including when a saved
+        // reflection setting and Post mode both differ from startup.
+        self.set_live_options(options)?;
+        let target = std::mem::replace(&mut self.target_index, 0);
         self.overrides = overrides;
-        self.ui_light_gains = None;
-        self.apply_panel_edit(PanelEdit::scalar(Control::Defaults,0.0))?;
-        for edit in &settings.globals { self.apply_panel_edit(*edit)?; }
+        let restored: Result<(), String> = (|| {
+            self.reset_global_appearance()?;
+            self.global_appearance_mask |= option_mask;
+            for edit in settings.globals.iter().copied().filter(|e| !is_render_option(e.control)) {
+                self.apply_panel_edit(edit)?;
+            }
+            Ok(())
+        })();
         self.target_index = target;
+        restored?;
         self.sync_appearances()
     }
     pub(super) fn apply_instance_edit(&mut self, edit: PanelEdit) -> Result<bool,String> {
@@ -204,7 +258,7 @@ impl Renderer {
             if is_coating_control(c) {
                 self.display_dirty = true;
             } else if matches!(c, Control::BackgroundBlur | Control::GlassBrightness | Control::GlassDispersion) {
-                // Recompute optical output, not the cached GGX lamp sums.
+                // Recompute the current optical output for changed transmission inputs.
                 if let Some(optics) = &mut self.optics { optics.frame.lens_valid = false; }
             } else if is_lamp_control(c) {
                 self.ui_light_gains = None;
@@ -235,7 +289,9 @@ impl Renderer {
         self.set_ui_materials(raw)?;
         self.reapply_ui_lights()
     }
-    pub fn set_ui_materials(&mut self, snapshot: crate::ui_material::UiMaterialSnapshot) -> Result<(),String> {
+    pub fn set_ui_materials(&mut self, mut snapshot: crate::ui_material::UiMaterialSnapshot) -> Result<(),String> {
+        // The attachment Cross is stored separately from the ordered lamp list.
+        if !self.options.ui_lights { snapshot.emission = None; }
         snapshot.validate()?;
         let mut effective = snapshot;
         if let Some(emission) = &mut effective.emission { emission.power *= self.element_values(3001).ui_brightness; }
@@ -248,8 +304,10 @@ impl Renderer {
         self.ui_material_input = snapshot;
         Ok(())
     }
-    /// Validate and replace the layout-owned lamps atomically, preserving source order.
+    /// Validate and replace the admitted layout-owned lamps, preserving source order.
     pub fn set_ui_lights(&mut self, lights: &[UiLight]) -> Result<bool,String> {
+        // Store only admitted lamps so F12 reapply also uses the empty list when disabled.
+        let lights = admitted_ui_lights(self.options.ui_lights, lights);
         if self.ui_light_gains.is_some() && lights == self.ui_lights_input {
             self.check_error()?;
             return Ok(false);
@@ -284,13 +342,13 @@ fn is_coating_control(control: Control) -> bool {
     matches!(control, Control::GlassRed | Control::GlassGreen | Control::GlassBlue | Control::Opacity)
 }
 
-fn validate_global(edit: PanelEdit) -> Result<(),String> {
+pub(super) fn validate_global(edit: PanelEdit) -> Result<(),String> {
     use Control::*;
     if edit.control.ramp_target().is_some() { return if edit.ramp.is_some_and(|r|r.validate()) {Ok(())} else {Err("invalid saved ramp".into())}; }
-    if edit.ramp.is_some() || !edit.value.is_finite() { return Err("invalid saved scalar".into()); }
+    if edit.inherit || edit.ramp.is_some() || !edit.value.is_finite() { return Err("invalid scalar setting".into()); }
     let x=edit.value;
     let valid = match edit.control {
-        Paused|AntiAlias|Glass => x==0.0||x==1.0,
+        Paused|AntiAlias|Glass|UiLights|GlassReflections => x==0.0||x==1.0,
         CurveBrightness => (0.0..=4.0).contains(&x),
         CurveWidth|ParticleSize => (0.25..=4.0).contains(&x),
         CurveSaturation|ParticleSaturation => (0.0..=2.0).contains(&x),
@@ -509,6 +567,46 @@ mod tests {
                 assert_eq!(global, unrelated);
             }
         }
+    }
+
+    #[test]
+    fn render_switches_restore_independently_and_preserve_explicit_zero() {
+        use Control::*;
+        let standalone = RenderOptions::default();
+        let gpui = RenderOptions { render_scale: 0.75, ui_lights: false, glass_reflections: false };
+        for startup in [standalone, gpui] {
+            let exposure = PanelEdit::scalar(Exposure, 1.0);
+            let (options, authored) = restore_global_options(startup, &[exposure]).unwrap();
+            assert_eq!((options.ui_lights, options.glass_reflections, authored),
+                (startup.ui_lights, startup.glass_reflections, 0));
+            let edit = PanelEdit::scalar(UiLights, 0.0);
+            let (options, authored) = restore_global_options(startup, &[exposure, edit]).unwrap();
+            assert!(!options.ui_lights);
+            assert_eq!(options.glass_reflections, startup.glass_reflections);
+            assert_eq!(options.render_scale, startup.render_scale);
+            let values = PanelValues { ui_lights: options.ui_lights, glass_reflections: options.glass_reflections,
+                override_mask: authored, ..PanelValues::default() };
+            let saved = global_settings_edits(&values);
+            assert_eq!(saved.into_iter().filter(|e| is_render_option(e.control)).collect::<Vec<_>>(), [edit]);
+        }
+        let (mut options, _) = restore_global_options(gpui, &[PanelEdit::scalar(GlassReflections, 1.0)]).unwrap();
+        assert!(options.glass_reflections && !options.ui_lights);
+        for invalid in [PanelEdit::scalar(GlassReflections, 0.5), PanelEdit::inherit(GlassReflections)] {
+            assert!(apply_render_switch(&mut options, invalid).is_err());
+            assert!(options.glass_reflections && !options.ui_lights);
+        }
+        for control in [UiLights, GlassReflections] {
+            assert!(apply_override_edit(&mut UiOverrides::default(), 3001, PanelEdit::scalar(control, 1.0)).is_err());
+        }
+    }
+
+    #[test]
+    fn ui_light_gate_discards_all_lamps_or_borrows_the_original_slice() {
+        let tab = UiLight::topbar_tab(80.0, [10.0, 20.0], [160.0, 120.0], 40.0).unwrap();
+        let ordered = [UiLight { id: 9_123, ..tab }, tab];
+        let defaults = RenderOptions::default();
+        assert!(std::ptr::eq(admitted_ui_lights(defaults.ui_lights, &ordered), &ordered[..]));
+        assert!(admitted_ui_lights(false, &ordered).is_empty());
     }
 
     #[test]
